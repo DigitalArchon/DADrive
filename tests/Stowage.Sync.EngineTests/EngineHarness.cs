@@ -58,7 +58,7 @@ internal sealed class EngineHarness : IAsyncDisposable
     private readonly long _rootFolderId;
     private SyncAgent? _agent;
 
-    private EngineHarness()
+    private EngineHarness(RemovalBrakeOptions? brakeOptions)
     {
         LocalRoot = _folder.Combine("sync");
         TrashPath = _folder.Combine("Trash");
@@ -68,14 +68,15 @@ internal sealed class EngineHarness : IAsyncDisposable
         // Recorded once, as the app does when a sync folder is set up. It is what "the folder that was set up" means later.
         _rootFolderId = TestFolder.IdOf(LocalRoot);
 
-        Gate = new RemoteDeletionGate(
+        Gate = new RemovalGate(
             () => [new SyncRootIdentity(LocalRoot, _rootFolderId)],
             new LinuxRootInspector(),
-            _log.CreateLogger<RemoteDeletionGate>());
+            _log.CreateLogger<RemovalGate>(),
+            brakeOptions);
     }
 
-    /// <summary>The safety gate in front of removals from the Drive.</summary>
-    public RemoteDeletionGate Gate { get; }
+    /// <summary>The safety gate in front of removals on either side.</summary>
+    public RemovalGate Gate { get; }
 
     public FakeDrive Drive { get; } = new();
 
@@ -91,9 +92,10 @@ internal sealed class EngineHarness : IAsyncDisposable
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
 
     /// <summary>Creates the folders, lets <paramref name="prepare"/> fill either side, then starts syncing.</summary>
-    public static async Task<EngineHarness> StartAsync(Action<EngineHarness>? prepare = null)
+    /// <param name="brakeOptions">When the mass-removal brake engages; the app's defaults if not given.</param>
+    public static async Task<EngineHarness> StartAsync(Action<EngineHarness>? prepare = null, RemovalBrakeOptions? brakeOptions = null)
     {
-        var harness = new EngineHarness();
+        var harness = new EngineHarness(brakeOptions);
         try
         {
             prepare?.Invoke(harness);
@@ -181,7 +183,10 @@ internal sealed class EngineHarness : IAsyncDisposable
                 _log),
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_log.CreateLogger<LinuxVolumeInfoProvider>()),
-            new LinuxFileSystemClientFactory(nothing, nothing, nothing, new DesktopTrash(TrashPath), _log),
+            new GuardedLocalFileSystemClientFactory(
+                new LinuxFileSystemClientFactory(nothing, nothing, nothing, new DesktopTrash(TrashPath), _log),
+                Gate,
+                LocalTreeCounter.Count),
             new LinuxEventLogClientFactory(_log, new RemovalWitness(this)),
             rootDeletionHandler,
             protector,
@@ -279,6 +284,21 @@ internal sealed class EngineHarness : IAsyncDisposable
         Assert.Fail(
             $"Local folder and Drive did not converge within {timeoutSeconds} s (status {Status}).\n" +
             $"LOCAL:\n{Describe(LocalSnapshot())}\nDRIVE:\n{Describe(Drive.Snapshot())}\nENGINE LOG (tail):\n{_log.Tail(120)}");
+    }
+
+    /// <summary>Waits until <paramref name="condition"/> holds, failing with the engine's recent log if it does not in time.</summary>
+    public async Task WaitUntilAsync(Func<bool> condition, string description, int timeoutSeconds = 150)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (!condition())
+        {
+            if (Stopwatch.GetElapsedTime(start) > TimeSpan.FromSeconds(timeoutSeconds))
+            {
+                Assert.Fail($"Timed out after {timeoutSeconds} s waiting for: {description} (status {Status}).\nENGINE LOG (tail):\n{_log.Tail(120)}");
+            }
+
+            await Task.Delay(200, TestContext.Current.CancellationToken);
+        }
     }
 
     /// <summary>Waits the settle time, for tests asserting that something does not happen.</summary>

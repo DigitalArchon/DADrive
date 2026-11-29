@@ -28,7 +28,7 @@ for suite in "${suites[@]}"; do
         -c Debug -r linux-x64 --self-contained true -o "$out/$suite" -v q -clp:ErrorsOnly
 done
 
-timeout 300 rsync -a --delete -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
+timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
 
 # bash is named explicitly: the login shell on the other side may be something else. The test folder
 # is written into the script that is sent (an empty argument would not survive the trip through ssh).
@@ -44,7 +44,7 @@ for suite in "$@"; do
     cd "$HOME/stowage-tests/$suite" || exit 1
     chmod +x "$suite"
     log=$(mktemp)
-    DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 700 "./$suite" > "$log" 2>&1 || status=1
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 1500 "./$suite" > "$log" 2>&1 || status=1
     echo "== $suite: $(grep -E '^ +(total|failed|succeeded|duration):' "$log" | tr -s ' \n' ' ')"
     # On failure: which tests, and the start of what the first one said.
     grep -E '^failed ' "$log"
@@ -53,4 +53,4 @@ for suite in "$@"; do
 done
 exit $status
 REMOTE
-} | timeout 1700 ssh -o ConnectTimeout=10 "$host" bash -s -- "${suites[@]}"
+} | timeout 3200 ssh -o ConnectTimeout=10 "$host" bash -s -- "${suites[@]}"

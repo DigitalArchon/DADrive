@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
+
+namespace Stowage.Sync.Safety;
+
+/// <summary>
+/// Wraps the factory of local clients so that every removal from a local sync folder goes through the
+/// <see cref="RemovalGate"/> first. Everything else passes straight through.
+/// </summary>
+public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClientFactory
+{
+    private readonly ILocalFileSystemClientFactory _inner;
+    private readonly RemovalGate _gate;
+    private readonly Func<string, int, CancellationToken, int> _countContents;
+
+    /// <param name="countContents">Counts the files and folders inside the local folder at a path, stopping at the number given.</param>
+    public GuardedLocalFileSystemClientFactory(ILocalFileSystemClientFactory inner, RemovalGate gate, Func<string, int, CancellationToken, int> countContents)
+    {
+        _inner = inner;
+        _gate = gate;
+        _countContents = countContents;
+    }
+
+    public IFileSystemClient<long> CreateClassicClient() => new GuardedClient(_inner.CreateClassicClient(), _gate, _countContents);
+
+    public IFileSystemClient<long> CreateOnDemandHydrationClient() => _inner.CreateOnDemandHydrationClient();
+
+    public IPhotoFileSystemClient<long> CreatePhotoClient() => _inner.CreatePhotoClient();
+
+    private sealed class GuardedClient : FileSystemClientDecoratorBase<long>
+    {
+        private readonly RemovalGate _gate;
+        private readonly Func<string, int, CancellationToken, int> _countContents;
+
+        public GuardedClient(IFileSystemClient<long> inner, RemovalGate gate, Func<string, int, CancellationToken, int> countContents)
+            : base(inner)
+        {
+            _gate = gate;
+            _countContents = countContents;
+        }
+
+        public override async Task DeleteAsync(NodeInfo<long> info, CancellationToken cancellationToken)
+        {
+            await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
+            await base.DeleteAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        public override async Task DeletePermanentlyAsync(NodeInfo<long> info, CancellationToken cancellationToken)
+        {
+            await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
+            await base.DeletePermanentlyAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task ThrowIfRefusedAsync(NodeInfo<long> info, CancellationToken cancellationToken)
+        {
+            var path = info.Path;
+
+            var refusal = await _gate.GetLocalRemovalRefusalAsync(
+                    info.Id,
+                    info.Attributes.HasFlag(FileAttributes.Directory),
+                    (cap, ct) => Task.Run(() => _countContents(path, cap, ct), ct),
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (refusal is not null)
+            {
+                // This error code makes the engine leave its own records alone and try the operation again later.
+                throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+        }
+    }
+}
