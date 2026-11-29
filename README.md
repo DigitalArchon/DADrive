@@ -17,12 +17,15 @@ What exists so far:
 - Proton's sync engine runs end to end on that file layer against an in-memory stand-in
   for a Drive account: two-way sync, conflicts, and the cases where a sync client can
   lose data.
-- A gate in front of removals from the Drive: nothing is removed while a local sync
-  folder is missing or replaced, and a folder that is merely found missing is held until
-  you confirm.
+- A gate in front of removals: nothing is removed from the Drive while a local sync
+  folder is missing or replaced; a folder that is merely found missing is held until
+  you confirm; and in either direction, once more than 100 files would go within ten
+  minutes, the rest is held until you say go ahead.
+- The sign-in kept in the desktop keyring (GNOME Keyring, KDE Wallet), encrypted on disk,
+  with no plaintext fallback.
 
-Not there yet: sign-in, the connection to Proton's servers (nothing has been run against
-them), keyring storage, the user interface, packaging.
+Not there yet: sign-in itself, the connection to Proton's servers (nothing has been run
+against them), the user interface, packaging.
 
 ## What it is meant to be
 
@@ -55,7 +58,9 @@ build/fetch-upstream.sh    # fetch Proton's sources at the pinned commits into .
 build/build-upstream.sh    # build the crypto library, the SDK and the engine
 ./.dotnet/dotnet test --project tests/Stowage.Sync.Linux.Tests/Stowage.Sync.Linux.Tests.csproj   # the file layer
 ./.dotnet/dotnet test --project tests/Stowage.Sync.EngineTests/Stowage.Sync.EngineTests.csproj   # the engine on top of it
-tests/run-on-host.sh <ssh-host>    # both suites on another machine, e.g. one with btrfs
+./.dotnet/dotnet test --project tests/Stowage.Secrets.Tests/Stowage.Secrets.Tests.csproj   # the secrets store
+tests/run-keyring-tests.sh [<ssh-host>]   # the keyring, on a private throwaway keyring
+tests/run-on-host.sh <ssh-host>    # all suites on another machine, e.g. one with btrfs
 ```
 
 The tests work on real files and must run on ext4 or btrfs. Set `STOWAGE_TEST_DIR` to
@@ -64,6 +69,7 @@ choose where.
 ## Rules this project holds itself to
 
 - Deletes are always recoverable: the desktop Trash locally, Proton's trash remotely.
+- Many removals at once are held until you confirm them, in both directions.
 - A missing local folder is never taken as a delete without asking you.
 - When two versions conflict, both are kept.
 - The app talks only to Proton. No analytics, no crash reports.

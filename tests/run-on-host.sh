@@ -19,8 +19,9 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-# Two suites: the file layer on its own, and Proton's sync engine running on top of it.
-suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests)
+# The suites: the file layer on its own, Proton's sync engine running on top of it, and the secrets
+# store (its keyring tests are skipped here; tests/run-keyring-tests.sh runs them on a private keyring).
+suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests Stowage.Secrets.Tests)
 
 for suite in "${suites[@]}"; do
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
