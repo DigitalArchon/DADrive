@@ -59,8 +59,9 @@ public sealed class ScreenTests
         Assert.True(model.ShowShell);
         Assert.Equal("Syncing 2 items…", model.Overview.Headline);
         Assert.Equal("1.5 TB of 3 TB used", model.Overview.StorageText);
-        Assert.Equal(6, model.Overview.Activity.Count);
-        Assert.StartsWith("Failed: The file is in use", model.Overview.Activity[^1].What);
+        Assert.Equal(7, model.Overview.Activity.Count);
+        Assert.StartsWith("Failed: The file is in use", model.Overview.Activity[5].What);
+        Assert.Equal(("Folder created here", "FolderIcon"), (model.Overview.Activity[6].What, model.Overview.Activity[6].Icon));
         Headless.Screenshot(window, $"03-overview-{theme}");
         await Task.CompletedTask;
     });

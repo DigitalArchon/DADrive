@@ -79,7 +79,8 @@ public sealed record ActivityInfo(
     double Progress,
     long? Size,
     string? Error,
-    DateTime UpdatedUtc);
+    DateTime UpdatedUtc,
+    bool IsFolder = false);
 
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc);
 

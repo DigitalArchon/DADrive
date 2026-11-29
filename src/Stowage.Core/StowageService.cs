@@ -1004,7 +1004,8 @@ public sealed class StowageService : IAsyncDisposable
             item.Progress.Maximum > 0 ? item.Progress.Value / item.Progress.Maximum : 0,
             item.Size,
             item.Status is SyncActivityItemStatus.Failed ? item.ErrorMessage ?? item.ErrorCode.ToString() : null,
-            DateTime.UtcNow);
+            DateTime.UtcNow,
+            item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
 
         lock (_lock)
         {

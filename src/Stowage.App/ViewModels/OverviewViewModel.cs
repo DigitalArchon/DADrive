@@ -17,6 +17,7 @@ public sealed class ActivityItemViewModel(ActivityInfo info)
 
     public string Icon { get; } = info.Direction switch
     {
+        TransferDirection.Upload or TransferDirection.Download when info.IsFolder => "FolderIcon",
         TransferDirection.Upload => "UploadIcon",
         TransferDirection.Download => "DownloadIcon",
         TransferDirection.RemoveFromDrive or TransferDirection.RemoveHere => "TrashIcon",
@@ -26,6 +27,8 @@ public sealed class ActivityItemViewModel(ActivityInfo info)
     public string What { get; } = (info.Direction, info.Status) switch
     {
         (_, ActivityStatus.Failed) => "Failed: " + (info.Error ?? "unknown error"),
+        (TransferDirection.Upload, ActivityStatus.Done) when info.IsFolder => "Folder created on the Drive",
+        (TransferDirection.Download, ActivityStatus.Done) when info.IsFolder => "Folder created here",
         (_, ActivityStatus.Skipped) => "Skipped",
         (_, ActivityStatus.Cancelled) => "Cancelled",
         (TransferDirection.Upload, ActivityStatus.Done) => "Uploaded",

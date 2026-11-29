@@ -14,9 +14,9 @@ What exists so far:
 - Proton's crypto library, Drive SDK and sync engine build on Linux from pinned sources.
 - The Linux file layer (file IDs, change watching, file operations, Trash), tested on
   ext4 and btrfs.
-- Proton's sync engine runs end to end on that file layer against an in-memory stand-in
-  for a Drive account: two-way sync, conflicts, and the cases where a sync client can
-  lose data.
+- Proton's sync engine running end to end on that file layer, tested against an in-memory
+  stand-in for a Drive account: two-way sync, conflicts, and the cases where a sync client
+  can lose data.
 - A gate in front of removals: nothing is removed from the Drive while a local sync
   folder is missing or replaced; a folder that is merely found missing is held until
   you confirm; and in either direction, once more than 100 files would go within ten
@@ -27,9 +27,18 @@ What exists so far:
   version of each item was where, from moment to moment, kept for 90 days. It is the
   groundwork for putting the whole Drive back as it was at an earlier time, which is not
   built yet.
+- A background sync service and a desktop app (Avalonia) that talks to it: sign-in, sync
+  folders, a Drive browser, held removals, settings. It runs on the stand-in Drive today.
 
-Not there yet: sign-in itself, the connection to Proton's servers (nothing has been run
-against them), the user interface, packaging.
+Not there yet: the connection to Proton's servers (signing in to Proton says so plainly;
+nothing has been run against them), thumbnails, packaging.
+
+To try the app on the stand-in Drive (nothing leaves the computer):
+
+```
+build/publish-dev.sh /tmp/stowage
+STOWAGE_BACKEND=test /tmp/stowage/app/stowage
+```
 
 ## What it is meant to be
 
@@ -55,7 +64,8 @@ it to the Recycle Bin fails.
 ## Building and testing
 
 Needs git, bash, cargo and the .NET SDK version named in `global.json`, unpacked into
-`./.dotnet`.
+`./.dotnet`. The build sends nothing anywhere: set `DOTNET_CLI_TELEMETRY_OPTOUT=1` for the
+.NET tools (the scripts do); Avalonia's build telemetry is kept out of the build itself.
 
 ```
 build/fetch-upstream.sh    # fetch Proton's sources at the pinned commits into ./upstream
@@ -63,6 +73,8 @@ build/build-upstream.sh    # build the crypto library, the SDK and the engine
 ./.dotnet/dotnet test --project tests/Stowage.Sync.Linux.Tests/Stowage.Sync.Linux.Tests.csproj   # the file layer
 ./.dotnet/dotnet test --project tests/Stowage.Sync.EngineTests/Stowage.Sync.EngineTests.csproj   # the engine on top of it
 ./.dotnet/dotnet test --project tests/Stowage.Secrets.Tests/Stowage.Secrets.Tests.csproj   # the secrets store
+./.dotnet/dotnet test --project tests/Stowage.Core.Tests/Stowage.Core.Tests.csproj   # the sync service and its program
+./.dotnet/dotnet test --project tests/Stowage.App.Tests/Stowage.App.Tests.csproj   # the app's screens (drawn headless)
 tests/run-keyring-tests.sh [<ssh-host>]   # the keyring, on a private throwaway keyring
 tests/run-on-host.sh <ssh-host>    # all suites on another machine, e.g. one with btrfs
 ```

@@ -5,6 +5,7 @@
         x:Class="Stowage.App.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="Stowage"
+        Icon="/Assets/stowage.png"
         Width="1040" Height="700" MinWidth="760" MinHeight="520"
         WindowStartupLocation="CenterScreen">
 

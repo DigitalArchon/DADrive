@@ -77,9 +77,15 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             return given;
         }
 
-        var beside = Path.Combine(AppContext.BaseDirectory, "stowage-daemon");
+        // The app and the service live in sibling folders (app/ and daemon/): they use different versions of
+        // some of the same libraries, so they cannot share one.
+        string[] candidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "..", "daemon", "stowage-daemon"),
+            Path.Combine(AppContext.BaseDirectory, "stowage-daemon"),
+        ];
 
-        return File.Exists(beside) ? beside : null;
+        return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
     }
 
     public async Task ConnectAsync()

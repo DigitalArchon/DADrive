@@ -19,15 +19,20 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-# The suites: the file layer on its own, Proton's sync engine running on top of it, and the secrets
-# store (its keyring tests are skipped here; tests/run-keyring-tests.sh runs them on a private keyring).
-suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests Stowage.Secrets.Tests)
+# The suites: the file layer on its own, Proton's sync engine running on top of it, the secrets store
+# (its keyring tests are skipped here; tests/run-keyring-tests.sh runs them on a private keyring), the
+# sync service (including the service program itself, published beside them), and the app's screens.
+suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests Stowage.Secrets.Tests Stowage.Core.Tests Stowage.App.Tests)
 
 for suite in "${suites[@]}"; do
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1 "$root/.dotnet/dotnet" publish \
         "$root/tests/$suite/$suite.csproj" \
         -c Debug -r linux-x64 --self-contained true -o "$out/$suite" -v q -clp:ErrorsOnly
 done
+
+DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
+    "$root/src/Stowage.Daemon/Stowage.Daemon.csproj" \
+    -c Debug -r linux-x64 --self-contained true -o "$out/daemon" -v q -clp:ErrorsOnly
 
 timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
 
@@ -38,6 +43,7 @@ timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$h
     cat <<'REMOTE'
 set -uo pipefail
 if [ -n "$test_dir" ]; then export STOWAGE_TEST_DIR=$test_dir; fi
+export STOWAGE_DAEMON=$HOME/stowage-tests/daemon/stowage-daemon
 target=${STOWAGE_TEST_DIR:-$HOME/stowage-tests}
 echo "host: $(uname -n), kernel $(uname -r), file system: $(findmnt -no FSTYPE -T "$target")"
 status=0

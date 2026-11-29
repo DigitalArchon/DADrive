@@ -44,7 +44,8 @@ public sealed class ServiceTests
         await f.WaitUntilAsync(() => f.ListAsync(documents.Id).Result.Any(i => i.Name == "mine.txt"), "the local file uploaded");
         var upToDate = await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
         Assert.Contains(upToDate.Activity, a => a.Name == "mine.txt" && a.Direction == TransferDirection.Upload && a.Status == ActivityStatus.Done);
-        Assert.Contains(upToDate.Activity, a => a.Name == "Welcome.txt" && a.Direction == TransferDirection.Download && a.Status == ActivityStatus.Done);
+        Assert.Contains(upToDate.Activity, a => a.Name == "Welcome.txt" && a.Direction == TransferDirection.Download && a.Status == ActivityStatus.Done && !a.IsFolder);
+        Assert.Contains(upToDate.Activity, a => a.Name == "Taxes" && a.IsFolder);
 
         // Changes made in the browser reach the folder.
         var welcome = (await f.ListAsync(documents.Id)).Single(i => i.Name == "Welcome.txt");

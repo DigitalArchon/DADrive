@@ -63,6 +63,7 @@ internal sealed class FakeService : IServiceClient
             new ActivityInfo(1, "old draft.odt", "Work", TransferDirection.RemoveFromDrive, ActivityStatus.Done, 1, null, null, Now.AddMinutes(-9)),
             new ActivityInfo(2, "IMG_20261127_090211.jpg", "2026/11", TransferDirection.Download, ActivityStatus.Done, 1, 5_200_000, null, Now.AddHours(-2)),
             new ActivityInfo(1, "locked.xlsx", "Work", TransferDirection.Upload, ActivityStatus.Failed, 0, 12_000, "The file is in use", Now.AddHours(-3)),
+            new ActivityInfo(2, "2026", string.Empty, TransferDirection.Download, ActivityStatus.Done, 1, null, null, Now.AddHours(-4), IsFolder: true),
         ],
         [],
         [],

@@ -572,11 +572,18 @@
         "dependencies": {
           "Microsoft.Extensions.Configuration.Json": "[10.0.14, )",
           "Proton.Drive.Sdk.Sync.Agent": "[3.1.0, )",
+          "Stowage.Ipc": "[1.0.0, )",
           "Stowage.Secrets": "[1.0.0, )",
           "Stowage.Sync.Journal": "[1.0.0, )",
           "Stowage.Sync.Linux": "[1.0.0, )",
           "Stowage.Sync.Safety": "[1.0.0, )",
           "Stowage.Sync.TestDrive": "[1.0.0, )"
+        }
+      },
+      "stowage.ipc": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )"
         }
       },
       "stowage.secrets": {
