@@ -23,6 +23,10 @@ What exists so far:
   minutes, the rest is held until you say go ahead.
 - The sign-in kept in the desktop keyring (GNOME Keyring, KDE Wallet), encrypted on disk,
   with no plaintext fallback.
+- An optional change journal (off unless you turn it on): an encrypted record of which
+  version of each item was where, from moment to moment, kept for 90 days. It is the
+  groundwork for putting the whole Drive back as it was at an earlier time, which is not
+  built yet.
 
 Not there yet: sign-in itself, the connection to Proton's servers (nothing has been run
 against them), the user interface, packaging.

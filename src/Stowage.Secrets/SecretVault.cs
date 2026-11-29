@@ -234,6 +234,24 @@ public sealed class SecretVault
         File.Delete(PathOf(name));
     }
 
+    /// <summary>
+    /// A 256-bit key of its own for one purpose (such as the change journal), kept in the vault and made on
+    /// first use. Deleting the item (<see cref="Delete"/>) makes whatever was encrypted with it unreadable.
+    /// </summary>
+    public byte[] GetOrCreateKey(string name)
+    {
+        var existing = Read(name);
+        if (existing is { Length: KeySize })
+        {
+            return existing;
+        }
+
+        var key = RandomNumberGenerator.GetBytes(KeySize);
+        Write(name, key);
+
+        return key;
+    }
+
     private static byte[] AssociatedData(string name) => Encoding.UTF8.GetBytes("stowage-vault:" + name);
 
     private static bool TryDecodeKey(string stored, out byte[] key)

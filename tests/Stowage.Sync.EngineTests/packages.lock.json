@@ -590,6 +590,13 @@
           "morelinq": "[4.4.0, )"
         }
       },
+      "stowage.sync.journal": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
       "stowage.sync.linux": {
         "type": "Project",
         "dependencies": {

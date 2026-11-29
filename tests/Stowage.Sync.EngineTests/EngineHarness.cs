@@ -29,6 +29,7 @@ using Proton.Drive.Shared.Telemetry;
 using Proton.Drive.Shared.Threading;
 using Stowage.Sync.Linux.FileSystem;
 using Stowage.Sync.Linux.FileSystem.Client;
+using Stowage.Sync.Journal;
 using Stowage.Sync.Linux.Tests;
 using Stowage.Sync.Safety;
 
@@ -58,7 +59,7 @@ internal sealed class EngineHarness : IAsyncDisposable
     private readonly long _rootFolderId;
     private SyncAgent? _agent;
 
-    private EngineHarness(RemovalBrakeOptions? brakeOptions)
+    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal)
     {
         LocalRoot = _folder.Combine("sync");
         TrashPath = _folder.Combine("Trash");
@@ -73,7 +74,19 @@ internal sealed class EngineHarness : IAsyncDisposable
             new LinuxRootInspector(),
             _log.CreateLogger<RemovalGate>(),
             brakeOptions);
+
+        if (journal)
+        {
+            Journal = new ChangeJournal(_folder.Combine("journal"), System.Security.Cryptography.RandomNumberGenerator.GetBytes(32), new ChangeJournalOptions(), _log.CreateLogger<ChangeJournal>());
+            JournalOn = true;
+        }
     }
+
+    /// <summary>The change journal, when the test turned it on.</summary>
+    public ChangeJournal? Journal { get; }
+
+    /// <summary>Whether the journal records; switching it off stops recording at once, as the setting will.</summary>
+    public bool JournalOn { get; set; }
 
     /// <summary>The safety gate in front of removals on either side.</summary>
     public RemovalGate Gate { get; }
@@ -93,9 +106,10 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     /// <summary>Creates the folders, lets <paramref name="prepare"/> fill either side, then starts syncing.</summary>
     /// <param name="brakeOptions">When the mass-removal brake engages; the app's defaults if not given.</param>
-    public static async Task<EngineHarness> StartAsync(Action<EngineHarness>? prepare = null, RemovalBrakeOptions? brakeOptions = null)
+    /// <param name="journal">Whether to keep a change journal.</param>
+    public static async Task<EngineHarness> StartAsync(Action<EngineHarness>? prepare = null, RemovalBrakeOptions? brakeOptions = null, bool journal = false)
     {
-        var harness = new EngineHarness(brakeOptions);
+        var harness = new EngineHarness(brakeOptions, journal);
         try
         {
             prepare?.Invoke(harness);
@@ -141,7 +155,10 @@ internal sealed class EngineHarness : IAsyncDisposable
         var driveApiConfig = configuration.GetSection("DriveApi").Get<DriveApiConfig>(options => options.BindNonPublicProperties = true)!;
 
         var remote = new FakeRemoteFactories(Drive);
-        var guardedRemote = new GuardedRemoteFileSystemClientFactory(remote, Gate);
+        ChangeJournal? CurrentJournal() => JournalOn ? Journal : null;
+        var journalingRemote = new JournalingRemoteFileSystemClientFactory(remote, CurrentJournal);
+        var journalingEvents = new JournalingRemoteEventLogClientFactory(remote, CurrentJournal);
+        var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingRemote, Gate);
 
         var userService = Substitute.For<IUserService>();
         userService.GetUserAsync(default).ReturnsForAnyArgs(new UserState { MaxSpace = 1L << 40 });
@@ -175,7 +192,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             new RemoteDecoratedFileSystemClientFactory(guardedRemote, userService, volumeEvents, _log),
             new RemoteDecoratedEventLogClientFactory(
                 driveApiConfig,
-                remote,
+                journalingEvents,
                 new RemoteRootMapForDeletionDetectionFactory(),
                 volumeEvents,
                 rootDeletionHandler,
@@ -311,6 +328,11 @@ internal sealed class EngineHarness : IAsyncDisposable
         try
         {
             await StopAgentAsync();
+
+            if (Journal is not null)
+            {
+                await Journal.DisposeAsync();
+            }
         }
         finally
         {

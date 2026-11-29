@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Stowage.Sync.Linux/Stowage.Sync.Linux.csproj" />
+    <ProjectReference Include="../../src/Stowage.Sync.Journal/Stowage.Sync.Journal.csproj" />
     <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj" />
   </ItemGroup>
 

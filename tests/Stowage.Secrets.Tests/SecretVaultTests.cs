@@ -141,6 +141,20 @@ public sealed class SecretVaultTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_directory));
     }
 
+    [Fact]
+    public async Task A_purpose_key_is_made_once_kept_encrypted_and_gone_when_deleted()
+    {
+        var vault = await Open();
+        var key = vault.GetOrCreateKey("journal-key");
+
+        Assert.Equal(32, key.Length);
+        Assert.Equal(key, (await Open()).GetOrCreateKey("journal-key"));
+        Assert.DoesNotContain(Convert.ToHexString(key), Convert.ToHexString(File.ReadAllBytes(Path.Combine(_directory, "journal-key.bin"))));
+
+        vault.Delete("journal-key");
+        Assert.NotEqual(key, vault.GetOrCreateKey("journal-key"));
+    }
+
     [Theory]
     [InlineData("../escape")]
     [InlineData("a/b")]

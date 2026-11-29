@@ -106,6 +106,31 @@ internal sealed class FakeDrive
         }
     }
 
+    /// <summary>What is in the synced remote folder: relative path to whether it is a folder and, for a file, its current revision.</summary>
+    public SortedDictionary<string, (bool IsFolder, string? RevisionId)> TreeWithRevisions()
+    {
+        lock (_lock)
+        {
+            var result = new SortedDictionary<string, (bool IsFolder, string? RevisionId)>(StringComparer.Ordinal);
+            var pending = new Stack<(string Id, string Prefix)>();
+            pending.Push((RootId, string.Empty));
+
+            while (pending.TryPop(out var folder))
+            {
+                foreach (var node in _nodes.Values.Where(n => n.ParentId == folder.Id && !n.Trashed))
+                {
+                    result[folder.Prefix + node.Name] = (node.IsFolder, node.IsFolder ? null : node.RevisionId);
+                    if (node.IsFolder)
+                    {
+                        pending.Push((node.Id, folder.Prefix + node.Name + "/"));
+                    }
+                }
+            }
+
+            return result;
+        }
+    }
+
     /// <summary>Names of items in the trash, with their content (null for folders).</summary>
     public SortedDictionary<string, string?> TrashSnapshot()
     {
