@@ -489,6 +489,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             var oldDirectory = Find(raw.OldLocation);
             var newDirectory = Find(raw.NewLocation);
             string? oldPath = null;
+            var knownAtOldPlace = false;
 
             if (oldDirectory is not null)
             {
@@ -501,6 +502,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
                 else if (oldDirectory.Children.TryGetValue(oldName, out var child) && child.Id == raw.TargetId)
                 {
+                    knownAtOldPlace = true;
                     oldDirectory.Children.Remove(oldName);
                     _touchedDirectories.Add(oldDirectory.Id);
                 }
@@ -508,9 +510,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
             if (newDirectory is not null)
             {
-                // A file that was never reported has nowhere to have moved from: it appears under its new name.
-                var neverReported = _newFiles.Remove(raw.TargetId);
-                var moved = oldDirectory is not null && !neverReported;
+                // Something that was never reported has nowhere to have moved from: it appears under its new name.
+                // That is a new file still being held back, or one renamed so soon after its creation that it
+                // was already gone from its first name when the watcher came to look at it.
+                var heldBack = _newFiles.Remove(raw.TargetId);
+                var moved = knownAtOldPlace && !heldBack;
 
                 Arrive(
                     newDirectory,

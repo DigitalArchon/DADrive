@@ -220,8 +220,11 @@ public sealed class DirectoryTreeWatcherTests
         File.WriteAllText(h.InRoot("kept.txt"), "x");
         File.Move(h.InRoot("kept.txt"), h.InRoot(".Trash-1000", "files", "kept.txt"));
 
-        // The file that was moved into the Trash never went quiet under its own name, so nothing is reported at all.
-        Assert.Empty(await h.SettleAsync());
+        // Nothing in or about the Trash is reported. The file moved into it was there too briefly to have been
+        // announced; depending on how fast the watcher was, it is not mentioned at all or only as gone again.
+        var events = await h.SettleAsync();
+        Assert.All(events, e => Assert.Equal((WatcherChange.DeletedOrMovedFrom, "kept.txt"), (e.Change, e.Name)));
+        Assert.InRange(events.Count, 0, 1);
         Assert.Equal(1, h.Watcher.WatchedDirectoryCount);
     }
 

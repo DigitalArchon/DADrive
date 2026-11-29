@@ -30,10 +30,12 @@ done
 
 timeout 300 rsync -a --delete -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
 
-# bash is named explicitly: the login shell on the other side may be something else.
-timeout 1500 ssh -o ConnectTimeout=10 "$host" bash -s -- "$remote_test_dir" "${suites[@]}" <<'REMOTE'
+# bash is named explicitly: the login shell on the other side may be something else. The test folder
+# is written into the script that is sent (an empty argument would not survive the trip through ssh).
+{
+    printf 'test_dir=%q\n' "$remote_test_dir"
+    cat <<'REMOTE'
 set -uo pipefail
-test_dir=$1; shift
 if [ -n "$test_dir" ]; then export STOWAGE_TEST_DIR=$test_dir; fi
 target=${STOWAGE_TEST_DIR:-$HOME/stowage-tests}
 echo "host: $(uname -n), kernel $(uname -r), file system: $(findmnt -no FSTYPE -T "$target")"
@@ -41,9 +43,14 @@ status=0
 for suite in "$@"; do
     cd "$HOME/stowage-tests/$suite" || exit 1
     chmod +x "$suite"
-    echo "== $suite"
-    DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 700 "./$suite" 2>&1 | grep -v '^\[+' | grep -v '^$' | grep -v 'Information ' | tail -40
-    [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+    log=$(mktemp)
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 700 "./$suite" > "$log" 2>&1 || status=1
+    echo "== $suite: $(grep -E '^ +(total|failed|succeeded|duration):' "$log" | tr -s ' \n' ' ')"
+    # On failure: which tests, and the start of what the first one said.
+    grep -E '^failed ' "$log"
+    grep -m1 -A40 -E '^failed ' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
+    rm -f "$log"
 done
 exit $status
 REMOTE
+} | timeout 1700 ssh -o ConnectTimeout=10 "$host" bash -s -- "${suites[@]}"
