@@ -8,10 +8,10 @@ using Proton.Drive.Shared.Extensions;
 using Proton.Drive.Shared.IO;
 using Proton.Drive.Shared.Repository;
 
-namespace Stowage.Sync.EngineTests;
+namespace Stowage.Sync.TestDrive;
 
 /// <summary>What the engine uses in place of Proton's remote client: the same interface, served by a <see cref="FakeDrive"/>.</summary>
-internal sealed class FakeRemoteFileSystemClient : IFileSystemClient<string>
+public sealed class FakeRemoteFileSystemClient : IFileSystemClient<string>
 {
     private readonly FakeDrive _drive;
 
@@ -261,7 +261,7 @@ internal sealed class FakeRemoteFileSystemClient : IFileSystemClient<string>
 /// Hands the engine the Drive's change events. Like Proton's client it looks for new events on a timer
 /// of its own (theirs polls the server), and also whenever the engine asks.
 /// </summary>
-internal sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDisposable
+public sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDisposable
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(300);
 
@@ -315,7 +315,7 @@ internal sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDispo
     }
 }
 
-internal sealed class FakeRemoteFactories : IRemoteFileSystemClientFactory, IRemoteEventLogClientFactory
+public sealed class FakeRemoteFactories : IRemoteFileSystemClientFactory, IRemoteEventLogClientFactory
 {
     private readonly FakeDrive _drive;
 

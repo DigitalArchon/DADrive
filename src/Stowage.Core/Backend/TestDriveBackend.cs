@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Stowage.Sync.TestDrive;
+
+namespace Stowage.Core.Backend;
+
+/// <summary>
+/// The in-memory stand-in for a Drive account. Nothing leaves the computer; everything is gone when the
+/// sync service stops. For development and tests only.
+/// </summary>
+public sealed class TestDriveBackend : IDriveBackend
+{
+    private readonly FakeRemoteFactories _factories;
+
+    public TestDriveBackend(FakeDrive? drive = null)
+    {
+        Drive = drive ?? new FakeDrive();
+        _factories = new FakeRemoteFactories(Drive);
+        Browser = new TestDriveBrowser(Drive);
+    }
+
+    public FakeDrive Drive { get; }
+
+    public string Kind => "test";
+
+    public string AccountName => "Test Drive (nothing leaves this computer)";
+
+    public string VolumeId => FakeDrive.VolumeId;
+
+    public string ShareId => FakeDrive.ShareId;
+
+    public string RootFolderId => Drive.RootId;
+
+    public IRemoteFileSystemClientFactory FileSystemClients => _factories;
+
+    public IRemoteEventLogClientFactory EventLogClients => _factories;
+
+    public IDriveBrowser Browser { get; }
+
+    public Task<StorageUse> GetStorageUseAsync(CancellationToken cancellationToken)
+    {
+        var used = Drive.Snapshot().Values.Sum(content => (long)(content?.Length ?? 0));
+
+        return Task.FromResult(new StorageUse(used, 5L * 1024 * 1024 * 1024));
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private sealed class TestDriveBrowser(FakeDrive drive) : IDriveBrowser
+    {
+        public Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
+        {
+            return Task.FromResult<IReadOnlyList<DriveItem>>(
+                drive.ListFolder(folderId).Select(i => new DriveItem(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.Modified)).ToList());
+        }
+
+        public Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken) =>
+            Task.FromResult(drive.CreateFolderIn(parentId, name));
+
+        public Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
+        {
+            drive.RenameItem(id, newName);
+
+            return Task.CompletedTask;
+        }
+
+        public Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken)
+        {
+            drive.MoveItem(id, newParentId);
+
+            return Task.CompletedTask;
+        }
+
+        public Task TrashAsync(string id, CancellationToken cancellationToken)
+        {
+            drive.TrashItem(id);
+
+            return Task.CompletedTask;
+        }
+
+        public async Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
+        {
+            var content = await File.ReadAllBytesAsync(localFilePath, cancellationToken).ConfigureAwait(false);
+            drive.UploadInto(parentId, Path.GetFileName(localFilePath), content, File.GetLastWriteTimeUtc(localFilePath));
+            progress?.Report(1);
+        }
+
+        public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+        {
+            var content = drive.ReadContent(id);
+            var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+
+            try
+            {
+                await File.WriteAllBytesAsync(temporary, content, cancellationToken).ConfigureAwait(false);
+
+                // Never over an existing file: the name must still be free when the download is complete.
+                File.Move(temporary, localFilePath, overwrite: false);
+            }
+            finally
+            {
+                File.Delete(temporary);
+            }
+
+            progress?.Report(1);
+        }
+    }
+}

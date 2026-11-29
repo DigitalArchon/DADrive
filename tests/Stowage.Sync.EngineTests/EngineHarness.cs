@@ -2,36 +2,17 @@
 
 using System.Diagnostics;
 using System.Text;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using NSubstitute;
-using Proton.Drive.Sdk.Sync.Agent;
-using Proton.Drive.Sdk.Sync.Agent.Account;
-using Proton.Drive.Sdk.Sync.Agent.Devices;
-using Proton.Drive.Sdk.Sync.Agent.FileSystem.Local;
-using Proton.Drive.Sdk.Sync.Agent.FileSystem.Remote;
-using Proton.Drive.Sdk.Sync.Agent.Health.FileConsistency;
-using Proton.Drive.Sdk.Sync.Agent.Mapping;
-using Proton.Drive.Sdk.Sync.Agent.Settings;
-using Proton.Drive.Sdk.Sync.Client.Configuration;
-using Proton.Drive.Sdk.Sync.Shared;
-using Proton.Drive.Sdk.Sync.Shared.Diagnostics.TemporaryFiles;
-using Proton.Drive.Sdk.Sync.Shared.FileSystem;
-using Proton.Drive.Sdk.Sync.Shared.FileSystem.Integration;
-using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
 using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
-using Proton.Drive.Sdk.Sync.Shared.Trees;
-using Proton.Drive.Shared;
-using Proton.Drive.Shared.Configuration;
-using Proton.Drive.Shared.Features;
-using Proton.Drive.Shared.Reporting;
-using Proton.Drive.Shared.Telemetry;
-using Proton.Drive.Shared.Threading;
+using Stowage.Core.Backend;
+using Stowage.Core.Configuration;
+using Stowage.Core.Sync;
+using Stowage.Sync.Journal;
 using Stowage.Sync.Linux.FileSystem;
 using Stowage.Sync.Linux.FileSystem.Client;
-using Stowage.Sync.Journal;
 using Stowage.Sync.Linux.Tests;
 using Stowage.Sync.Safety;
+using Stowage.Sync.TestDrive;
 
 namespace Stowage.Sync.EngineTests;
 
@@ -52,12 +33,10 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>How long to wait when asserting that nothing happens. Longer than the engine's own delay before it acts on a change.</summary>
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(9);
 
-    private const int LocalVolumeId = 1;
-
     private readonly TestFolder _folder = new();
     private readonly MemoryLoggerFactory _log = new();
     private readonly long _rootFolderId;
-    private SyncAgent? _agent;
+    private FolderSync? _sync;
 
     private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal)
     {
@@ -102,7 +81,7 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>Mappings the engine reported as having lost their root folder.</summary>
     public List<int> RootsReportedDeleted { get; } = [];
 
-    public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
+    public SyncStatus Status => _sync?.Status ?? SyncStatus.Terminated;
 
     /// <summary>Creates the folders, lets <paramref name="prepare"/> fill either side, then starts syncing.</summary>
     /// <param name="brakeOptions">When the mass-removal brake engages; the app's defaults if not given.</param>
@@ -137,129 +116,47 @@ internal sealed class EngineHarness : IAsyncDisposable
         File.SetLastWriteTimeUtc(Local(relativePath), DateTime.UtcNow.AddSeconds(-30));
     }
 
+    /// <summary>Starts syncing, the way the app does: through <see cref="FolderSync"/>.</summary>
     public async Task StartAgentAsync()
     {
-        var configuration = new ConfigurationBuilder()
-            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "ProtonDrive.config.json"))
-            .AddInMemoryCollection(new Dictionary<string, string?>
+        var sync = new FolderSync(
+            new SyncFolder(1, LocalRoot, _rootFolderId, Drive.RootId, "sync"),
+            new TestDriveBackend(Drive),
+            Gate,
+            () => JournalOn ? Journal : null,
+            _folder.Combine("appdata"),
+            _log,
+            new FolderSyncOptions
             {
-                ["AppDataPath"] = _folder.Combine("appdata"),
-                ["AppVersion"] = "0.0.1",
+                Trash = new DesktopTrash(TrashPath),
 
                 // Proton waits four seconds after a file was last written before uploading it. Shortened so tests finish.
-                ["MinDelayBeforeFileUpload"] = "00:00:01",
-            })
-            .Build();
-
-        var appConfig = configuration.Get<AppConfig>(options => options.BindNonPublicProperties = true)!;
-        var driveApiConfig = configuration.GetSection("DriveApi").Get<DriveApiConfig>(options => options.BindNonPublicProperties = true)!;
-
-        var remote = new FakeRemoteFactories(Drive);
-        ChangeJournal? CurrentJournal() => JournalOn ? Journal : null;
-        var journalingRemote = new JournalingRemoteFileSystemClientFactory(remote, CurrentJournal);
-        var journalingEvents = new JournalingRemoteEventLogClientFactory(remote, CurrentJournal);
-        var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingRemote, Gate);
-
-        var userService = Substitute.For<IUserService>();
-        userService.GetUserAsync(default).ReturnsForAnyArgs(new UserState { MaxSpace = 1L << 40 });
-
-        var volumeEvents = Substitute.For<ISwitchingToVolumeEventsHandler>();
-        volumeEvents.HasSwitched.Returns(true);
-        volumeEvents.TrySwitchAsync(null!, default).ReturnsForAnyArgs(true);
-
-        var rootDeletionHandler = Substitute.For<IRootDeletionHandler>();
-        rootDeletionHandler
-            .When(handler => handler.HandleRootDeletion(Arg.Any<IEnumerable<int>>()))
-            .Do(call =>
-            {
-                lock (RootsReportedDeleted)
-                {
-                    RootsReportedDeleted.AddRange(call.Arg<IEnumerable<int>>());
-                }
+                MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
             });
 
-        var protector = Substitute.For<ISyncFolderStructureProtector>();
-        protector.ProtectFolder(null!, default).ReturnsForAnyArgs(true);
-        protector.UnprotectFolder(null!, default).ReturnsForAnyArgs(true);
-        protector.ProtectFile(null!, default).ReturnsForAnyArgs(true);
-        protector.UnprotectFile(null!, default).ReturnsForAnyArgs(true);
-        protector.UnprotectBranch(null!, default, default).ReturnsForAnyArgs(true);
-
-        var nothing = new NoExtras();
-
-        var factory = new SyncAgentFactory(
-            appConfig,
-            new RemoteDecoratedFileSystemClientFactory(guardedRemote, userService, volumeEvents, _log),
-            new RemoteDecoratedEventLogClientFactory(
-                driveApiConfig,
-                journalingEvents,
-                new RemoteRootMapForDeletionDetectionFactory(),
-                volumeEvents,
-                rootDeletionHandler,
-                Substitute.For<IRemoteDeviceEventsAware>(),
-                _log),
-            new LocalRootMapForDeletionDetectionFactory(),
-            new LinuxVolumeInfoProvider(_log.CreateLogger<LinuxVolumeInfoProvider>()),
-            new GuardedLocalFileSystemClientFactory(
-                new LinuxFileSystemClientFactory(nothing, nothing, nothing, new DesktopTrash(TrashPath), _log),
-                Gate,
-                LocalTreeCounter.Count),
-            new LinuxEventLogClientFactory(_log, new RemovalWitness(this)),
-            rootDeletionHandler,
-            protector,
-            Substitute.For<IFileConsistencyGuardFactory>(),
-            new ThreadPoolScheduler(),
-            new SystemClock(),
-            _log,
-            Substitute.For<IErrorCounter>(),
-            Substitute.For<IExcelTemporaryFileDetectionCounter>(),
-            Substitute.For<IFeatureFlagProvider>(),
-            Substitute.For<IErrorReporting>());
-
-        var mapping = new RemoteToLocalMapping
+        sync.RootGone += (_, _) =>
         {
-            Id = 1,
-            Type = MappingType.HostDeviceFolder,
-            SyncMethod = SyncMethod.Classic,
-            Status = MappingStatus.Complete,
-            HasSetupSucceeded = true,
-            Remote =
+            lock (RootsReportedDeleted)
             {
-                VolumeId = FakeDrive.VolumeId,
-                ShareId = FakeDrive.ShareId,
-                RootLinkId = Drive.RootId,
-                RootItemName = "sync",
-                InternalVolumeId = 1,
-            },
-            Local =
-            {
-                Path = LocalRoot,
-                RootFolderId = _rootFolderId,
-                VolumeSerialNumber = 1,
-                InternalVolumeId = LocalVolumeId,
-            },
+                RootsReportedDeleted.Add(sync.Folder.Id);
+            }
         };
 
-        _agent = await factory.GetSyncAgentAsync([mapping], TestContext.Current.CancellationToken);
-
-        if (!await _agent.StartAsync(TestContext.Current.CancellationToken))
+        if (!await sync.StartAsync(TestContext.Current.CancellationToken))
         {
             throw new InvalidOperationException("The sync agent did not start.\n" + _log.Tail(80));
         }
+
+        _sync = sync;
     }
 
     public async Task StopAgentAsync()
     {
-        if (_agent is null)
+        var sync = Interlocked.Exchange(ref _sync, null);
+        if (sync is not null)
         {
-            return;
+            Assert.True(await sync.StopAsync(TimeSpan.FromSeconds(60)), "the engine did not stop within a minute");
         }
-
-        var agent = _agent;
-        _agent = null;
-
-        await agent.StopAsync().WaitAsync(TimeSpan.FromSeconds(60));
-        agent.Dispose();
     }
 
     /// <summary>What is in the local sync folder: relative path to file content, or null for a folder. The engine's own working files are left out.</summary>
@@ -392,45 +289,6 @@ internal sealed class EngineHarness : IAsyncDisposable
                 }
             }
         }
-    }
-
-    /// <summary>
-    /// Connects the watcher's "I saw this folder being removed" to the gate, which thinks in Drive IDs: the
-    /// engine is asked, there and then, which Drive folder the local folder is synced with.
-    /// </summary>
-    private sealed class RemovalWitness(EngineHarness harness) : ILocalFolderRemovalWitness
-    {
-        public void OnFolderRemoved(string syncRootPath, long folderId)
-        {
-            var agent = harness._agent;
-            if (agent is null)
-            {
-                return;
-            }
-
-            try
-            {
-                var lookup = agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, folderId), CancellationToken.None);
-                if (lookup.Wait(TimeSpan.FromSeconds(5)) && lookup.Result is { ItemId: { } remoteFolderId })
-                {
-                    harness.Gate.RecordWitnessedRemoval(remoteFolderId);
-                }
-            }
-            catch (AggregateException)
-            {
-            }
-        }
-    }
-
-    private sealed class NoExtras : IThumbnailGenerator, IFileMetadataGenerator, IPhotoTagsGenerator
-    {
-        public Task<ReadOnlyMemory<byte>?> TryGenerateThumbnailAsync(string filePath, int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken)
-            => Task.FromResult<ReadOnlyMemory<byte>?>(null);
-
-        public Task<FileMetadata?> GetMetadataAsync(string filePath) => Task.FromResult<FileMetadata?>(null);
-
-        public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(string filePath, CancellationToken cancellationToken)
-            => Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
     }
 
     /// <summary>Keeps the engine's log in memory so a failing test can show what the engine was doing.</summary>

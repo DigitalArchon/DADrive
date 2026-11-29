@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Stowage.Ipc;
+
+namespace Stowage.Core.Tests;
+
+/// <summary>The sync service as the app uses it, over its socket, on the stand-in Drive.</summary>
+public sealed class ServiceTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task From_sign_in_to_a_synced_folder_and_back_out()
+    {
+        await using var f = await ServiceFixture.StartAsync();
+
+        var signedOut = await f.GetStateAsync();
+        Assert.False(signedOut.Account.SignedIn);
+        Assert.Equal("test", signedOut.Account.BackendKind);
+        Assert.Equal(OverallStatus.NotSyncing, signedOut.Status);
+
+        var state = await f.SignInAsync();
+        Assert.NotNull(state.Account.Name);
+        await f.WaitForStateAsync(s => s.Account.TotalBytes > 0, "storage use known", 10);
+
+        // The sample Drive, as the browser sees it.
+        var root = (await f.Client.CallAsync<string>(Methods.DriveRoot, cancellationToken: Ct))!;
+        Assert.Equal(["Documents", "Photos"], (await f.ListAsync(root)).Select(i => i.Name));
+        var documents = await f.DriveItemAsync("Documents");
+
+        // Sync a local folder with "Documents": first a preview, then for real.
+        var local = Path.Combine(f.Home, "Docs");
+        Directory.CreateDirectory(local);
+        File.WriteAllText(Path.Combine(local, "mine.txt"), "from here");
+        File.SetLastWriteTimeUtc(Path.Combine(local, "mine.txt"), DateTime.UtcNow.AddMinutes(-1));
+
+        var preview = await f.Client.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        Assert.Equal(new FolderPreview(null, 1, false, 2), preview);
+
+        var folder = await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        Assert.Equal(local, folder!.LocalPath);
+
+        await f.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Welcome.txt")) && File.Exists(Path.Combine(local, "Taxes", "2025.txt")), "the Drive's files downloaded");
+        await f.WaitUntilAsync(() => f.ListAsync(documents.Id).Result.Any(i => i.Name == "mine.txt"), "the local file uploaded");
+        var upToDate = await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
+        Assert.Contains(upToDate.Activity, a => a.Name == "mine.txt" && a.Direction == TransferDirection.Upload && a.Status == ActivityStatus.Done);
+        Assert.Contains(upToDate.Activity, a => a.Name == "Welcome.txt" && a.Direction == TransferDirection.Download && a.Status == ActivityStatus.Done);
+
+        // Changes made in the browser reach the folder.
+        var welcome = (await f.ListAsync(documents.Id)).Single(i => i.Name == "Welcome.txt");
+        await f.Client.CallAsync(Methods.RenameDriveItem, new RenameRequest(welcome.Id, "Read me.txt"), cancellationToken: Ct);
+        await f.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Read me.txt")) && !File.Exists(Path.Combine(local, "Welcome.txt")), "the rename synced");
+
+        await f.Client.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(welcome.Id), cancellationToken: Ct);
+        await f.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "Read me.txt")), "the removal synced");
+        Assert.True(File.Exists(Path.Combine(f.TrashPath, "files", "Read me.txt")));
+
+        // Pausing stops syncing; resuming catches up.
+        await f.Client.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, true), cancellationToken: Ct);
+        Assert.Equal(FolderStatus.Paused, (await f.GetStateAsync()).Folders.Single().Status);
+        File.WriteAllText(Path.Combine(local, "while-paused.txt"), "x");
+        File.SetLastWriteTimeUtc(Path.Combine(local, "while-paused.txt"), DateTime.UtcNow.AddMinutes(-1));
+        await Task.Delay(3000, Ct);
+        Assert.DoesNotContain(await f.ListAsync(documents.Id), i => i.Name == "while-paused.txt");
+
+        await f.Client.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, false), cancellationToken: Ct);
+        await f.WaitUntilAsync(() => f.ListAsync(documents.Id).Result.Any(i => i.Name == "while-paused.txt"), "the change made while paused uploaded");
+
+        // Removing the folder from the list leaves the files where they are, on both sides.
+        await f.Client.CallAsync(Methods.RemoveFolder, new FolderIdRequest(folder.Id), cancellationToken: Ct);
+        Assert.Empty((await f.GetStateAsync()).Folders);
+        Assert.True(File.Exists(Path.Combine(local, "mine.txt")));
+        Assert.Contains(await f.ListAsync(documents.Id), i => i.Name == "mine.txt");
+
+        // Signing out forgets the account; the local files stay.
+        await f.Client.CallAsync(Methods.SignOut, cancellationToken: Ct);
+        Assert.False((await f.GetStateAsync()).Account.SignedIn);
+        Assert.True(File.Exists(Path.Combine(local, "mine.txt")));
+
+        // The app was told about the changes as they happened.
+        Assert.NotNull(f.LatestState);
+    }
+
+    [Fact]
+    public async Task Folders_that_must_not_be_synced_are_refused_with_a_reason()
+    {
+        await using var f = await ServiceFixture.StartAsync();
+        await f.SignInAsync();
+        var documents = await f.DriveItemAsync("Documents");
+        var photos = await f.DriveItemAsync("Photos");
+
+        async Task<string> Refusal(string path, string remoteId)
+        {
+            var error = await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.AddFolder, new FolderRequest(path, remoteId, "x"), cancellationToken: Ct));
+
+            return error.Message;
+        }
+
+        Assert.Contains("does not exist", await Refusal(Path.Combine(f.Home, "missing"), documents.Id));
+        Assert.Contains("too much", await Refusal("/", documents.Id));
+        Assert.Contains("too much", await Refusal("/etc", documents.Id));
+        Assert.Contains("too much", await Refusal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), documents.Id));
+        Assert.Contains("own records", await Refusal(f.Paths.DataDirectory, documents.Id));
+        Assert.Contains("file system", await Refusal("/sys/kernel", documents.Id));
+
+        var linkTarget = Path.Combine(f.Home, "real");
+        Directory.CreateDirectory(linkTarget);
+        Directory.CreateSymbolicLink(Path.Combine(f.Home, "link"), linkTarget);
+        Assert.Contains("link", await Refusal(Path.Combine(f.Home, "link"), documents.Id));
+
+        var first = Path.Combine(f.Home, "first");
+        Directory.CreateDirectory(Path.Combine(first, "inner"));
+        await f.Client.CallAsync(Methods.AddFolder, new FolderRequest(first, documents.Id, "Documents"), cancellationToken: Ct);
+
+        Assert.Contains("overlaps", await Refusal(Path.Combine(first, "inner"), photos.Id));
+        Assert.Contains("overlaps", await Refusal(f.Home, photos.Id));
+        Assert.Contains("already synced", await Refusal(linkTarget, documents.Id));
+
+        var preview = await f.Client.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest("/", documents.Id, "x"), cancellationToken: Ct);
+        Assert.NotNull(preview!.Problem);
+    }
+
+    [Fact]
+    public async Task Settings_are_kept_and_the_journal_can_be_turned_on_and_wiped()
+    {
+        await using var f = await ServiceFixture.StartAsync();
+
+        var defaults = (await f.GetStateAsync()).Settings;
+        Assert.False(defaults.JournalEnabled);
+        Assert.Equal(100, defaults.MassRemovalThreshold);
+
+        await f.Client.CallAsync(Methods.UpdateSettings, defaults with { JournalEnabled = true, MassRemovalThreshold = 50 }, cancellationToken: Ct);
+        Assert.Equal(defaults with { JournalEnabled = true, MassRemovalThreshold = 50 }, (await f.GetStateAsync()).Settings);
+        Assert.True(File.Exists(f.Paths.SettingsFile));
+
+        // Nonsense is brought within bounds rather than taken as it is.
+        await f.Client.CallAsync(Methods.UpdateSettings, defaults with { MassRemovalThreshold = -5 }, cancellationToken: Ct);
+        Assert.Equal(1, (await f.GetStateAsync()).Settings.MassRemovalThreshold);
+
+        await f.Client.CallAsync(Methods.WipeJournal, cancellationToken: Ct);
+        Assert.False(Directory.Exists(f.Paths.JournalDirectory) && Directory.EnumerateFiles(f.Paths.JournalDirectory).Any());
+    }
+
+    [Fact]
+    public async Task Files_can_be_uploaded_and_downloaded_from_the_browser_and_a_download_never_replaces_a_file()
+    {
+        await using var f = await ServiceFixture.StartAsync();
+        await f.SignInAsync();
+        var photos = await f.DriveItemAsync("Photos");
+
+        var source = Path.Combine(f.Home, "holiday.jpg");
+        File.WriteAllText(source, "pixels");
+        await f.Client.CallAsync<int>(Methods.Upload, new UploadRequest(source, photos.Id), cancellationToken: Ct);
+        await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Name == "holiday.jpg" && t.Status == ActivityStatus.Done), "upload done", 30);
+        var uploaded = (await f.ListAsync(photos.Id)).Single(i => i.Name == "holiday.jpg");
+
+        var downloads = Path.Combine(f.Home, "Downloads");
+        Directory.CreateDirectory(downloads);
+        await f.Client.CallAsync<int>(Methods.Download, new DownloadRequest(uploaded.Id, "holiday.jpg", downloads), cancellationToken: Ct);
+        await f.WaitUntilAsync(() => File.Exists(Path.Combine(downloads, "holiday.jpg")), "download done", 30);
+        Assert.Equal("pixels", File.ReadAllText(Path.Combine(downloads, "holiday.jpg")));
+
+        var error = await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.Download, new DownloadRequest(uploaded.Id, "holiday.jpg", downloads), cancellationToken: Ct));
+        Assert.Contains("already", error.Message);
+
+        await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.Download, new DownloadRequest(uploaded.Id, "../escape.jpg", downloads), cancellationToken: Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(photos.Id, "a/b"), cancellationToken: Ct));
+    }
+
+    [Fact]
+    public async Task A_service_that_does_not_answer_is_given_up_on_in_time()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "stw-" + Guid.NewGuid().ToString("N")[..10] + ".sock");
+        using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        listener.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(path));
+        listener.Listen(1);
+        try
+        {
+            await using var client = await IpcClient.ConnectAsync(path, TimeSpan.FromSeconds(5), Ct);
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+
+            await Assert.ThrowsAsync<ServiceUnavailableException>(() => client.CallAsync(Methods.GetState, timeout: TimeSpan.FromSeconds(2), cancellationToken: Ct));
+
+            Assert.InRange(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds, 1.5, 5);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        await Assert.ThrowsAsync<ServiceUnavailableException>(() => IpcClient.ConnectAsync(path, TimeSpan.FromSeconds(2), Ct));
+    }
+}

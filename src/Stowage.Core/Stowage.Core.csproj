@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- What the sync service does: account, sync folders, the sync engine for each, the safety gate, the journal. -->
+  <PropertyGroup>
+    <RootNamespace>Stowage.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.14" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Stowage.Sync.Linux/Stowage.Sync.Linux.csproj" />
+    <ProjectReference Include="../Stowage.Sync.Safety/Stowage.Sync.Safety.csproj" />
+    <ProjectReference Include="../Stowage.Sync.Journal/Stowage.Sync.Journal.csproj" />
+    <ProjectReference Include="../Stowage.Sync.TestDrive/Stowage.Sync.TestDrive.csproj" />
+    <ProjectReference Include="../Stowage.Secrets/Stowage.Secrets.csproj" />
+    <ProjectReference Include="../Stowage.Ipc/Stowage.Ipc.csproj" />
+    <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The settings file Proton's Windows app ships with. The sync engine reads its timings from it (retry
+      intervals, upload delay, transfer limits); nothing else in it is used.
+    -->
+    <EmbeddedResource Include="../../upstream/windows-drive/src/Proton.Drive.App/ProtonDrive.config.json" LogicalName="ProtonDrive.config.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Stowage.Sync.EngineTests" />
+    <InternalsVisibleTo Include="Stowage.Core.Tests" />
+  </ItemGroup>
+
+</Project>

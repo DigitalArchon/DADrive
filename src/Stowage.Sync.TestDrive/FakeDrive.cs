@@ -3,7 +3,7 @@
 using System.Security.Cryptography;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
-namespace Stowage.Sync.EngineTests;
+namespace Stowage.Sync.TestDrive;
 
 /// <summary>
 /// An in-memory stand-in for a Proton Drive account, so the real sync engine can be run end to end
@@ -20,7 +20,7 @@ namespace Stowage.Sync.EngineTests;
 /// and <see cref="Snapshot"/> to see what the Drive holds.
 /// </para>
 /// </remarks>
-internal sealed class FakeDrive
+public sealed class FakeDrive
 {
     public const string VolumeId = "fake-volume";
     public const string ShareId = "fake-share";
@@ -34,6 +34,35 @@ internal sealed class FakeDrive
     {
         RootId = NewId("folder");
         _nodes[RootId] = new Node(RootId, ParentId: null, "root", IsFolder: true, Truncate(DateTime.UtcNow));
+    }
+
+    private FakeDrive(string rootId)
+    {
+        RootId = rootId;
+    }
+
+    /// <summary>Goes up by one with every change, whoever makes it; for knowing when to save.</summary>
+    public long Version { get; private set; }
+
+    /// <summary>Everything in the Drive, trash included, as JSON: so the development stand-in survives a restart.</summary>
+    public string Save()
+    {
+        lock (_lock)
+        {
+            return System.Text.Json.JsonSerializer.Serialize(new SavedDrive(RootId, _nextId, [.. _nodes.Values]));
+        }
+    }
+
+    public static FakeDrive Load(string json)
+    {
+        var saved = System.Text.Json.JsonSerializer.Deserialize<SavedDrive>(json) ?? throw new InvalidDataException("Not a saved test Drive");
+        var drive = new FakeDrive(saved.RootId) { _nextId = saved.NextId };
+        foreach (var node in saved.Nodes)
+        {
+            drive._nodes[node.Id] = node;
+        }
+
+        return drive;
     }
 
     /// <summary>The ID of the remote folder a local folder is synced with.</summary>
@@ -159,6 +188,95 @@ internal sealed class FakeDrive
         lock (_lock)
         {
             return Find(path)?.RevisionCount ?? 0;
+        }
+    }
+
+    // What follows is what the app's Drive browser calls: everything by ID, as with the real Drive.
+
+    /// <summary>The items in a folder, without those in the trash.</summary>
+    public IReadOnlyList<(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime Modified)> ListFolder(string folderId)
+    {
+        lock (_lock)
+        {
+            ThrowIfNotFolder(GetActive(folderId));
+
+            return _nodes.Values
+                .Where(n => n.ParentId == folderId && !n.Trashed)
+                .Select(n => (n.Id, folderId, n.Name, n.IsFolder, n.IsFolder ? (long?)null : n.Content!.Length, n.ModificationTime))
+                .ToList();
+        }
+    }
+
+    public string CreateFolderIn(string parentId, string name)
+    {
+        lock (_lock)
+        {
+            ThrowIfNotFolder(GetActive(parentId));
+            ThrowIfNameTaken(parentId, name, exceptId: null);
+
+            return AddFolder(parentId, name).Id;
+        }
+    }
+
+    public string UploadInto(string parentId, string name, byte[] content, DateTime lastWriteTimeUtc)
+    {
+        lock (_lock)
+        {
+            ThrowIfNotFolder(GetActive(parentId));
+            var existing = FindChild(parentId, name);
+
+            return existing is null || existing.IsFolder
+                ? AddFile(parentId, ThrowIfFolderNamed(existing, name), content, Truncate(lastWriteTimeUtc)).Id
+                : Revise(existing.Id, content, Truncate(lastWriteTimeUtc)).Id;
+        }
+    }
+
+    public byte[] ReadContent(string id)
+    {
+        lock (_lock)
+        {
+            var node = GetActive(id);
+
+            return node.IsFolder ? throw new InvalidOperationException("A folder has no content") : node.Content!;
+        }
+    }
+
+    public void RenameItem(string id, string newName)
+    {
+        lock (_lock)
+        {
+            var node = GetActive(id);
+            ThrowIfNameTaken(node.ParentId!, newName, exceptId: id);
+            Relocate(id, node.ParentId!, newName);
+        }
+    }
+
+    public void MoveItem(string id, string newParentId)
+    {
+        lock (_lock)
+        {
+            var node = GetActive(id);
+            ThrowIfNotFolder(GetActive(newParentId));
+            ThrowIfNameTaken(newParentId, node.Name, exceptId: id);
+
+            for (var ancestor = (string?)newParentId; ancestor is not null; ancestor = _nodes[ancestor].ParentId)
+            {
+                if (ancestor == id)
+                {
+                    throw new InvalidOperationException("A folder cannot be moved into itself");
+                }
+            }
+
+            Relocate(id, newParentId, node.Name);
+        }
+    }
+
+    public void TrashItem(string id)
+    {
+        lock (_lock)
+        {
+            GetActive(id);
+            MoveToTrash(id);
         }
     }
 
@@ -289,6 +407,13 @@ internal sealed class FakeDrive
 
             return events;
         }
+    }
+
+    private static string ThrowIfFolderNamed(Node? existing, string name)
+    {
+        return existing is { IsFolder: true }
+            ? throw new FileSystemClientException<string>("A folder with that name already exists", FileSystemErrorCode.DuplicateName, existing.Id)
+            : name;
     }
 
     private static DateTime Truncate(DateTime time)
@@ -496,6 +621,8 @@ internal sealed class FakeDrive
 
     private void Report(EventLogChangeType changeType, Node node)
     {
+        Version++;
+
         _pendingEvents.Add(new EventLogEntry<string>(changeType)
         {
             Name = node.Name,
@@ -509,6 +636,8 @@ internal sealed class FakeDrive
             SizeOnStorage = node.IsFolder ? null : node.Content!.Length,
         });
     }
+
+    private sealed record SavedDrive(string RootId, int NextId, List<Node> Nodes);
 
     private sealed record Node(string Id, string? ParentId, string Name, bool IsFolder, DateTime ModificationTime)
     {

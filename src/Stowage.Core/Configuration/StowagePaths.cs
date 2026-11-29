@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Stowage.Core.Configuration;
+
+/// <summary>Where Stowage keeps things, following the XDG base directory conventions.</summary>
+public sealed record StowagePaths(string ConfigDirectory, string DataDirectory, string RuntimeDirectory)
+{
+    /// <summary>Settings and the list of sync folders.</summary>
+    public string SettingsFile => Path.Combine(ConfigDirectory, "settings.json");
+
+    public string FoldersFile => Path.Combine(ConfigDirectory, "folders.json");
+
+    /// <summary>The sync engine's own records, one folder per sync folder.</summary>
+    public string EngineStateDirectory => Path.Combine(DataDirectory, "engine");
+
+    public string VaultDirectory => Path.Combine(DataDirectory, "vault");
+
+    public string JournalDirectory => Path.Combine(DataDirectory, "journal");
+
+    /// <summary>The socket the app talks to the sync service through.</summary>
+    public string SocketPath => Path.Combine(RuntimeDirectory, "daemon.sock");
+
+    public static StowagePaths FromEnvironment()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        string Base(string variable, string fallback)
+        {
+            var value = Environment.GetEnvironmentVariable(variable);
+
+            return !string.IsNullOrEmpty(value) && Path.IsPathRooted(value) ? value : fallback;
+        }
+
+        var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        if (string.IsNullOrEmpty(runtime) || !Path.IsPathRooted(runtime))
+        {
+            // Without a runtime directory there is no private place for the socket; one is made in the data directory.
+            runtime = Path.Combine(Base("XDG_DATA_HOME", Path.Combine(home, ".local", "share")), "stowage", "run");
+        }
+        else
+        {
+            runtime = Path.Combine(runtime, "stowage");
+        }
+
+        return new StowagePaths(
+            Path.Combine(Base("XDG_CONFIG_HOME", Path.Combine(home, ".config")), "stowage"),
+            Path.Combine(Base("XDG_DATA_HOME", Path.Combine(home, ".local", "share")), "stowage"),
+            runtime);
+    }
+
+    /// <summary>Creates the directories, readable by the user only.</summary>
+    public void EnsureExist()
+    {
+        foreach (var directory in (string[])[ConfigDirectory, DataDirectory, RuntimeDirectory, EngineStateDirectory])
+        {
+            Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+}

@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace Stowage.Ipc;
+
+/// <summary>A request the service could not carry out, with a message meant for the user.</summary>
+public sealed class ServiceException : Exception
+{
+    public ServiceException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// The wire format: one JSON object per line, in UTF-8.
+/// <list type="bullet">
+/// <item>request: <c>{"id":1,"method":"addFolder","params":{...}}</c></item>
+/// <item>reply: <c>{"id":1,"result":...}</c> or <c>{"id":1,"error":"message for the user"}</c></item>
+/// <item>event, from the service unasked: <c>{"event":"state","data":{...}}</c></item>
+/// </list>
+/// </summary>
+public static class Protocol
+{
+    /// <summary>The longest line either end accepts. The state with a full activity list is well under this.</summary>
+    public const int MaxLineBytes = 8 * 1024 * 1024;
+
+    public const string StateEvent = "state";
+
+    public static readonly JsonSerializerOptions Json = CreateOptions();
+
+    public static byte[] Encode(JsonObject message)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(message, Json);
+        var line = new byte[bytes.Length + 1];
+        bytes.CopyTo(line, 0);
+        line[^1] = (byte)'\n';
+
+        return line;
+    }
+
+    public static JsonNode? ToNode<T>(T value) => JsonSerializer.SerializeToNode(value, Json);
+
+    public static T? FromNode<T>(JsonNode? node) => node is null ? default : node.Deserialize<T>(Json);
+
+    private static JsonSerializerOptions CreateOptions()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        options.Converters.Add(new JsonStringEnumConverter());
+
+        return options;
+    }
+}
+
+/// <summary>Reads lines from a stream, refusing any longer than <see cref="Protocol.MaxLineBytes"/>.</summary>
+internal sealed class LineReader(Stream stream)
+{
+    private readonly byte[] _buffer = new byte[64 * 1024];
+    private readonly MemoryStream _line = new();
+    private int _start;
+    private int _end;
+
+    /// <returns>The next line without its newline, or null at the end of the stream.</returns>
+    public async Task<byte[]?> ReadLineAsync(CancellationToken cancellationToken)
+    {
+        _line.SetLength(0);
+
+        while (true)
+        {
+            if (_start == _end)
+            {
+                _start = 0;
+                _end = await stream.ReadAsync(_buffer, cancellationToken).ConfigureAwait(false);
+                if (_end == 0)
+                {
+                    return null;
+                }
+            }
+
+            var newline = Array.IndexOf(_buffer, (byte)'\n', _start, _end - _start);
+            var take = (newline < 0 ? _end : newline) - _start;
+
+            if (_line.Length + take > Protocol.MaxLineBytes)
+            {
+                throw new InvalidDataException("A message is longer than the protocol allows");
+            }
+
+            _line.Write(_buffer, _start, take);
+            _start += take;
+
+            if (newline >= 0)
+            {
+                _start++;
+
+                return _line.ToArray();
+            }
+        }
+    }
+}

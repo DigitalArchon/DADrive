@@ -22,7 +22,7 @@ namespace Stowage.Sync.Linux.FileSystem.Client;
 /// If none of these can be used, trashing fails. It never falls back to deleting.
 /// </para>
 /// </remarks>
-internal sealed unsafe class DesktopTrash
+public sealed unsafe class DesktopTrash
 {
     private const uint StickyBit = 0x200;
     private const int MaxNameAttempts = 1000;
@@ -47,7 +47,7 @@ internal sealed unsafe class DesktopTrash
     /// <param name="originalPath">The entry's full path, recorded so the file manager can put it back.</param>
     /// <param name="device">The device number of the entry.</param>
     /// <exception cref="LinuxIoException">No usable Trash, or the move failed. The entry is then still in place.</exception>
-    public void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device)
+    internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device)
     {
         using var trash = OpenTrashFor(parent, device, out var topDirectoryPath);
         using var files = LinuxFs.Open(trash.Value, "files", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");

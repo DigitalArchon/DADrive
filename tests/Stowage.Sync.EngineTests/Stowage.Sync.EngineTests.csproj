@@ -12,19 +12,10 @@
 
   <ItemGroup>
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
-    <PackageReference Include="NSubstitute" Version="5.3.0" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.14" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/Stowage.Sync.Linux/Stowage.Sync.Linux.csproj" />
-    <ProjectReference Include="../../src/Stowage.Sync.Journal/Stowage.Sync.Journal.csproj" />
-    <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- The Windows app's own settings file: the tests run the engine with the timings Proton ships, except where a test overrides one. -->
-    <Content Include="../../upstream/windows-drive/src/Proton.Drive.App/ProtonDrive.config.json" Link="ProtonDrive.config.json" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="../../src/Stowage.Core/Stowage.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,6 +24,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Stowage.Sync.TestDrive" />
   </ItemGroup>
 
 </Project>

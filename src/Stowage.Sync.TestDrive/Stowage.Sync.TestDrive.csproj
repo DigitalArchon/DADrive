@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    An in-memory stand-in for a Proton Drive account. Used by the tests, and by the app when it is started
+    for development with STOWAGE_BACKEND=test; it never talks to anything.
+  -->
+  <PropertyGroup>
+    <RootNamespace>Stowage.Sync.TestDrive</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Shared/Proton.Drive.Shared.csproj" />
+    <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Proton.Drive.Sdk.Sync.Shared.csproj" />
+  </ItemGroup>
+
+</Project>

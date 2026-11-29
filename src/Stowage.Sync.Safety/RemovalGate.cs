@@ -64,8 +64,8 @@ public sealed class RemovalGate
     private readonly Dictionary<string, DateTime> _witnessedFolders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _confirmedFolders = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HeldFolderRemoval> _heldFolders = new(StringComparer.Ordinal);
-    private readonly RemovalBrake _toDrive;
-    private readonly RemovalBrake _toLocal;
+    private RemovalBrake _toDrive;
+    private RemovalBrake _toLocal;
 
     public RemovalGate(
         Func<IReadOnlyCollection<SyncRootIdentity>> syncRoots,
@@ -111,6 +111,19 @@ public sealed class RemovalGate
             {
                 return new[] { _toDrive.Held, _toLocal.Held }.OfType<HeldMassRemoval>().ToArray();
             }
+        }
+    }
+
+    /// <summary>
+    /// Changes when the brake engages, from now on. Removals held under the old limits are let go of here, and
+    /// judged afresh under the new ones when the engine asks again.
+    /// </summary>
+    public void SetBrakeOptions(RemovalBrakeOptions options)
+    {
+        lock (_lock)
+        {
+            _toDrive = new RemovalBrake(RemovalDirection.ToDrive, options);
+            _toLocal = new RemovalBrake(RemovalDirection.ToLocal, options);
         }
     }
 

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>stowage-daemon</AssemblyName>
+    <RootNamespace>Stowage.Daemon</RootNamespace>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Stowage.Core/Stowage.Core.csproj" />
+    <ProjectReference Include="../Stowage.Ipc/Stowage.Ipc.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -14,6 +14,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Stowage.Sync.Linux.Tests" />
     <InternalsVisibleTo Include="Stowage.Sync.EngineTests" />
+    <InternalsVisibleTo Include="Stowage.Core" />
+    <InternalsVisibleTo Include="Stowage.Core.Tests" />
   </ItemGroup>
 
 </Project>
