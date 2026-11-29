@@ -42,8 +42,11 @@ echo "== 2/4 Proton.Cryptography and its tests"
 echo "== 3/4 Drive SDK"
 # CryptoBackend=rust selects Proton.Cryptography 0.40.1 (the default is still the Go build).
 # The version suffix matches the package name windows-drive 3.1.0 references.
-for project in Proton.Sdk Proton.Drive.Sdk; do
-    "$dotnet" pack "$up/sdk/client/cs/src/$project/$project.csproj" \
+for project in \
+    client/cs/src/Proton.Sdk/Proton.Sdk.csproj \
+    client/cs/src/Proton.Drive.Sdk/Proton.Drive.Sdk.csproj \
+    incubating/account/cs/src/Proton.Drive.Sdk.Account/Proton.Drive.Sdk.Account.csproj; do
+    "$dotnet" pack "$up/sdk/$project" \
         -c Release -p:Version=0.32.1-rust -p:CryptoBackend=rust \
         --output "$feed" -v q
 done

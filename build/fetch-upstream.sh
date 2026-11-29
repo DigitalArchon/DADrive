@@ -5,9 +5,10 @@
 #   - checks out exactly the commit named in build/upstream.lock, and fails on any other;
 #   - applies this project's patches from build/patches/<name>-*.patch;
 #   - puts the committed Cargo.lock next to the crypto crate, so every Rust dependency
-#     is the one already recorded by checksum;
-#   - writes upstream/NuGet.Config so that Proton.* packages can only come from the
-#     local folder they are built into, never from a public feed.
+#     is the one already recorded by checksum.
+#
+# The nuget.config at the project root makes upstream/feed the only source of Proton.*
+# packages; it applies to everything under ./upstream as well.
 #
 # It only fetches and checks out. Building is build/build-upstream.sh.
 # Safe to run again: build outputs inside the checkouts are kept.
@@ -60,23 +61,5 @@ while read -r name url commit _; do
 done < "$lock"
 
 cp "$root/build/proton-crypto-ffi.Cargo.lock" "$dest/dotnet-crypto/src/rust/proton-crypto-ffi/Cargo.lock"
-
-cat > "$dest/NuGet.Config" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <packageSources>
-    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
-    <add key="Proton" value="feed" />
-  </packageSources>
-  <packageSourceMapping>
-    <packageSource key="Proton">
-      <package pattern="Proton.*" />
-    </packageSource>
-    <packageSource key="nuget.org">
-      <package pattern="*" />
-    </packageSource>
-  </packageSourceMapping>
-</configuration>
-EOF
 
 echo "upstream sources ready in $dest"
