@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime.InteropServices;
+using System.Text;
+using Stowage.Sync.Linux.Interop;
+
+namespace Stowage.Sync.Linux.FileSystem;
+
+/// <summary>An open file descriptor, closed when disposed.</summary>
+internal sealed class SafeFd : SafeHandle
+{
+    public SafeFd(int fd)
+        : base(-1, ownsHandle: true)
+    {
+        SetHandle(fd);
+    }
+
+    public override bool IsInvalid => handle == -1;
+
+    public int Value => (int)handle;
+
+    protected override bool ReleaseHandle()
+    {
+        return Libc.Close((int)handle) == 0;
+    }
+}
+
+/// <summary>A failed Linux call, carrying its error number and never a path.</summary>
+internal sealed class LinuxIoException : IOException
+{
+    public LinuxIoException(int errno, string operation)
+        : base($"{operation} failed with error {errno}")
+    {
+        Errno = errno;
+    }
+
+    public int Errno { get; }
+}
+
+internal enum NodeKind
+{
+    /// <summary>Something that is never synced: symbolic link, socket, pipe, device.</summary>
+    Other,
+    File,
+    Directory,
+}
+
+/// <summary>What one look at a file or folder found.</summary>
+/// <param name="Id">The file ID (see <see cref="FileId"/>); zero when <paramref name="Kind"/> is <see cref="NodeKind.Other"/>.</param>
+/// <param name="Device">The device number, which differs across mount points and btrfs subvolumes.</param>
+internal readonly record struct NodeStat(
+    long Id,
+    NodeKind Kind,
+    long Size,
+    DateTime LastWriteTimeUtc,
+    ulong Device,
+    uint Mode,
+    uint LinkCount);
+
+/// <summary>
+/// Thin, exact wrappers over the Linux file calls. Every lookup is relative to an open directory
+/// and never follows a symbolic link in the final component.
+/// </summary>
+internal static unsafe class LinuxFs
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// Opens a handle on whatever is at <paramref name="path"/> without opening it for reading or writing,
+    /// so it works on anything and has no side effects. A symbolic link is opened itself, not followed.
+    /// </summary>
+    public static SafeFd OpenPath(int dirFd, string path)
+    {
+        return Open(dirFd, path, Libc.O_PATH | Libc.O_NOFOLLOW, "open");
+    }
+
+    /// <summary>Opens a directory for listing. Fails with ENOTDIR on anything else, ELOOP on a symbolic link.</summary>
+    public static SafeFd OpenDirectory(int dirFd, string path)
+    {
+        return Open(dirFd, path, Libc.O_RDONLY | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
+    }
+
+    public static SafeFd Open(int dirFd, string path, int flags, string operation, uint mode = 0)
+    {
+        while (true)
+        {
+            var fd = Libc.OpenAt(dirFd, path, flags | Libc.O_CLOEXEC | Libc.O_NOCTTY, mode);
+            if (fd >= 0)
+            {
+                return new SafeFd(fd);
+            }
+
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno != Libc.EINTR)
+            {
+                throw new LinuxIoException(errno, operation);
+            }
+        }
+    }
+
+    /// <summary>Reads type, size, times and file ID of the object an open descriptor refers to.</summary>
+    public static NodeStat Describe(SafeFd fd)
+    {
+        return Describe(fd.Value);
+    }
+
+    public static NodeStat Describe(int fd)
+    {
+        Libc.StatxBuffer buffer;
+        var emptyPath = stackalloc byte[1];
+        if (Libc.Statx(fd, emptyPath, Libc.AT_EMPTY_PATH | Libc.AT_SYMLINK_NOFOLLOW | Libc.AT_NO_AUTOMOUNT, Libc.STATX_BASIC_STATS, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
+        }
+
+        var kind = (buffer.Mode & Libc.S_IFMT) switch
+        {
+            Libc.S_IFREG => NodeKind.File,
+            Libc.S_IFDIR => NodeKind.Directory,
+            _ => NodeKind.Other,
+        };
+
+        long id = 0;
+        if (kind != NodeKind.Other && !TryGetId(fd, out id, out var errno))
+        {
+            throw new LinuxIoException(errno, "name_to_handle_at");
+        }
+
+        return new NodeStat(
+            id,
+            kind,
+            kind == NodeKind.File ? (long)buffer.Size : 0,
+            ToDateTime(buffer.ModificationTimeSeconds, buffer.ModificationTimeNanoseconds),
+            ((ulong)buffer.DeviceMajor << 32) | buffer.DeviceMinor,
+            buffer.Mode,
+            buffer.LinkCount);
+    }
+
+    /// <summary>
+    /// Describes the entry called <paramref name="name"/> in an open directory. Returns false when there is
+    /// no such entry. The handle is opened first and everything is read from it, so the ID and the
+    /// other values always belong to the same object.
+    /// </summary>
+    public static bool TryDescribeAt(int dirFd, string name, out NodeStat stat)
+    {
+        SafeFd fd;
+        try
+        {
+            fd = OpenPath(dirFd, name);
+        }
+        catch (LinuxIoException ex) when (ex.Errno is Libc.ENOENT or Libc.ENOTDIR)
+        {
+            stat = default;
+            return false;
+        }
+
+        using (fd)
+        {
+            stat = Describe(fd);
+            return true;
+        }
+    }
+
+    /// <summary>Gets the file ID of the object an open descriptor refers to.</summary>
+    public static bool TryGetId(int fd, out long id, out int errno)
+    {
+        const int headerSize = 8;
+        var buffer = stackalloc byte[headerSize + Libc.MAX_HANDLE_SZ];
+        *(uint*)buffer = Libc.MAX_HANDLE_SZ;
+        int mountId;
+        var emptyPath = stackalloc byte[1];
+
+        if (Libc.NameToHandleAt(fd, emptyPath, buffer, &mountId, Libc.AT_EMPTY_PATH) != 0)
+        {
+            errno = Marshal.GetLastPInvokeError();
+            id = 0;
+            return false;
+        }
+
+        var handleBytes = (int)*(uint*)buffer;
+        var handleType = *(int*)(buffer + 4);
+        if (!FileId.TryFromHandle(handleType, new ReadOnlySpan<byte>(buffer + headerSize, handleBytes), out id))
+        {
+            errno = Libc.EOPNOTSUPP;
+            return false;
+        }
+
+        errno = 0;
+        return true;
+    }
+
+    /// <summary>The file system type number ("magic") of the file system an open descriptor is on.</summary>
+    public static long GetFileSystemType(SafeFd fd, out long availableBytes)
+    {
+        Libc.StatFsBuffer buffer;
+        if (Libc.FStatFs(fd.Value, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "fstatfs");
+        }
+
+        availableBytes = unchecked((long)(buffer.BlocksAvailable * (ulong)buffer.BlockSize));
+        if (availableBytes < 0)
+        {
+            availableBytes = long.MaxValue;
+        }
+
+        return buffer.Type & 0xFFFF_FFFF;
+    }
+
+    /// <summary>
+    /// Lists the names in an open directory, with the entry type when the file system reports it.
+    /// Names that are not valid UTF-8 cannot be represented and are returned through <paramref name="onUnrepresentableName"/>.
+    /// </summary>
+    public static List<string> ReadNames(SafeFd directory, Action? onUnrepresentableName = null)
+    {
+        // fdopendir takes over the descriptor it is given, so it gets its own.
+        var ownFd = Libc.OpenAt(directory.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY | Libc.O_CLOEXEC, 0);
+        if (ownFd < 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "open");
+        }
+
+        var stream = Libc.FdOpenDir(ownFd);
+        if (stream == 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            Libc.Close(ownFd);
+            throw new LinuxIoException(errno, "fdopendir");
+        }
+
+        try
+        {
+            const int nameOffset = 19;
+            var names = new List<string>();
+
+            while (true)
+            {
+                Marshal.SetLastPInvokeError(0);
+                var entry = Libc.ReadDir(stream);
+                if (entry == null)
+                {
+                    var errno = Marshal.GetLastPInvokeError();
+                    if (errno != 0)
+                    {
+                        throw new LinuxIoException(errno, "readdir");
+                    }
+
+                    return names;
+                }
+
+                var nameBytes = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(entry + nameOffset);
+                if (nameBytes is [(byte)'.'] or [(byte)'.', (byte)'.'])
+                {
+                    continue;
+                }
+
+                try
+                {
+                    names.Add(StrictUtf8.GetString(nameBytes));
+                }
+                catch (ArgumentException)
+                {
+                    onUnrepresentableName?.Invoke();
+                }
+            }
+        }
+        finally
+        {
+            Libc.CloseDir(stream);
+        }
+    }
+
+    public static string DecodeName(ReadOnlySpan<byte> nameBytes)
+    {
+        return StrictUtf8.GetString(nameBytes);
+    }
+
+    /// <summary>
+    /// Converts a file time to the engine's <see cref="DateTime"/>, dropping what is finer than its 100 ns
+    /// steps. The same conversion is used everywhere, so two looks at an unchanged file always agree.
+    /// </summary>
+    public static DateTime ToDateTime(long seconds, uint nanoseconds)
+    {
+        const long minSeconds = -62_135_596_800;
+        const long maxSeconds = 253_402_300_799;
+        seconds = Math.Clamp(seconds, minSeconds, maxSeconds);
+
+        return DateTime.UnixEpoch.AddTicks((seconds * TimeSpan.TicksPerSecond) + (nanoseconds / 100));
+    }
+
+    public static Libc.Timespec ToTimespec(DateTime utc)
+    {
+        var ticks = (utc.Kind == DateTimeKind.Local ? utc.ToUniversalTime() : utc).Ticks - DateTime.UnixEpoch.Ticks;
+        var seconds = Math.DivRem(ticks, TimeSpan.TicksPerSecond, out var remainder);
+        if (remainder < 0)
+        {
+            seconds--;
+            remainder += TimeSpan.TicksPerSecond;
+        }
+
+        return new Libc.Timespec { Seconds = seconds, Nanoseconds = remainder * 100 };
+    }
+}
