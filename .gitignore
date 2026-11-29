@@ -22,6 +22,9 @@ target/
 /dist/
 *.AppImage
 
+# Personal Claude Code settings (permission rules for this machine)
+.claude/settings.local.json
+
 # Editors
 .idea/
 .vscode/

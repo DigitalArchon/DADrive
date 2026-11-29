@@ -1,0 +1,12 @@
+diff --git a/src/Proton.Drive.App/Proton.Drive.App.csproj b/src/Proton.Drive.App/Proton.Drive.App.csproj
+index 641af92..c90db11 100644
+--- a/src/Proton.Drive.App/Proton.Drive.App.csproj
++++ b/src/Proton.Drive.App/Proton.Drive.App.csproj
+@@ -1,6 +1,6 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+-    <TargetFramework>$(DefaultTargetFramework)-windows</TargetFramework>
++    <TargetFramework>$(DefaultTargetFramework)</TargetFramework>
+   </PropertyGroup>
+ 
+   <ItemGroup>
