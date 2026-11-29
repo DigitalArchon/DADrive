@@ -200,6 +200,13 @@
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )",
           "morelinq": "[4.4.0, )"
         }
+      },
+      "stowage.sync.safety": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
       }
     }
   }

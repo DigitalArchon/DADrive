@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Stowage.Sync.Safety/Stowage.Sync.Safety.csproj" />
     <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Shared/Proton.Drive.Shared.csproj" />
     <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Proton.Drive.Sdk.Sync.Shared.csproj" />
   </ItemGroup>

@@ -19,19 +19,31 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
-    "$root/tests/Stowage.Sync.Linux.Tests/Stowage.Sync.Linux.Tests.csproj" \
-    -c Debug -r linux-x64 --self-contained true -o "$out" -v q -clp:ErrorsOnly
+# Two suites: the file layer on its own, and Proton's sync engine running on top of it.
+suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests)
 
-timeout 180 rsync -a --delete -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
+for suite in "${suites[@]}"; do
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
+        "$root/tests/$suite/$suite.csproj" \
+        -c Debug -r linux-x64 --self-contained true -o "$out/$suite" -v q -clp:ErrorsOnly
+done
+
+timeout 300 rsync -a --delete -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
 
 # bash is named explicitly: the login shell on the other side may be something else.
-timeout 600 ssh -o ConnectTimeout=10 "$host" bash -s -- "$remote_test_dir" <<'REMOTE'
-set -euo pipefail
-cd "$HOME/stowage-tests"
-if [ -n "${1:-}" ]; then export STOWAGE_TEST_DIR=$1; fi
-target=${STOWAGE_TEST_DIR:-$PWD}
+timeout 1500 ssh -o ConnectTimeout=10 "$host" bash -s -- "$remote_test_dir" "${suites[@]}" <<'REMOTE'
+set -uo pipefail
+test_dir=$1; shift
+if [ -n "$test_dir" ]; then export STOWAGE_TEST_DIR=$test_dir; fi
+target=${STOWAGE_TEST_DIR:-$HOME/stowage-tests}
 echo "host: $(uname -n), kernel $(uname -r), file system: $(findmnt -no FSTYPE -T "$target")"
-chmod +x Stowage.Sync.Linux.Tests
-DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 540 ./Stowage.Sync.Linux.Tests 2>&1 | grep -v '^\[+' | grep -v '^$' | tail -60
+status=0
+for suite in "$@"; do
+    cd "$HOME/stowage-tests/$suite" || exit 1
+    chmod +x "$suite"
+    echo "== $suite"
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 700 "./$suite" 2>&1 | grep -v '^\[+' | grep -v '^$' | grep -v 'Information ' | tail -40
+    [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+done
+exit $status
 REMOTE

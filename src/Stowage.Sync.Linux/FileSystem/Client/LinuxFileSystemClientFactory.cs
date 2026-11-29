@@ -3,6 +3,7 @@
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
+using Stowage.Sync.Safety;
 
 namespace Stowage.Sync.Linux.FileSystem.Client;
 
@@ -48,11 +49,13 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
 internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
 {
     private readonly ILoggerFactory _loggerFactory;
+    private readonly ILocalFolderRemovalWitness? _removalWitness;
 
-    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory)
+    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null)
     {
         _loggerFactory = loggerFactory;
+        _removalWitness = removalWitness;
     }
 
-    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory);
+    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness);
 }

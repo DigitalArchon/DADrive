@@ -20,6 +20,7 @@ using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Integration;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
 using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
+using Proton.Drive.Sdk.Sync.Shared.Trees;
 using Proton.Drive.Shared;
 using Proton.Drive.Shared.Configuration;
 using Proton.Drive.Shared.Features;
@@ -29,6 +30,7 @@ using Proton.Drive.Shared.Threading;
 using Stowage.Sync.Linux.FileSystem;
 using Stowage.Sync.Linux.FileSystem.Client;
 using Stowage.Sync.Linux.Tests;
+using Stowage.Sync.Safety;
 
 namespace Stowage.Sync.EngineTests;
 
@@ -49,8 +51,11 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>How long to wait when asserting that nothing happens. Longer than the engine's own delay before it acts on a change.</summary>
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(9);
 
+    private const int LocalVolumeId = 1;
+
     private readonly TestFolder _folder = new();
     private readonly MemoryLoggerFactory _log = new();
+    private readonly long _rootFolderId;
     private SyncAgent? _agent;
 
     private EngineHarness()
@@ -59,7 +64,18 @@ internal sealed class EngineHarness : IAsyncDisposable
         TrashPath = _folder.Combine("Trash");
         Directory.CreateDirectory(LocalRoot);
         Directory.CreateDirectory(_folder.Combine("appdata"));
+
+        // Recorded once, as the app does when a sync folder is set up. It is what "the folder that was set up" means later.
+        _rootFolderId = TestFolder.IdOf(LocalRoot);
+
+        Gate = new RemoteDeletionGate(
+            () => [new SyncRootIdentity(LocalRoot, _rootFolderId)],
+            new LinuxRootInspector(),
+            _log.CreateLogger<RemoteDeletionGate>());
     }
+
+    /// <summary>The safety gate in front of removals from the Drive.</summary>
+    public RemoteDeletionGate Gate { get; }
 
     public FakeDrive Drive { get; } = new();
 
@@ -123,6 +139,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         var driveApiConfig = configuration.GetSection("DriveApi").Get<DriveApiConfig>(options => options.BindNonPublicProperties = true)!;
 
         var remote = new FakeRemoteFactories(Drive);
+        var guardedRemote = new GuardedRemoteFileSystemClientFactory(remote, Gate);
 
         var userService = Substitute.For<IUserService>();
         userService.GetUserAsync(default).ReturnsForAnyArgs(new UserState { MaxSpace = 1L << 40 });
@@ -153,7 +170,7 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         var factory = new SyncAgentFactory(
             appConfig,
-            new RemoteDecoratedFileSystemClientFactory(remote, userService, volumeEvents, _log),
+            new RemoteDecoratedFileSystemClientFactory(guardedRemote, userService, volumeEvents, _log),
             new RemoteDecoratedEventLogClientFactory(
                 driveApiConfig,
                 remote,
@@ -165,7 +182,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_log.CreateLogger<LinuxVolumeInfoProvider>()),
             new LinuxFileSystemClientFactory(nothing, nothing, nothing, new DesktopTrash(TrashPath), _log),
-            new LinuxEventLogClientFactory(_log),
+            new LinuxEventLogClientFactory(_log, new RemovalWitness(this)),
             rootDeletionHandler,
             protector,
             Substitute.For<IFileConsistencyGuardFactory>(),
@@ -195,9 +212,9 @@ internal sealed class EngineHarness : IAsyncDisposable
             Local =
             {
                 Path = LocalRoot,
-                RootFolderId = TestFolder.IdOf(LocalRoot),
+                RootFolderId = _rootFolderId,
                 VolumeSerialNumber = 1,
-                InternalVolumeId = 1,
+                InternalVolumeId = LocalVolumeId,
             },
         };
 
@@ -331,6 +348,34 @@ internal sealed class EngineHarness : IAsyncDisposable
                 {
                     // Gone or being replaced at this instant; the next look will see it.
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Connects the watcher's "I saw this folder being removed" to the gate, which thinks in Drive IDs: the
+    /// engine is asked, there and then, which Drive folder the local folder is synced with.
+    /// </summary>
+    private sealed class RemovalWitness(EngineHarness harness) : ILocalFolderRemovalWitness
+    {
+        public void OnFolderRemoved(string syncRootPath, long folderId)
+        {
+            var agent = harness._agent;
+            if (agent is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var lookup = agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, folderId), CancellationToken.None);
+                if (lookup.Wait(TimeSpan.FromSeconds(5)) && lookup.Result is { ItemId: { } remoteFolderId })
+                {
+                    harness.Gate.RecordWitnessedRemoval(remoteFolderId);
+                }
+            }
+            catch (AggregateException)
+            {
             }
         }
     }

@@ -3,6 +3,7 @@
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Stowage.Sync.Linux.FileSystem.Watcher;
+using Stowage.Sync.Safety;
 using Stowage.Sync.Linux.Interop;
 
 namespace Stowage.Sync.Linux.FileSystem;
@@ -13,12 +14,15 @@ namespace Stowage.Sync.Linux.FileSystem;
 internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
 {
     private readonly ILoggerFactory _loggerFactory;
+    private readonly ILocalFolderRemovalWitness? _removalWitness;
     private readonly Lock _lock = new();
     private DirectoryTreeWatcher? _watcher;
+    private string _rootPath = string.Empty;
 
-    public LinuxEventLogClient(ILoggerFactory loggerFactory)
+    public LinuxEventLogClient(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null)
     {
         _loggerFactory = loggerFactory;
+        _removalWitness = removalWitness;
     }
 
     public event EventHandler<EventLogEntriesReceivedEventArgs<long>>? LogEntriesReceived;
@@ -30,18 +34,25 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
             _watcher?.Stop();
             _watcher = null;
 
-            var watcher = new DirectoryTreeWatcher(rootDirectory.Path, OnEvents, _loggerFactory.CreateLogger<DirectoryTreeWatcher>());
+            _rootPath = rootDirectory.Path;
+
+            // The watcher is told which folder it should find at the path. If another folder is there (an empty
+            // mount point, a replacement), it refuses, and with it the engine refuses to start syncing that folder.
+            var watcher = new DirectoryTreeWatcher(rootDirectory.Path, OnEvents, _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id);
             try
             {
                 watcher.Start();
             }
             catch (LinuxIoException ex)
             {
-                throw new FileSystemClientException<long>(
-                    "The folder cannot be watched for changes",
-                    ex.Errno is Libc.ENOENT or Libc.ENOTDIR ? FileSystemErrorCode.DirectoryNotFound : FileSystemErrorCode.Unknown,
-                    objectId: 0,
-                    innerException: ex);
+                var code = ex.Errno switch
+                {
+                    Libc.ENOENT or Libc.ENOTDIR => FileSystemErrorCode.DirectoryNotFound,
+                    Libc.ESTALE => FileSystemErrorCode.IdentityMismatch,
+                    _ => FileSystemErrorCode.Unknown,
+                };
+
+                throw new FileSystemClientException<long>("The folder cannot be watched for changes", code, objectId: 0, innerException: ex);
             }
 
             _watcher = watcher;
@@ -93,6 +104,12 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         var entries = new EventLogEntry<long>[events.Count];
         for (var i = 0; i < entries.Length; i++)
         {
+            // Before the engine hears of it: this removal was seen as it happened.
+            if (_removalWitness is not null && events[i] is { Change: WatcherChange.DeletedOrMovedFrom, IsDirectory: true, Id: not 0 })
+            {
+                _removalWitness.OnFolderRemoved(_rootPath, events[i].Id);
+            }
+
             entries[i] = ToEntry(events[i]);
         }
 

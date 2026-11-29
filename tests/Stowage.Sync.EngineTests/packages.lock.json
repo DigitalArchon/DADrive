@@ -594,6 +594,14 @@
         "type": "Project",
         "dependencies": {
           "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )",
+          "Stowage.Sync.Safety": "[1.0.0, )"
+        }
+      },
+      "stowage.sync.safety": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
           "Proton.Drive.Shared": "[3.1.0, )"
         }
       }

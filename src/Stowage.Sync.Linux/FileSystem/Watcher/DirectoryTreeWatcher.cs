@@ -76,6 +76,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
     private readonly string _rootPath;
+    private readonly long _expectedRootId;
     private readonly Action<IReadOnlyList<WatcherEvent>> _onEvents;
     private readonly ILogger _logger;
     private readonly Dictionary<long, WatchedDirectory> _directories = [];
@@ -93,11 +94,16 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private long _lastRootCheck;
     private volatile bool _stopping;
 
-    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger)
+    /// <param name="expectedRootId">
+    /// The file ID the folder at <paramref name="rootPath"/> must have, or zero to accept whatever folder is there.
+    /// With an ID given, <see cref="Start"/> fails with ESTALE if the path leads to another folder.
+    /// </param>
+    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger, long expectedRootId = 0)
     {
         _rootPath = rootPath;
         _onEvents = onEvents;
         _logger = logger;
+        _expectedRootId = expectedRootId;
     }
 
     /// <summary>
@@ -149,6 +155,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             try
             {
                 var stat = LinuxFs.Describe(rootFd);
+                if (_expectedRootId != 0 && stat.Id != _expectedRootId)
+                {
+                    throw new LinuxIoException(Libc.ESTALE, "watch");
+                }
+
                 var fileSystemType = LinuxFs.GetFileSystemType(rootFd, out _);
                 if (!SupportedFileSystem.IsSupported(fileSystemType))
                 {
