@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.IO;
+using Stowage.Sync.Linux.Interop;
+
+namespace Stowage.Sync.Linux.FileSystem.Client;
+
+/// <summary>
+/// Receives a downloaded file. The content always goes into a temporary file beside the destination,
+/// and that file takes the destination's name only once it is complete, verified and on disk.
+/// </summary>
+/// <remarks>
+/// <para>Order of the final steps, each chosen so that a failure or a crash loses nothing:</para>
+/// <list type="number">
+/// <item>The content is checked against the expected checksum.</item>
+/// <item>The temporary file is written through to disk, so the destination never names an incomplete file.</item>
+/// <item>
+/// When replacing an existing file, the two are swapped in one atomic step, and only then is the old one
+/// looked at: if it is not the file that was expected (it was edited or replaced in the meantime), the
+/// swap is undone and the operation fails, leaving the newer local file in place.
+/// </item>
+/// <item>The folder is written through to disk before success is reported.</item>
+/// </list>
+/// </remarks>
+internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
+{
+    private readonly SafeFd _parent;
+    private readonly SafeFd _file;
+    private readonly string _tempName;
+    private readonly string _finalName;
+    private readonly NodeInfo<long>? _initialInfo;
+    private readonly NodeInfo<long> _finalInfo;
+    private readonly Action<Progress>? _progressCallback;
+    private readonly ILogger _logger;
+    private FdStream? _fileStream;
+    private Stream? _contentStream;
+    private bool _succeeded;
+    private bool _disposed;
+
+    /// <param name="parent">The open destination folder. Owned by this object from here on.</param>
+    /// <param name="file">The open temporary file. Owned by this object from here on.</param>
+    /// <param name="initialInfo">The existing file being replaced, as the engine knows it; null when creating a new file.</param>
+    public LinuxRevisionCreationProcess(
+        SafeFd parent,
+        SafeFd file,
+        string tempName,
+        string finalName,
+        NodeInfo<long>? initialInfo,
+        NodeInfo<long> fileInfo,
+        NodeInfo<long> finalInfo,
+        Action<Progress>? progressCallback,
+        ILogger logger)
+    {
+        _parent = parent;
+        _file = file;
+        _tempName = tempName;
+        _finalName = finalName;
+        _initialInfo = initialInfo;
+        FileInfo = fileInfo;
+        _finalInfo = finalInfo;
+        _progressCallback = progressCallback;
+        _logger = logger;
+    }
+
+    public NodeInfo<long> FileInfo { get; }
+
+    public NodeInfo<long> BackupInfo { get; set; } = NodeInfo<long>.Empty();
+
+    public bool ImmediateHydrationRequired => true;
+
+    public bool ChecksumVerificationEnabled => true;
+
+    public bool CanGetContentStream => true;
+
+    public Stream GetContentStream()
+    {
+        if (_contentStream is not null)
+        {
+            throw new InvalidOperationException("Content can be written only once");
+        }
+
+        _fileStream = new FdStream(_file, writable: true, FileInfo.Id);
+        _contentStream = _progressCallback is not null ? new WriteOnlyProgressReportingStream(_fileStream, _progressCallback) : _fileStream;
+
+        return _contentStream;
+    }
+
+    public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+    {
+        var destination = GetContentStream();
+        await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<NodeInfo<long>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_contentStream is not null)
+        {
+            await _contentStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return await Task.Run(() => Finish(expectedChecksum, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        _disposed = true;
+
+        if (!_succeeded)
+        {
+            DeleteTemporaryFile();
+        }
+
+        _contentStream?.Dispose();
+        _file.Dispose();
+        _parent.Dispose();
+
+        return ValueTask.CompletedTask;
+    }
+
+    private NodeInfo<long> Finish(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+    {
+        if (_fileStream is not null)
+        {
+            // Cut off anything beyond what was written.
+            Check(Libc.FTruncate(_file.Value, _fileStream.Position), "truncate");
+        }
+
+        VerifyChecksum(expectedChecksum, cancellationToken);
+        SetLastWriteTime();
+
+        // Content and times reach the disk before the file gets its real name.
+        Check(Libc.FSync(_file.Value), "fsync");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Promote();
+        _succeeded = true;
+
+        SyncParentDirectory();
+
+        var stat = Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id);
+
+        return new NodeInfo<long>()
+            .WithId(stat.Id)
+            .WithName(_finalName)
+            .WithParentId(_finalInfo.ParentId)
+            .WithAttributes(LinuxAttributes.Of(stat.Kind))
+            .WithLastWriteTimeUtc(stat.LastWriteTimeUtc)
+            .WithSize(stat.Size);
+    }
+
+    private void VerifyChecksum(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+    {
+        if (expectedChecksum.Sha1 is null)
+        {
+            return;
+        }
+
+        var actual = LinuxFileRevision.ComputeSha1(_file, FileInfo.Id, cancellationToken);
+        if (actual.Span.SequenceEqual(expectedChecksum.Sha1.Value.Span))
+        {
+            return;
+        }
+
+        if (expectedChecksum.Sha1Verified)
+        {
+            throw new FileSystemClientException<long>("Downloaded file SHA1 differs from expected", FileSystemErrorCode.IntegrityFailure, 0);
+        }
+
+        // The expected value itself is not vouched for (it comes from unsigned data), so, like the Windows
+        // client, this is noted and not treated as proof of a bad download.
+        _logger.LogWarning("Downloaded file content differs from an unverified expected checksum");
+    }
+
+    private unsafe void SetLastWriteTime()
+    {
+        if (_finalInfo.LastWriteTimeUtc == DateTime.MinValue)
+        {
+            return;
+        }
+
+        var times = stackalloc Libc.Timespec[2];
+        times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+        times[1] = LinuxFs.ToTimespec(_finalInfo.LastWriteTimeUtc);
+        Check(Libc.FUtimeNs(_file.Value, times), "futimens");
+    }
+
+    /// <summary>Gives the finished temporary file its real name.</summary>
+    private void Promote()
+    {
+        if (_initialInfo is null)
+        {
+            // A new file: it must not take the place of anything.
+            Check(Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_NOREPLACE), "rename");
+
+            return;
+        }
+
+        var original = DescribeOriginal(_finalName);
+        ThrowIfNotExpected(original, _initialInfo);
+
+        if (!BackupInfo.IsEmpty)
+        {
+            // The engine wants the existing file kept under another name. Nothing is destroyed on this path.
+            var backupName = !string.IsNullOrEmpty(BackupInfo.Name) ? BackupInfo.Name : Path.GetFileName(BackupInfo.Path);
+            NameValidator.ThrowIfInvalid(backupName);
+
+            Check(Libc.RenameAt2(_parent.Value, _finalName, _parent.Value, backupName, Libc.RENAME_NOREPLACE), "rename");
+            Check(Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_NOREPLACE), "rename");
+
+            return;
+        }
+
+        // Swap, then look at what came out. Between the check above and this point the file may have been
+        // edited or replaced; a plain replacing rename would silently destroy that.
+        Check(Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE), "rename");
+
+        try
+        {
+            ThrowIfNotExpected(DescribeOriginal(_tempName), _initialInfo);
+        }
+        catch
+        {
+            // Put the local file back under its name. The download is still under the temporary name and is removed on disposal.
+            _ = Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE);
+            throw;
+        }
+
+        Check(Libc.UnlinkAt(_parent.Value, _tempName, 0), "unlink");
+    }
+
+    private NodeStat DescribeOriginal(string name)
+    {
+        var id = _initialInfo!.Id;
+        NodeStat stat = default;
+
+        if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(_parent.Value, name, out stat), id))
+        {
+            throw new FileSystemClientException<long>("The file to replace is no longer there", FileSystemErrorCode.PathNotFound, id);
+        }
+
+        return stat;
+    }
+
+    private static void ThrowIfNotExpected(NodeStat actual, NodeInfo<long> expected)
+    {
+        if (actual.Kind != NodeKind.File)
+        {
+            throw new FileSystemClientException<long>("The file to replace is no longer a file", FileSystemErrorCode.MetadataMismatch, expected.Id);
+        }
+
+        if (expected.Id != 0 && actual.Id != expected.Id)
+        {
+            throw new FileSystemClientException<long>("The file to replace has been replaced by another", FileSystemErrorCode.IdentityMismatch, expected.Id);
+        }
+
+        LinuxFileSystemClient.ThrowIfMetadataMismatch(actual, expected);
+    }
+
+    private void SyncParentDirectory()
+    {
+        // Makes the rename itself survive a crash, before the engine records the download as done.
+        try
+        {
+            using var directory = LinuxFs.Open(_parent.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open");
+            _ = Libc.FSync(directory.Value);
+        }
+        catch (LinuxIoException ex)
+        {
+            _logger.LogWarning("Could not write a folder through to disk: error {ErrorCode}", ex.Errno);
+        }
+    }
+
+    private void DeleteTemporaryFile()
+    {
+        try
+        {
+            // Only if the name still belongs to the file created here.
+            if (LinuxFs.TryGetId(_file.Value, out var id, out _)
+                && LinuxFs.TryDescribeAt(_parent.Value, _tempName, out var stat)
+                && stat.Id == id)
+            {
+                _ = Libc.UnlinkAt(_parent.Value, _tempName, 0);
+            }
+        }
+        catch (LinuxIoException)
+        {
+        }
+    }
+
+    private void Check(int result, string operation)
+    {
+        if (result != 0)
+        {
+            throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), operation), FileInfo.Id);
+        }
+    }
+}

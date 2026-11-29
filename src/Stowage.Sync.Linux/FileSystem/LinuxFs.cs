@@ -137,6 +137,22 @@ internal static unsafe class LinuxFs
     }
 
     /// <summary>
+    /// Device, inode number and mode of an open descriptor, without a file ID. Unlike <see cref="Describe(SafeFd)"/>
+    /// this works on every file system, so it is what is used when walking up towards the root.
+    /// </summary>
+    public static (ulong Device, ulong Inode, uint Mode) StatRaw(SafeFd fd)
+    {
+        Libc.StatxBuffer buffer;
+        var emptyPath = stackalloc byte[1];
+        if (Libc.Statx(fd.Value, emptyPath, Libc.AT_EMPTY_PATH | Libc.AT_SYMLINK_NOFOLLOW | Libc.AT_NO_AUTOMOUNT, Libc.STATX_BASIC_STATS, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
+        }
+
+        return (((ulong)buffer.DeviceMajor << 32) | buffer.DeviceMinor, buffer.Inode, buffer.Mode);
+    }
+
+    /// <summary>
     /// Describes the entry called <paramref name="name"/> in an open directory. Returns false when there is
     /// no such entry. The handle is opened first and everything is read from it, so the ID and the
     /// other values always belong to the same object.

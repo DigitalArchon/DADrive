@@ -24,6 +24,7 @@ internal static unsafe partial class Libc
     public const int O_WRONLY = 1;
     public const int O_RDWR = 2;
     public const int O_CREAT = 0x40;
+    public const int O_TRUNC = 0x200;
     public const int O_EXCL = 0x80;
     public const int O_NOCTTY = 0x100;
     public const int O_NONBLOCK = 0x800;
@@ -40,6 +41,9 @@ internal static unsafe partial class Libc
     public const uint S_IFLNK = 0xA000;
 
     public const uint RENAME_NOREPLACE = 1;
+    public const uint RENAME_EXCHANGE = 2;
+
+    public const long UTIME_OMIT = (1L << 30) - 2;
 
     public const int MAX_HANDLE_SZ = 128;
 
@@ -163,6 +167,18 @@ internal static unsafe partial class Libc
 
     [LibraryImport(LibraryName, EntryPoint = "fsync", SetLastError = true)]
     public static partial int FSync(int fd);
+
+    [LibraryImport(LibraryName, EntryPoint = "pread64", SetLastError = true)]
+    public static partial nint PRead(int fd, byte* buffer, nuint count, long offset);
+
+    [LibraryImport(LibraryName, EntryPoint = "pwrite64", SetLastError = true)]
+    public static partial nint PWrite(int fd, byte* buffer, nuint count, long offset);
+
+    [LibraryImport(LibraryName, EntryPoint = "ftruncate64", SetLastError = true)]
+    public static partial int FTruncate(int fd, long length);
+
+    [LibraryImport(LibraryName, EntryPoint = "fchmod", SetLastError = true)]
+    public static partial int FChmod(int fd, uint mode);
 
     [LibraryImport(LibraryName, EntryPoint = "fdopendir", SetLastError = true)]
     public static partial nint FdOpenDir(int fd);

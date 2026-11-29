@@ -8,7 +8,7 @@ namespace Stowage.Sync.Linux.Tests;
 public sealed class DirectoryTreeWatcherTests
 {
     [Fact]
-    public async Task New_file_is_reported_with_its_id_and_parent_then_as_changed_when_written()
+    public async Task New_file_is_reported_with_its_id_and_parent_and_ends_with_its_written_state()
     {
         using var h = await WatcherHarness.StartAsync();
 
@@ -16,17 +16,17 @@ public sealed class DirectoryTreeWatcherTests
         var events = await h.SettleAsync();
         var id = TestFolder.IdOf(h.InRoot("a.txt"));
 
-        var created = Assert.Single(events, e => e.Change == WatcherChange.CreatedOrMovedTo);
-        Assert.Equal(id, created.Id);
-        Assert.Equal(h.RootId, created.ParentId);
-        Assert.Equal("a.txt", created.Name);
-        Assert.False(created.IsDirectory);
+        Assert.Equal(WatcherChange.CreatedOrMovedTo, events[0].Change);
+        Assert.Equal(id, events[0].Id);
+        Assert.Equal(h.RootId, events[0].ParentId);
+        Assert.Equal("a.txt", events[0].Name);
+        Assert.False(events[0].IsDirectory);
 
-        var lastChange = events.Last(e => e.Change == WatcherChange.Changed);
-        Assert.Equal(id, lastChange.Id);
-        Assert.Equal(5, lastChange.Size);
-        Assert.Equal(File.GetLastWriteTimeUtc(h.InRoot("a.txt")).Ticks, lastChange.LastWriteTimeUtc.Ticks);
-        Assert.All(events, e => Assert.Equal(id, e.Id));
+        // The kernel may report creation and writing as one event or as several; either way the
+        // last word on the file is what was written.
+        Assert.All(events.Skip(1), e => Assert.Equal((WatcherChange.Changed, id), (e.Change, e.Id)));
+        Assert.Equal(5, events[^1].Size);
+        Assert.Equal(File.GetLastWriteTimeUtc(h.InRoot("a.txt")).Ticks, events[^1].LastWriteTimeUtc.Ticks);
     }
 
     [Fact]
