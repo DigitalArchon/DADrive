@@ -13,6 +13,9 @@
     <Deterministic>true</Deterministic>
     <InvariantGlobalization>true</InvariantGlobalization>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Linux x86-64 is the only target. Declared for every project, so that a plain build and a publish
+         for linux-x64 restore the same packages and write the same lock file. -->
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
     <Product>Stowage</Product>
     <Copyright>GPL-3.0-or-later</Copyright>
   </PropertyGroup>
