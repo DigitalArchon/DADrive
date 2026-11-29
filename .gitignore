@@ -1,0 +1,36 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+artifacts/
+TestResults/
+
+# Rust
+target/
+
+# Local toolchains and caches
+.dotnet/
+.nuget/
+.cargo-home/
+
+# Upstream sources fetched by scripts (pinned by commit in upstream.lock)
+/upstream/
+
+# Build outputs
+/dist/
+*.AppImage
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Secrets and local test configuration: never commit
+.env
+.env.*
+*.key
+*.pem
+credentials*.json
+testaccount*
