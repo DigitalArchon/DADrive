@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Stowage.App.ViewModels"
+             x:Class="Stowage.App.Views.AccountView"
+             x:DataType="vm:AccountViewModel">
+  <StackPanel Spacing="14" MaxWidth="720" HorizontalAlignment="Left">
+    <TextBlock Classes="h1" Text="Account" />
+    <Border Classes="card">
+      <StackPanel Spacing="14">
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <PathIcon Data="{StaticResource AccountIcon}" Classes="large" Foreground="{DynamicResource SystemAccentColor}" />
+          <TextBlock Classes="h2" Text="{Binding Name}" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Spacing="6">
+          <TextBlock Classes="muted" Text="{Binding StorageText}" />
+          <ProgressBar Value="{Binding StoragePercent}" Maximum="100" Height="6" />
+        </StackPanel>
+        <Border Classes="notice" IsVisible="{Binding IsTestDrive}">
+          <TextBlock Classes="wrap small" Text="This is the Test Drive, a stand-in for development. Nothing leaves this computer, and signing out deletes it." />
+        </Border>
+        <Button Content="Sign out…" Command="{Binding AskToSignOutCommand}" IsVisible="{Binding !IsConfirmingSignOut}" />
+        <Border Classes="notice" IsVisible="{Binding IsConfirmingSignOut}">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="wrap"
+                       Text="Sign out? Syncing stops and Stowage forgets your sync folders and your sign-in. Your files stay where they are, on this computer and on your Drive." />
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="Cancel" Command="{Binding CancelSignOutCommand}" />
+              <Button Classes="accent" Content="Sign out" Command="{Binding SignOutCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Border>
+  </StackPanel>
+</UserControl>

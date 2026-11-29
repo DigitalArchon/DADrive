@@ -55,7 +55,7 @@ env -u DBUS_SESSION_BUS_ADDRESS \
 exit $status
 STEPS
 
-export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1
 
 if [ -z "$host" ]; then
     "$root/.dotnet/dotnet" build "$project" -v q -clp:ErrorsOnly

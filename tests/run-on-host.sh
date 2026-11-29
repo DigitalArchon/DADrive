@@ -24,7 +24,7 @@ trap 'rm -rf "$out"' EXIT
 suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests Stowage.Secrets.Tests)
 
 for suite in "${suites[@]}"; do
-    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1 "$root/.dotnet/dotnet" publish \
         "$root/tests/$suite/$suite.csproj" \
         -c Debug -r linux-x64 --self-contained true -o "$out/$suite" -v q -clp:ErrorsOnly
 done

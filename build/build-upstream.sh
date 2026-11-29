@@ -18,6 +18,7 @@ dotnet="$root/.dotnet/dotnet"
 feed="$up/feed"
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export AVALONIA_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 
 # global.json (SDK version, test runner) is found from the working directory.

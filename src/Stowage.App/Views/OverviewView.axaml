@@ -1,0 +1,63 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Stowage.App.ViewModels"
+             xmlns:app="using:Stowage.App"
+             x:Class="Stowage.App.Views.OverviewView"
+             x:DataType="vm:OverviewViewModel">
+  <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Spacing="14">
+      <Border Classes="card" Padding="20">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <PathIcon Classes="large" Data="{Binding HeadlineIcon, Converter={x:Static app:IconConverter.Instance}}" Margin="0,0,16,0"
+                    Foreground="{DynamicResource SystemAccentColor}" />
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+            <TextBlock Classes="h2" FontSize="18" Text="{Binding Headline}" />
+            <TextBlock Classes="muted wrap" Text="{Binding Detail}" />
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Button Classes="accent" Content="Add a folder" Command="{Binding GoToFoldersCommand}" IsVisible="{Binding !HasFolders}" />
+            <Button Content="Sync now" Command="{Binding SyncNowCommand}" IsVisible="{Binding HasFolders}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <Border Classes="card" IsVisible="{Binding HasStorage}">
+        <StackPanel Spacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Storage" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Classes="muted" Text="{Binding StorageText}" />
+          </Grid>
+          <ProgressBar Value="{Binding StoragePercent}" Maximum="100" Height="6" />
+        </StackPanel>
+      </Border>
+
+      <TextBlock Classes="h2" Text="Recent activity" Margin="0,8,0,0" />
+    </StackPanel>
+
+    <Panel>
+      <TextBlock Classes="muted" Text="Nothing has been synced yet." IsVisible="{Binding !HasActivity}" Margin="0,8" />
+      <ScrollViewer IsVisible="{Binding HasActivity}" Margin="0,8,0,0">
+        <ItemsControl ItemsSource="{Binding Activity}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ActivityItemViewModel">
+              <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="0,0,16,12">
+                <PathIcon Data="{Binding Icon, Converter={x:Static app:IconConverter.Instance}}" Margin="2,2,14,0" VerticalAlignment="Top"
+                          Foreground="{DynamicResource MutedBrush}" />
+                <StackPanel Grid.Column="1" Spacing="1">
+                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" />
+                    <TextBlock Classes="small muted" Text="{Binding Folder}" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                </StackPanel>
+                <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding When}" VerticalAlignment="Top" />
+                <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Value="{Binding Progress}" Maximum="100" Height="4" Margin="0,4,0,0"
+                             IsVisible="{Binding ShowProgress}" />
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Panel>
+  </DockPanel>
+</UserControl>
