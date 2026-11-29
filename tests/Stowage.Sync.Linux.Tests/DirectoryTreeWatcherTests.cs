@@ -144,7 +144,7 @@ public sealed class DirectoryTreeWatcherTests
     }
 
     [Fact]
-    public async Task Saving_through_a_temporary_file_ends_with_the_new_file_under_the_old_name()
+    public async Task Saving_through_a_temporary_file_is_reported_as_the_old_file_replaced_by_a_new_one_of_the_same_name()
     {
         using var h = await WatcherHarness.StartAsync(x => File.WriteAllText(x.InRoot("notes.md"), "v1"));
         var oldId = TestFolder.IdOf(h.InRoot("notes.md"));
@@ -155,11 +155,74 @@ public sealed class DirectoryTreeWatcherTests
         File.Move(h.InRoot(".notes.md.swp"), h.InRoot("notes.md"), overwrite: true);
         var events = await h.SettleAsync();
 
-        var gone = events.FindIndex(e => e.Change == WatcherChange.DeletedOrMovedFrom && e.Id == oldId);
-        var moved = events.FindIndex(e => e.Change == WatcherChange.Moved && e.Id == newId && e.Name == "notes.md");
-        Assert.True(gone >= 0 && moved > gone, "the old file must be reported gone before the new one takes its name");
-        Assert.Equal(9, events[moved].Size);
-        Assert.DoesNotContain(events, e => e.Change == WatcherChange.DeletedOrMovedFrom && e.Id == newId);
+        // The temporary file is never reported under its own name: to the listener the save is one step.
+        Assert.Equal(2, events.Count);
+        Assert.Equal(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, oldId, h.RootId, "notes.md", Path: "notes.md"), events[0]);
+        Assert.Equal((WatcherChange.CreatedOrMovedTo, newId, "notes.md", 9L, (string?)null), (events[1].Change, events[1].Id, events[1].Name, events[1].Size, events[1].OldPath));
+    }
+
+    [Fact]
+    public async Task A_new_file_is_reported_once_it_has_been_left_alone_and_with_what_was_written()
+    {
+        using var h = await WatcherHarness.StartAsync();
+
+        using (var stream = new FileStream(h.InRoot("slow.bin"), FileMode.CreateNew))
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                stream.Write(new byte[1000]);
+                stream.Flush();
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+            }
+
+            Assert.Empty(await h.SettleAsync(quietMilliseconds: 50, maxMilliseconds: 50));
+        }
+
+        var reported = Assert.Single(await h.SettleAsync());
+        Assert.Equal((WatcherChange.CreatedOrMovedTo, "slow.bin", 10_000L), (reported.Change, reported.Name, reported.Size));
+    }
+
+    [Fact]
+    public async Task A_change_inside_a_folder_is_followed_by_the_folders_own_new_time()
+    {
+        using var h = await WatcherHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.InRoot("docs", "sub"));
+            File.WriteAllText(x.InRoot("docs", "old.txt"), "x");
+        });
+        var docsId = TestFolder.IdOf(h.InRoot("docs"));
+
+        File.WriteAllText(h.InRoot("docs", "new.txt"), "x");
+        var events = await h.SettleAsync(includeFolderTimeChanges: true);
+        var folder = events.Last(e => e.Id == docsId);
+        Assert.Equal((WatcherChange.Changed, true, h.RootId, "docs"), (folder.Change, folder.IsDirectory, folder.ParentId, folder.Name));
+        Assert.Equal(Directory.GetLastWriteTimeUtc(h.InRoot("docs")).Ticks, folder.LastWriteTimeUtc.Ticks);
+
+        File.Delete(h.InRoot("docs", "old.txt"));
+        events = await h.SettleAsync(includeFolderTimeChanges: true);
+        Assert.Equal(WatcherChange.DeletedOrMovedFrom, events[0].Change);
+        Assert.Equal(Directory.GetLastWriteTimeUtc(h.InRoot("docs")).Ticks, events.Last(e => e.Id == docsId).LastWriteTimeUtc.Ticks);
+
+        // Editing a file does not change the folder, so nothing is reported about the folder.
+        File.AppendAllText(h.InRoot("docs", "new.txt"), "y");
+        events = await h.SettleAsync(includeFolderTimeChanges: true);
+        Assert.DoesNotContain(events, e => e.IsDirectory);
+    }
+
+    [Fact]
+    public async Task The_desktop_trash_folder_inside_a_watched_folder_is_ignored()
+    {
+        using var h = await WatcherHarness.StartAsync(x => Directory.CreateDirectory(x.InRoot(".Trash-1000", "files")));
+        Assert.Equal(1, h.Watcher.WatchedDirectoryCount);
+
+        File.WriteAllText(h.InRoot(".Trash-1000", "files", "deleted.txt"), "x");
+        Directory.CreateDirectory(h.InRoot(".Trash"));
+        File.WriteAllText(h.InRoot("kept.txt"), "x");
+        File.Move(h.InRoot("kept.txt"), h.InRoot(".Trash-1000", "files", "kept.txt"));
+
+        // The file that was moved into the Trash never went quiet under its own name, so nothing is reported at all.
+        Assert.Empty(await h.SettleAsync());
+        Assert.Equal(1, h.Watcher.WatchedDirectoryCount);
     }
 
     [Fact]

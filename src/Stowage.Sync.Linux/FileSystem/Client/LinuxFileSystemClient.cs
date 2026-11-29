@@ -103,7 +103,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             cancellationToken.ThrowIfCancellationRequested();
 
             NodeStat stat = default;
-            if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(directory.Value, name, out stat), info.Id) || !IsSyncable(stat, directoryStat))
+            if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(directory.Value, name, out stat), info.Id) || !SyncExclusions.IsSyncable(name, stat, directoryStat.Device))
             {
                 continue;
             }
@@ -331,15 +331,6 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
     }
 
-    /// <summary>
-    /// Whether an entry takes part in sync. The watcher applies the same rule, so both always agree on what exists.
-    /// </summary>
-    private static bool IsSyncable(NodeStat entry, NodeStat containingDirectory)
-    {
-        // Not a link or special file, and not the start of another file system or btrfs subvolume.
-        return entry.Kind != NodeKind.Other && entry.Device == containingDirectory.Device;
-    }
-
     private static NodeInfo<long> ToNodeInfo(NodeStat stat, string name)
     {
         return new NodeInfo<long>()
@@ -453,7 +444,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private static NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)
     {
         NodeStat stat = default;
-        if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(parent.Value, name, out stat), id) || !IsSyncable(stat, parentStat))
+        if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(parent.Value, name, out stat), id) || !SyncExclusions.IsSyncable(name, stat, parentStat.Device))
         {
             throw new FileSystemClientException<long>("Could not find file system object at the provided path", FileSystemErrorCode.PathNotFound, id);
         }

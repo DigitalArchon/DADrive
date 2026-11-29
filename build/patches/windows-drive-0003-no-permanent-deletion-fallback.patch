@@ -1,0 +1,47 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs
+index 60ed00f..1d3ac6a 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs
+@@ -278,22 +278,6 @@ internal sealed class LocalDecoratedFileSystemClientFactory
+ 
+     private IFileSystemClient<long> AddCommonDecorators(RemoteToLocalMapping mapping, LocalAdapterSettings settings, IFileSystemClient<long> client)
+     {
+-        var rootFolder = new SpecialRootFolder<long>(mapping.Local.RootFolderId);
+-
+-        var localTempFolder = new HiddenSpecialFolder<long>(
+-            settings.TempFolderName,
+-            rootFolder,
+-            client,
+-            _loggerFactory.CreateLogger<HiddenSpecialFolder<long>>());
+-
+-        var localTrashFolder = new LocalTrash<long>(
+-            settings.TrashFolderName,
+-            localTempFolder,
+-            client,
+-            new ThreadPoolScheduler(),
+-            TimeSpan.FromMinutes(5),
+-            _loggerFactory.CreateLogger<LocalTrash<long>>());
+-
+         if (!mapping.Remote.IsReadOnly)
+         {
+             client = new BackingUpFileSystemClientDecorator<long>(
+@@ -302,15 +286,12 @@ internal sealed class LocalDecoratedFileSystemClientFactory
+                 client);
+         }
+ 
+-        var deletionFallbackClient = new PermanentDeletionFallbackFileSystemClientDecorator<long>(
+-            _loggerFactory.CreateLogger<PermanentDeletionFallbackFileSystemClientDecorator<long>>(),
+-            localTrashFolder,
+-            new FileNameFactory<long>(settings.DeletedNamePattern),
+-            client);
+-
++        // Stowage: Proton's client wraps the local client here in a decorator that, when moving an item to
++        // the Recycle Bin fails, deletes it permanently instead. That fallback is left out on purpose:
++        // a local removal that cannot be made recoverable must fail, not destroy the item.
+         var transferAbortionClient = new TransferAbortionCapableFileSystemClientDecorator<long>(
+             _fileTransferAbortionStrategy,
+-            deletionFallbackClient);
++            client);
+ 
+         return transferAbortionClient;
+     }

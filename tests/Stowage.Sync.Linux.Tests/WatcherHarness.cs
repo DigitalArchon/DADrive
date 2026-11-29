@@ -63,7 +63,11 @@ internal sealed class WatcherHarness : IDisposable
     /// Waits until no event has arrived for a while, then returns everything reported since the last call.
     /// The default wait is longer than the watcher's own delay for files that are still being written.
     /// </summary>
-    public async Task<List<WatcherEvent>> SettleAsync(int quietMilliseconds = 1200, int maxMilliseconds = 30_000)
+    /// <param name="includeFolderTimeChanges">
+    /// Whether to return the reports that a folder's own modification time changed. They accompany every
+    /// change inside a folder, so most tests leave them out.
+    /// </param>
+    public async Task<List<WatcherEvent>> SettleAsync(int quietMilliseconds = 1200, int maxMilliseconds = 30_000, bool includeFolderTimeChanges = false)
     {
         var start = Stopwatch.GetTimestamp();
         var quiet = TimeSpan.FromMilliseconds(quietMilliseconds);
@@ -86,7 +90,7 @@ internal sealed class WatcherHarness : IDisposable
 
         lock (_lock)
         {
-            var result = _events.ToList();
+            var result = _events.Where(e => includeFolderTimeChanges || !(e.Change == WatcherChange.Changed && e.IsDirectory)).ToList();
             _events.Clear();
 
             return result;

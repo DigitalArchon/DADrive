@@ -31,6 +31,18 @@ namespace Stowage.Sync.Linux.FileSystem.Watcher;
 /// the listener to do the same.
 /// </para>
 /// <para>
+/// A newly created file is held back until it has been left alone for a moment, or renamed. Programs
+/// that save by writing a temporary file and renaming it over the original then show up as one step,
+/// "the original was replaced by a new file of the same name", which the engine recognises as an edit
+/// and stores as a new version. Reported straight away, the temporary file would be synced as a file
+/// of its own and the original's version history would end.
+/// </para>
+/// <para>
+/// When the contents of a folder change, so does the folder's own modification time. The kernel does
+/// not report that, but the engine compares it, so a change of the folder is reported after any batch
+/// of changes in it.
+/// </para>
+/// <para>
 /// Not watched, here and in the file client alike: symbolic links, special files, names that are not
 /// valid UTF-8, and anything on another file system or btrfs subvolume than the root.
 /// </para>
@@ -51,6 +63,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// <summary>While a file keeps being written to, one "changed" per this interval is reported, plus one at the end.</summary>
     private static readonly TimeSpan ChangeInterval = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>A newly created file is reported once nothing has happened to it for this long.</summary>
+    private static readonly TimeSpan NewFileQuietTime = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>A newly created file that never goes quiet is reported after this long anyway.</summary>
+    private static readonly TimeSpan NewFileMaxHoldTime = TimeSpan.FromSeconds(30);
+
     /// <summary>How often the root folder is checked to still be where it was.</summary>
     private static readonly TimeSpan RootCheckInterval = TimeSpan.FromSeconds(5);
 
@@ -62,6 +80,8 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly ILogger _logger;
     private readonly Dictionary<long, WatchedDirectory> _directories = [];
     private readonly Dictionary<long, RecentChange> _recentChanges = [];
+    private readonly Dictionary<long, NewFile> _newFiles = [];
+    private readonly HashSet<long> _touchedDirectories = [];
     private readonly List<WatcherEvent> _batch = [];
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -253,7 +273,9 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 fds[0] = new Libc.PollFd { Fd = _fanotify!.Value, Events = Libc.POLLIN };
                 fds[1] = new Libc.PollFd { Fd = _wake!.Value, Events = Libc.POLLIN };
 
-                var timeout = _recentChanges.Count > 0 ? (int)(ChangeInterval.TotalMilliseconds / 2) : (int)RootCheckInterval.TotalMilliseconds;
+                var timeout = _newFiles.Count > 0 ? (int)(NewFileQuietTime.TotalMilliseconds / 4)
+                    : _recentChanges.Count > 0 ? (int)(ChangeInterval.TotalMilliseconds / 2)
+                    : (int)RootCheckInterval.TotalMilliseconds;
                 var result = Libc.Poll(fds, 2, timeout);
                 if (result < 0)
                 {
@@ -276,6 +298,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                     return;
                 }
 
+                ReportSettledNewFiles();
                 FlushTrailingChanges();
                 Flush();
 
@@ -468,18 +491,23 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 else if (oldDirectory.Children.TryGetValue(oldName, out var child) && child.Id == raw.TargetId)
                 {
                     oldDirectory.Children.Remove(oldName);
+                    _touchedDirectories.Add(oldDirectory.Id);
                 }
             }
 
             if (newDirectory is not null)
             {
+                // A file that was never reported has nowhere to have moved from: it appears under its new name.
+                var neverReported = _newFiles.Remove(raw.TargetId);
+                var moved = oldDirectory is not null && !neverReported;
+
                 Arrive(
                     newDirectory,
                     raw.NewLocation.Name!,
                     raw.TargetId,
                     isDirectory,
-                    oldDirectory is not null ? WatcherChange.Moved : WatcherChange.CreatedOrMovedTo,
-                    oldPath,
+                    moved ? WatcherChange.Moved : WatcherChange.CreatedOrMovedTo,
+                    moved ? oldPath : null,
                     knownStat: null);
             }
 
@@ -499,13 +527,26 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         {
             var known = directory.Children.TryGetValue(name, out var child) && child.Id == raw.TargetId;
 
-            if ((raw.Mask & Libc.FAN_CREATE) != 0 || !known)
+            if (_newFiles.TryGetValue(raw.TargetId, out var newFile))
+            {
+                // Still being held back: note that it is still being worked on.
+                _newFiles[raw.TargetId] = newFile with { DirectoryId = directory.Id, Name = name, LastActivity = Stopwatch.GetTimestamp() };
+            }
+            else if (!isDirectory && !known && (raw.Mask & Libc.FAN_CREATE) != 0)
+            {
+                HoldNewFile(directory, name, raw.TargetId);
+            }
+            else if ((raw.Mask & Libc.FAN_CREATE) != 0 || !known)
             {
                 Arrive(directory, name, raw.TargetId, isDirectory, WatcherChange.CreatedOrMovedTo, oldPath: null, stat);
             }
             else if (!isDirectory && (raw.Mask & ContentMask) != 0)
             {
                 Change(directory, name, raw.TargetId, stat, final: (raw.Mask & (Libc.FAN_CLOSE_WRITE | Libc.FAN_ATTRIB)) != 0);
+            }
+            else if (isDirectory && (raw.Mask & Libc.FAN_ATTRIB) != 0)
+            {
+                _touchedDirectories.Add(raw.TargetId);
             }
         }
         else if ((raw.Mask & Libc.FAN_DELETE) != 0)
@@ -525,17 +566,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// <summary>Something is now at <paramref name="name"/> in <paramref name="directory"/>.</summary>
     private void Arrive(WatchedDirectory directory, string name, long id, bool isDirectory, WatcherChange change, string? oldPath, NodeStat? knownStat)
     {
-        // Whatever was at this name before is gone: the kernel does not report the file a rename replaces.
-        if (directory.Children.TryGetValue(name, out var previous) && previous.Id != id)
-        {
-            directory.Children.Remove(name);
-            if (previous.IsDirectory)
-            {
-                Forget(previous.Id);
-            }
-
-            Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, previous.Id, directory.Id, name, previous.IsDirectory, Path: RelativePath(directory, name)));
-        }
+        Displace(directory, name, id);
 
         NodeStat stat;
         if (knownStat is not null)
@@ -550,6 +581,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         directory.Children[name] = new Child(id, isDirectory);
         _recentChanges.Remove(id);
+        _touchedDirectories.Add(directory.Id);
 
         if (isDirectory)
         {
@@ -572,6 +604,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         _recentChanges.Remove(id);
+        _touchedDirectories.Add(directory.Id);
+
+        if (_newFiles.Remove(id))
+        {
+            // It came and went without ever being reported.
+            return;
+        }
 
         if (isDirectory)
         {
@@ -579,6 +618,104 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, id, directory.Id, name, isDirectory, Path: RelativePath(directory, name)));
+    }
+
+    /// <summary>
+    /// Whatever was at <paramref name="name"/> before <paramref name="id"/> took it is gone. The kernel does
+    /// not report the file a rename replaces, so this is where it gets reported.
+    /// </summary>
+    private void Displace(WatchedDirectory directory, string name, long id)
+    {
+        if (!directory.Children.TryGetValue(name, out var previous) || previous.Id == id)
+        {
+            return;
+        }
+
+        directory.Children.Remove(name);
+        _recentChanges.Remove(previous.Id);
+
+        if (_newFiles.Remove(previous.Id))
+        {
+            return;
+        }
+
+        if (previous.IsDirectory)
+        {
+            Forget(previous.Id);
+        }
+
+        Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, previous.Id, directory.Id, name, previous.IsDirectory, Path: RelativePath(directory, name)));
+    }
+
+    /// <summary>Takes note of a newly created file without reporting it yet.</summary>
+    private void HoldNewFile(WatchedDirectory directory, string name, long id)
+    {
+        Displace(directory, name, id);
+
+        var now = Stopwatch.GetTimestamp();
+        directory.Children[name] = new Child(id, IsDirectory: false);
+        _newFiles[id] = new NewFile(directory.Id, name, FirstSeen: now, LastActivity: now);
+        _touchedDirectories.Add(directory.Id);
+    }
+
+    private void ReportSettledNewFiles()
+    {
+        if (_newFiles.Count == 0)
+        {
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        List<long>? settled = null;
+
+        foreach (var (id, newFile) in _newFiles)
+        {
+            if (Stopwatch.GetElapsedTime(newFile.LastActivity, now) >= NewFileQuietTime || Stopwatch.GetElapsedTime(newFile.FirstSeen, now) >= NewFileMaxHoldTime)
+            {
+                (settled ??= []).Add(id);
+            }
+        }
+
+        if (settled is null)
+        {
+            return;
+        }
+
+        foreach (var id in settled)
+        {
+            _newFiles.Remove(id, out var newFile);
+
+            if (_directories.TryGetValue(newFile.DirectoryId, out var directory)
+                && TryDescribe(directory, newFile.Name, out var stat)
+                && stat.Id == id
+                && stat.Kind == NodeKind.File)
+            {
+                Emit(new WatcherEvent(WatcherChange.CreatedOrMovedTo, id, directory.Id, newFile.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, newFile.Name)));
+            }
+        }
+    }
+
+    /// <summary>Reports the folders whose contents changed since the last batch, with their new modification time.</summary>
+    private void ReportTouchedDirectories()
+    {
+        foreach (var id in _touchedDirectories)
+        {
+            if (id == _root!.Id || !_directories.TryGetValue(id, out var directory) || !_directories.TryGetValue(directory.ParentId, out var parent))
+            {
+                continue;
+            }
+
+            try
+            {
+                var stat = LinuxFs.Describe(directory.Fd);
+                Emit(new WatcherEvent(WatcherChange.Changed, id, parent.Id, directory.Name, IsDirectory: true, LastWriteTimeUtc: stat.LastWriteTimeUtc, Path: RelativePath(parent, directory.Name)));
+            }
+            catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
+            {
+            }
+        }
+
+        _touchedDirectories.Clear();
     }
 
     private void Change(WatchedDirectory directory, string name, long id, NodeStat stat, bool final)
@@ -770,6 +907,8 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         _directories.Clear();
         _recentChanges.Clear();
+        _newFiles.Clear();
+        _touchedDirectories.Clear();
         _root!.Children.Clear();
         _directories[_root.Id] = _root;
 
@@ -813,7 +952,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     {
         try
         {
-            return LinuxFs.TryDescribeAt(directory.Fd.Value, name, out stat) && stat.Kind != NodeKind.Other && stat.Device == _device;
+            return LinuxFs.TryDescribeAt(directory.Fd.Value, name, out stat) && SyncExclusions.IsSyncable(name, stat, _device);
         }
         catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
         {
@@ -876,6 +1015,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
     private void Flush()
     {
+        if (_touchedDirectories.Count > 0)
+        {
+            ReportTouchedDirectories();
+        }
+
         if (_batch.Count == 0)
         {
             return;
@@ -917,6 +1061,8 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly record struct Location(long DirectoryId, string? Name);
 
     private readonly record struct RecentChange(long LastReported, long DirectoryId, string Name, bool Pending);
+
+    private readonly record struct NewFile(long DirectoryId, string Name, long FirstSeen, long LastActivity);
 
     private struct RawEvent
     {

@@ -42,6 +42,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         File.CreateSymbolicLink(In("link"), In("a.txt"));
         File.CreateSymbolicLink(In("dirlink"), In("sub"));
         Mkfifo(In("pipe"));
+        Directory.CreateDirectory(In(".Trash-1000", "files"));
 
         var entries = await _client.EnumerateAsync(Folder(_root), Ct).ToListAsync(Ct);
 
