@@ -1,0 +1,1012 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// Proton Drive's side of the files, for tests: a volume, its share, and the folders, files, versions and encrypted
+/// blocks in it. It keeps exactly what DA Drive's client sends (keys, names, signatures, blocks) and hands it back in
+/// the two shapes Proton's code reads: the Windows sync client's own ("legacy") API and the Drive SDK's. It does no
+/// cryptography; every key and signature in it was made by the client, or by a test acting as the server.
+/// </summary>
+/// <remarks>
+/// Called by <see cref="FakeProton"/> under its lock, one request at a time. The wire details (names, which booleans
+/// are numbers, required members, paging) follow Proton's client code; where the real server's behaviour had to be
+/// guessed, the guess is the strict one.
+/// </remarks>
+internal sealed class FakeDrive
+{
+    public const string VolumeId = "volume-1";
+    public const string ShareId = "share-1";
+    public const string StorageHost = "fake-storage.proton.me";
+
+    private const int BlockPageLimit = 1000;
+
+    private readonly Func<string> _ownerEmail;
+    private readonly Dictionary<string, Node> _nodes = [];
+    private readonly List<Node> _order = [];
+    private readonly Dictionary<string, PendingUpload> _uploads = [];
+    private readonly Dictionary<string, byte[]> _blobs = [];
+    private int _next = 1;
+
+    public FakeDrive(Func<string> ownerEmail, Func<int> feedHead, Action<int> setFeedHead)
+    {
+        _ownerEmail = ownerEmail;
+        FeedHead = feedHead;
+        SetFeedHead = setFeedHead;
+    }
+
+    /// <summary>Whether the client has made the volume (the share and the root folder are then real).</summary>
+    public bool HasVolume => Share is not null;
+
+    public ShareRecord? Share { get; private set; }
+
+    public string? RootId { get; private set; }
+
+    /// <summary>Every change, in order: the place in the feed, the kind (Proton's numbers), and the item.</summary>
+    public List<(int Place, int Type, string LinkId)> Events { get; } = [];
+
+    /// <summary>Everything stored, for tests to look at and (acting as the server) to change.</summary>
+    public IReadOnlyCollection<Node> Nodes => _order;
+
+    private Func<int> FeedHead { get; }
+
+    private Action<int> SetFeedHead { get; }
+
+    public Node? Find(string id) => _nodes.GetValueOrDefault(id);
+
+    /// <summary>The active item of that name in the folder, by the name's hash (names themselves are encrypted).</summary>
+    public IEnumerable<Node> ChildrenOf(string parentId) => _order.Where(n => n.ParentId == parentId && n.State == LinkState.Active);
+
+    /// <summary>The stored bytes of a block or thumbnail, as uploaded.</summary>
+    public byte[] Blob(string blobId) => _blobs[blobId];
+
+    public void ReplaceBlob(string blobId, byte[] bytes) => _blobs[blobId] = bytes;
+
+    /// <summary>Records a change to an item, as the server does when anything about it changes.</summary>
+    public void Changed(Node node, int type)
+    {
+        var place = FeedHead() + 1;
+        SetFeedHead(place);
+        Events.Add((place, type, node.Id));
+    }
+
+    /// <summary>Answers a Drive or storage request, or null if it is not one of the Drive's.</summary>
+    public HttpResponseMessage? Answer(string method, Uri uri, string? body, byte[] bytes, string? contentType, string? storageToken)
+    {
+        var path = uri.AbsolutePath;
+        var query = Query(uri);
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToArray();
+
+        if (uri.Host == StorageHost)
+        {
+            return method switch
+            {
+                "POST" when path == "/storage/blocks" => StoreBlock(storageToken, bytes, contentType),
+                "GET" when parts is ["storage", "blobs", var blob] => ReadBlob(blob, storageToken),
+                _ => null,
+            };
+        }
+
+        var json = body is { Length: > 0 } ? JsonNode.Parse(body) as JsonObject : null;
+
+        return (method, parts) switch
+        {
+            ("POST", ["drive", "volumes"]) => CreateVolume(json!),
+
+            // The Windows client's own API.
+            ("GET", ["drive", "shares", ShareId]) => Ok(ShareAnswer()),
+            ("GET", ["drive", "shares", ShareId, "links", var id]) => Get(id, n => Ok(new JsonObject { ["Link"] = LegacyLink(n) })),
+            ("GET", ["drive", "shares", ShareId, "folders", var id, "children"]) => LegacyChildren(id, query),
+            ("POST", ["drive", "shares", ShareId, "folders"]) => CreateFolder(json!),
+            ("PUT", ["drive", "shares", ShareId, "links", var id, "rename"]) => Rename(id, json!),
+            ("PUT", ["drive", "shares", ShareId, "links", var id, "move"]) => Move(id, json!),
+            ("POST", ["drive", "shares", ShareId, "folders", _, "trash_multiple"]) => Trash(json!),
+            ("DELETE", ["drive", "shares", ShareId, "files", var id, "revisions", var rev]) => DeleteDraftRevision(id, rev),
+
+            // The SDK's API.
+            ("GET", ["drive", "v2", "shares", "my-files"]) => MyFiles(),
+            ("POST", ["drive", "v2", "volumes", VolumeId, "links"]) => LinkDetails(json!),
+            ("GET", ["drive", "volumes", VolumeId, "links", _, "context"]) => Ok(new JsonObject { ["ContextShareID"] = ShareId }),
+            ("POST", ["drive", "v2", "volumes", VolumeId, "files"]) => CreateFile(json!),
+            ("POST", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions"]) => CreateRevision(id, json!),
+            ("GET", ["drive", "v2", "volumes", VolumeId, "links", var id, "revisions", var rev, "verification"]) => Verification(id, rev),
+            ("POST", ["drive", "blocks"]) => PrepareBlocks(json!),
+            ("PUT", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions", var rev]) => Commit(id, rev, json!),
+            ("GET", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions", var rev]) => RevisionAnswer(id, rev, query),
+            ("DELETE", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions", var rev]) => DeleteDraftRevision(id, rev),
+            ("POST", ["drive", "v2", "volumes", VolumeId, "delete_multiple"]) => DeleteDrafts(json!),
+
+            _ => null,
+        };
+    }
+
+    /// <summary>The volume as the volume list shows it.</summary>
+    public JsonObject VolumeAnswer() => new()
+    {
+        ["VolumeID"] = VolumeId,
+        ["State"] = 1,
+        ["Type"] = 1,
+        ["UsedSpace"] = 0,
+        ["Share"] = new JsonObject { ["ShareID"] = ShareId, ["LinkID"] = RootId },
+    };
+
+    /// <summary>The changes after a place in the feed, as the Windows client reads them.</summary>
+    public JsonArray EventsAfter(int place) =>
+        [.. Events.Where(e => e.Place > place).Select(e => (JsonNode)new JsonObject
+        {
+            ["EventID"] = $"event-{e.Place}",
+            ["EventType"] = e.Type,
+            ["CreateTime"] = (int)Now(),
+            ["Link"] = LegacyLink(_nodes[e.LinkId]),
+            ["ContextShareID"] = ShareId,
+        })];
+
+    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    private static Dictionary<string, string> Query(Uri uri) =>
+        uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Split('=', 2))
+            .ToDictionary(p => Uri.UnescapeDataString(p[0]), p => p.Length > 1 ? Uri.UnescapeDataString(p[1]) : string.Empty);
+
+    private static HttpResponseMessage Ok(JsonObject body)
+    {
+        body["Code"] ??= 1000;
+
+        return Respond(body, HttpStatusCode.OK);
+    }
+
+    private static HttpResponseMessage Refuse(int code, string error, JsonObject? details = null, HttpStatusCode status = HttpStatusCode.UnprocessableEntity) =>
+        Respond(new JsonObject { ["Code"] = code, ["Error"] = error, ["Details"] = details ?? new JsonObject() }, status);
+
+    private static HttpResponseMessage Respond(JsonNode body, HttpStatusCode status)
+    {
+        var response = new HttpResponseMessage(status) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8) };
+
+        // Exactly this: the SDK reads an error's body only for "application/json" with nothing after it.
+        response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        response.Headers.Date = DateTimeOffset.UtcNow;
+
+        return response;
+    }
+
+    private static string? Text(JsonObject json, string name) => json[name]?.GetValue<string>();
+
+    private string NewId(string kind) => $"{kind}-{_next++}";
+
+    private HttpResponseMessage Get(string id, Func<Node, HttpResponseMessage> answer) =>
+        _nodes.TryGetValue(id, out var node) ? answer(node) : Refuse(2501, "File or folder not found");
+
+    private Node Add(Node node)
+    {
+        _nodes[node.Id] = node;
+        _order.Add(node);
+
+        return node;
+    }
+
+    private bool NameTaken(string parentId, string? hash, string? except = null) =>
+        hash is not null && _order.Any(n => n.ParentId == parentId && n.Id != except && n.Hash == hash && n.State is LinkState.Active or LinkState.Draft);
+
+    private HttpResponseMessage CreateVolume(JsonObject json)
+    {
+        if (HasVolume)
+        {
+            return Refuse(2500, "A volume already exists");
+        }
+
+        var email = _ownerEmail();
+        Share = new ShareRecord
+        {
+            Key = Text(json, "ShareKey")!,
+            Passphrase = Text(json, "SharePassphrase")!,
+            PassphraseSignature = Text(json, "SharePassphraseSignature")!,
+            AddressId = Text(json, "AddressID")!,
+            AddressKeyId = Text(json, "AddressKeyID")!,
+            CreatorEmail = email,
+        };
+
+        var root = Add(new Node
+        {
+            Id = "root-1",
+            ParentId = null,
+            Type = LinkType.Folder,
+            State = LinkState.Active,
+            Name = Text(json, "FolderName")!,
+            NodeKey = Text(json, "FolderKey")!,
+            NodePassphrase = Text(json, "FolderPassphrase")!,
+            NodePassphraseSignature = Text(json, "FolderPassphraseSignature"),
+            NodeHashKey = Text(json, "FolderHashKey"),
+
+            // The client sends no signature emails for the root; the server fills in the creating address.
+            SignatureEmail = email,
+            NameSignatureEmail = email,
+        });
+        RootId = root.Id;
+
+        return Ok(new JsonObject { ["Volume"] = VolumeAnswer() });
+    }
+
+    private JsonObject ShareAnswer()
+    {
+        var share = Share ?? throw new InvalidOperationException("No volume yet");
+        var now = Now();
+
+        return new JsonObject
+        {
+            ["ShareID"] = ShareId,
+            ["VolumeID"] = VolumeId,
+            ["Type"] = 1,
+            ["State"] = 1,
+            ["Creator"] = share.CreatorEmail,
+            ["Locked"] = false,
+            ["CreateTime"] = now,
+            ["ModifyTime"] = now,
+            ["LinkID"] = RootId,
+            ["LinkType"] = 1,
+            ["Key"] = share.Key,
+            ["Passphrase"] = share.Passphrase,
+            ["PassphraseSignature"] = share.PassphraseSignature,
+            ["AddressID"] = share.AddressId,
+            ["AddressKeyID"] = share.AddressKeyId,
+            ["Memberships"] = new JsonArray(new JsonObject
+            {
+                ["MemberID"] = "member-1",
+                ["ShareID"] = ShareId,
+                ["AddressID"] = share.AddressId,
+                ["AddressKeyID"] = share.AddressKeyId,
+                ["Inviter"] = share.CreatorEmail,
+                ["Permissions"] = 6,
+                ["KeyPacket"] = string.Empty,
+                ["State"] = 1,
+                ["CreateTime"] = now,
+                ["ModifyTime"] = now,
+                ["Unlockable"] = true,
+            }),
+        };
+    }
+
+    private HttpResponseMessage MyFiles()
+    {
+        var share = Share ?? throw new InvalidOperationException("No volume yet");
+
+        return Ok(new JsonObject
+        {
+            ["Volume"] = new JsonObject { ["VolumeID"] = VolumeId, ["UsedSpace"] = 0 },
+            ["Share"] = new JsonObject
+            {
+                ["ShareID"] = ShareId,
+                ["CreatorEmail"] = share.CreatorEmail,
+                ["Key"] = share.Key,
+                ["Passphrase"] = share.Passphrase,
+                ["PassphraseSignature"] = share.PassphraseSignature,
+                ["AddressID"] = share.AddressId,
+            },
+            ["Link"] = SdkLink(_nodes[RootId!]),
+        });
+    }
+
+    // ---- The Windows client's shape.
+
+    private JsonObject LegacyLink(Node n)
+    {
+        var active = n.Active;
+        var link = new JsonObject
+        {
+            ["LinkID"] = n.Id,
+            ["ParentLinkID"] = n.ParentId,
+            ["Type"] = (int)n.Type,
+            ["Name"] = n.Name,
+            ["NameSignatureEmail"] = n.NameSignatureEmail,
+            ["Hash"] = n.Hash,
+            ["State"] = (int)n.State,
+            ["MIMEType"] = n.MediaType,
+            ["Attributes"] = 0,
+            ["NodeKey"] = n.NodeKey,
+            ["NodePassphrase"] = n.NodePassphrase,
+            ["NodePassphraseSignature"] = n.NodePassphraseSignature,
+            ["SignatureEmail"] = n.SignatureEmail,
+            ["CreateTime"] = n.CreateTime,
+            ["ModifyTime"] = n.ModifyTime,
+            ["Trashed"] = n.TrashTime,
+            ["SharingDetails"] = n.Id == RootId ? new JsonObject { ["ShareID"] = ShareId } : null,
+            ["XAttr"] = n.Type == LinkType.File ? active?.XAttr : n.FolderXAttr,
+        };
+
+        if (n.Type == LinkType.Folder)
+        {
+            link["FolderProperties"] = new JsonObject { ["NodeHashKey"] = n.NodeHashKey };
+        }
+        else
+        {
+            var file = new JsonObject
+            {
+                ["ContentKeyPacket"] = n.ContentKeyPacket,
+                ["ContentKeyPacketSignature"] = n.ContentKeyPacketSignature,
+                ["ActiveRevision"] = active is null ? null : new JsonObject
+                {
+                    ["ID"] = active.Id,
+                    ["CreateTime"] = active.CreateTime,
+                    ["Size"] = active.EncryptedSize,
+                    ["SignatureEmail"] = active.SignatureEmail,
+                    ["ChecksumVerified"] = active.ChecksumVerified,
+                    ["ManifestSignature"] = active.ManifestSignature,
+                    ["State"] = (int)active.State,
+                    ["Thumbnails"] = new JsonArray([.. active.Thumbnails.Values.Select(t => (JsonNode)new JsonObject
+                    {
+                        ["ThumbnailID"] = t.Id,
+                        ["Type"] = t.Type,
+                        ["Size"] = t.EncryptedSize,
+                    })]),
+                },
+            };
+            link["FileProperties"] = file;
+        }
+
+        return link;
+    }
+
+    private HttpResponseMessage LegacyChildren(string id, Dictionary<string, string> query)
+    {
+        if (!_nodes.TryGetValue(id, out var folder) || folder.Type != LinkType.Folder)
+        {
+            return Refuse(2501, "Folder not found");
+        }
+
+        var page = int.Parse(query.GetValueOrDefault("Page", "0"), CultureInfo.InvariantCulture);
+        var size = int.Parse(query.GetValueOrDefault("PageSize", "150"), CultureInfo.InvariantCulture);
+        var drafts = query.GetValueOrDefault("ShowAll") is "1" or "true";
+        var children = _order
+            .Where(n => n.ParentId == id && (n.State == LinkState.Active || (drafts && n.State == LinkState.Draft)))
+            .Skip(page * size)
+            .Take(size);
+
+        return Ok(new JsonObject { ["Links"] = new JsonArray([.. children.Select(n => (JsonNode)LegacyLink(n))]) });
+    }
+
+    private HttpResponseMessage CreateFolder(JsonObject json)
+    {
+        var parentId = Text(json, "ParentLinkID")!;
+        if (!_nodes.TryGetValue(parentId, out var parent) || parent.Type != LinkType.Folder || parent.State != LinkState.Active)
+        {
+            return Refuse(2501, "Parent folder not found");
+        }
+
+        if (NameTaken(parentId, Text(json, "Hash")))
+        {
+            return Refuse(2500, "A file or folder with that name already exists");
+        }
+
+        var email = Text(json, "SignatureAddress");
+        var folder = Add(new Node
+        {
+            Id = NewId("link"),
+            ParentId = parentId,
+            Type = LinkType.Folder,
+            State = LinkState.Active,
+            Name = Text(json, "Name")!,
+            Hash = Text(json, "Hash"),
+            NodeKey = Text(json, "NodeKey")!,
+            NodePassphrase = Text(json, "NodePassphrase")!,
+            NodePassphraseSignature = Text(json, "NodePassphraseSignature"),
+            NodeHashKey = Text(json, "NodeHashKey"),
+            SignatureEmail = email,
+            NameSignatureEmail = email,
+        });
+        Changed(folder, EventType.Create);
+
+        return Ok(new JsonObject { ["Folder"] = new JsonObject { ["ID"] = folder.Id } });
+    }
+
+    private HttpResponseMessage Rename(string id, JsonObject json) => Get(id, node =>
+    {
+        if (Text(json, "OriginalHash") is { } original && original != node.Hash && original != Text(json, "Hash"))
+        {
+            return Refuse(2000, "The item has changed since it was read");
+        }
+
+        if (NameTaken(node.ParentId!, Text(json, "Hash"), node.Id))
+        {
+            return Refuse(2500, "A file or folder with that name already exists");
+        }
+
+        node.Name = Text(json, "Name")!;
+        node.Hash = Text(json, "Hash");
+        node.NameSignatureEmail = Text(json, "NameSignatureEmail");
+        if (json.ContainsKey("MIMEType") && Text(json, "MIMEType") is { } media)
+        {
+            node.MediaType = media;
+        }
+
+        Changed(node, EventType.UpdateMetadata);
+
+        return Ok([]);
+    });
+
+    private HttpResponseMessage Move(string id, JsonObject json) => Get(id, node =>
+    {
+        var parentId = Text(json, "ParentLinkID")!;
+        if (Text(json, "OriginalHash") is { } original && original != node.Hash)
+        {
+            return Refuse(2000, "The item has changed since it was read");
+        }
+
+        if (!_nodes.TryGetValue(parentId, out var parent) || parent.Type != LinkType.Folder)
+        {
+            return Refuse(2501, "Destination folder not found");
+        }
+
+        if (NameTaken(parentId, Text(json, "Hash"), node.Id))
+        {
+            return Refuse(2500, "A file or folder with that name already exists");
+        }
+
+        node.ParentId = parentId;
+        node.NodePassphrase = Text(json, "NodePassphrase")!;
+        node.Name = Text(json, "Name")!;
+        node.Hash = Text(json, "Hash");
+        node.NameSignatureEmail = Text(json, "NameSignatureEmail");
+
+        // Sent only for an item signed anonymously; otherwise the old signature still signs the same passphrase.
+        if (Text(json, "NodePassphraseSignature") is { } signature)
+        {
+            node.NodePassphraseSignature = signature;
+        }
+
+        if (Text(json, "SignatureEmail") is { } email)
+        {
+            node.SignatureEmail = email;
+        }
+
+        Changed(node, EventType.UpdateMetadata);
+
+        return Ok([]);
+    });
+
+    private HttpResponseMessage Trash(JsonObject json)
+    {
+        var responses = new JsonArray();
+        foreach (var id in json["LinkIDs"]!.AsArray().Select(i => i!.GetValue<string>()))
+        {
+            if (_nodes.TryGetValue(id, out var node))
+            {
+                node.State = LinkState.Trashed;
+                node.TrashTime = Now();
+                Changed(node, EventType.UpdateMetadata);
+                responses.Add(new JsonObject { ["LinkID"] = id, ["Response"] = new JsonObject { ["Code"] = 1000 } });
+            }
+            else
+            {
+                responses.Add(new JsonObject { ["LinkID"] = id, ["Response"] = new JsonObject { ["Code"] = 2501, ["Error"] = "Not found" } });
+            }
+        }
+
+        return Ok(new JsonObject { ["Code"] = 1001, ["Responses"] = responses });
+    }
+
+    // ---- The SDK's shape.
+
+    private JsonObject SdkLink(Node n)
+    {
+        var active = n.Active;
+
+        return new JsonObject
+        {
+            ["Link"] = new JsonObject
+            {
+                ["LinkID"] = n.Id,
+                ["Type"] = (int)n.Type,
+                ["ParentLinkID"] = n.ParentId,
+                ["State"] = (int)n.State,
+                ["CreateTime"] = n.CreateTime,
+                ["ModifyTime"] = n.ModifyTime,
+                ["TrashTime"] = n.TrashTime,
+                ["Name"] = n.Name,
+                ["NameHash"] = n.Hash,
+                ["NodeKey"] = n.NodeKey,
+                ["NodePassphrase"] = n.NodePassphrase,
+                ["NodePassphraseSignature"] = n.NodePassphraseSignature,
+                ["SignatureEmail"] = n.SignatureEmail,
+                ["NameSignatureEmail"] = n.NameSignatureEmail,
+                ["OwnedBy"] = null,
+                ["ThirdParty"] = false,
+                ["Sdk"] = true,
+            },
+            ["File"] = n.Type != LinkType.File ? null : new JsonObject
+            {
+                ["MediaType"] = n.MediaType ?? "application/octet-stream",
+                ["TotalEncryptedSize"] = n.Revisions.Where(r => r.State != RevisionState.Draft).Sum(r => r.EncryptedSize),
+                ["ContentKeyPacket"] = n.ContentKeyPacket,
+                ["ContentKeyPacketSignature"] = n.ContentKeyPacketSignature,
+                ["ActiveRevision"] = active is null ? null : new JsonObject
+                {
+                    ["RevisionID"] = active.Id,
+                    ["CreateTime"] = active.CreateTime,
+                    ["EncryptedSize"] = active.EncryptedSize,
+                    ["ChecksumVerified"] = active.ChecksumVerified,
+                    ["ManifestSignature"] = active.ManifestSignature,
+                    ["XAttr"] = active.XAttr,
+                    ["SignatureEmail"] = active.SignatureEmail,
+                    ["ThirdParty"] = false,
+                    ["Sdk"] = true,
+                    ["Thumbnails"] = new JsonArray([.. active.Thumbnails.Values.Select(t => (JsonNode)new JsonObject
+                    {
+                        ["ThumbnailID"] = t.Id,
+                        ["Type"] = t.Type,
+                        ["Hash"] = Convert.ToBase64String(SHA256.HashData(_blobs[t.BlobId!])),
+                        ["EncryptedSize"] = t.EncryptedSize,
+                    })]),
+                },
+            },
+            ["Folder"] = n.Type != LinkType.Folder ? null : new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr },
+            ["Photo"] = null,
+            ["Album"] = null,
+            ["Sharing"] = n.Id == RootId ? new JsonObject { ["ShareID"] = ShareId, ["ShareURLID"] = null } : null,
+            ["Membership"] = null,
+        };
+    }
+
+    private HttpResponseMessage LinkDetails(JsonObject json)
+    {
+        // A file not yet committed is never shown (the SDK refuses drafts outright).
+        var links = json["LinkIDs"]!.AsArray()
+            .Select(i => _nodes.GetValueOrDefault(i!.GetValue<string>()))
+            .Where(n => n is not null && !(n.Type == LinkType.File && n.State == LinkState.Draft))
+            .Select(n => (JsonNode)SdkLink(n!));
+
+        return Ok(new JsonObject { ["Links"] = new JsonArray([.. links]) });
+    }
+
+    private HttpResponseMessage CreateFile(JsonObject json)
+    {
+        var parentId = Text(json, "ParentLinkID")!;
+        if (!_nodes.TryGetValue(parentId, out var parent) || parent.Type != LinkType.Folder || parent.State != LinkState.Active)
+        {
+            return Refuse(2501, "Parent folder not found");
+        }
+
+        var hash = Text(json, "Hash");
+        if (_order.FirstOrDefault(n => n.ParentId == parentId && n.Hash == hash && n.State is LinkState.Active or LinkState.Draft) is { } existing)
+        {
+            var draft = existing.Revisions.FirstOrDefault(r => r.State == RevisionState.Draft);
+
+            return Refuse(2500, "A file or folder with that name already exists", new JsonObject
+            {
+                ["ConflictLinkID"] = existing.Id,
+                ["ConflictRevisionID"] = existing.Active?.Id,
+                ["ConflictDraftRevisionID"] = existing.State == LinkState.Draft ? draft?.Id : null,
+                ["ConflictDraftClientUID"] = existing.State == LinkState.Draft ? draft?.ClientUid : null,
+            });
+        }
+
+        var email = Text(json, "SignatureAddress");
+        var file = Add(new Node
+        {
+            Id = NewId("link"),
+            ParentId = parentId,
+            Type = LinkType.File,
+            State = LinkState.Draft,
+            Name = Text(json, "Name")!,
+            Hash = hash,
+            NodeKey = Text(json, "NodeKey")!,
+            NodePassphrase = Text(json, "NodePassphrase")!,
+            NodePassphraseSignature = Text(json, "NodePassphraseSignature"),
+            SignatureEmail = email,
+            NameSignatureEmail = email,
+            MediaType = Text(json, "MIMEType"),
+            ContentKeyPacket = Text(json, "ContentKeyPacket"),
+            ContentKeyPacketSignature = Text(json, "ContentKeyPacketSignature"),
+        });
+        var revision = NewRevision(file, Text(json, "ClientUID"));
+
+        return Ok(new JsonObject { ["File"] = new JsonObject { ["ID"] = file.Id, ["RevisionID"] = revision.Id } });
+    }
+
+    private Revision NewRevision(Node file, string? clientUid)
+    {
+        var revision = new Revision
+        {
+            Id = NewId("revision"),
+            State = RevisionState.Draft,
+            ClientUid = clientUid,
+            VerificationCode = RandomNumberGenerator.GetBytes(32),
+        };
+        file.Revisions.Add(revision);
+
+        return revision;
+    }
+
+    private HttpResponseMessage CreateRevision(string id, JsonObject json) => Get(id, file =>
+    {
+        if (file.Revisions.FirstOrDefault(r => r.State == RevisionState.Draft) is { } draft)
+        {
+            return Refuse(2500, "A draft revision is already open", new JsonObject
+            {
+                ["ConflictLinkID"] = file.Id,
+                ["ConflictRevisionID"] = null,
+                ["ConflictDraftRevisionID"] = draft.Id,
+                ["ConflictDraftClientUID"] = draft.ClientUid,
+            }, HttpStatusCode.Conflict);
+        }
+
+        if (Text(json, "CurrentRevisionID") != file.Active?.Id)
+        {
+            return Refuse(2500, "The revision is no longer up to date", new JsonObject
+            {
+                ["ConflictLinkID"] = file.Id,
+                ["ConflictRevisionID"] = file.Active?.Id,
+                ["ConflictDraftRevisionID"] = null,
+                ["ConflictDraftClientUID"] = null,
+            }, HttpStatusCode.Conflict);
+        }
+
+        var revision = NewRevision(file, Text(json, "ClientUID"));
+
+        return Ok(new JsonObject { ["Revision"] = new JsonObject { ["ID"] = revision.Id } });
+    });
+
+    private HttpResponseMessage Verification(string id, string revisionId) => Get(id, file =>
+        file.Revisions.FirstOrDefault(r => r.Id == revisionId) is { } revision
+            ? Ok(new JsonObject
+            {
+                ["VerificationCode"] = Convert.ToBase64String(revision.VerificationCode),
+                ["ContentKeyPacket"] = file.ContentKeyPacket,
+            })
+            : Refuse(2501, "Revision not found"));
+
+    private HttpResponseMessage PrepareBlocks(JsonObject json)
+    {
+        var file = _nodes.GetValueOrDefault(Text(json, "LinkID")!);
+        var revision = file?.Revisions.FirstOrDefault(r => r.Id == Text(json, "RevisionID") && r.State == RevisionState.Draft);
+        if (revision is null)
+        {
+            return Refuse(2501, "Draft revision not found");
+        }
+
+        var uploads = new JsonArray();
+        foreach (var block in json["BlockList"]?.AsArray() ?? [])
+        {
+            var token = NewId("upload");
+            _uploads[token] = new PendingUpload(revision, block!["Index"]!.GetValue<int>(), null,
+                block["Hash"]?.GetValue<string>(), block["Verifier"]?["Token"]?.GetValue<string>(), block["EncSignature"]?.GetValue<string>());
+            uploads.Add(new JsonObject { ["BareURL"] = $"https://{StorageHost}/storage/blocks", ["Token"] = token });
+        }
+
+        var thumbnails = new JsonArray();
+        foreach (var thumbnail in json["ThumbnailList"]?.AsArray() ?? [])
+        {
+            var token = NewId("upload");
+            var type = thumbnail!["Type"]!.GetValue<int>();
+            _uploads[token] = new PendingUpload(revision, null, type, thumbnail["Hash"]?.GetValue<string>(), null, null);
+            thumbnails.Add(new JsonObject { ["BareURL"] = $"https://{StorageHost}/storage/blocks", ["Token"] = token, ["ThumbnailType"] = type });
+        }
+
+        return Ok(new JsonObject { ["UploadLinks"] = uploads, ["ThumbnailLinks"] = thumbnails });
+    }
+
+    private HttpResponseMessage StoreBlock(string? token, byte[] body, string? contentType)
+    {
+        if (token is null || !_uploads.Remove(token, out var upload))
+        {
+            return Respond(new JsonObject { ["Code"] = 2501, ["Error"] = "Unknown upload token" }, HttpStatusCode.NotFound);
+        }
+
+        var bytes = Multipart.FirstPart(body, contentType);
+        if (upload.Hash is { } hash && hash != Convert.ToBase64String(SHA256.HashData(bytes)))
+        {
+            return Refuse(2000, "The block does not match its hash");
+        }
+
+        var blobId = NewId("blob");
+        _blobs[blobId] = bytes;
+        if (upload.Index is { } index)
+        {
+            upload.Revision.Blocks[index] = new Block { Index = index, BlobId = blobId, EncSignature = upload.EncSignature };
+        }
+        else
+        {
+            upload.Revision.Thumbnails[upload.ThumbnailType!.Value] = new Thumbnail { Id = NewId("thumbnail"), Type = upload.ThumbnailType.Value, BlobId = blobId, EncryptedSize = bytes.Length };
+        }
+
+        return Ok([]);
+    }
+
+    private HttpResponseMessage ReadBlob(string blobId, string? token)
+    {
+        if (!_blobs.TryGetValue(blobId, out var bytes) || token != $"download-{blobId}")
+        {
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+    }
+
+    private HttpResponseMessage Commit(string id, string revisionId, JsonObject json) => Get(id, file =>
+    {
+        var revision = file.Revisions.FirstOrDefault(r => r.Id == revisionId);
+        if (revision is null)
+        {
+            return Refuse(2501, "Revision not found");
+        }
+
+        if (revision.State != RevisionState.Draft)
+        {
+            return Refuse(2511, "The revision is not a draft");
+        }
+
+        var indexes = revision.Blocks.Keys.Order().ToList();
+        if (!indexes.SequenceEqual(Enumerable.Range(1, indexes.Count)))
+        {
+            return Refuse(2000, "Blocks are missing");
+        }
+
+        var first = file.State == LinkState.Draft;
+        if (file.Active is { } previous)
+        {
+            previous.State = RevisionState.Obsolete;
+        }
+
+        revision.State = RevisionState.Active;
+        revision.CreateTime = Now();
+        revision.ManifestSignature = Text(json, "ManifestSignature");
+        revision.SignatureEmail = Text(json, "SignatureAddress");
+        revision.XAttr = Text(json, "XAttr");
+        revision.ChecksumVerified = json["ChecksumVerified"]?.GetValue<bool>() ?? false;
+        revision.EncryptedSize = revision.Blocks.Values.Sum(b => (long)_blobs[b.BlobId].Length) + revision.Thumbnails.Values.Sum(t => (long)t.EncryptedSize);
+        file.ActiveRevisionId = revision.Id;
+        file.State = LinkState.Active;
+        file.ModifyTime = Now();
+        Changed(file, first ? EventType.Create : EventType.Update);
+
+        return Ok([]);
+    });
+
+    private HttpResponseMessage RevisionAnswer(string id, string revisionId, Dictionary<string, string> query) => Get(id, file =>
+    {
+        var revision = file.Revisions.FirstOrDefault(r => r.Id == revisionId);
+        if (revision is null)
+        {
+            return Refuse(2501, "Revision not found");
+        }
+
+        var from = int.Parse(query.GetValueOrDefault("FromBlockIndex", "1"), CultureInfo.InvariantCulture);
+        var size = int.Parse(query.GetValueOrDefault("PageSize", BlockPageLimit.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+        var blocks = revision.Blocks.Values.Where(b => b.Index >= from).OrderBy(b => b.Index).Take(size);
+
+        return Ok(new JsonObject
+        {
+            ["Revision"] = new JsonObject
+            {
+                ["ID"] = revision.Id,
+                ["ClientUID"] = revision.ClientUid,
+                ["CreateTime"] = revision.CreateTime == 0 ? Now() : revision.CreateTime,
+                ["Size"] = revision.EncryptedSize,
+                ["State"] = (int)revision.State,
+                ["ManifestSignature"] = revision.ManifestSignature,
+                ["SignatureEmail"] = revision.SignatureEmail,
+                ["XAttr"] = revision.XAttr,
+                ["Thumbnails"] = new JsonArray([.. revision.Thumbnails.Values.Select(t => (JsonNode)new JsonObject
+                {
+                    ["ThumbnailID"] = t.Id,
+                    ["Type"] = t.Type,
+                    ["Hash"] = Convert.ToBase64String(SHA256.HashData(_blobs[t.BlobId!])),
+                    ["Size"] = t.EncryptedSize,
+                })]),
+                ["Blocks"] = new JsonArray([.. blocks.Select(b => (JsonNode)new JsonObject
+                {
+                    ["Index"] = b.Index,
+                    ["BareURL"] = $"https://{StorageHost}/storage/blobs/{b.BlobId}",
+                    ["Token"] = $"download-{b.BlobId}",
+                    ["Hash"] = Convert.ToBase64String(SHA256.HashData(_blobs[b.BlobId])),
+                    ["EncSignature"] = b.EncSignature,
+                })]),
+            },
+        });
+    });
+
+    private HttpResponseMessage DeleteDraftRevision(string id, string revisionId) => Get(id, file =>
+    {
+        var removed = file.Revisions.RemoveAll(r => r.Id == revisionId && r.State == RevisionState.Draft);
+
+        return removed > 0 ? Ok([]) : Refuse(2501, "Draft revision not found");
+    });
+
+    private HttpResponseMessage DeleteDrafts(JsonObject json)
+    {
+        var responses = new JsonArray();
+        foreach (var id in json["LinkIDs"]!.AsArray().Select(i => i!.GetValue<string>()))
+        {
+            var found = _nodes.TryGetValue(id, out var node) && node.State == LinkState.Draft;
+            if (found)
+            {
+                _nodes.Remove(id);
+                _order.Remove(node!);
+            }
+
+            responses.Add(new JsonObject
+            {
+                ["LinkID"] = id,
+                ["Response"] = found ? new JsonObject { ["Code"] = 1000 } : new JsonObject { ["Code"] = 2501, ["Error"] = "Not found" },
+            });
+        }
+
+        return Ok(new JsonObject { ["Code"] = 1001, ["Responses"] = responses });
+    }
+
+    /// <summary>Proton's numbers for an item's kind.</summary>
+    public enum LinkType
+    {
+        Folder = 1,
+        File = 2,
+    }
+
+    /// <summary>Proton's numbers for an item's state.</summary>
+    public enum LinkState
+    {
+        Draft = 0,
+        Active = 1,
+        Trashed = 2,
+    }
+
+    /// <summary>Proton's numbers for a version's state.</summary>
+    public enum RevisionState
+    {
+        Draft = 0,
+        Active = 1,
+        Obsolete = 2,
+    }
+
+    /// <summary>Proton's numbers for a change in the feed.</summary>
+    public static class EventType
+    {
+        public const int Delete = 0;
+        public const int Create = 1;
+        public const int Update = 2;
+        public const int UpdateMetadata = 3;
+    }
+
+    /// <summary>The share as the client made it, with the creating address filled in as the server does.</summary>
+    public sealed class ShareRecord
+    {
+        public required string Key { get; set; }
+
+        public required string Passphrase { get; set; }
+
+        public required string PassphraseSignature { get; set; }
+
+        public required string AddressId { get; set; }
+
+        public required string AddressKeyId { get; set; }
+
+        public required string CreatorEmail { get; set; }
+    }
+
+    /// <summary>A file or folder, every field as the client sent it (and as a test may change it).</summary>
+    public sealed class Node
+    {
+        public required string Id { get; init; }
+
+        public string? ParentId { get; set; }
+
+        public LinkType Type { get; init; }
+
+        public LinkState State { get; set; }
+
+        public required string Name { get; set; }
+
+        public string? Hash { get; set; }
+
+        public required string NodeKey { get; set; }
+
+        public required string NodePassphrase { get; set; }
+
+        public string? NodePassphraseSignature { get; set; }
+
+        public string? SignatureEmail { get; set; }
+
+        public string? NameSignatureEmail { get; set; }
+
+        public long CreateTime { get; set; } = Now();
+
+        public long ModifyTime { get; set; } = Now();
+
+        public long? TrashTime { get; set; }
+
+        public string? NodeHashKey { get; set; }
+
+        public string? FolderXAttr { get; set; }
+
+        public string? MediaType { get; set; }
+
+        /// <summary>Base64, as Proton's APIs carry it.</summary>
+        public string? ContentKeyPacket { get; set; }
+
+        public string? ContentKeyPacketSignature { get; set; }
+
+        public List<Revision> Revisions { get; } = [];
+
+        public string? ActiveRevisionId { get; set; }
+
+        public Revision? Active => Revisions.FirstOrDefault(r => r.Id == ActiveRevisionId && r.State == RevisionState.Active);
+    }
+
+    /// <summary>A version of a file: its blocks (in order), thumbnails and what was signed at the commit.</summary>
+    public sealed class Revision
+    {
+        public required string Id { get; init; }
+
+        public RevisionState State { get; set; }
+
+        public string? ClientUid { get; init; }
+
+        public long CreateTime { get; set; }
+
+        public required byte[] VerificationCode { get; init; }
+
+        public SortedDictionary<int, Block> Blocks { get; } = [];
+
+        public SortedDictionary<int, Thumbnail> Thumbnails { get; } = [];
+
+        public string? ManifestSignature { get; set; }
+
+        public string? SignatureEmail { get; set; }
+
+        public string? XAttr { get; set; }
+
+        public bool ChecksumVerified { get; set; }
+
+        public long EncryptedSize { get; set; }
+    }
+
+    public sealed class Block
+    {
+        public int Index { get; set; }
+
+        public required string BlobId { get; set; }
+
+        public string? EncSignature { get; set; }
+    }
+
+    public sealed class Thumbnail
+    {
+        public required string Id { get; init; }
+
+        public int Type { get; init; }
+
+        public string? BlobId { get; set; }
+
+        public int EncryptedSize { get; set; }
+    }
+
+    private sealed record PendingUpload(Revision Revision, int? Index, int? ThumbnailType, string? Hash, string? VerifierToken, string? EncSignature);
+
+    /// <summary>Reads the one part of a storage upload, from the raw request body.</summary>
+    private static class Multipart
+    {
+        public static byte[] FirstPart(byte[] body, string? contentType)
+        {
+            var boundary = contentType?.Split(';').Select(p => p.Trim())
+                .FirstOrDefault(p => p.StartsWith("boundary=", StringComparison.OrdinalIgnoreCase))?["boundary=".Length..].Trim('"')
+                ?? throw new InvalidOperationException("A storage upload without a multipart boundary");
+
+            var delimiter = Encoding.ASCII.GetBytes("--" + boundary);
+            var start = IndexOf(body, delimiter, 0);
+            var headersEnd = IndexOf(body, "\r\n\r\n"u8.ToArray(), start) + 4;
+            var end = IndexOf(body, [.. "\r\n"u8.ToArray(), .. delimiter], headersEnd);
+
+            return body[headersEnd..end];
+        }
+
+        private static int IndexOf(byte[] haystack, byte[] needle, int from)
+        {
+            var index = haystack.AsSpan(from).IndexOf(needle);
+
+            return index < 0 ? throw new InvalidOperationException("Malformed multipart body") : from + index;
+        }
+    }
+}

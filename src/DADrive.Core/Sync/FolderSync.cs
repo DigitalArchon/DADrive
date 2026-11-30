@@ -32,6 +32,9 @@ public sealed record FolderSyncOptions
 
     /// <summary>How long a file must have been left alone before it is uploaded. Proton's four seconds if not given.</summary>
     public TimeSpan? MinDelayBeforeFileUpload { get; init; }
+
+    /// <summary>How often the Drive's change feed is looked at. Proton's 90 seconds if not given (tests shorten it).</summary>
+    public TimeSpan? EventsPollingInterval { get; init; }
 }
 
 /// <summary>
@@ -99,7 +102,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         Directory.CreateDirectory(_stateDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-        var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload);
+        var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload, _options.EventsPollingInterval);
 
         var journalingFiles = new JournalingRemoteFileSystemClientFactory(_backend.FileSystemClients, _journal);
         var journalingEvents = new JournalingRemoteEventLogClientFactory(_backend.EventLogClients, _journal);
@@ -221,7 +224,7 @@ public sealed class FolderSync : IAsyncDisposable
     /// The engine's timings come from the settings file of Proton's Windows app (built in), with the engine's
     /// records directory and anything a caller changes on top.
     /// </summary>
-    internal static (AppConfig App, DriveApiConfig DriveApi) LoadEngineConfiguration(string stateDirectory, TimeSpan? minDelayBeforeFileUpload)
+    internal static (AppConfig App, DriveApiConfig DriveApi) LoadEngineConfiguration(string stateDirectory, TimeSpan? minDelayBeforeFileUpload, TimeSpan? eventsPollingInterval = null)
     {
         var overrides = new Dictionary<string, string?>
         {
@@ -232,6 +235,11 @@ public sealed class FolderSync : IAsyncDisposable
         if (minDelayBeforeFileUpload is { } delay)
         {
             overrides["MinDelayBeforeFileUpload"] = delay.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (eventsPollingInterval is { } interval)
+        {
+            overrides["DriveApi:EventsPollingInterval"] = interval.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         using var settings = Assembly.GetExecutingAssembly().GetManifestResourceStream("ProtonDrive.config.json")

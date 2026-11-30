@@ -12,8 +12,9 @@ namespace DADrive.Core.Tests;
 
 /// <summary>
 /// Stands in for Proton's servers underneath Proton's own HTTP pipeline (its handlers for sessions, retries and
-/// the rest all run): just enough of the browser sign-in, the session, the account and its keys, and the volume
-/// list. The keys are real, locked with the key password the browser hands over.
+/// the rest all run): the browser sign-in, the session, the account and its keys, the volume list and the change
+/// feed, and (once the client has made its volume) the Drive itself, in <see cref="Drive"/>. The keys are real,
+/// locked with the key password the browser hands over.
 /// </summary>
 internal sealed class FakeProton : HttpMessageHandler
 {
@@ -30,8 +31,15 @@ internal sealed class FakeProton : HttpMessageHandler
     public FakeProton()
     {
         _userKey = LockedKey("user");
-        _addressKey = LockedKey("address");
+        (_addressKey, AddressPublicKey) = LockedKeyAndPublicKey("address");
+        Drive = new FakeDrive(() => Email, () => FeedHead, place => FeedHead = place);
     }
+
+    /// <summary>The Drive: what the client stored, which a test acting as the server can change.</summary>
+    public FakeDrive Drive { get; }
+
+    /// <summary>The public half of the account's address key, as Proton gives it out.</summary>
+    public string AddressPublicKey { get; }
 
     public sealed record Request(HttpMethod Method, Uri Uri, string? AppVersion, string? UserAgent, string? Authorization, string? Session, string? Body);
 
@@ -77,7 +85,8 @@ internal sealed class FakeProton : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var bytes = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var body = request.Content is null ? null : Encoding.UTF8.GetString(bytes);
         Requests.Enqueue(new Request(
             request.Method,
             request.RequestUri!,
@@ -103,11 +112,12 @@ internal sealed class FakeProton : HttpMessageHandler
                 ("GET", "/core/v4/users") => Authenticated(request, User),
                 ("GET", "/core/v4/addresses") => Authenticated(request, Addresses),
                 ("GET", "/drive/volumes") => Authenticated(request, Volumes),
-                ("POST", "/drive/volumes") => Authenticated(request, CreateVolume),
+                ("POST", "/drive/volumes") => CreateVolume(request, body, bytes),
                 ("GET", "/drive/volumes/volume-1/events/latest") => Authenticated(request, () => new JsonObject { ["Code"] = 1000, ["EventID"] = $"event-{FeedHead}" }),
                 ("GET", var feed) when feed.StartsWith("/drive/volumes/volume-1/events/", StringComparison.Ordinal) =>
                     Authenticated(request, () => Changes(feed["/drive/volumes/volume-1/events/".Length..])),
-                _ => NotHere(request),
+                ("GET", "/core/v4/keys/all") => PublicKeys(request),
+                _ => DriveAnswer(request, body, bytes) ?? NotHere(request),
             };
         }
 
@@ -117,12 +127,14 @@ internal sealed class FakeProton : HttpMessageHandler
         return response;
     }
 
-    private static string LockedKey(string name)
+    private static string LockedKey(string name) => LockedKeyAndPublicKey(name).Locked;
+
+    private static (string Locked, string Public) LockedKeyAndPublicKey(string name)
     {
         using var key = PgpPrivateKey.Generate(name, Email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
         using var locked = key.Lock(Encoding.UTF8.GetBytes(KeyPassword));
 
-        return Encoding.ASCII.GetString(locked.ToBytes(PgpEncoding.AsciiArmor));
+        return (Encoding.ASCII.GetString(locked.ToBytes(PgpEncoding.AsciiArmor)), Encoding.ASCII.GetString(key.ToPublic().ToBytes(PgpEncoding.AsciiArmor)));
     }
 
     private static string? Header(HttpRequestMessage request, string name) =>
@@ -267,11 +279,13 @@ internal sealed class FakeProton : HttpMessageHandler
     {
         FeedRequests.Enqueue(anchor);
 
+        var from = int.TryParse(anchor.StartsWith("event-", StringComparison.Ordinal) ? anchor["event-".Length..] : anchor, out var place) ? place : 0;
+
         return new JsonObject
         {
             ["Code"] = 1000,
             ["EventID"] = $"event-{FeedHead}",
-            ["Events"] = new JsonArray(),
+            ["Events"] = Drive.EventsAfter(from),
             ["More"] = 0,
             ["Refresh"] = 0,
         };
@@ -280,15 +294,62 @@ internal sealed class FakeProton : HttpMessageHandler
     private JsonNode Volumes() => new JsonObject
     {
         ["Code"] = 1000,
-        ["Volumes"] = HasVolume ? new JsonArray(Volume()) : [],
+        ["Volumes"] = Drive.HasVolume ? new JsonArray(Drive.VolumeAnswer()) : HasVolume ? new JsonArray(Volume()) : [],
     };
 
-    private JsonNode CreateVolume()
+    /// <summary>The client makes its volume (a new account): from then on the Drive is real, with the client's keys.</summary>
+    private HttpResponseMessage CreateVolume(HttpRequestMessage request, string? body, byte[] bytes)
     {
-        VolumesCreated++;
-        HasVolume = true;
+        var answer = DriveAnswer(request, body, bytes)!;
+        if (answer.IsSuccessStatusCode)
+        {
+            VolumesCreated++;
+            HasVolume = true;
+        }
 
-        return new JsonObject { ["Code"] = 1000, ["Volume"] = Volume() };
+        return answer;
+    }
+
+    /// <summary>The Drive's answer, for a signed-in request (or, for file storage, one carrying its token).</summary>
+    private HttpResponseMessage? DriveAnswer(HttpRequestMessage request, string? body, byte[] bytes)
+    {
+        var storage = request.RequestUri!.Host == FakeDrive.StorageHost;
+        if (!storage && (SessionRevoked || AccessTokenExpired
+            || request.Headers.Authorization?.ToString() != $"Bearer {AccessToken}"
+            || Header(request, "x-pm-uid") != SessionId))
+        {
+            return Error(HttpStatusCode.Unauthorized, 401, "Invalid access token");
+        }
+
+        return Drive.Answer(
+            request.Method.Method,
+            request.RequestUri,
+            storage ? null : body,
+            bytes,
+            request.Content?.Headers.ContentType?.ToString(),
+            Header(request, "pm-storage-token"));
+    }
+
+    /// <summary>Public keys for an address: the account's own, or "no such address" (Proton's 33102).</summary>
+    private HttpResponseMessage PublicKeys(HttpRequestMessage request)
+    {
+        var email = request.RequestUri!.Query.TrimStart('?').Split('&')
+            .Select(p => p.Split('=', 2)).Where(p => p[0] == "Email").Select(p => Uri.UnescapeDataString(p[1])).FirstOrDefault();
+        if (!string.Equals(email, Email, StringComparison.OrdinalIgnoreCase))
+        {
+            return Error(HttpStatusCode.UnprocessableEntity, 33102, "Address does not exist");
+        }
+
+        return Json(new JsonObject
+        {
+            ["Code"] = 1000,
+            ["Address"] = new JsonObject { ["Keys"] = new JsonArray(new JsonObject { ["Flags"] = 3, ["PublicKey"] = AddressPublicKey }) },
+            ["Unverified"] = null,
+            ["CatchAll"] = null,
+            ["Warnings"] = new JsonArray(),
+            ["ProtonMX"] = true,
+            ["IsProton"] = 1,
+        });
     }
 
     private static JsonObject Volume() => new()
