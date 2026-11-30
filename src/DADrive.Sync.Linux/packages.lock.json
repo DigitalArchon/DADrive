@@ -183,6 +183,13 @@
         "resolved": "6.1.10.1",
         "contentHash": "/Tp2/e39e7z8hLtS4TXt0FNNZHbf5yNFfHS0/59soXlgOzZlyRZivvzWpvujyaWkTWWgecp/1nHxkuc5vntn7A=="
       },
+      "dadrive.sync.safety": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
       "proton.drive.sdk.sync.shared": {
         "type": "Project",
         "dependencies": {
@@ -199,13 +206,6 @@
           "Microsoft.Extensions.Http": "[10.0.14, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )",
           "morelinq": "[4.4.0, )"
-        }
-      },
-      "dadrive.sync.safety": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )"
         }
       }
     },

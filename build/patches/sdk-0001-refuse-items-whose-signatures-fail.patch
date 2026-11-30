@@ -1,0 +1,180 @@
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
+index 3c2d745..8a7046b 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
+@@ -64,9 +64,48 @@ internal static partial class DtoToMetadataConverter
+                 conversionResult.FailedDecryptionFields);
+         }
+ 
++        RequireVerified(conversionResult.Metadata.Node, linkDetailsDto);
++
+         return conversionResult;
+     }
+ 
++    /// <summary>
++    /// DA Drive: an item is used only if every signature on it checks out: its key's passphrase (and a folder's hash key),
++    /// its name, a file's content key and its readable extended attributes. Otherwise its keys could be ones the server
++    /// made, and anything encrypted to them would be readable by the server. Thrown before anything is cached.
++    /// </summary>
++    private static void RequireVerified(Node node, LinkDetailsDto linkDetailsDto)
++    {
++        var id = node.Uid.ToString();
++        var link = linkDetailsDto.Link;
++        var revision = linkDetailsDto.File?.ActiveRevision ?? linkDetailsDto.Photo?.ActiveRevision;
++
++        // Anonymous (an upload through a link, checked against the folder's key) only if every part says so: a mix would
++        // let some parts be checked against the item's own key, which for an item the server made is the server's.
++        var anonymous = string.IsNullOrEmpty(link.SignatureEmailAddress);
++        if (anonymous != string.IsNullOrEmpty(link.NameSignatureEmailAddress)
++            || (revision is not null && anonymous != string.IsNullOrEmpty(revision.SignatureEmailAddress)))
++        {
++            throw new UnverifiedNodeException("item", id, "it is anonymous in some parts and signed in others");
++        }
++
++        Require(node.KeyAuthor, "key");
++        Require(node.NameAuthor, "name");
++
++        if (node is FileNode { ActiveRevision.ContentAuthor: { } contentAuthor })
++        {
++            Require(contentAuthor, "content key");
++        }
++
++        void Require(Result<Author, SignatureVerificationError> author, string what)
++        {
++            if (author.TryGetError(out var error))
++            {
++                throw new UnverifiedNodeException("item", id, $"its {what} is not signed by its author ({error.Message})");
++            }
++        }
++    }
++
+     private static async Task<FileMetadataConversionResult> ConvertFileMetadataAsync(
+         ProtonDriveClient client,
+         VolumeId volumeId,
+@@ -109,6 +148,13 @@ internal static partial class DtoToMetadataConverter
+         ExtendedAttributes? extendedAttributes = null;
+         if (decryptionResult.ExtendedAttributes.TryGetValue(out var extendedAttributesOutput))
+         {
++            // DA Drive: details that can be read but are not signed by their author make the item unverified (ones that
++            // cannot be read at all are treated as missing, as before).
++            if (extendedAttributesOutput.AuthorshipVerificationFailure is { } attributesVerificationFailure)
++            {
++                throw new UnverifiedNodeException("item", uid.ToString(), $"its details are not signed by its author ({attributesVerificationFailure.Status})");
++            }
++
+             extendedAttributes = extendedAttributesOutput.Data;
+         }
+ 
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/NodeOperations.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/NodeOperations.cs
+index 2dc97a2..bf67e08 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/NodeOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/NodeOperations.cs
+@@ -454,6 +454,8 @@ internal static class NodeOperations
+             shareDto.Id,
+             shareDto.Key,
+             shareDto.Passphrase,
++            shareDto.PassphraseSignature,
++            shareDto.CreatorEmailAddress,
+             shareDto.MembershipAddressId,
+             nodeUid,
+             ShareType.Main,
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/PhotosNodeOperations.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/PhotosNodeOperations.cs
+index 0a27d23..74f010f 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/PhotosNodeOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/PhotosNodeOperations.cs
+@@ -34,6 +34,8 @@ internal static class PhotosNodeOperations
+                 shareDto.Id,
+                 shareDto.Key,
+                 shareDto.Passphrase,
++                shareDto.PassphraseSignature,
++                shareDto.CreatorEmailAddress,
+                 shareDto.MembershipAddressId,
+                 nodeUid,
+                 ShareType.Photos,
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs
+new file mode 100644
+index 0000000..03d4de2
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs
+@@ -0,0 +1,35 @@
++using System.Security.Cryptography;
++
++namespace Proton.Drive.Sdk.Nodes;
++
++/// <summary>
++/// DA Drive: an item, or the share at the root of its keys, whose signatures do not check out against trusted keys (the
++/// user's own, or the item's own and its folder's keys where Proton's format uses those). Nothing is encrypted to its
++/// keys and nothing of it is used. It derives from <see cref="CryptographicException"/>, so that callers treat it like an
++/// item that cannot be decrypted, never like one that is gone.
++/// </summary>
++public sealed class UnverifiedNodeException : CryptographicException
++{
++    public UnverifiedNodeException()
++    {
++    }
++
++    public UnverifiedNodeException(string message)
++        : base(message)
++    {
++    }
++
++    public UnverifiedNodeException(string message, Exception innerException)
++        : base(message, innerException)
++    {
++    }
++
++    public UnverifiedNodeException(string objectType, string objectId, string problem)
++        : base($"The {objectType} {objectId} could not be verified: {problem}")
++    {
++        ObjectId = objectId;
++    }
++
++    /// <summary>The item's or share's ID, when known.</summary>
++    public string? ObjectId { get; }
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Shares/ShareCrypto.cs b/client/cs/src/Proton.Drive.Sdk/Shares/ShareCrypto.cs
+index 73ea8e8..cfe63da 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Shares/ShareCrypto.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Shares/ShareCrypto.cs
+@@ -13,6 +13,8 @@ internal static class ShareCrypto
+         ShareId shareId,
+         PgpArmoredSecretKey lockedKey,
+         PgpArmoredMessage passphraseMessage,
++        PgpArmoredSignature passphraseSignature,
++        string creatorEmailAddress,
+         AddressId addressId,
+         NodeUid rootFolderId,
+         ShareType shareType,
+@@ -23,6 +25,19 @@ internal static class ShareCrypto
+         // FIXME use node if available instead of address key
+         var passphrase = new PgpPrivateKeyRing(addressKeys).Decrypt(passphraseMessage.Unarmored.Span);
+ 
++        // DA Drive: the share's key must be the one its creator made: its passphrase signed by one of the creator's keys,
++        // which the account client gives only for the user's own addresses. Otherwise a server could put a key of its own
++        // at the root of everything below the share.
++        var creatorKeys = await client.Account.GetAddressPublicKeysAsync(creatorEmailAddress, cancellationToken).ConfigureAwait(false);
++        var status = creatorKeys.Count > 0
++            ? new PgpKeyRing(creatorKeys).Verify(passphrase, passphraseSignature.Unarmored.Span).Status
++            : PgpVerificationStatus.NoVerifier;
++
++        if (status is not PgpVerificationStatus.Ok)
++        {
++            throw new UnverifiedNodeException("share", shareId.ToString(), $"its key is not signed by its owner ({status})");
++        }
++
+         var key = lockedKey.Unarmored.Unlock(passphrase);
+ 
+         var share = new Share(shareId, rootFolderId, addressId, shareType);
+diff --git a/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs b/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs
+index c67a74c..c799e1a 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs
+@@ -25,6 +25,8 @@ internal static class ShareOperations
+                     shareId,
+                     response.Key,
+                     response.Passphrase,
++                    response.PassphraseSignature,
++                    response.CreatorEmailAddress,
+                     membershipAddressId,
+                     rootFolderId,
+                     response.Type,

@@ -38,7 +38,7 @@ cp "$ffi/target/x86_64-unknown-linux-gnu/release/libproton_crypto.so" \
 echo "== 2/4 Proton.Cryptography and its tests"
 "$dotnet" test --project "$up/dotnet-crypto/tests/dotnet/Proton.Cryptography.Tests.csproj"
 "$dotnet" pack "$up/dotnet-crypto/src/dotnet/Proton.Cryptography.csproj" \
-    -c Release -p:Version=0.40.1 --output "$feed" -v q
+    -c Release -p:Version=0.40.1 -p:ContinuousIntegrationBuild=true --output "$feed" -v q
 
 echo "== 3/4 Drive SDK"
 # CryptoBackend=rust selects Proton.Cryptography 0.40.1 (the default is still the Go build).
@@ -48,9 +48,20 @@ for project in \
     client/cs/src/Proton.Drive.Sdk/Proton.Drive.Sdk.csproj \
     incubating/account/cs/src/Proton.Drive.Sdk.Account/Proton.Drive.Sdk.Account.csproj; do
     "$dotnet" pack "$up/sdk/$project" \
-        -c Release -p:Version=0.32.1-rust -p:CryptoBackend=rust \
+        -c Release -p:Version=0.32.1-rust -p:CryptoBackend=rust -p:ContinuousIntegrationBuild=true \
         --output "$feed" -v q
 done
+
+# The same build must give the same packages, or the lock files (which pin each package's hash) refuse them: build paths
+# are mapped away above, and the packages' own time stamps are fixed here.
+"$dotnet" run "$root/build/normalize-nupkg.cs" -- "$feed"/*.nupkg
+
+# This project's patches change these packages but not their versions, and NuGet keeps every package it has unpacked
+# by version alone: a copy unpacked before a patch changed would go on being used. The lock files then refuse it (its
+# content hash no longer matches), but only after a confusing failure; so drop the old copies here.
+packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
+rm -rf -- "$packages/proton.cryptography/0.40.1" "$packages/proton.sdk/0.32.1-rust" \
+    "$packages/proton.drive.sdk/0.32.1-rust" "$packages/proton.drive.sdk.account/0.32.1-rust"
 
 echo "== 4/4 Sync engine and app logic"
 "$dotnet" build "$up/windows-drive/src/Proton.Drive.App/Proton.Drive.App.csproj" -c Debug -v q

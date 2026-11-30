@@ -292,7 +292,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
 | 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
 | H | A held state in the engine | M-L | Done for items that cannot be decrypted (patch 0007; R1 passes); verification failures join in Phase 2 |
-| 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path and the accept step to do |
+| 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path done (patch sdk-0001; A1, A2 and A3 on the SDK's reads pass); root share pin, moves, dry run and the accept step to do |
 | 3 | Names and metadata | M | Not started |
 | 5 | Guards for what already passes | S | Not started |
 | 4 | Other people's keys and links | M | Before any sharing ships |
@@ -477,8 +477,28 @@ The engine must be able to keep an item it will not sync, without deleting it an
 - The content key is still checked against the file's own key **and** its author's address keys, against the note
   above: Proton's older clients signed it with the address key, and since Phase 1 those can only be the user's own
   unlocked keys, so this costs no security and keeps old data readable.
-- **Still to do in Phase 2:** the SDK path (a server could answer the legacy check and the SDK's own reads
-  differently), the root share check (A1b), moves (B4), and the accept step for held items.
+- **SDK path done 2026-11-30 (patch `sdk-0001`).** The SDK now refuses, with `UnverifiedNodeException` (a
+  `CryptographicException`, thrown before anything is cached), an item whose key passphrase, folder hash key, name,
+  content key or readable extended attributes fail their check, or that is anonymous in some parts and signed in
+  others; and a share whose passphrase is not signed by its creator, checked with the keys the account client gives,
+  which since Phase 1 are only the user's own. Tests, each run first against the unpatched SDK to see the attack work,
+  with the stand-in Drive showing the SDK's reads a different item than the checked path sees
+  (`FakeDrive.ShowSdkOtherwise`):
+  - **A2** (SDK view): a folder shown with a key of the server's; before the patch the letter put in it was readable by
+    the server.
+  - **A3** (SDK view): a file shown with a content key of the server's (also on the upload verification call); before
+    the patch the next edit was committed as a new version under that key.
+  - **A1**: a share of the server's making named as the root of the SDK's key chain, with the path down to the folder
+    remade below it as anonymous uploads, so that every item checks out against the key above it and every one of
+    those keys is the server's. Only the share's signature gives it away; the test checks that this is what refused it.
+- **Packages made reproducible on the way.** Patching the SDK showed that `dotnet pack` stamps each package with the
+  time it was made, so rebuilding the upstream chain gave packages that the lock files (which pin each package's hash)
+  refused. `build/build-upstream.sh` now maps build paths away (`ContinuousIntegrationBuild`) and rewrites each package
+  with one fixed time (`build/normalize-nupkg.cs`). The native crypto library is not yet checked for being identical
+  when built on another machine (Rust embeds paths).
+- **Still to do in Phase 2:** the root share check (A1b: the SDK still follows the share the server names, though now
+  only one signed by the user), moves (B4), a dry run of the checks over the whole Drive, and the accept step for held
+  items.
 
 ### Phase 3: names and metadata (size M)
 

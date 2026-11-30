@@ -325,7 +325,7 @@
           "Avalonia.Fonts.Inter": "[11.3.23, )",
           "Avalonia.Themes.Fluent": "[11.3.23, )",
           "CommunityToolkit.Mvvm": "[8.4.2, )",
-          "DADrive.Ipc": "[1.0.0, )"
+          "DADrive.Ipc": "[0.1.0, )"
         }
       },
       "dadrive.ipc": {

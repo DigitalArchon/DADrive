@@ -268,7 +268,7 @@
       "Proton.Cryptography": {
         "type": "Transitive",
         "resolved": "0.40.1",
-        "contentHash": "sUwml8H1ar3WOA8jK9ZhrwVd5p07Y/jw97L3UgDKRBmMIVdhAzq6RYDfHGSy9gv4mHsn9V569nm07zjDqtaM8Q==",
+        "contentHash": "oNdEl8ZEq6y7II+dxK3S+Ne07JdvE31HZs775Fncg0t6StY1RIQjftZYdJSYKhGApunsUNLZORpZ4XYAsIS5aA==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2"
         }
@@ -276,7 +276,7 @@
       "Proton.Drive.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "vjeP1RFwtNEGGktU6ET0dVHxxs8cRtLHs0A4rtmnxSfUpZ2F9rYnn5qhg68KCIJUXxloy9CmhkJieVEn8bzg2Q==",
+        "contentHash": "/KLqhEjSoP7oBRt+U/rNqBPgJJXmTB+f13AzW1jBBEZq33yxDL6Y8GxXEHbX4dXQawFTPdGQ7DIe5GpMlGG8Iw==",
         "dependencies": {
           "Microsoft.Extensions.Http": "10.0.13",
           "Microsoft.IO.RecyclableMemoryStream": "3.0.1",
@@ -288,7 +288,7 @@
       "Proton.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "Flzra1mN0BOB6nrkM+19R2w0sC0AKO0pU6bXzDsXHLBvNP/thdOGlUzDyzHJO6C8YC6M9hR+4+FmD9f3NwdE0g==",
+        "contentHash": "fnByHkOxJ8XlIKrGfjBubl1VG5wDUL977XmMcCXRHUhDw26SbWwGpnxflpJcmK+ShSkJePDvjdFhkw0xFnIvHg==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2",
           "Microsoft.Data.Sqlite.Core": "10.0.13",
@@ -391,6 +391,47 @@
         "resolved": "6.1.10.1",
         "contentHash": "/Tp2/e39e7z8hLtS4TXt0FNNZHbf5yNFfHS0/59soXlgOzZlyRZivvzWpvujyaWkTWWgecp/1nHxkuc5vntn7A=="
       },
+      "dadrive.ipc": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )"
+        }
+      },
+      "dadrive.secrets": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )"
+        }
+      },
+      "dadrive.sync.journal": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
+      "dadrive.sync.linux": {
+        "type": "Project",
+        "dependencies": {
+          "DADrive.Sync.Safety": "[0.1.0, )",
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
+      "dadrive.sync.safety": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
+      "dadrive.sync.testdrive": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
       "proton.drive.sdk.sync.adapter": {
         "type": "Project",
         "dependencies": {
@@ -454,54 +495,13 @@
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )",
           "morelinq": "[4.4.0, )"
         }
-      },
-      "dadrive.ipc": {
-        "type": "Project",
-        "dependencies": {
-          "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )"
-        }
-      },
-      "dadrive.secrets": {
-        "type": "Project",
-        "dependencies": {
-          "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )"
-        }
-      },
-      "dadrive.sync.journal": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )"
-        }
-      },
-      "dadrive.sync.linux": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )",
-          "DADrive.Sync.Safety": "[1.0.0, )"
-        }
-      },
-      "dadrive.sync.safety": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )"
-        }
-      },
-      "dadrive.sync.testdrive": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )"
-        }
       }
     },
     "net10.0/linux-x64": {
       "Proton.Cryptography": {
         "type": "Transitive",
         "resolved": "0.40.1",
-        "contentHash": "sUwml8H1ar3WOA8jK9ZhrwVd5p07Y/jw97L3UgDKRBmMIVdhAzq6RYDfHGSy9gv4mHsn9V569nm07zjDqtaM8Q==",
+        "contentHash": "oNdEl8ZEq6y7II+dxK3S+Ne07JdvE31HZs775Fncg0t6StY1RIQjftZYdJSYKhGApunsUNLZORpZ4XYAsIS5aA==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2"
         }

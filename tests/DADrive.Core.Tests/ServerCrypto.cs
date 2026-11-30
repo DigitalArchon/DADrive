@@ -100,6 +100,69 @@ internal static class ServerCrypto
         return folderKey;
     }
 
+    /// <summary>
+    /// Replaces a file's content key with one of the server's, encrypted to the file's public key as a server can, and
+    /// signed by <paramref name="signer"/>. A new version encrypted with it would be readable by the server.
+    /// </summary>
+    public static PgpSessionKey ReplaceContentKey(FakeDrive.Node file, PgpPrivateKey signer)
+    {
+        var contentKey = PgpSessionKey.Generate();
+        using var locked = PgpSecretKey.Import(Encoding.ASCII.GetBytes(file.NodeKey), PgpEncoding.AsciiArmor);
+        var publicPart = (PgpKey)typeof(PgpSecretKey).GetProperty("Base", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(locked)!;
+
+        using var packets = new MemoryStream();
+        contentKey.ToKeyPackets(new PgpKeyRing([publicPart]), packets, timeProviderOverride: TimeProvider.System);
+        file.ContentKeyPacket = Convert.ToBase64String(packets.ToArray());
+        file.ContentKeyPacketSignature = SignDetached(signer, contentKey.Export());
+
+        return contentKey;
+    }
+
+    /// <summary>
+    /// A share of the server's making: a key it holds, its passphrase encrypted to the user's address key (a public key,
+    /// so any server has it) and signed by <paramref name="signer"/>, said to be made by <paramref name="creatorEmail"/>.
+    /// </summary>
+    public static FakeDrive.ShareRecord MakeShare(FakeDrive drive, string addressPublicKey, PgpPrivateKey signer, string creatorEmail, out PgpPrivateKey shareKey)
+    {
+        var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        shareKey = NewKey("Drive key <no-reply@proton.me>");
+        var own = drive.Share!;
+
+        return new FakeDrive.ShareRecord
+        {
+            Key = Locked(shareKey, passphrase),
+            Passphrase = EncryptTo(PublicKey(addressPublicKey), Encoding.ASCII.GetBytes(passphrase)),
+            PassphraseSignature = SignDetached(signer, Encoding.ASCII.GetBytes(passphrase)),
+            AddressId = own.AddressId,
+            AddressKeyId = own.AddressKeyId,
+            CreatorEmail = creatorEmail,
+        };
+    }
+
+    /// <summary>
+    /// Makes an item anew under a key of the server's, as if it had been uploaded anonymously (through a link) into a
+    /// folder whose key is <paramref name="parentKey"/>: its passphrase and name encrypted to that key and signed with it,
+    /// and no emails. Such an item checks out against its folder's key, which here is the server's too.
+    /// </summary>
+    public static PgpPrivateKey ReKeyAnonymously(FakeDrive.Node node, PgpPrivateKey parentKey, string name)
+    {
+        var passphrase = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        var key = NewKey("Drive key <no-reply@proton.me>");
+
+        node.NodeKey = Locked(key, Encoding.ASCII.GetString(passphrase));
+        node.NodePassphrase = EncryptTo(parentKey.ToPublic(), passphrase);
+        node.NodePassphraseSignature = SignDetached(parentKey, passphrase);
+        node.Name = EncryptAndSign(parentKey.ToPublic(), Encoding.UTF8.GetBytes(name), parentKey);
+        node.SignatureEmail = null;
+        node.NameSignatureEmail = null;
+        if (node.Type == FakeDrive.LinkType.Folder)
+        {
+            node.NodeHashKey = EncryptAndSign(key.ToPublic(), Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))), key);
+        }
+
+        return key;
+    }
+
     /// <summary>Whether the server can open a message with a key it holds.</summary>
     public static bool CanDecrypt(PgpPrivateKey key, string armoredMessage)
     {

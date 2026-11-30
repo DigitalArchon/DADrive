@@ -32,6 +32,7 @@ internal sealed class FakeDrive
     private readonly List<Node> _order = [];
     private readonly Dictionary<string, PendingUpload> _uploads = [];
     private readonly Dictionary<string, byte[]> _blobs = [];
+    private readonly Dictionary<string, Node> _sdkView = [];
     private int _next = 1;
 
     public FakeDrive(Func<string> ownerEmail, Func<int> feedHead, Action<int> setFeedHead)
@@ -47,6 +48,9 @@ internal sealed class FakeDrive
     public ShareRecord? Share { get; private set; }
 
     public string? RootId { get; private set; }
+
+    /// <summary>Shares besides the volume's own, by ID: ones a test made, acting as the server.</summary>
+    public Dictionary<string, ShareRecord> OtherShares { get; } = [];
 
     /// <summary>Every change, in order: the place in the feed, the kind (Proton's numbers), and the item.</summary>
     public List<(int Place, int Type, string LinkId)> Events { get; } = [];
@@ -107,6 +111,19 @@ internal sealed class FakeDrive
     /// <summary>An ID for a new item, as the server gives them.</summary>
     public string NewLinkId() => NewId("link");
 
+    /// <summary>
+    /// As a server can: shows the SDK's reads a copy of an item, changed by <paramref name="change"/>, while the Windows
+    /// client's own reads (and the change feed) still see the item as stored. Nothing is announced.
+    /// </summary>
+    public Node ShowSdkOtherwise(Node node, Action<Node> change)
+    {
+        var copy = node.Copy();
+        change(copy);
+        _sdkView[node.Id] = copy;
+
+        return copy;
+    }
+
     /// <summary>As a server can: puts an item of its own making into the Drive, and announces it.</summary>
     public Node Plant(Node node)
     {
@@ -148,7 +165,8 @@ internal sealed class FakeDrive
             ("POST", ["drive", "volumes"]) => CreateVolume(json!),
 
             // The Windows client's own API.
-            ("GET", ["drive", "shares", ShareId]) => Ok(ShareAnswer()),
+            ("GET", ["drive", "shares", ShareId]) => Ok(ShareAnswer(ShareId, Share ?? throw new InvalidOperationException("No volume yet"))),
+            ("GET", ["drive", "shares", var other]) when OtherShares.TryGetValue(other, out var share) => Ok(ShareAnswer(other, share)),
             ("GET", ["drive", "shares", ShareId, "links", var id]) => Get(id, n => Ok(new JsonObject { ["Link"] = LegacyLink(n) })),
             ("GET", ["drive", "shares", ShareId, "folders", var id, "children"]) => LegacyChildren(id, query),
             ("POST", ["drive", "shares", ShareId, "folders"]) => CreateFolder(json!),
@@ -280,14 +298,13 @@ internal sealed class FakeDrive
         return Ok(new JsonObject { ["Volume"] = VolumeAnswer() });
     }
 
-    private JsonObject ShareAnswer()
+    private JsonObject ShareAnswer(string shareId, ShareRecord share)
     {
-        var share = Share ?? throw new InvalidOperationException("No volume yet");
         var now = Now();
 
         return new JsonObject
         {
-            ["ShareID"] = ShareId,
+            ["ShareID"] = shareId,
             ["VolumeID"] = VolumeId,
             ["Type"] = 1,
             ["State"] = 1,
@@ -305,7 +322,7 @@ internal sealed class FakeDrive
             ["Memberships"] = new JsonArray(new JsonObject
             {
                 ["MemberID"] = "member-1",
-                ["ShareID"] = ShareId,
+                ["ShareID"] = shareId,
                 ["AddressID"] = share.AddressId,
                 ["AddressKeyID"] = share.AddressKeyId,
                 ["Inviter"] = share.CreatorEmail,
@@ -541,6 +558,7 @@ internal sealed class FakeDrive
 
     private JsonObject SdkLink(Node n)
     {
+        n = _sdkView.GetValueOrDefault(n.Id) ?? n;
         var active = n.Active;
 
         return new JsonObject
@@ -594,7 +612,7 @@ internal sealed class FakeDrive
             ["Folder"] = n.Type != LinkType.Folder ? null : new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr },
             ["Photo"] = null,
             ["Album"] = null,
-            ["Sharing"] = n.Id == RootId ? new JsonObject { ["ShareID"] = ShareId, ["ShareURLID"] = null } : null,
+            ["Sharing"] = (n.SharedAs ?? (n.Id == RootId ? ShareId : null)) is { } sharedAs ? new JsonObject { ["ShareID"] = sharedAs, ["ShareURLID"] = null } : null,
             ["Membership"] = null,
         };
     }
@@ -703,7 +721,7 @@ internal sealed class FakeDrive
             ? Ok(new JsonObject
             {
                 ["VerificationCode"] = Convert.ToBase64String(revision.VerificationCode),
-                ["ContentKeyPacket"] = file.ContentKeyPacket,
+                ["ContentKeyPacket"] = (_sdkView.GetValueOrDefault(id) ?? file).ContentKeyPacket,
             })
             : Refuse(2501, "Revision not found"));
 
@@ -976,11 +994,23 @@ internal sealed class FakeDrive
 
         public string? ContentKeyPacketSignature { get; set; }
 
-        public List<Revision> Revisions { get; } = [];
+        public List<Revision> Revisions { get; private set; } = [];
 
         public string? ActiveRevisionId { get; set; }
 
+        /// <summary>The share the item is the root of, if a test says so (the volume's root is its share's anyway).</summary>
+        public string? SharedAs { get; set; }
+
         public Revision? Active => Revisions.FirstOrDefault(r => r.Id == ActiveRevisionId && r.State == RevisionState.Active);
+
+        /// <summary>A copy of every field; the versions are the same ones.</summary>
+        public Node Copy()
+        {
+            var copy = (Node)MemberwiseClone();
+            copy.Revisions = [.. Revisions];
+
+            return copy;
+        }
     }
 
     /// <summary>A version of a file: its blocks (in order), thumbnails and what was signed at the commit.</summary>

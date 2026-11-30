@@ -235,7 +235,9 @@ else's keys are fetched or trusted: DA Drive does not share, so it never needs t
 share it belongs to, the item's key, its name, a folder's hash key, a file's content key and
 its signed details must all verify. An item that is anonymous in some parts and signed in
 others is refused too, so a server cannot blank one email to have part of an item checked
-against a key it made.
+against a key it made. This holds on both of the paths Proton's code reads items by: the
+sync engine's own, and the SDK's, which reads a folder or file again for every upload, new
+version and download. So a server cannot show the checks one thing and the upload another.
 
 <a id="held-items"></a>**Items that fail are held.** Refusing an item must not cost you data,
 and must not stop everything else. A plain refusal would do both: the sync engine takes an
@@ -270,7 +272,7 @@ about what the server stores and no client can change; DA Drive aims to pass the
 
 | # | Attack | Proton's Windows client | DA Drive now |
 |---|---|---|---|
-| 1 | Key material the server can swap | Fails | **Mostly fixed**: swapped folder and file keys and content keys are refused and held when items are read. The SDK's own reads, used for uploads and downloads, still to do |
+| 1 | Key material the server can swap | Fails | **Fixed**: a swapped share, folder or file key, or content key, is refused, and the item is held. Still to do: holding the SDK to the share recorded at sign-in |
 | 2 | Public keys the server can swap | Fails | **Fixed** for your own keys. No one else's keys are used |
 | 3 | Downgrade to weaker encryption | Passes | Passes |
 | 4 | Leaks through shared links | Not applicable | Not applicable: DA Drive makes no links |
@@ -278,8 +280,8 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
 | 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, but names within a folder can be swapped or rolled back, and a file rolled back to an older version. Planned: detect it |
 | 8 | Metadata the server can change | Partly fails | Partly: a changed author is refused. Still to do: the file type, the server's fallback size and time, its "checksum verified" flag |
-| 9 | Files planted by the server | Fails | **Fixed when items are read**; the SDK's own reads still to do |
-| 10 | Folders planted by the server | Fails | **Fixed when items are read**; nothing is uploaded into a planted folder |
+| 9 | Files planted by the server | Fails | **Fixed**: held, not synced. Moves of anonymous uploads still to do |
+| 10 | Folders planted by the server | Fails | **Fixed**: held, and nothing is uploaded into a planted folder |
 | 11 | Plaintext leaks | Passes | Passes |
 | 12 | Metadata visible to the server | Fails | Cannot be fixed by a client |
 | 13 | Folder structure visible to the server | Fails | Cannot be fixed by a client |
@@ -291,15 +293,14 @@ is from reading the current code, not from the study.
 ## What is not done yet
 
 The hostile-server work is in phases. Done: the quick fixes (downloads, the network), the
-test server, trusted keys, held items, and the checks when items are read. Still to do, in
-order:
+test server, trusted keys, held items, and the checks on both paths that read items. Still to
+do, in order:
 
-- **The SDK's own reads.** Uploads, new versions and downloads go through Proton's SDK, which
-  reads the folder or file again on its own, and does not yet refuse what fails. Every such
-  operation first reads the item through the checked path, so a server would have to give the
-  two paths different answers. Closing that gap means changing the SDK itself. The SDK also
-  takes whichever share the server names as the root of your keys; DA Drive will hold it to
-  the one recorded when you signed in.
+- **The share at the root.** Proton's SDK takes whichever share the server names as the root
+  of your keys. It now has to be one signed by you, so a share of the server's making is
+  refused; DA Drive will also hold it to the one recorded when you signed in.
+- **A dry run.** A check you can run over your whole Drive, before syncing an older account,
+  that lists what would be held.
 - **Accepting a held item.** An item signed with a key that can no longer be checked (for
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
@@ -395,7 +396,8 @@ to anyone.
   5. refusing downloads whose block list fails its check;
   6. only address keys that unlock and carry a signed token;
   7. holding items that cannot be read, instead of stopping a folder or the change feed;
-  8. holding items whose signatures fail.
+  8. holding items whose signatures fail;
+  and one to Proton's SDK: refusing items, and shares, whose signatures fail.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
   the trusted-key provider and the network rule.

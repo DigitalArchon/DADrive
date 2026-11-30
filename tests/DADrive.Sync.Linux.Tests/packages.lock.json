@@ -296,6 +296,21 @@
           "xunit.v3.runner.common": "[3.2.2]"
         }
       },
+      "dadrive.sync.linux": {
+        "type": "Project",
+        "dependencies": {
+          "DADrive.Sync.Safety": "[0.1.0, )",
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
+      "dadrive.sync.safety": {
+        "type": "Project",
+        "dependencies": {
+          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
+          "Proton.Drive.Shared": "[3.1.0, )"
+        }
+      },
       "proton.drive.sdk.sync.shared": {
         "type": "Project",
         "dependencies": {
@@ -312,21 +327,6 @@
           "Microsoft.Extensions.Http": "[10.0.14, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )",
           "morelinq": "[4.4.0, )"
-        }
-      },
-      "dadrive.sync.linux": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )",
-          "DADrive.Sync.Safety": "[1.0.0, )"
-        }
-      },
-      "dadrive.sync.safety": {
-        "type": "Project",
-        "dependencies": {
-          "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
-          "Proton.Drive.Shared": "[3.1.0, )"
         }
       }
     },

@@ -7,6 +7,7 @@ using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Ipc;
 using Microsoft.Extensions.DependencyInjection;
+using Proton.Cryptography.Pgp;
 using Proton.Drive.Sdk.Sync.Client.Cryptography;
 
 namespace DADrive.Core.Tests;
@@ -400,6 +401,101 @@ public sealed class HostileServerTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Count > 0, "the file held");
         Assert.Equal(fileId, Assert.Single(service.GetState().HeldDriveItems!).Id);
         Assert.Equal(original, await File.ReadAllBytesAsync(copy, Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "A2")]
+    public async Task A2_a_folder_shown_to_the_sdk_with_another_key_gets_nothing_encrypted_to_that_key()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var docsId = await service.CreateDriveFolderAsync(remote, "Docs", Ct);
+        await _drive.WaitUntilAsync(() => Directory.Exists(Path.Combine(local, "Docs")), "the folder synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // The item reads (which the engine checks first) see the folder as it is; only the SDK, which does the upload, is
+        // shown a key of the server's.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var shown = default(PgpPrivateKey);
+        Server.ShowSdkOtherwise(Server.Find(docsId)!, copy => shown = ServerCrypto.ReplaceFolderKey(Server, copy, serverKey));
+        using var shownKey = shown;
+
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "letter.txt"), "for my eyes only");
+        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.DoesNotContain(Server.Nodes.Where(n => n.ParentId == docsId), n => ServerCrypto.CanDecrypt(shownKey, n.NodePassphrase));
+        Assert.True(File.Exists(Path.Combine(local, "Docs", "letter.txt")));
+        Assert.Contains(_drive.Log.Lines, line => line.Contains($"{docsId} could not be verified: its key is not signed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Attack", "A3")]
+    public async Task A3_a_file_shown_to_the_sdk_with_another_content_key_gets_no_new_version()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        var (fileId, _) = await UploadAsync(service, remote, "Report.odt", blocks: 1);
+        var copy = Path.Combine(local, "Report.odt");
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // Started again, so the SDK has not seen the file yet (it keeps what it uploaded in its cache).
+        await service.DisposeAsync();
+        var file = Server.Find(fileId)!;
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        Server.ShowSdkOtherwise(file, shown => ServerCrypto.ReplaceContentKey(shown, serverKey));
+
+        await using var restarted = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => restarted.GetState().Status == OverallStatus.UpToDate, "up to date after the restart");
+        await File.WriteAllTextAsync(copy, "edited here", Ct);
+        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Single(file.Revisions);
+        Assert.Equal("edited here", await File.ReadAllTextAsync(copy, Ct));
+        Assert.Contains(_drive.Log.Lines, line => line.Contains($"{fileId} could not be verified: its content key is not signed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Attack", "A1")]
+    public async Task A1_a_share_of_the_servers_making_at_the_root_of_the_sdks_keys_is_refused()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var docsId = await service.CreateDriveFolderAsync(remote, "Docs", Ct);
+        await _drive.WaitUntilAsync(() => Directory.Exists(Path.Combine(local, "Docs")), "the folder synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // The SDK is shown a share of the server's making at the root, and the path down to Docs made anew below it as
+        // anonymous uploads. Each item then checks out against the key above it, and every one of those keys is the
+        // server's: only the share's own signature can give it away.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        Server.OtherShares["share-2"] = ServerCrypto.MakeShare(Server, _drive.Proton.AddressPublicKey, serverKey, FakeProton.Email, out var shareKey);
+        PgpPrivateKey rootKey = default, syncKey = default, docsKey = default;
+        Server.ShowSdkOtherwise(Server.Find(Server.RootId!)!, root =>
+        {
+            root.SharedAs = "share-2";
+            rootKey = ServerCrypto.ReKeyAnonymously(root, shareKey, "root");
+        });
+        Server.ShowSdkOtherwise(Server.Find(remote)!, sync => syncKey = ServerCrypto.ReKeyAnonymously(sync, rootKey, "Sync"));
+        Server.ShowSdkOtherwise(Server.Find(docsId)!, docs => docsKey = ServerCrypto.ReKeyAnonymously(docs, syncKey, "Docs"));
+
+        try
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "letter.txt"), "for my eyes only");
+            await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+
+            Assert.DoesNotContain(Server.Nodes.Where(n => n.ParentId == docsId), n => ServerCrypto.CanDecrypt(docsKey, n.NodePassphrase));
+            Assert.True(File.Exists(Path.Combine(local, "Docs", "letter.txt")));
+
+            // Refused for the right reason: everything below the share checked out.
+            Assert.Contains(_drive.Log.Lines, line => line.Contains("The share share-2 could not be verified", StringComparison.Ordinal));
+        }
+        finally
+        {
+            foreach (var key in (PgpPrivateKey[])[shareKey, rootKey, syncKey, docsKey])
+            {
+                key.Dispose();
+            }
+        }
     }
 
     private async Task<(DADriveService Service, string Local, string Remote)> SyncedEmptyFolderAsync()
