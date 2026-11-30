@@ -43,6 +43,9 @@ internal sealed record ProtonApiSettings
     /// pinning, HTTPS and the app's name come after them.
     /// </summary>
     public IReadOnlyDictionary<string, string?>? TestConfiguration { get; init; }
+
+    /// <summary>Lets tests watch Proton's services (wrap one to see how it is used). Applied last.</summary>
+    public Action<IServiceCollection>? TestServices { get; init; }
 }
 
 /// <summary>
@@ -149,6 +152,8 @@ internal sealed class ProtonApi : IAsyncDisposable
                 throw new InvalidOperationException($"Unexpected HTTP handler {builder.PrimaryHandler.GetType().Name} for {builder.Name}");
             }
         }));
+
+        settings.TestServices?.Invoke(services);
 
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
         provider.InitializeApiClients();

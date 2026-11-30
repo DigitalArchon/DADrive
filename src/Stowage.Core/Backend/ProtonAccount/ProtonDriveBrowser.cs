@@ -12,10 +12,12 @@ namespace Stowage.Core.Backend.ProtonAccount;
 /// is made against what the Drive holds at that moment: the item is looked up first, and Proton's client refuses
 /// to act if it changed in between.
 /// </summary>
-internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDriveBrowser
+/// <param name="clientAsync">Gives the client once there is a started session to use it with.</param>
+internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync) : IDriveBrowser
 {
     public async Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
     {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var items = new List<DriveItem>();
         await foreach (var info in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
         {
@@ -30,6 +32,7 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
 
     public async Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken)
     {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var created = await client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(parentId).WithName(name), cancellationToken).ConfigureAwait(false);
 
         return created.Id ?? throw new InvalidOperationException("The new folder has no ID");
@@ -37,21 +40,24 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
 
     public async Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
     {
-        var current = await CurrentAsync(id, cancellationToken).ConfigureAwait(false);
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
         await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(current.ParentId).WithName(newName), cancellationToken).ConfigureAwait(false);
     }
 
     public async Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken)
     {
-        var current = await CurrentAsync(id, cancellationToken).ConfigureAwait(false);
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
         await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(newParentId).WithName(current.Name), cancellationToken).ConfigureAwait(false);
     }
 
     public async Task TrashAsync(string id, CancellationToken cancellationToken)
     {
-        var current = await CurrentAsync(id, cancellationToken).ConfigureAwait(false);
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
         // Proton's client moves to the Drive's trash; deleting for good is a different call, never made here.
         await client.DeleteAsync(current, cancellationToken).ConfigureAwait(false);
@@ -59,6 +65,7 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
 
     public async Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
     {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
 
         // The SHA-1 lets Proton's client check that what reached the Drive is what was read here. If the file
@@ -92,7 +99,8 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
 
     public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        var current = await CurrentAsync(id, cancellationToken).ConfigureAwait(false);
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
         var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
         var created = false;
 
@@ -158,7 +166,7 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
 #pragma warning restore CA5350
     }
 
-    private Task<NodeInfo<string>> CurrentAsync(string id, CancellationToken cancellationToken) =>
+    private static Task<NodeInfo<string>> CurrentAsync(IFileSystemClient<string> client, string id, CancellationToken cancellationToken) =>
         client.GetInfoAsync(NodeInfo<string>.Empty().WithId(id), cancellationToken);
 
     /// <summary>A local file as the upload sees it: its times, and nothing extra (no thumbnail, no photo metadata).</summary>

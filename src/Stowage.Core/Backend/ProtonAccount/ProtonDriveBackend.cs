@@ -45,6 +45,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _stopping = new();
     private readonly SharedPollingEventLogClientFactory _sharedEvents;
+    private readonly Lock _browserLock = new();
+    private IFileSystemClient<string>? _browserClient;
     private int _ended;
 
     public ProtonDriveBackend(ProtonApi api, ProtonAccountRecord account, ILogger logger)
@@ -58,7 +60,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         FileSystemClients = api.Services.GetRequiredService<IRemoteFileSystemClientFactory>();
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
-        Browser = new ProtonDriveBrowser(FileSystemClients.CreateClient(new FileSystemClientParameters(account.VolumeId, account.ShareId)));
+        Browser = new ProtonDriveBrowser(BrowserClientAsync);
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
     }
@@ -124,6 +126,22 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _ready.TrySetCanceled();
         _sharedEvents.Dispose();
         await _api.DisposeAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The browser's client to the Drive, made once the session has started. Proton's API layer replaces its Drive
+    /// client, and closes that client's cache, when a session starts: a client taken before then (as on a resume,
+    /// where the backend exists before the stored session is started again) fails on every upload and download.
+    /// The sync engines take theirs once the backend is ready, for the same reason.
+    /// </summary>
+    private async Task<IFileSystemClient<string>> BrowserClientAsync(CancellationToken cancellationToken)
+    {
+        await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+
+        lock (_browserLock)
+        {
+            return _browserClient ??= FileSystemClients.CreateClient(new FileSystemClientParameters(_account.VolumeId, _account.ShareId));
+        }
     }
 
     private async Task ResumeAsync()

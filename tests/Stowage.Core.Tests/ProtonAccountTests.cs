@@ -5,10 +5,12 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Proton.Drive.Sdk;
 using Proton.Drive.Sdk.Sync.Agent.Volumes;
 using Proton.Drive.Sdk.Sync.Client.Authentication;
 using Proton.Drive.Sdk.Sync.Client.Configuration;
 using Proton.Drive.Sdk.Sync.Client.Cryptography;
+using Proton.Drive.Sdk.Sync.Client.Sdk;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Shared.Net.Http.TlsPinning;
 using Proton.Drive.Shared.Reporting;
@@ -244,6 +246,38 @@ public sealed class ProtonAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task Drive_clients_are_taken_only_once_the_session_has_started()
+    {
+        // Found against the real Drive: after a restart, every upload and download from the browser failed with
+        // "SQLite Error 1: no such table: Entries". Proton's API layer replaces its Drive client, and closes that
+        // client's cache, when a session starts; the browser had taken its client before the stored session was
+        // started again.
+        var vault = await OpenVaultAsync();
+        await (await SignInAsync(Provider(), vault)).DisposeAsync();
+
+        var clients = new WatchedDriveClients();
+        var provider = new ProtonBackendProvider(_log.Factory(), new ProtonApiSettings
+        {
+            TestNetwork = () => new Forwarder(_proton),
+            TestServices = services => services.AddSingleton<ISdkClientFactory>(p =>
+                clients.Watch(p.GetRequiredService<SdkClientFactory>(), p.GetRequiredService<IAuthenticationService>())),
+        });
+
+        await using var restored = await provider.RestoreAsync(vault, TestContext.Current.CancellationToken);
+        Assert.NotNull(restored);
+        await restored.WaitUntilReadyAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+
+        // A sync folder starts (its engine takes a client), and the browser is used. The fake keeps no folders, so
+        // the listing itself fails; what matters is when the client behind it was taken.
+        _ = restored.FileSystemClients.CreateClient(new FileSystemClientParameters(restored.VolumeId, restored.ShareId));
+        await Record.ExceptionAsync(() => restored.Browser.ListAsync(restored.RootFolderId, TestContext.Current.CancellationToken));
+
+        Assert.True(clients.SessionStarted);
+        Assert.Equal(0, clients.TakenBeforeTheSession);
+        Assert.Equal(2, clients.TakenAfterIt);
+    }
+
+    [Fact]
     public async Task A_session_revoked_on_Protons_side_ends_and_says_so()
     {
         var vault = await OpenVaultAsync();
@@ -420,5 +454,43 @@ public sealed class ProtonAccountTests : IDisposable
         _proton.SignInInBrowser(start.Url!);
 
         return await start.Completion.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Notes, each time a Drive client is taken from Proton's API layer, whether the session had started.</summary>
+    private sealed class WatchedDriveClients
+    {
+        private int _before;
+        private int _after;
+        private volatile bool _started;
+
+        public bool SessionStarted => _started;
+
+        public int TakenBeforeTheSession => Volatile.Read(ref _before);
+
+        public int TakenAfterIt => Volatile.Read(ref _after);
+
+        public ISdkClientFactory Watch(SdkClientFactory proton, IAuthenticationService authentication)
+        {
+            authentication.SessionStarted += (_, _) => _started = true;
+
+            return new Watcher(proton, this);
+        }
+
+        private sealed class Watcher(SdkClientFactory proton, WatchedDriveClients owner) : ISdkClientFactory
+        {
+            public ProtonDriveClient GetOrCreateClient()
+            {
+                if (owner._started)
+                {
+                    Interlocked.Increment(ref owner._after);
+                }
+                else
+                {
+                    Interlocked.Increment(ref owner._before);
+                }
+
+                return proton.GetOrCreateClient();
+            }
+        }
     }
 }
