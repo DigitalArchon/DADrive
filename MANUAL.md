@@ -1,0 +1,406 @@
+# DA Drive manual
+
+This manual describes DA Drive as of 2026-11-30. DA Drive is in early development: the
+features below work in the tests and were tried on two different Proton accounts, but there
+is no long track record yet. Do not point it at an account that holds data you care about.
+
+DA Drive is a third-party application, not made, endorsed or supported by Proton AG.
+"Proton" and "Proton Drive" are trademarks of Proton AG.
+
+Contents:
+
+1. [What DA Drive is for](#what-da-drive-is-for)
+2. [Using DA Drive](#using-da-drive)
+3. [Keeping your files safe](#keeping-your-files-safe)
+4. [Silent corruption](#silent-corruption)
+5. [Assuming a compromised server](#assuming-a-compromised-server)
+6. [How far it goes](#how-far-it-goes)
+7. [What is not done yet](#what-is-not-done-yet)
+8. [What no client can fix](#what-no-client-can-fix)
+9. [Privacy](#privacy)
+10. [How it is built](#how-it-is-built)
+
+## What DA Drive is for
+
+DA Drive has two purposes.
+
+**Proton Drive on Linux.** DA Drive is a desktop client for Linux: it syncs folders on your
+computer with your Drive in both directions, and lets you browse the whole Drive without
+syncing all of it. Files are real files on disk. There is no virtual drive, and there will
+not be one.
+
+**A client that assumes a compromised server.** Proton Drive is end-to-end encrypted: files,
+names and keys are encrypted and signed on your computer, and Proton's servers only ever
+store what they cannot read. That promise is only as good as the app that checks it. If
+Proton's servers were broken into, or forced to act against their users, the question is
+what they could then do to you through the app you run. DA Drive's answer is meant to be
+"as little as a client can make it". It treats everything the server sends as something to
+check, and refuses what fails, rather than logging the failure and carrying on.
+
+The two purposes support each other. A sync client hands the server your files every day
+without being asked; it is where trust in the server matters most.
+
+## Using DA Drive
+
+### What you need
+
+- A Linux desktop with a keyring: GNOME Keyring (GNOME, Cinnamon and others) or KDE Wallet.
+  DA Drive keeps its secrets encrypted, with the key in the keyring. Without a keyring it
+  cannot keep you signed in.
+- Sync folders on **ext4 or btrfs**. DA Drive refuses folders on other file systems: it
+  relies on file IDs and change notifications that it has tested on these two.
+- It is built and tested for Linux Mint and CachyOS first.
+
+DA Drive is two programs: a background service that does the syncing, and the app window
+that shows what it is doing. Closing the window leaves the service running. Quitting from
+the app ends both.
+
+### Signing in
+
+DA Drive opens Proton's own sign-in page in your browser. Your password, your second factor
+and any CAPTCHA are entered there, never in DA Drive. When you have signed in, the browser
+hands DA Drive a session of its own, the way Proton's desktop apps sign in. The key password
+needed to unlock your Drive comes along encrypted, with the key to it in the part of the page
+address that browsers never send to a server.
+
+DA Drive then unlocks your keys and finds your Drive ("My files"). A new account that has
+never used Drive gets one made, as Proton's own apps would.
+
+**Signing out** ends the session at Proton and removes everything DA Drive stored for the
+account. Ending the session from Proton's web settings has the same effect on DA Drive: it
+stops, says so, and asks you to sign in again.
+
+### Sync folders
+
+Add a folder on your computer and choose where it goes on your Drive. Changes on either side
+are synced to the other. Some details:
+
+- A file being written is left alone until it has not changed for a few seconds, then
+  uploaded. The app shows it as waiting.
+- Files and folders whose names start with `.~` are the sync engine's own temporary files
+  and are never synced.
+- If a sync folder is missing when DA Drive starts (an unplugged disk, a folder renamed
+  while DA Drive was not running), that folder's syncing stops and you are asked. It is never
+  taken as "everything in it was deleted".
+
+### The Drive page
+
+The Drive page shows your whole Drive. You can open folders, upload, download, rename, move
+and delete without syncing anything. An item DA Drive cannot read or cannot verify is shown
+as **Unreadable item**, without a name (see [Held items](#held-items)).
+
+### Conflicts
+
+When a file was changed on both sides before either change was synced, both versions are
+kept: one under its own name and one renamed. Nothing is overwritten.
+
+### Settings
+
+- **Many removals at once**: how many files may be removed, and within how many minutes,
+  before DA Drive holds the rest back and asks (default: more than 100 files within 10
+  minutes), and how long it must be quiet before it asks again after you said go ahead.
+- **Change journal** (off by default): see [the change journal](#the-change-journal).
+- **Detailed log** (off by default): see [Logs](#logs).
+
+## Keeping your files safe
+
+DA Drive's first rule is not to lose your files.
+
+- **Deletes are recoverable.** A file removed locally because it was removed on the Drive
+  goes to the desktop Trash, where you can restore it. A file removed on the Drive because you
+  removed it locally goes to Proton's trash. One of Proton's patches is changed so that a
+  failed move to the Trash never falls back to deleting the file for good.
+- **Many removals are held.** When more files would go than the limit in Settings, in either
+  direction, the rest are held, and the app asks you before passing them on. Files inside a
+  removed folder count.
+- **A missing folder is not a delete.** A sync folder that is found missing, rather than seen
+  being deleted, is never removed from your Drive without asking, however small.
+- **Conflicts keep both versions.**
+- **Items DA Drive cannot trust are held, not deleted.** See [Held items](#held-items).
+
+### The change journal
+
+Proton keeps old versions of each file, but not of the Drive as a whole: after a mistake or
+an attack that touched many files, there is no "put everything back as it was on Monday".
+The change journal is the groundwork for that. When it is on, it records which version of
+each item was where, from moment to moment, for 90 days (adjustable). The record holds the
+names of your files and folders and when they changed, which is private in itself, so it is
+encrypted, stays on your computer and is off unless you turn it on. Putting the Drive back to
+an earlier time from it is not built yet.
+
+## Silent corruption
+
+### Why
+
+Most Linux systems use ext4, which keeps no checksums of file contents. A file can rot on
+disk, from a bad sector, a failing drive, a bad cable or faulty memory, without its size or
+modification time changing. Nothing notices: the sync engine looks for changes by events
+and by size and time, never by content. The damaged copy stays, and the next time you edit
+that file, the damage is uploaded over the good version on your Drive. (btrfs keeps checksums
+and reports a rotted block as a read error, but nothing would tell you about that either.)
+
+### What DA Drive does
+
+- **It records what each synced file holds.** Whenever a file's whole content passes through
+  DA Drive, on its way up to the Drive or down from it, DA Drive records its size, time,
+  SHA-256 and SHA-1. Files synced before this record existed get one the first time they are
+  checked. The record is kept by file ID, never by name, and is encrypted in DA Drive's vault.
+- **It checks them again, slowly.** In the background, every file in every sync folder is read
+  again about once every 30 days and compared with its record. It reads at most 10 MB a
+  second, starts 10 minutes after syncing starts, waits while a folder is busy syncing or the
+  computer is on battery, and picks up where it left off after a restart.
+- **A file whose size and time are as recorded, but whose content is not, is reported.** So is
+  a file the disk cannot read. The app shows a banner with two choices:
+  - **Restore from Drive**: DA Drive downloads the Drive's copy, checks it against the
+    record, puts a copy of the damaged file in the desktop Trash, and writes the good content
+    back into the same file.
+  - **Keep this version**: for the rare case where the change was yours (some tools put back
+    a file's old time after changing it). The file is then synced as an ordinary edit.
+- **Until you choose, the file is held.** If you edit it in the meantime, the edit is not
+  uploaded over the Drive's good copy.
+
+### Limits
+
+- Damage that happened before a file was first recorded cannot be told from an edit.
+- A file edited by a tool that restores the old modification time looks like damage. Choose
+  Keep for it.
+- Settings for the check (reading rate, how often, deleting the record) and a progress
+  display are not built yet.
+- The Drive's own copies are checked each time they are downloaded, but there is no
+  periodic check of all of them yet (it would mean downloading everything; it is planned as an
+  optional, capped setting).
+- On upload, Proton's SDK checks that each encrypted block's first bytes decrypt back to the
+  file's content. That proves the right key was used, not that the whole block is intact; a
+  full check of each block is planned.
+
+## Assuming a compromised server
+
+### What Proton's design already does
+
+Proton Drive's design is sound. Every file has its own key; every block is encrypted with
+authenticated encryption; keys, names, the list of a file's blocks and its details (size,
+time, checksum) are signed by whoever made them. There is no deduplication. The connection
+to Proton is TLS with Proton's certificate keys pinned in the app, so no one on the network
+can read or change it. If Proton's servers behave as they should, none of what follows
+matters.
+
+### Where Proton's own clients fall short
+
+DA Drive is built on Proton's own code: the sync engine of Proton's Windows app and Proton's
+Drive SDK. Reading that code with a hostile server in mind showed that the checks are mostly
+there, but their results are not acted on:
+
+- Signature failures on folder keys, file keys, names and content keys are logged or recorded,
+  and the item is used anyway.
+- The keys used to check signatures come from the server. A key the server added to your
+  own address, or one it hands out for any email, was accepted.
+- The one check that did stop something, the signed list of a file's blocks, was caught and
+  ignored by the Windows client, so a server could reorder or drop parts of a file.
+- Whether an item is "anonymous" (uploaded through a public upload link, and so not signed
+  by a person) was decided per field from emails the server sets.
+
+The consequence: a compromised server could swap the key of an existing folder or file for
+one it holds, and every file later put in that folder, or every later edit of that file, would
+be encrypted to the server. It could plant files and folders that the client syncs as if you
+had made them.
+
+This is a gap in enforcement, not in the design, and Proton's code has notes showing it is
+known ("TODO: pass the verification failure as result for marking nodes as suspicious").
+Logging instead of refusing is partly a trade-off: refusing locks people out of their own old
+data signed with keys they have since replaced, and Proton's early Drive did not sign
+everything (names before 2021, folder hash keys before August 2021). DA Drive takes the strict
+side, and will give you a way to accept such items one by one.
+
+The Windows sync client and the C# SDK were examined in full. Proton's web app and the
+JavaScript SDK it uses were compared afterwards. The JavaScript SDK computes the same checks
+and leaves the decision to the app, like the C# one. The web app does more in the open: it
+marks items that fail with an icon, and asks before downloading a file whose check failed.
+But it still offers to download it anyway, it accepts unsigned old items based on a creation
+date the server supplies, and for your own address it falls back to keys the server lists.
+
+DA Drive also leaves out what the web app reports back: it sends Proton no counts of failed
+checks (which would tell a tampering server that it had been noticed), no error reports
+with item IDs, and no record of which files you open.
+
+### What DA Drive does
+
+**Only your own keys are trusted, and only ones that prove themselves.** An address key
+counts only if it unlocks with your key password and carries a valid signature from your
+user key. A key the server lists for your address that does not unlock is ignored, and can
+neither stop your account loading nor become your primary key. Signatures that claim to be
+yours are checked against these keys only, whatever capitals the email is written in. Nobody
+else's keys are fetched or trusted: DA Drive does not share, so it never needs them.
+
+**A signature that fails is a refusal.** When DA Drive reads an item from your Drive, the
+share it belongs to, the item's key, its name, a folder's hash key, a file's content key and
+its signed details must all verify. An item that is anonymous in some parts and signed in
+others is refused too, so a server cannot blank one email to have part of an item checked
+against a key it made.
+
+<a id="held-items"></a>**Items that fail are held.** Refusing an item must not cost you data,
+and must not stop everything else. A plain refusal would do both: the sync engine takes an
+item missing from a listing as deleted, and one item it cannot read stops the listing of its
+folder and the whole change feed. DA Drive changes Proton's engine so that such an item is
+**held**: it stays exactly as it was, is not synced in either direction, is never taken as
+deleted, and does not hold up anything else. The app tells you about it, and the Drive page
+shows it as an unreadable item. A local copy you already had stays untouched.
+
+**Downloads are checked whole.** A file whose block list is unsigned, signed by a key that is
+not trusted, or does not match the blocks that arrived is refused, and nothing of it is left
+in your sync folder. The sync engine also compares the whole file's SHA-1 with the one in its
+signed details.
+
+**The network is fixed.** Every request goes over HTTPS to `proton.me` or a subdomain of it,
+whatever address the server hands out for file blocks. Anything else is refused before it is
+sent. Certificates must pass the ordinary checks *and* carry one of Proton's pinned keys.
+
+**Every protection has an attack test.** DA Drive's tests include a stand-in Drive server
+that can misbehave: it swaps keys, plants items, rearranges file blocks, adds keys to your
+address, strips signatures. Each attack below is a test that fails without DA Drive's change
+and passes with it. Before the fixes, those tests showed the server reading a file put into a
+folder whose key it had swapped; now nothing goes into that folder.
+
+## How far it goes
+
+The yardstick is the study *End-to-End Encrypted Cloud Storage in the Wild: A Broken
+Ecosystem* (Jonas Hofmann and Kien Tuong Truong, ETH Zurich, ACM CCS 2024,
+<https://brokencloudstorage.info/paper.pdf>). Its Table 2 scores five providers against 13
+kinds of attack by a malicious server. The best of them fails four. Columns 12 and 13 are
+about what the server stores and no client can change; DA Drive aims to pass the other 11.
+
+| # | Attack | Proton's Windows client | DA Drive now |
+|---|---|---|---|
+| 1 | Key material the server can swap | Fails | **Mostly fixed**: swapped folder and file keys and content keys are refused and held when items are read. The SDK's own reads, used for uploads and downloads, still to do |
+| 2 | Public keys the server can swap | Fails | **Fixed** for your own keys. No one else's keys are used |
+| 3 | Downgrade to weaker encryption | Passes | Passes |
+| 4 | Leaks through shared links | Not applicable | Not applicable: DA Drive makes no links |
+| 5 | Encryption without integrity | Passes | Passes: the encryption library refuses it |
+| 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
+| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, but names within a folder can be swapped or rolled back, and a file rolled back to an older version. Planned: detect it |
+| 8 | Metadata the server can change | Partly fails | Partly: a changed author is refused. Still to do: the file type, the server's fallback size and time, its "checksum verified" flag |
+| 9 | Files planted by the server | Fails | **Fixed when items are read**; the SDK's own reads still to do |
+| 10 | Folders planted by the server | Fails | **Fixed when items are read**; nothing is uploaded into a planted folder |
+| 11 | Plaintext leaks | Passes | Passes |
+| 12 | Metadata visible to the server | Fails | Cannot be fixed by a client |
+| 13 | Folder structure visible to the server | Fails | Cannot be fixed by a client |
+
+"Proton's Windows client" means the sync client DA Drive is built on, as DA Drive found it at
+Proton's version 3.1.0. The study scored Proton's clients as they were in 2024; this column
+is from reading the current code, not from the study.
+
+## What is not done yet
+
+The hostile-server work is in phases. Done: the quick fixes (downloads, the network), the
+test server, trusted keys, held items, and the checks when items are read. Still to do, in
+order:
+
+- **The SDK's own reads.** Uploads, new versions and downloads go through Proton's SDK, which
+  reads the folder or file again on its own, and does not yet refuse what fails. Every such
+  operation first reads the item through the checked path, so a server would have to give the
+  two paths different answers. Closing that gap means changing the SDK itself. The SDK also
+  takes whichever share the server names as the root of your keys; DA Drive will hold it to
+  the one recorded when you signed in.
+- **Accepting a held item.** An item signed with a key that can no longer be checked (for
+  example from before a key change on an older account) is held, and for now there is no way
+  to accept it. Accepting will be recorded on your computer against the item's keys as they
+  are, so a later swap by the server is held again.
+- **Moves of anonymous items.** Moving a file that came in through a public upload link signs
+  it as yours. That will be refused for items that do not verify as anonymous.
+- **Names and metadata (column 7 and 8).** Detecting swapped and rolled-back names and files
+  by remembering when each signature was made; never using the server's file type for local
+  names or decisions; using only signed sizes and times; ignoring the server's "checksum
+  verified" flag; checking thumbnails or not showing them.
+- **Guards** for what already passes, so it stays that way.
+- **Other people's keys,** before any sharing is built: pinned the first time they are seen,
+  with a change treated as a warning.
+
+**Before running a current build against an older account:** items signed by keys that can
+no longer be checked will be held until accepting is built, and so will items from Proton
+Drive's early days that were never signed (names before 2021, folder hash keys before August
+2021). A new account shows none. A check you can run first, which lists what would be held
+without syncing anything, is planned.
+
+Other things not built yet: thumbnails, starting at login, sharing, the Drive-copy check and
+the settings for the corruption check.
+
+## What no client can fix
+
+- **What Proton's servers see.** Proton stores your files encrypted, but it knows how many
+  you have, their sizes, when they change, their file types, and how they are arranged in
+  folders (columns 12 and 13). It sees your IP address and when DA Drive is active. A client
+  could hide file types by sending a generic one, but that breaks icons and previews in
+  Proton's own apps, and sizes and times would still show; DA Drive does not.
+- **The sign-in page.** You sign in on a page Proton's servers send to your browser. A
+  compromised server could send a page that captures your password. That is outside what any
+  app that signs in through the browser can control. The study leaves code served by the
+  provider out of scope for the same reason.
+- **Availability.** A server can refuse service, withhold files or delete what it stores. DA
+  Drive makes sure that does not destroy your local copies without asking: removals over the
+  limit are held, others go to the desktop Trash. Keep backups of what matters.
+- **Name swaps within a folder** can be detected, not prevented, without a change to Proton's
+  format.
+- **Your own computer.** DA Drive cannot protect files from someone who controls your
+  computer or your user account.
+- **DA Drive itself.** You are trusting this app. It is open source, its build is
+  reproducible, and its changes to Proton's code are kept as separate, explained patches, so
+  what it does can be checked.
+
+When Proton changes its encryption model (it has announced one), DA Drive will adapt to it.
+Keeping the patches small is what keeps that adaptation cheap.
+
+## Privacy
+
+### What DA Drive sends
+
+Only the requests the work needs, to Proton, over HTTPS:
+
+- No telemetry, no crash reports, no analytics, no reports of failed pin checks, no feature
+  flags. Proton's code has all of these; they are left out.
+- Requests carry `x-pm-appversion: external-drive-dadrive@<version>-alpha`, as Proton asks of
+  third-party apps.
+- Besides the work itself, the only regular request is the Drive's change feed: every 90
+  seconds or so, one request for all the sync folders on the Drive, as in Proton's own app.
+
+### What DA Drive keeps on your computer
+
+- **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the record
+  of your sync folders' content, and the change journal's key, each in a file encrypted with
+  AES-256-GCM. The key is in your desktop keyring. There is no fallback to anything readable:
+  without the keyring, DA Drive cannot keep you signed in, and says so.
+- **The sync engine's own database** for each sync folder
+  (`~/.local/share/dadrive/engine`): the folder's tree, file names included, readable only by
+  your user account. It is not encrypted, as the synced files themselves are not.
+- **The change journal**, if you turn it on: encrypted, on this computer only.
+- **Settings** in `~/.config/dadrive`.
+
+### Logs
+
+DA Drive always keeps a log (`~/.local/state/dadrive/daemon.log`). It names no files and not
+your account: Proton's components write `<private>` instead, and the text of an error that
+names a file is left out. For tracking down a problem, Settings has a **detailed log**. It
+has everything, names and addresses included, goes to a file of its own
+(`daemon-detailed.log`), and is deleted when you turn it off. Look at it before you pass it on
+to anyone.
+
+## How it is built
+
+- **Proton's code, at pinned versions:** the sync engine and app logic of Proton Drive for
+  Windows 3.1.0 (GPLv3), Proton's Drive SDK (MIT) and its cryptography library (MIT). They are
+  fetched at fixed commits and built from source; Proton's Rust crates come from Proton's own
+  registry, pinned by checksum.
+- **Patches,** in `build/patches`, each with a note on what it changes and why:
+  1. building the app logic as plain .NET;
+  2. and 4. letting DA Drive use internal parts of Proton's code;
+  3. no permanent delete when moving to the Trash fails;
+  5. refusing downloads whose block list fails its check;
+  6. only address keys that unlock and carry a signed token;
+  7. holding items that cannot be read, instead of stopping a folder or the change feed;
+  8. holding items whose signatures fail.
+- **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
+  Trash), the removal gate, the vault, the corruption check, the background service, the app,
+  the trusted-key provider and the network rule.
+- **Tests:** the file layer, the engine on top of it, the vault, the service with the stand-in
+  Drive and its attack tests, and the app's screens. Every change has to pass all of them on
+  ext4 and on btrfs before it is merged.
+- **A reproducible AppImage:** every tool pinned, file times from the commit, no build paths
+  in the output; building the same commit twice gives the same file, byte for byte.

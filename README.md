@@ -1,10 +1,32 @@
 # DA Drive
 
-An unofficial Linux desktop client for Proton Drive.
+**Proton Drive on Linux, from a client that does not take the server's word for it.**
 
 > **This is a third-party application not officially supported by Proton.**
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
+
+> **Status: early development.** It runs, and has synced a real Proton account, but it has
+> no track record yet. Do not point it at an account that holds data you care about.
+
+## Two goals
+
+**1. Proton Drive on Linux.** DA Drive syncs folders on your computer with your Drive in
+both directions, as real files on disk (no virtual drive), and lets you browse the whole
+Drive without syncing all of it. It is built for Linux Mint
+and CachyOS first, on ext4 and btrfs.
+
+**2. A client that assumes the server is compromised.** Proton Drive encrypts and signs
+everything on your computer before it is uploaded, so in principle Proton cannot read your
+files or slip in files of its own. Whether that holds depends on the app as much as on the
+design: the app has to check every signature and refuse what fails. Proton's own clients
+check, but often only log a failure and carry on. DA Drive refuses, and works through every
+attack in a published study of end-to-end encrypted cloud storage
+([Hofmann & Truong, ETH Zurich, CCS 2024](https://brokencloudstorage.info/paper.pdf)) to
+close each one a client can close.
+
+The two go together: a sync app hands the server your files every day, so it is exactly
+where the server's honesty matters most.
 
 ## Why the name doesn't say "Proton Drive"
 
@@ -19,43 +41,56 @@ The obvious name would have said what this is, something like "Proton Drive for 
 An app that breaks these rules can be limited or blocked from Proton's servers. So this app
 has a name of its own, DA Drive, and says what it is in its description instead.
 
-**Status: early development. Nothing here is usable yet, and nothing here should be
-pointed at an account that holds data you care about.**
+## What it does differently
 
-What exists so far:
+**If Proton's servers were compromised, DA Drive is built so that they could not**
+- hand it keys of their own to encrypt your files to: only your own keys are used, and only
+  ones that unlock and carry a valid signature;
+- slip a file or folder into your sync folders, or swap the key of one you have: an item
+  whose signatures fail is held, not synced, and shown to you;
+- rearrange or cut a file you download: a file whose signed list of blocks does not match is
+  refused, and nothing of it is left on disk;
+- send it anywhere else: every request goes over HTTPS to Proton's own domain, with Proton's
+  certificate keys pinned.
 
-- Proton's crypto library, Drive SDK and sync engine build on Linux from pinned sources.
-- The Linux file layer (file IDs, change watching, file operations, Trash), tested on
-  ext4 and btrfs.
-- Proton's sync engine running end to end on that file layer, tested against an in-memory
-  stand-in for a Drive account: two-way sync, conflicts, and the cases where a sync client
-  can lose data.
-- A gate in front of removals: nothing is removed from the Drive while a local sync
-  folder is missing or replaced; a folder that is merely found missing is held until
-  you confirm; and in either direction, once more than 100 files would go within ten
-  minutes, the rest is held until you say go ahead.
-- The sign-in kept in the desktop keyring (GNOME Keyring, KDE Wallet), encrypted on disk,
-  with no plaintext fallback.
-- An optional change journal (off unless you turn it on): an encrypted record of which
-  version of each item was where, from moment to moment, kept for 90 days. It is the
-  groundwork for putting the whole Drive back as it was at an earlier time, which is not
-  built yet.
-- A background sync service and a desktop app (Avalonia) that talks to it: sign-in, sync
-  folders, a Drive browser, held removals, settings.
-- A log that names no files and not the account (Proton's components write `<private>`
-  instead), and leaves out the text of errors that name a file. For tracking down a
-  problem, a detailed log can be turned on in Settings; it has everything, goes to a file
-  of its own, and is deleted when it is turned off.
-- The connection to Proton, on the same API code Proton's Windows app uses (sessions and
-  token refresh, retries, TLS pinning, the Drive's change feed), with the parts that report
-  to Proton left out. Signing in happens in the browser, on Proton's own page; DA Drive never
-  sees the password. Certificates must pass the ordinary checks *and* carry one of Proton's
-  pinned keys. Tested on two different Proton accounts: sign-in, the Drive browser,
-  two-way sync, restarts, conflicts and a few hundred files worked, and files DA Drive
-  uploaded opened in Proton's web app and the other way round. Those were short runs, not
-  a track record.
+Some of this is still in progress, and some of it no client can do. The
+[manual](MANUAL.md#how-far-it-goes) has the full list, attack by attack.
 
-Not there yet: thumbnails, starting at login, long runs on real accounts.
+**It does not lose your files**
+- Deletes go to the desktop Trash locally and to Proton's trash on the Drive.
+- When many files go at once, in either direction, the rest is held until you say so.
+- A sync folder that goes missing is never taken as "delete everything".
+- When two versions conflict, both are kept.
+
+**It notices silent corruption.** ext4, the usual Linux file system, keeps no checksums of
+file contents: a file can rot on disk without its size or date changing, and the next edit
+would upload the damage over the good copy. DA Drive records a checksum of every file it
+syncs, re-reads them slowly in the background, and when one has changed without being
+edited it holds the file and offers to restore the good copy from your Drive.
+
+**It keeps to itself**
+- No telemetry, no crash reports, no analytics. It talks to Proton only, and only for the
+  work itself.
+- Signing in happens on Proton's own web page in your browser. DA Drive never sees your
+  password.
+- The session and everything private it keeps are encrypted on disk, with the key in your
+  desktop keyring (GNOME Keyring, KDE Wallet). There is no plain-text fallback.
+- The log names no files and not your account.
+
+**You can check the app itself.** It is open source (GPLv3), built on Proton's own sync
+engine and SDK at pinned versions with small, documented patches, and the AppImage build is
+reproducible: the same source gives the same file, byte for byte.
+
+## Where it stands
+
+Working now, on a stand-in Drive in the tests and on two different Proton accounts:
+two-way sync, the Drive browser, held removals, conflicts, sign-in and sign-out, the
+corruption check with Restore and Keep, the protections listed above except where the manual
+says otherwise.
+
+Not there yet: the rest of the hostile-server work (the
+[manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, starting at login, sharing,
+long runs on real accounts.
 
 To try the app on the stand-in Drive (nothing leaves the computer):
 
@@ -64,33 +99,28 @@ build/publish-dev.sh /tmp/dadrive
 DADRIVE_BACKEND=test /tmp/dadrive/app/dadrive
 ```
 
-## What it is meant to be
+## Read more
 
-- Two-way sync between folders on your computer and Proton Drive, with real files
-  on disk. There is no virtual drive.
-- A window to browse your Drive and rename, move, delete, upload and download
-  without syncing everything.
-- Built for Linux Mint and CachyOS first, on ext4 and btrfs.
+- [The manual](MANUAL.md): how to use it, what it does and how, what it cannot do.
+- [The hostile-server plan](docs/hostile-server-plan.md): the work list, with the findings
+  in Proton's code that it answers.
+- [The corruption-check plan](docs/integrity-plan.md).
 
 ## How it is built
 
 The sync engine is the one from Proton's own
 [Windows app](https://github.com/ProtonDriveApps/windows-drive) (GPLv3), on top of
-Proton's [Drive SDK](https://github.com/ProtonDriveApps/sdk) (MIT). This project
-adds the Linux parts: the file layer, change watching, keyring storage, sign-in
-and the user interface.
+Proton's [Drive SDK](https://github.com/ProtonDriveApps/sdk) (MIT). This project adds the
+Linux parts (the file layer, change watching, keyring storage, sign-in and the user
+interface) and the checks described above.
 
-Proton's sources are used at pinned commits with a few small patches, kept in
-`build/patches`. Each one says what it changes and why; the one that changes behaviour
-removes the Windows client's fallback of deleting a local file permanently when moving
-it to the Recycle Bin fails.
+Proton's sources are used at pinned commits with patches kept in `build/patches`. Each one
+says what it changes and why.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
-`x-pm-appversion: external-drive-dadrive@<version>-alpha`. It sends no telemetry, error
-reports or reports of failed pin checks, and asks for no feature flags; besides the work
-itself, the only regular request is the Drive's change feed, at the pace Proton's own app
-uses: every 90 seconds or so, one request for all the sync folders on the Drive, as in
-Proton's app.
+`x-pm-appversion: external-drive-dadrive@<version>-alpha`. Besides the work itself, the only
+regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
+seconds or so, one request for all the sync folders on the Drive.
 
 ## Building and testing
 
@@ -104,11 +134,14 @@ build/build-upstream.sh    # build the crypto library, the SDK and the engine
 ./.dotnet/dotnet test --project tests/DADrive.Sync.Linux.Tests/DADrive.Sync.Linux.Tests.csproj   # the file layer
 ./.dotnet/dotnet test --project tests/DADrive.Sync.EngineTests/DADrive.Sync.EngineTests.csproj   # the engine on top of it
 ./.dotnet/dotnet test --project tests/DADrive.Secrets.Tests/DADrive.Secrets.Tests.csproj   # the secrets store
-./.dotnet/dotnet test --project tests/DADrive.Core.Tests/DADrive.Core.Tests.csproj   # the sync service and its program
+./.dotnet/dotnet test --project tests/DADrive.Core.Tests/DADrive.Core.Tests.csproj   # the sync service, including the attack tests
 ./.dotnet/dotnet test --project tests/DADrive.App.Tests/DADrive.App.Tests.csproj   # the app's screens (drawn headless)
 tests/run-keyring-tests.sh [<ssh-host>]   # the keyring, on a private throwaway keyring
 tests/run-on-host.sh <ssh-host>    # all suites on another machine, e.g. one with btrfs
 ```
+
+The tests work on real files and must run on ext4 or btrfs. Set `DADRIVE_TEST_DIR` to
+choose where.
 
 ### The AppImage
 
@@ -117,16 +150,12 @@ build/build-appimage.sh [--clean] [--image-only] [<output folder>]
 build/check-appimage.sh [--image-only]    # builds twice from clean and compares the SHA-256
 ```
 
-The build is reproducible: the same commit gives the same file, byte for byte. Every tool
-is pinned (the .NET SDK, NuGet packages by lock file, Proton's sources by commit,
+Every tool is pinned (the .NET SDK, NuGet packages by lock file, Proton's sources by commit,
 mksquashfs by version, the AppImage runtime by version and SHA-256 in
-`build/appimage/runtime.lock`), file times come from the commit, and the build folder
-leaves no trace in the output. Inside the AppImage, the background service is started
-through the AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after
-the window is closed.
-
-The tests work on real files and must run on ext4 or btrfs. Set `DADRIVE_TEST_DIR` to
-choose where.
+`build/appimage/runtime.lock`), file times come from the commit, and the build folder leaves
+no trace in the output. Inside the AppImage, the background service is started through the
+AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after the window is
+closed.
 
 ## Rules this project holds itself to
 
@@ -134,8 +163,11 @@ choose where.
 - Many removals at once are held until you confirm them, in both directions.
 - A missing local folder is never taken as a delete without asking you.
 - When two versions conflict, both are kept.
-- The app talks only to Proton. No analytics, no crash reports.
-- Secrets live in the system keyring, never in a plaintext file.
+- A signature that fails is a refusal, never a log line. An item that fails is held, never
+  synced and never taken as deleted.
+- Only your own keys are trusted, and only ones that prove themselves.
+- The app talks only to Proton, over HTTPS. No analytics, no crash reports.
+- Secrets live encrypted, with the key in the system keyring, never in a plaintext file.
 
 ## License
 

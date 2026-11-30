@@ -542,6 +542,97 @@ The engine must be able to keep an item it will not sync, without deleting it an
 - Sign-in goes through Proton's web page, so it is outside the paper's scope (it excludes code served
   by the provider) and outside this plan.
 
+## Ideas from Proton's web app and JavaScript SDK (2026-11-30)
+
+Proton's web app (WebClients `main` at `f0e3425`, `applications/drive`, `packages/drive-store`,
+`packages/key-transparency`) and the JavaScript SDK it uses (sdk tag `js/v0.24.0`, `39933bb`,
+`client/js/src`) were read for anything this plan lacks. The JavaScript SDK enforces no more than the
+C# one: it records verification results and leaves every decision to the app. The web app asks the
+user before downloading an item whose check failed, but offers "Download anyway", and is weaker than
+this plan elsewhere (below). Paths are relative to those roots.
+
+**Into Phase 2**
+- **Old data that was never signed.** The web app accepts an unsigned name if the item was created
+  before 2021-01-01 and an unsigned hash key before 2021-08-01 ("The hash was not signed until Beta
+  17", `legacy/store/_links/useLink.ts:536-541, 735-739`). The creation time is a server field, so
+  DA Drive must not copy this; such items are held and need the accept step. An older account may
+  have many.
+- **A dry run before enforcing.** Both the web app (`modals/DiagnosticsModal`) and the JavaScript SDK
+  (`diagnostic/sdkDiagnosticBase.ts:115-330`) can walk the whole Drive and report what fails. Build a
+  "Check my Drive" pass that runs the Phase 2 checks on metadata only and lists what would be held,
+  without syncing, and have the user run it on an older account first.
+- **Accept by reason.** The JavaScript SDK keeps "missing signature", "verification keys not
+  available" and "signature invalid" apart (`internal/errors.ts:17-43`). Store the reason on each held
+  part; offer Accept for a missing signature or a key that cannot be found, warn more strongly for an
+  invalid one, and never accept a decryption failure or a block-hash mismatch.
+- **Moves (B4).** The JavaScript SDK re-signs a passphrase on move only when its key author verified
+  as anonymous (`internal/nodes/nodesManagement.ts:160-170, 251-260`). The web app's legacy move
+  re-signs whatever the check said (`legacy/store/_links/useLinksActions.ts:137-175`): finding 9 again.
+
+**Into Phase 1 (follow-up)**
+- **Key flags from the signed key list.** The web app does not verify with keys lacking
+  `FLAG_NOT_COMPROMISED` (`packages/shared/lib/keys/keyFlags.ts:23-29`, `publicKeys.ts:201-205`) and
+  checks the server's key list against the address's signed key list (SKL: fingerprints, flags,
+  primary; `packages/key-transparency/lib/verification/verifyKeys.ts:67-99`). Read your own keys'
+  flags and primary key from the SKL, verified with a trusted key, never from the plain flags in the
+  address list; do not verify with keys marked compromised or encrypt to ones marked obsolete. Check
+  first what the C# address client exposes.
+- The web app's legacy path, for your own email, falls back to the server's `keys/all` answer when
+  your enabled keys do not verify (`legacy/store/_crypto/useDriveCrypto.ts:97-130`). DA Drive already
+  refuses that (Phase 1).
+
+**Into Phase 5**
+- **Write-backs the server can trigger.** At every start the web app asks the server for "unmigrated"
+  shares and encrypts each one's session key to the root folder's key (`containers/MainContainer.tsx:152`,
+  `legacy/store/_shares/useShareActions.ts:143-200`), and makes new hash keys for nodes the server lists
+  (`legacy/store/_sanitization/useSanitization.ts:13-51`). List every such repair or migration in
+  windows-drive and the SDK, allow it only on verified items, and add an attack test.
+
+**Into Phase 3**
+- **Bidirectional text.** The web app wraps claimed emails in `<bdi>` (`modals/DetailsModal/authorship.tsx:123-126`).
+  Neutralise bidi control characters in names and emails shown in the app, so a name cannot disguise
+  its extension or reorder a warning.
+- **"Claimed" values.** Both SDKs name unverified values `claimedSize`, `claimedModificationTime`,
+  `claimedDigests` (`internal/nodes/extendedAttributes.ts:44-52`). Use a `Claimed<T>` type in DA Drive's
+  own code for size, time, SHA-1, MIME type and server times, so no decision uses them by accident.
+- **Proton Docs (E1).** Docs made by the JavaScript SDK sign an empty manifest
+  (`internal/sharingPublic/nodes.ts:29-33`). A revision with no blocks and a verified empty manifest
+  may be the structural signal Phase 3 needs; check on the test account whether all Docs look like that.
+
+**Into Phase 4**
+- Never encrypt to another person's key because an event said so: the JavaScript SDK encrypts a share
+  key to freshly fetched keys on a `ConvertibleExternalInvitations` event, without the user
+  (`internal/events/apiService.ts:89-91`, `internal/sharing/sharingManagement.ts:660-745`).
+- Never show a claimed author or sender without an "unverified" mark, and never accept an invitation
+  automatically (the web app does, `containers/useRedirectOrAcceptInvitation.ts:63-68`).
+- Proton Contacts can pin a contact's keys in a vCard signed by the user's key
+  (`packages/shared/lib/keys/publicKeys.ts:163-215`); Drive's web code does not use them. Phase 4 could
+  read these pins instead of keeping a separate store.
+- Key Transparency: checking it read-only is feasible: epochs, a certificate chain with
+  certificate-transparency checks, a VRF proof and Merkle proofs (about 2,900 lines of TypeScript in
+  `packages/key-transparency`). It only exposes a server that shows different keys to different
+  people if the key's owner audits their own keys. Still out of scope; reconsider with Phase 4.
+
+**Rules kept (privacy)**
+- Never report verification or decryption failures to Proton. The web app sends counters by entity
+  and key type (`packages/drive-store/store/_crypto/integrityMetrics.ts`) and Sentry reports with
+  share, link and revision IDs (`legacy/store/_links/useLink.ts:710-760`), and the file extension of
+  every failed download (`modules/download/utils/handleError.ts:28-37`). A tampering server would learn
+  it had been noticed.
+- Never call "recently accessed" (the web app reports opened files, `modals/preview/usePreviewState.ts:91`),
+  never send content hashes for malware scanning (`modules/download/malwareDetection/malwareDetection.ts:55-78`),
+  and keep the SDK's telemetry sink local, without IDs, error text or exact sizes.
+
+**Not adopted**
+- Exemptions based on server-supplied times (above). Downloads that skip the checks (the web app's
+  search, public pages, video streaming and seekable streams). Thumbnails shown before they are checked.
+
+**Open:** the web app has a `proxyDriveClientWithSDKMismatchDetection.ts` (in `packages/drive`, not
+read). If it compares legacy and SDK answers, the same cross-check would suit DA Drive's two paths.
+Long-term, the change feed could become a hint only (as in the JavaScript SDK, whose events carry IDs
+and the item is then read through the checked path), so the feed and the listing cannot disagree; that
+is a large engine change.
+
 ## Order and checks
 
 1. Phase A.

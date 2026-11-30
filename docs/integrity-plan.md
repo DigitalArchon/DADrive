@@ -17,8 +17,11 @@ the user restore the good copy from the Drive. It should never pass corruption o
 - **Downloads are checked.** Every block is hashed and compared with the uploader's signed manifest, and the sync
   engine also compares the whole file's SHA-1 with the digest in the version's signed extended attributes. A
   mismatch is refused (hostile-server plan, Phase A).
-- **Uploads are checked.** Proton's SDK compares the SHA-1 of what it read with the SHA-1 the engine computed, and
-  checks each encrypted block against its own encryption before sending it.
+- **Uploads are checked, in part.** Proton's SDK compares the SHA-1 of what it read with the SHA-1 the engine
+  computed. Before sending a block, it decrypts only the first bytes and compares at most 16 of them with the
+  plaintext (`Nodes/Upload/Verification/BlockVerifierBase.cs:20-46`): that proves the right key was used, not that
+  the whole block is intact. (Corrected 2026-11-30; Proton's JavaScript SDK decrypts each block in full,
+  `internal/upload/cryptoService.ts:203-231`.)
 - **Nothing checks a local file once it is synced.** The engine notices changes by file-system events and by size
   and modification time, never by content.
 
@@ -95,6 +98,10 @@ limits and stops at the first sign of throttling.
   and time did not. So rot is not spread on its own; the danger was the next edit, which the hold now covers.
 - **Still to do:** a Settings section (the reading rate, how often, deleting the record), showing in the app when
   the last full check finished and how far the current one is, and the optional check of the Drive's copies (4).
+- **Added 2026-11-30:** check each encrypted block in full before it is uploaded: decrypt it and compare a hash of the
+  result with a hash of the plaintext block taken when it was read (an SDK patch; measure the cost per GB first).
+  Proton's JavaScript SDK has a whole-Drive diagnostic that can download files and compare them with their signed
+  SHA-1 and size (`diagnostic/sdkDiagnosticBase.ts:115-330`); its content mode is a model for (4).
 
 ## Order
 
