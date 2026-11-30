@@ -510,8 +510,15 @@ The engine must be able to keep an item it will not sync, without deleting it an
   under it without those keys: a planted item fails its signature, and a real item re-parented under it fails to
   decrypt. Pinning the share recorded at sign-in would add nothing that a test could show, so it is left out unless
   something changes that reasoning.
-- **Still to do in Phase 2:** the accept step for held items. Its shape should follow what "Check my Drive" finds on an
-  older account (how many items, and why): one by one, or by folder, and for which reasons.
+- **Runs on real accounts (2026-11-30).** On one account, "Check my Drive" stopped at once: "My files" itself was held,
+  its hash key signed with the user's address key ("NoVerifier" against the folder's key alone). Proton's older apps
+  signed hash keys that way, as they did content keys, and the SDK already accepts both; patch 0008 now checks hash
+  keys against the folder's key and the author's (trusted) address keys. The check also gave up on a large folder
+  after 60 seconds; it now reads item by item, gives a folder up only after two minutes without a next item, and
+  tries failed folders again at the end. The second run read the whole Drive and held nothing: no unsigned names or
+  hash keys from Proton Drive's early days, and no keys that could not be found.
+- **Accept step: deferred.** On the evidence of the accounts tested, it is not needed yet. It stays on the list for
+  accounts that do hold such items, after the hardening below.
 
 ### Phase 3: names and metadata (size M)
 
@@ -574,6 +581,23 @@ The engine must be able to keep an item it will not sync, without deleting it an
   keys locally with fixed algorithms; never let a server answer choose them.
 - Sign-in goes through Proton's web page, so it is outside the paper's scope (it excludes code served
   by the provider) and outside this plan.
+
+## Work order (2026-11-30)
+
+All the hardening comes before any trial run on a real account. In order:
+
+1. Address-key flags: no signature checked with a key marked compromised, nothing encrypted to one marked obsolete.
+   (Proton's C# code passes the encryption flag where the verification flag belongs, `Sdk/SdkAccountClient.cs:60-61`,
+   and its `AddressKeyFlags` enum gives the third flag the value 3, overlapping the first two.)
+2. Overlapping Drive folders refused, as overlapping local ones are.
+3. Phase 3: signature times, name swaps and rollbacks, file version rollbacks, name hashes, metadata, bidi controls.
+4. Phase 5: the guards, and the audit of write-backs the server can trigger.
+5. Every encrypted block checked in full before upload (integrity plan).
+
+Then the readiness work: a tray icon like the other DA apps' (StatusNotifierItem, with a menu and a notice when no
+tray host is running) together with starting at login, and a lab run of a first upload at a realistic scale.
+Phase 4 applies only if sharing is ever built; until then its rule stands: nothing is encrypted to another person's
+key.
 
 ## Ideas from Proton's web app and JavaScript SDK (2026-11-30)
 

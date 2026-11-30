@@ -322,10 +322,11 @@ do, in order:
   with a change treated as a warning.
 
 **Before running a current build against an older account:** items signed by keys that can
-no longer be checked will be held until accepting is built, and so will items from Proton
+no longer be checked will be held until accepting is built, and so would items from Proton
 Drive's early days that were never signed (names before 2021, folder hash keys before August
-2021). A new account shows none. Run [Check my Drive](#checking-your-drive) first to see
-what would be held.
+2021). Run [Check my Drive](#checking-your-drive) first to see what would be held. A new
+account shows none, and neither did either of the accounts DA Drive was tested on, once DA
+Drive accepted folders signed the way Proton's older apps signed them.
 
 Other things not built yet: thumbnails, starting at login, sharing, the Drive-copy check and
 the settings for the corruption check.
