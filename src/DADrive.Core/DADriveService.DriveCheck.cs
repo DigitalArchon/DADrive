@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Diagnostics;
+using System.Security.Cryptography;
 using DADrive.Core.Backend;
 using DADrive.Ipc;
 using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Core;
 
@@ -85,11 +87,13 @@ public sealed partial class DADriveService
         string? problem = null;
         var reported = Stopwatch.GetTimestamp();
         var queue = new Queue<(string Id, string Path)>([(root, "My files")]);
+        var at = "My files";
 
         try
         {
             while (queue.TryDequeue(out var folder))
             {
+                at = folder.Path;
                 var children = await browser.ListAsync(folder.Id, check.Token).WaitAsync(BrowserCallLimit, check.Token).ConfigureAwait(false);
                 folders++;
 
@@ -125,6 +129,13 @@ public sealed partial class DADriveService
         catch (TimeoutException)
         {
             problem = "Stopped: the Drive did not answer in time.";
+        }
+        catch (FileSystemClientException<string> ex) when (ex.InnerException is CryptographicException cause)
+        {
+            // Proton's client says only "Unknown"; the reason is underneath. (A folder below the top that fails is held and
+            // never listed, so in practice this is "My files" itself.)
+            _logger.LogWarning("The check of the Drive stopped: a folder could not be read or verified");
+            problem = $"Stopped: \"{at}\" could not be read or verified, so nothing in it could be checked ({cause.Message}).";
         }
         catch (Exception ex)
         {

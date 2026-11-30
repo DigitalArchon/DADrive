@@ -51,6 +51,46 @@ public sealed class DriveCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_whose_hash_key_an_older_proton_app_signed_with_your_address_key_is_trusted()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        var old = await service.CreateDriveFolderAsync(root, "Old", Ct);
+
+        // As Proton's older apps made folders: the hash key signed with the address key, not the folder's own key. (Found
+        // on a real account made years ago, whose "My files" was held for it.)
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+        var folder = Server.Find(old)!;
+        folder.NodeHashKey = ServerCrypto.EncryptToLocked(folder.NodeKey, System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))), addressKey);
+
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false, FinishedUtc: not null }, "the check finished");
+        Assert.Empty(service.GetState().HeldDriveItems!);
+
+        // And it is used: a folder made in it here goes into it.
+        var inside = await service.CreateDriveFolderAsync(old, "New", Ct);
+        Assert.Equal(old, Server.Find(inside)!.ParentId);
+    }
+
+    [Fact]
+    public async Task When_my_files_itself_does_not_check_out_the_check_says_so_in_words()
+    {
+        await using var service = await _drive.StartServiceAsync();
+
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var root = Server.Find(Server.RootId!)!;
+        root.NodeHashKey = ServerCrypto.EncryptToLocked(root.NodeKey, System.Text.Encoding.ASCII.GetBytes("a hash key of the server's making"), serverKey);
+
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check stopped");
+
+        var check = service.GetState().DriveCheck!;
+        Assert.Null(check.FinishedUtc);
+        Assert.StartsWith("Stopped: \"My files\" could not be read or verified, so nothing in it could be checked (", check.Problem, StringComparison.Ordinal);
+        Assert.Contains("hash key", check.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_check_can_be_stopped_and_says_it_did_not_finish()
     {
         await using var service = await _drive.StartServiceAsync();

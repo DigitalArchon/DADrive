@@ -71,7 +71,7 @@ index 71b04d1..6cc506f 100644
  
      private void LogIfSignatureIsInvalid(PgpVerificationStatus verificationStatus, Link link)
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
-index 14a3430..fcf988a 100644
+index 14a3430..ecc1e3f 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
 @@ -154,6 +154,8 @@ internal sealed class RemoteNodeService : IRemoteNodeService
@@ -83,6 +83,24 @@ index 14a3430..fcf988a 100644
          var passphraseDecrypter = await _cryptographyService
              .CreateNodeNameAndKeyPassphraseDecrypterAsync(parent.PrivateKey, link.SignatureEmailAddress, cancellationToken)
              .ConfigureAwait(false);
+@@ -191,7 +193,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+                     extendedAttributes);
+ 
+             case LinkType.Folder:
+-                var hashKey = DecryptHashKey(link.Id, link.FolderProperties?.NodeHashKey ?? string.Empty, nodeKey, nodeKey.ToPublic());
++                var hashKey = await DecryptHashKeyAsync(link, link.FolderProperties?.NodeHashKey ?? string.Empty, nodeKey, cancellationToken).ConfigureAwait(false);
+ 
+                 return new RemoteFolder(
+                     link,
+@@ -205,7 +207,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+                     extendedAttributes);
+ 
+             case LinkType.Album:
+-                var albumHashKey = DecryptHashKey(link.Id, link.AlbumProperties?.NodeHashKey ?? string.Empty, nodeKey, nodeKey.ToPublic());
++                var albumHashKey = await DecryptHashKeyAsync(link, link.AlbumProperties?.NodeHashKey ?? string.Empty, nodeKey, cancellationToken).ConfigureAwait(false);
+ 
+                 return new RemoteFolder(
+                     link,
 @@ -254,18 +256,21 @@ internal sealed class RemoteNodeService : IRemoteNodeService
              signatureEmailAddress,
              cancellationToken).ConfigureAwait(false);
@@ -110,7 +128,7 @@ index 14a3430..fcf988a 100644
      }
  
      private (ReadOnlyMemory<byte> Passphrase, PgpSessionKey SessionKey) DecryptPassphrase(
-@@ -275,41 +280,46 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+@@ -275,41 +280,53 @@ internal sealed class RemoteNodeService : IRemoteNodeService
          string objectType,
          string objectId)
      {
@@ -142,9 +160,18 @@ index 14a3430..fcf988a 100644
 +        return (passphrase, sessionKey);
      }
  
-     private ReadOnlyMemory<byte> DecryptHashKey(string linkId, string encryptedHashKey, PgpPrivateKey decryptionKey, PgpPublicKey verificationKey)
+-    private ReadOnlyMemory<byte> DecryptHashKey(string linkId, string encryptedHashKey, PgpPrivateKey decryptionKey, PgpPublicKey verificationKey)
++    private async Task<ReadOnlyMemory<byte>> DecryptHashKeyAsync(Link link, string encryptedHashKey, PgpPrivateKey nodeKey, CancellationToken cancellationToken)
      {
-         var hashKeyDecrypter = _cryptographyService.CreateHashKeyDecrypter(decryptionKey, verificationKey);
+-        var hashKeyDecrypter = _cryptographyService.CreateHashKeyDecrypter(decryptionKey, verificationKey);
++        var linkId = link.Id;
++
++        // DA Drive: checked against the folder's own key and its author's address keys, as the SDK does and as content keys
++        // are: Proton's older clients signed hash keys with the address key. The address keys are the user's own only
++        // (DA Drive's trusted-key provider), and none for an anonymous item.
++        var hashKeyDecrypter = await _cryptographyService
++            .CreateFileContentsBlockKeyDecrypterAsync(nodeKey, link.SignatureEmailAddress, cancellationToken)
++            .ConfigureAwait(false);
  
 +        ReadOnlyMemory<byte> hashKey;
 +        PgpVerificationStatus verificationVerdict;
@@ -169,7 +196,7 @@ index 14a3430..fcf988a 100644
      }
  
      private async Task<PgpSessionKey> DecryptContentSessionKeyAsync(
-@@ -324,20 +334,25 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+@@ -324,20 +341,25 @@ internal sealed class RemoteNodeService : IRemoteNodeService
              .CreateFileContentsBlockKeyDecrypterAsync(nodeKey, signatureAddress, cancellationToken)
              .ConfigureAwait(false);
  
@@ -201,7 +228,7 @@ index 14a3430..fcf988a 100644
      }
  
      private static PgpVerificationStatus VerifyContentSessionKey(
-@@ -364,7 +379,11 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+@@ -364,7 +386,11 @@ internal sealed class RemoteNodeService : IRemoteNodeService
          return verificationVerdict;
      }
  
@@ -214,7 +241,7 @@ index 14a3430..fcf988a 100644
      {
          if (code == PgpVerificationStatus.Ok)
          {
-@@ -372,11 +391,30 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+@@ -372,11 +398,30 @@ internal sealed class RemoteNodeService : IRemoteNodeService
          }
  
          _logger.LogWarning(

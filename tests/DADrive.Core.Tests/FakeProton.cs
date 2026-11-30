@@ -147,6 +147,13 @@ internal sealed class FakeProton : HttpMessageHandler
         return response;
     }
 
+    /// <summary>
+    /// The account's address key, unlocked: what only the user's own apps hold. For making items as an older Proton app
+    /// made them (it signed with the address key where newer apps use the item's own key).
+    /// </summary>
+    public PgpPrivateKey UnlockedAddressKey() =>
+        PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(_addressKey), Encoding.UTF8.GetBytes(KeyPassword), PgpEncoding.AsciiArmor);
+
     private static (string Locked, string Public) LockedKeyAndPublicKey(string name)
     {
         using var key = PgpPrivateKey.Generate(name, Email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
