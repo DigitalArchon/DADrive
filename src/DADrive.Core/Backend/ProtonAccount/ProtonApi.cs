@@ -136,6 +136,10 @@ internal sealed class ProtonApi : IAsyncDisposable
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>()));
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
+            // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
+            // supplied the address (the server does, for file storage).
+            builder.AdditionalHandlers.Insert(0, new HttpsToProtonOnly());
+
             if (settings.TestNetwork is { } network)
             {
                 builder.PrimaryHandler = network();

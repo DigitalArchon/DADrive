@@ -284,7 +284,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 
 | Phase | What | Size | Status |
 |---|---|---|---|
-| A | Quick fixes: no accepted manifest failures; HTTPS-and-Proton-only requests | S | Not started |
+| A | Quick fixes: HTTPS-and-Proton-only requests (done); no accepted manifest failures (moved to right after Phase 0, which it needs for its test) | S | HTTPS rule done |
 | 0 | A hostile test server and the attack tests | L | Not started |
 | 1 | Trusted keys at one point | S-M | Not started |
 | H | A held state in the engine | M-L | Not started |

@@ -102,6 +102,40 @@ public sealed class ProtonAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task Every_request_goes_over_HTTPS_to_Proton_whatever_address_the_server_hands_out()
+    {
+        // The storage addresses file blocks go to come from the server, and Proton's code uses them as they are.
+        await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance, new ProtonApiSettings { TestNetwork = () => new Forwarder(_proton) });
+        var http = api.Services.GetRequiredService<IHttpClientFactory>();
+        string[] refused =
+        [
+            "http://fra-storage.proton.me/storage/blocks/1",
+            "https://storage.example.com/storage/blocks/1",
+            "https://fra-storage.proton.me.example.com/storage/blocks/1",
+            "https://evilproton.me/storage/blocks/1",
+            "https://user@fra-storage.proton.me/storage/blocks/1",
+        ];
+
+        // Every client of Proton's layer, and one by a name nothing configures.
+        foreach (var name in NamedClients.Append("named-by-nobody"))
+        {
+            using var client = http.CreateClient(name);
+            foreach (var address in refused)
+            {
+                var error = await Assert.ThrowsAsync<RefusedAddressException>(() => client.GetAsync(address, TestContext.Current.CancellationToken));
+                Assert.DoesNotContain("example", error.Message, StringComparison.Ordinal);
+            }
+        }
+
+        Assert.Empty(_proton.Requests);
+
+        // Proton's own hosts are reached as before.
+        using var plain = http.CreateClient("named-by-nobody");
+        using var answer = await plain.GetAsync("https://fra-storage.proton.me/storage/blocks/1", TestContext.Current.CancellationToken);
+        Assert.Contains(_proton.Requests, r => r.Uri.Host == "fra-storage.proton.me");
+    }
+
+    [Fact]
     public async Task A_certificate_is_refused_unless_it_is_valid_and_carries_one_of_Protons_keys()
     {
         await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance);
