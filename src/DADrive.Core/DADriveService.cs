@@ -7,6 +7,7 @@ using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Core.Configuration;
+using DADrive.Core.Integrity;
 using DADrive.Core.Logging;
 using DADrive.Core.Sync;
 using DADrive.Ipc;
@@ -50,6 +51,9 @@ public sealed class DADriveService : IAsyncDisposable
     private readonly IDetailedLog? _detailedLog;
     private readonly Lock _lock = new();
     private readonly Dictionary<int, FolderSync> _engines = [];
+
+    /// <summary>Each running folder's content record (what its files held when last seen whole).</summary>
+    private readonly Dictionary<int, ContentRecords> _content = [];
     private readonly Dictionary<int, string> _folderProblems = [];
     private readonly LinkedList<ActivityInfo> _activity = new();
 
@@ -1136,6 +1140,16 @@ public sealed class DADriveService : IAsyncDisposable
             return;
         }
 
+        ContentRecords content;
+        lock (_lock)
+        {
+            if (!_content.TryGetValue(folder.Id, out content!))
+            {
+                content = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>());
+                _content[folder.Id] = content;
+            }
+        }
+
         var engine = new FolderSync(
             folder,
             backend,
@@ -1143,7 +1157,8 @@ public sealed class DADriveService : IAsyncDisposable
             () => _journal,
             Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             _loggerFactory,
-            _folderOptions);
+            _folderOptions,
+            content);
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
@@ -1197,23 +1212,64 @@ public sealed class DADriveService : IAsyncDisposable
         {
             await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
         }
+
+        await CloseContentRecordsAsync([folderId]).ConfigureAwait(false);
+    }
+
+    /// <summary>The folder's content record, while its engine runs (for tests and the integrity check).</summary>
+    internal ContentRecords? ContentRecordsOf(int folderId)
+    {
+        lock (_lock)
+        {
+            return _content.GetValueOrDefault(folderId);
+        }
+    }
+
+    /// <summary>Saves and closes the content records of folders whose engines have stopped.</summary>
+    private async Task CloseContentRecordsAsync(IEnumerable<int> folderIds)
+    {
+        var closing = new List<ContentRecords>();
+        lock (_lock)
+        {
+            foreach (var folderId in folderIds)
+            {
+                if (_content.Remove(folderId, out var content))
+                {
+                    closing.Add(content);
+                }
+            }
+        }
+
+        await Task.WhenAll(closing.Select(c => c.DisposeAsync().AsTask())).ConfigureAwait(false);
     }
 
     private async Task StopEnginesAsync()
     {
         FolderSync[] engines;
+        int[] folderIds;
         lock (_lock)
         {
             engines = [.. _engines.Values];
+            folderIds = [.. _content.Keys];
             _engines.Clear();
         }
 
         // Side by side, each with its own limit, so stopping takes at most that long in all.
         await Task.WhenAll(engines.Select(e => e.StopAsync(EngineStopLimit))).ConfigureAwait(false);
+        await CloseContentRecordsAsync(folderIds).ConfigureAwait(false);
     }
 
     private void DeleteEngineState(int folderId)
     {
+        try
+        {
+            ContentRecords.Delete(_vault, folderId);
+        }
+        catch (IOException ex)
+        {
+            _logger.LogWarning("Could not delete the content record of a removed sync folder: {Message}", ex.Message);
+        }
+
         var directory = Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         try
         {

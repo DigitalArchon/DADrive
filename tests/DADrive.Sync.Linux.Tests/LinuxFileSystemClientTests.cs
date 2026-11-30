@@ -327,6 +327,59 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
+    public async Task The_content_of_every_file_read_for_upload_or_written_from_a_download_is_witnessed()
+    {
+        var witness = new RecordingWitness();
+        var client = new LinuxFileSystemClient(new NoExtras(), new NoExtras(), new NoExtras(), new DesktopTrash(_trash), NullLoggerFactory.Instance, witness);
+
+        // Read for upload.
+        var up = RandomNumberGenerator.GetBytes(150_000);
+        File.WriteAllBytes(In("up.bin"), up);
+        File.SetLastWriteTimeUtc(In("up.bin"), SomeTime);
+        using (var revision = await client.OpenFileForReadingAsync(Known(await client.GetInfoAsync(FileAt(In("up.bin")), Ct), In("up.bin")), Ct))
+        {
+            Assert.Equal(SHA1.HashData(up), (await revision.GetContentChecksumAsync(Ct)).Sha1!.Value.ToArray());
+        }
+
+        // Written from a download: recorded under the file's final ID, with the time it was given.
+        var down = RandomNumberGenerator.GetBytes(170_000);
+        await using (var revision = await client.CreateFileAsync(FileAt(In("down.bin")).WithName("down.bin").WithLastWriteTimeUtc(SomeTime), ".~down.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream(down), FileContentChecksum.Empty, Ct);
+            await revision.FinishAsync(new FileContentChecksum { Sha1 = SHA1.HashData(down), Sha1Verified = true }, Ct);
+        }
+
+        Assert.Equal(
+            [
+                (TestFolder.IdOf(In("up.bin")), (long)up.Length, SomeTime, Convert.ToHexString(SHA256.HashData(up)), Convert.ToHexString(SHA1.HashData(up))),
+                (TestFolder.IdOf(In("down.bin")), (long)down.Length, SomeTime, Convert.ToHexString(SHA256.HashData(down)), Convert.ToHexString(SHA1.HashData(down))),
+            ],
+            witness.Seen);
+    }
+
+    [Fact]
+    public async Task Nothing_is_witnessed_for_a_file_that_changed_while_read_or_a_download_that_failed()
+    {
+        var witness = new RecordingWitness();
+        var client = new LinuxFileSystemClient(new NoExtras(), new NoExtras(), new NoExtras(), new DesktopTrash(_trash), NullLoggerFactory.Instance, witness);
+
+        File.WriteAllBytes(In("busy.bin"), RandomNumberGenerator.GetBytes(50_000));
+        using (var revision = await client.OpenFileForReadingAsync(Known(await client.GetInfoAsync(FileAt(In("busy.bin")), Ct), In("busy.bin")), Ct))
+        {
+            File.AppendAllText(In("busy.bin"), "written meanwhile");
+            await revision.GetContentChecksumAsync(Ct);
+        }
+
+        await using (var revision = await client.CreateFileAsync(FileAt(In("doc.pdf")).WithName("doc.pdf"), ".~doc.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("corrupted"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await AssertFails(FileSystemErrorCode.IntegrityFailure, () => revision.FinishAsync(new FileContentChecksum { Sha1 = SHA1.HashData("expected"u8), Sha1Verified = true }, Ct));
+        }
+
+        Assert.Empty(witness.Seen);
+    }
+
+    [Fact]
     public async Task Opening_for_upload_fails_when_the_file_is_not_what_the_engine_expects()
     {
         File.WriteAllText(In("a.txt"), "content");
@@ -489,5 +542,13 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(string filePath, CancellationToken cancellationToken)
             => Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
+    }
+
+    private sealed class RecordingWitness : IContentWitness
+    {
+        public List<(long Id, long Size, DateTime Time, string Sha256, string Sha1)> Seen { get; } = [];
+
+        public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes) =>
+            Seen.Add((fileId, size, lastWriteTimeUtc, Convert.ToHexString(hashes.Sha256), Convert.ToHexString(hashes.Sha1)));
     }
 }

@@ -33,6 +33,11 @@ internal sealed class ProtonDriveHarness : IDisposable
 
     public RecordingLogger Log { get; } = new();
 
+    /// <summary>The desktop keyring, kept across restarts of the service (it holds the vault's key).</summary>
+    public MemoryKeyring Keyring { get; } = new();
+
+    public DADrivePaths Paths => new(Folder.Combine("config"), Folder.Combine("data"), _runtime);
+
     public string TrashPath => Folder.Combine("Trash");
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -58,14 +63,13 @@ internal sealed class ProtonDriveHarness : IDisposable
         return await start.Completion.WaitAsync(TimeSpan.FromSeconds(60), Ct);
     }
 
-    /// <summary>The whole service, signed in.</summary>
-    public async Task<DADriveService> StartServiceAsync()
+    /// <summary>The whole service, signed in (or, when restarted, resuming the session it kept).</summary>
+    public async Task<DADriveService> StartServiceAsync(bool signIn = true)
     {
-        var paths = new DADrivePaths(Folder.Combine("config"), Folder.Combine("data"), _runtime);
         var service = new DADriveService(
-            paths,
+            Paths,
             new ProtonBackendProvider(Log.Factory(), Settings()),
-            new MemoryKeyring(),
+            Keyring,
             Log.Factory(),
             new FolderSyncOptions
             {
@@ -75,6 +79,13 @@ internal sealed class ProtonDriveHarness : IDisposable
             });
 
         await service.StartAsync(Ct);
+        if (!signIn)
+        {
+            await WaitUntilAsync(() => service.GetState().Account.SignedIn, "the session resumed");
+
+            return service;
+        }
+
         await service.BeginSignInAsync();
         await WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
         Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);

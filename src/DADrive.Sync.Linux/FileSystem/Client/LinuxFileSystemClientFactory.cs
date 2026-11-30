@@ -14,14 +14,17 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
     private readonly IPhotoTagsGenerator _photoTagsGenerator;
     private readonly DesktopTrash _trash;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly IContentWitness? _contentWitness;
 
     public LinuxFileSystemClientFactory(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
         IPhotoTagsGenerator photoTagsGenerator,
         DesktopTrash trash,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory,
+        IContentWitness? contentWitness = null)
     {
+        _contentWitness = contentWitness;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -31,7 +34,7 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
 
     public IFileSystemClient<long> CreateClassicClient()
     {
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness);
     }
 
     /// <summary>Files that exist only as placeholders until opened are a virtual drive by another name. DA Drive does not have one.</summary>

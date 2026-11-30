@@ -35,6 +35,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     private readonly NodeInfo<long> _finalInfo;
     private readonly Action<Progress>? _progressCallback;
     private readonly ILogger _logger;
+    private readonly IContentWitness? _contentWitness;
     private FdStream? _fileStream;
     private Stream? _contentStream;
     private bool _succeeded;
@@ -52,8 +53,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         NodeInfo<long> fileInfo,
         NodeInfo<long> finalInfo,
         Action<Progress>? progressCallback,
-        ILogger logger)
+        ILogger logger,
+        IContentWitness? contentWitness = null)
     {
+        _contentWitness = contentWitness;
         _parent = parent;
         _file = file;
         _tempName = tempName;
@@ -136,7 +139,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             Check(Libc.FTruncate(_file.Value, _fileStream.Position), "truncate");
         }
 
-        VerifyChecksum(expectedChecksum, cancellationToken);
+        var hashes = VerifyChecksum(expectedChecksum, cancellationToken);
         SetLastWriteTime();
 
         // Content and times reach the disk before the file gets its real name.
@@ -150,6 +153,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
 
         var stat = Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id);
 
+        // What the file under its real name now holds, read back from it after it was written.
+        _contentWitness?.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
+
         return new NodeInfo<long>()
             .WithId(stat.Id)
             .WithName(_finalName)
@@ -159,17 +165,13 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             .WithSize(stat.Size);
     }
 
-    private void VerifyChecksum(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+    /// <summary>Reads the written file back, checks it against the expected SHA-1 (when there is one), and returns its hashes.</summary>
+    private ContentHashes VerifyChecksum(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
     {
-        if (expectedChecksum.Sha1 is null)
+        var hashes = LinuxFileRevision.ComputeHashes(_file, FileInfo.Id, cancellationToken);
+        if (expectedChecksum.Sha1 is null || hashes.Sha1.AsSpan().SequenceEqual(expectedChecksum.Sha1.Value.Span))
         {
-            return;
-        }
-
-        var actual = LinuxFileRevision.ComputeSha1(_file, FileInfo.Id, cancellationToken);
-        if (actual.Span.SequenceEqual(expectedChecksum.Sha1.Value.Span))
-        {
-            return;
+            return hashes;
         }
 
         if (expectedChecksum.Sha1Verified)
@@ -180,6 +182,8 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         // The expected value itself is not vouched for (it comes from unsigned data), so, like the Windows
         // client, this is noted and not treated as proof of a bad download.
         _logger.LogWarning("Downloaded file content differs from an unverified expected checksum");
+
+        return hashes;
     }
 
     private unsafe void SetLastWriteTime()

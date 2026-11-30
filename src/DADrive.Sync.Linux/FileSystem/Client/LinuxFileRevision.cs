@@ -20,6 +20,7 @@ internal sealed class LinuxFileRevision : ISourceRevision
     private readonly IThumbnailGenerator _thumbnailGenerator;
     private readonly IFileMetadataGenerator _fileMetadataGenerator;
     private readonly IPhotoTagsGenerator _photoTagsGenerator;
+    private readonly IContentWitness? _contentWitness;
     private FdStream? _stream;
 
     public LinuxFileRevision(
@@ -28,9 +29,11 @@ internal sealed class LinuxFileRevision : ISourceRevision
         string path,
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
-        IPhotoTagsGenerator photoTagsGenerator)
+        IPhotoTagsGenerator photoTagsGenerator,
+        IContentWitness? contentWitness = null)
     {
         _file = file;
+        _contentWitness = contentWitness;
         _path = path;
         _id = stat.Id;
         _thumbnailGenerator = thumbnailGenerator;
@@ -64,7 +67,20 @@ internal sealed class LinuxFileRevision : ISourceRevision
 
     public Task<FileContentChecksum> GetContentChecksumAsync(CancellationToken cancellationToken)
     {
-        return Task.Run(() => new FileContentChecksum { Sha1 = ComputeSha1(_file, _id, cancellationToken) }, cancellationToken);
+        return Task.Run(
+            () =>
+            {
+                var hashes = ComputeHashes(_file, _id, cancellationToken);
+
+                // Only for a file that stayed as it was while it was read: the hashes are then of the file on disk.
+                if (_contentWitness is not null && TryGetFileHasChanged(out var changed) && !changed)
+                {
+                    _contentWitness.Saw(_id, Size, LastWriteTimeUtc, hashes);
+                }
+
+                return new FileContentChecksum { Sha1 = hashes.Sha1 };
+            },
+            cancellationToken);
     }
 
     public Stream GetContentStream()
@@ -121,12 +137,14 @@ internal sealed class LinuxFileRevision : ISourceRevision
         return ValueTask.CompletedTask;
     }
 
-    internal static ReadOnlyMemory<byte> ComputeSha1(SafeFd file, long id, CancellationToken cancellationToken)
+    /// <summary>The SHA-256 and SHA-1 of the whole file, read once from the start.</summary>
+    internal static ContentHashes ComputeHashes(SafeFd file, long id, CancellationToken cancellationToken)
     {
         const int bufferSize = 128 * 1024;
         var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
+            using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
             var stream = new FdStream(file, writable: false, id);
 
@@ -137,9 +155,10 @@ internal sealed class LinuxFileRevision : ISourceRevision
                 var read = stream.Read(buffer.AsSpan(0, bufferSize));
                 if (read == 0)
                 {
-                    return sha1.GetHashAndReset();
+                    return new ContentHashes(sha256.GetHashAndReset(), sha1.GetHashAndReset());
                 }
 
+                sha256.AppendData(buffer, 0, read);
                 sha1.AppendData(buffer, 0, read);
             }
         }

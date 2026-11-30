@@ -59,6 +59,7 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly string _stateDirectory;
     private readonly ILoggerFactory _loggerFactory;
     private readonly FolderSyncOptions _options;
+    private readonly IContentWitness? _contentWitness;
     private readonly ILogger _logger;
     private SyncAgent? _agent;
 
@@ -69,8 +70,10 @@ public sealed class FolderSync : IAsyncDisposable
         Func<ChangeJournal?> journal,
         string stateDirectory,
         ILoggerFactory loggerFactory,
-        FolderSyncOptions? options = null)
+        FolderSyncOptions? options = null,
+        IContentWitness? contentWitness = null)
     {
+        _contentWitness = contentWitness;
         _folder = folder;
         _backend = backend;
         _gate = gate;
@@ -128,7 +131,7 @@ public sealed class FolderSync : IAsyncDisposable
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
             new GuardedLocalFileSystemClientFactory(
-                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory),
+                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness),
                 _gate,
                 LocalTreeCounter.Count),
             new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this)),

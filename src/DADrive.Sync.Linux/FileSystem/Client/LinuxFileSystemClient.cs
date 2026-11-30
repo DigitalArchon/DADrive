@@ -41,14 +41,18 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly IPhotoTagsGenerator _photoTagsGenerator;
     private readonly DesktopTrash _trash;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly IContentWitness? _contentWitness;
 
+    /// <param name="contentWitness">Told the hashes of every file read for an upload or written from a download.</param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
         IPhotoTagsGenerator photoTagsGenerator,
         DesktopTrash trash,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory,
+        IContentWitness? contentWitness = null)
     {
+        _contentWitness = contentWitness;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -130,7 +134,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             ThrowIfIdentityMismatch(stat.Id, info.Id);
             ThrowIfMetadataMismatch(stat, info);
 
-            return Task.FromResult<ISourceRevision>(new LinuxFileRevision(file, stat, info.Path, _thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator));
+            return Task.FromResult<ISourceRevision>(new LinuxFileRevision(file, stat, info.Path, _thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _contentWitness));
         }
         catch
         {
@@ -495,7 +499,8 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 tempInfo,
                 finalInfo.Copy().WithParentId(parentStat.Id),
                 progressCallback,
-                _loggerFactory.CreateLogger<LinuxRevisionCreationProcess>());
+                _loggerFactory.CreateLogger<LinuxRevisionCreationProcess>(),
+                _contentWitness);
         }
         catch
         {
