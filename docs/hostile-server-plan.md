@@ -75,8 +75,10 @@ Every fix below has to cover both paths.
    - For **other** addresses it returns the `keys/all` answer including `UnverifiedAddress` keys
      (`Cryptography/AddressKeyProvider.cs:89-104`, union at :97), with no Key Transparency check.
    - For **your own** addresses it returns, from the same cache, every key the addresses endpoint
-     listed, *including keys that failed to unlock* (`AddressKeyProvider.cs:201-203`, still-locked
-     import at :259). The address list loads first, so for your own email `keys/all` is normally not
+     listed (`AddressKeyProvider.cs:201-203`). A key that does not unlock was meant to be imported
+     still locked (:259), but Proton's library refuses that ("Key is locked"), so **one key the server
+     lists that the user cannot unlock stops the whole account from loading** (a lockout; found by
+     test, 2026-11-30). The address list loads first, so for your own email `keys/all` is normally not
      asked at all.
    - The cache key is a case-sensitive email string, so the same address in different capitals
      misses the cache and goes to `keys/all`.
@@ -288,7 +290,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 |---|---|---|---|
 | A | Quick fixes: HTTPS-and-Proton-only requests; no accepted manifest failures (done right after Phase 0's stand-in Drive, which its tests need) | S | Done |
 | 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
-| 1 | Trusted keys at one point | S-M | Not started |
+| 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
 | H | A held state in the engine | M-L | Not started |
 | 2 | Let verification decide | M | Not started |
 | 3 | Names and metadata | M | Not started |
@@ -398,8 +400,17 @@ the server knows, and syncing of the rest of the Drive carried on.
   (`AddressKeyProvider.cs:241-287`): require a valid user-key signature on the address-key token,
   and skip (not throw on) a token that does not decrypt.
 - Record the root share at sign-in in the vault and refuse any other as the root of the key chain.
-- Phase 1 changes what the checks conclude; nothing is refused until Phase 2.
+- Phase 1 changes what the checks conclude; nothing is refused until Phase 2 (except downloads, whose manifest
+  check is already enforced since Phase A).
 - Passing (with Phase 2): A4, A4b, A5, A5b, C3.
+- **Done 2026-11-30.** Patch 0006 keeps only address keys that unlock, requires a user-key signature on a
+  key's token, and skips (rather than failing on) a token that does not decrypt or a key that does not unlock.
+  `TrustedAddressKeys` answers public-key questions from the user's own unlocked keys only, compares emails
+  case-insensitively, and returns no keys for anyone else (never `keys/all`). A4, A4b, A5, A5b and C3 pass.
+- **Known limit:** Proton's provider loads only *active* address keys. Items signed with a key the user has since
+  rotated out will count as unverified once Phase 2 enforces verification, and need accepting. A new account is
+  unaffected; an older one may not be. Including inactive (but unlocking) keys for verification only is a
+  possible later patch.
 
 ### Phase H: a held state in the engine (size M-L)
 

@@ -8,7 +8,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Agent.Volumes;
+using Proton.Drive.Sdk.Sync.Client;
 using Proton.Drive.Sdk.Sync.Client.Configuration;
+using Proton.Drive.Sdk.Sync.Client.Cryptography;
 using Proton.Drive.Sdk.Sync.Client.Cryptography.TimeProvision;
 using Proton.Drive.Sdk.Sync.Client.Volumes.Events;
 using Proton.Drive.Shared;
@@ -131,6 +133,11 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Registered after Proton's own, so these win.
         services.AddSingleton<ITlsPinningReportClient, NoPinningReports>();
         services.AddSingleton(ServerTime);
+
+        // Every signature check in both of Proton's clients gets its keys here: only keys DA Drive can trust.
+        services.AddSingleton<IAddressKeyProvider>(provider => new TrustedAddressKeys(
+            ActivatorUtilities.CreateInstance<AddressKeyProvider>(provider),
+            provider.GetRequiredService<IAddressApiClient>()));
 
         // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>()));

@@ -1,0 +1,138 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs
+index e50560d..3269fa1 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs
+@@ -172,31 +172,35 @@ internal sealed class AddressKeyProvider : IAddressKeyProvider
+ 
+                     int? firstPrimaryKeyIndex = null;
+ 
++                    // DA Drive: only keys that unlock with the user's keys are kept. A key that does not (one the
++                    // server listed but the user never had) is neither used nor trusted to check signatures, and
++                    // does not stop the other keys and addresses from loading.
+                     var addressKeys = new List<AddressKey>(address.Keys.Count);
+-                    addressKeys.AddRange(
+-                        address.Keys.Where(k => k.IsActive).Select(
+-                            (addressKey, index) =>
+-                            {
+-                                if (addressKey.IsPrimary && firstPrimaryKeyIndex is null)
+-                                {
+-                                    firstPrimaryKeyIndex = index;
+-
+-                                    _logger.LogInformation(
+-                                        "User active and primary address key for \"{EmailAddress}\", ID: \"{KeyId}\", Index: {Index}, Version: {Version}",
+-                                        emailAddressToLog,
+-                                        addressKey.Id,
+-                                        index,
+-                                        addressKey.Version);
+-                                }
+-
+-                                var privateKeyIsUnlocked = TryUnlockAddressPrivateKey(addressKey, userPrivateKeys, out var addressPrivateKey);
+-
+-                                return new AddressKey(
+-                                    addressKey.Id,
+-                                    addressPrivateKey,
+-                                    IsAllowedForEncryption: (addressKey.Flags & AddressKeyFlags.IsAllowedForEncryption) > 0,
+-                                    privateKeyIsUnlocked);
+-                            }));
++                    foreach (var addressKey in address.Keys.Where(k => k.IsActive))
++                    {
++                        if (!TryUnlockAddressPrivateKey(addressKey, userPrivateKeys, out var addressPrivateKey))
++                        {
++                            continue;
++                        }
++
++                        if (addressKey.IsPrimary && firstPrimaryKeyIndex is null)
++                        {
++                            firstPrimaryKeyIndex = addressKeys.Count;
++
++                            _logger.LogInformation(
++                                "User active and primary address key for \"{EmailAddress}\", ID: \"{KeyId}\", Index: {Index}, Version: {Version}",
++                                emailAddressToLog,
++                                addressKey.Id,
++                                addressKeys.Count,
++                                addressKey.Version);
++                        }
++
++                        addressKeys.Add(new AddressKey(
++                            addressKey.Id,
++                            addressPrivateKey,
++                            IsAllowedForEncryption: (addressKey.Flags & AddressKeyFlags.IsAllowedForEncryption) > 0,
++                            PrivateKeyIsUnlocked: true));
++                    }
+ 
+                     _cache.Set(
+                         new PublicKeysCacheKey(address.EmailAddress),
+@@ -237,9 +241,9 @@ internal sealed class AddressKeyProvider : IAddressKeyProvider
+ 
+         var isLegacyScheme = string.IsNullOrEmpty(addressKey.Token) || string.IsNullOrEmpty(addressKey.Signature);
+ 
+-        var passphrases = !isLegacyScheme
+-            ? [GetPassphrase(addressKey.Id, addressKey.Token!, addressKey.Signature!, userPrivateKeys)]
+-            : GetLegacyPassphrases(addressKey.Id);
++        IReadOnlyCollection<ReadOnlyMemory<byte>> passphrases = isLegacyScheme
++            ? GetLegacyPassphrases(addressKey.Id)
++            : TryGetPassphrase(addressKey.Id, addressKey.Token!, addressKey.Signature!, userPrivateKeys) is { } fromToken ? [fromToken] : [];
+ 
+         foreach (var passphrase in passphrases)
+         {
+@@ -254,13 +258,17 @@ internal sealed class AddressKeyProvider : IAddressKeyProvider
+             }
+         }
+ 
+-        _logger.LogWarning("Failed to unlock address private key with ID \"{AddressKeyId}\"", addressKey.Id);
++        _logger.LogWarning("Failed to unlock address private key with ID \"{AddressKeyId}\"; it is not used", addressKey.Id);
+ 
+-        addressPrivateKey = PgpPrivateKey.Import(privateKeyBytes, PgpEncoding.AsciiArmor);
++        addressPrivateKey = default;
+         return false;
+     }
+ 
+-    private ReadOnlyMemory<byte> GetPassphrase(string addressKeyId, string token, string signature, IReadOnlyList<PgpPrivateKey> userPrivateKeys)
++    /// <summary>
++    /// DA Drive: the passphrase of an address key from its token, only if the token decrypts with a user key and is
++    /// signed by one. Otherwise null: the key is not the user's (a server can encrypt a token to anyone's public key).
++    /// </summary>
++    private ReadOnlyMemory<byte>? TryGetPassphrase(string addressKeyId, string token, string signature, IReadOnlyList<PgpPrivateKey> userPrivateKeys)
+     {
+         try
+         {
+@@ -276,13 +284,20 @@ internal sealed class AddressKeyProvider : IAddressKeyProvider
+                 PgpEncoding.AsciiArmor,
+                 PgpEncoding.AsciiArmor);
+ 
+-            LogIfSignatureIsInvalid(verificationResult.Status, addressKeyId);
++            if (verificationResult.Status is not PgpVerificationStatus.Ok)
++            {
++                _logger.LogWarning("The token of address key \"{AddressKeyId}\" is not signed by a user key ({Status}); the key is not used", addressKeyId, verificationResult.Status);
++
++                return null;
++            }
+ 
+             return result;
+         }
+         catch (Exception ex) when (ex is CryptographicException or KeyPassphraseUnavailableException)
+         {
+-            throw ex.ToDecryptionException("address key", addressKeyId, "passphrase");
++            _logger.LogWarning("The token of address key \"{AddressKeyId}\" could not be decrypted ({ExceptionType}); the key is not used", addressKeyId, ex.GetType().Name);
++
++            return null;
+         }
+     }
+ 
+@@ -334,16 +349,5 @@ internal sealed class AddressKeyProvider : IAddressKeyProvider
+         throw new KeyPassphraseUnavailableException($"No usable passphrase found for user key with ID \"{userKey.Id}\"");
+     }
+ 
+-    private void LogIfSignatureIsInvalid(PgpVerificationStatus verdict, string addressKeyId)
+-    {
+-        if (verdict == PgpVerificationStatus.Ok)
+-        {
+-            return;
+-        }
+-
+-        // TODO: pass the verification failure as result for marking nodes as suspicious.
+-        _logger.LogWarning("Signature problem on passphrase of address key with ID \"{AddressKeyId}\": {Code}", addressKeyId, verdict);
+-    }
+-
+     private record struct PublicKeysCacheKey(string EmailAddress);
+ }

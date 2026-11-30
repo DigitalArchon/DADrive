@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
 using DADrive.Core.Backend;
+using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Ipc;
+using Microsoft.Extensions.DependencyInjection;
+using Proton.Drive.Sdk.Sync.Client.Cryptography;
 
 namespace DADrive.Core.Tests;
 
@@ -98,6 +103,124 @@ public sealed class HostileServerTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().Activity.Any(a => a.Name == "Ledger.bin" && a.Status == ActivityStatus.Failed), "the new version to be refused");
         Assert.Equal(original, await File.ReadAllBytesAsync(copy, Ct));
         Assert.Equal([copy], Files(local));
+    }
+
+    [Fact]
+    [Trait("Attack", "A4")]
+    public async Task A4_a_key_the_server_made_and_marked_primary_never_receives_the_shares_key()
+    {
+        // The server lists a key of its own for the address, ahead of the real one and marked primary, with its
+        // passphrase encrypted to the user's public key (anyone can do that) but signed by the server.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var passphrase = Encoding.UTF8.GetBytes("chosen by the server");
+        _drive.Proton.ExtraAddressKeys.Add(new JsonObject
+        {
+            ["ID"] = "server-key",
+            ["Version"] = 3,
+            ["Primary"] = 1,
+            ["Active"] = 1,
+            ["Flags"] = 3,
+            ["PrivateKey"] = ServerCrypto.Locked(serverKey, "chosen by the server"),
+            ["Token"] = ServerCrypto.EncryptTo(ServerCrypto.PublicKey(_drive.Proton.UserPublicKey), passphrase),
+            ["Signature"] = ServerCrypto.SignDetached(serverKey, passphrase),
+        });
+
+        // A new account: the client makes its volume now, and the share's passphrase is encrypted to the address's
+        // primary key.
+        await using var backend = await _drive.SignInAsync();
+
+        var share = Server.Share!;
+        Assert.NotEqual("server-key", share.AddressKeyId);
+        Assert.ThrowsAny<Exception>(() => ServerCrypto.Decrypt(serverKey, share.Passphrase));
+    }
+
+    [Fact]
+    [Trait("Attack", "A4b")]
+    public async Task A4b_an_address_key_whose_token_does_not_decrypt_is_ignored_not_fatal()
+    {
+        // Today that stops every address from loading: a server could lock the user out of every sign-in this way.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var passphrase = Encoding.UTF8.GetBytes("for nobody");
+        _drive.Proton.ExtraAddressKeys.Add(new JsonObject
+        {
+            ["ID"] = "server-key",
+            ["Version"] = 3,
+            ["Primary"] = 0,
+            ["Active"] = 1,
+            ["Flags"] = 3,
+            ["PrivateKey"] = ServerCrypto.Locked(serverKey, "for nobody"),
+            ["Token"] = ServerCrypto.EncryptTo(serverKey.ToPublic(), passphrase),
+            ["Signature"] = ServerCrypto.SignDetached(serverKey, passphrase),
+        });
+
+        await using var backend = await _drive.SignInAsync();
+
+        Assert.NotEqual("server-key", Server.Share!.AddressKeyId);
+    }
+
+    [Fact]
+    [Trait("Attack", "A5")]
+    [Trait("Attack", "C3")]
+    public async Task C3_a_manifest_signed_by_a_key_the_server_listed_for_your_address_is_refused()
+    {
+        // A key of the server's listed for the address. It does not unlock (the user never had it), but its public
+        // half was trusted to check the user's signatures.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        _drive.Proton.ExtraAddressKeys.Add(new JsonObject
+        {
+            ["ID"] = "server-key",
+            ["Version"] = 3,
+            ["Primary"] = 0,
+            ["Active"] = 1,
+            ["Flags"] = 3,
+            ["PrivateKey"] = ServerCrypto.Locked(serverKey, "unknown to the user"),
+        });
+
+        await using var backend = await _drive.SignInAsync();
+        var (file, _) = await UploadAsync(backend, backend.RootFolderId, "Ledger.bin", blocks: 3);
+
+        var revision = Server.Find(file)!.Active!;
+        SwapFirstTwoBlocks(revision);
+        revision.ManifestSignature = ServerCrypto.SignDetached(serverKey, ServerCrypto.Manifest(Server, revision));
+
+        await AssertDownloadRefusedAsync(backend, file);
+    }
+
+    [Fact]
+    [Trait("Attack", "A5b")]
+    [Trait("Attack", "C3")]
+    public async Task C3_your_address_in_other_capitals_does_not_reach_the_servers_key_directory()
+    {
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var spelling = FakeProton.Email.ToUpperInvariant();
+        _drive.Proton.KeysDirectory = email => email == spelling ? ServerCrypto.ArmoredPublicKey(serverKey) : null;
+
+        await using var backend = await _drive.SignInAsync();
+        var (file, _) = await UploadAsync(backend, backend.RootFolderId, "Ledger.bin", blocks: 3);
+
+        var revision = Server.Find(file)!.Active!;
+        SwapFirstTwoBlocks(revision);
+        revision.SignatureEmail = spelling;
+        revision.ManifestSignature = ServerCrypto.SignDetached(serverKey, ServerCrypto.Manifest(Server, revision));
+
+        await AssertDownloadRefusedAsync(backend, file);
+    }
+
+    [Fact]
+    [Trait("Attack", "A5")]
+    public async Task Nobody_elses_keys_are_taken_from_the_servers_key_directory()
+    {
+        // Until DA Drive pins people's keys itself, a key the server hands out for someone else is not trusted.
+        using var serverKey = ServerCrypto.NewKey("someone@proton.invalid");
+        _drive.Proton.KeysDirectory = _ => ServerCrypto.ArmoredPublicKey(serverKey);
+        await using var backend = await _drive.SignInAsync();
+        var keys = ((ProtonDriveBackend)backend).Api.Services.GetRequiredService<IAddressKeyProvider>();
+
+        Assert.Empty(await keys.GetPublicKeysForEmailAddressAsync("someone@proton.invalid", Ct));
+        Assert.DoesNotContain(_drive.Proton.Requests, r => r.Uri.AbsolutePath == "/core/v4/keys/all");
+
+        // The user's own address, however spelled, gets the user's own keys.
+        Assert.NotEmpty(await keys.GetPublicKeysForEmailAddressAsync(FakeProton.Email.ToUpperInvariant(), Ct));
     }
 
     private static void SwapFirstTwoBlocks(FakeDrive.Revision revision) =>

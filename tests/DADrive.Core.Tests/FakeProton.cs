@@ -30,7 +30,7 @@ internal sealed class FakeProton : HttpMessageHandler
 
     public FakeProton()
     {
-        _userKey = LockedKey("user");
+        (_userKey, UserPublicKey) = LockedKeyAndPublicKey("user");
         (_addressKey, AddressPublicKey) = LockedKeyAndPublicKey("address");
         Drive = new FakeDrive(() => Email, () => FeedHead, place => FeedHead = place);
     }
@@ -40,6 +40,15 @@ internal sealed class FakeProton : HttpMessageHandler
 
     /// <summary>The public half of the account's address key, as Proton gives it out.</summary>
     public string AddressPublicKey { get; }
+
+    /// <summary>The public half of the account's user key: what a server can encrypt to.</summary>
+    public string UserPublicKey { get; }
+
+    /// <summary>Keys the server lists for the account's address ahead of its real one (an attack).</summary>
+    public List<JsonObject> ExtraAddressKeys { get; } = [];
+
+    /// <summary>The server's key directory, if it answers for an email itself (an attack): an armored public key, or null.</summary>
+    public Func<string, string?>? KeysDirectory { get; set; }
 
     public sealed record Request(HttpMethod Method, Uri Uri, string? AppVersion, string? UserAgent, string? Authorization, string? Session, string? Body);
 
@@ -126,8 +135,6 @@ internal sealed class FakeProton : HttpMessageHandler
 
         return response;
     }
-
-    private static string LockedKey(string name) => LockedKeyAndPublicKey(name).Locked;
 
     private static (string Locked, string Public) LockedKeyAndPublicKey(string name)
     {
@@ -262,7 +269,7 @@ internal sealed class FakeProton : HttpMessageHandler
             ["Email"] = Email,
             ["Status"] = 1,
             ["Order"] = 1,
-            ["Keys"] = new JsonArray(new JsonObject
+            ["Keys"] = new JsonArray([.. ExtraAddressKeys.Select(k => (JsonNode)k.DeepClone()), new JsonObject
             {
                 ["ID"] = "address-key-1",
                 ["Version"] = 3,
@@ -270,7 +277,7 @@ internal sealed class FakeProton : HttpMessageHandler
                 ["Active"] = 1,
                 ["Flags"] = 3,
                 ["PrivateKey"] = _addressKey,
-            }),
+            }]),
         }),
     };
 
@@ -335,7 +342,8 @@ internal sealed class FakeProton : HttpMessageHandler
     {
         var email = request.RequestUri!.Query.TrimStart('?').Split('&')
             .Select(p => p.Split('=', 2)).Where(p => p[0] == "Email").Select(p => Uri.UnescapeDataString(p[1])).FirstOrDefault();
-        if (!string.Equals(email, Email, StringComparison.OrdinalIgnoreCase))
+        var key = email is null ? null : KeysDirectory?.Invoke(email);
+        if (key is null && !string.Equals(email, Email, StringComparison.OrdinalIgnoreCase))
         {
             return Error(HttpStatusCode.UnprocessableEntity, 33102, "Address does not exist");
         }
@@ -343,7 +351,7 @@ internal sealed class FakeProton : HttpMessageHandler
         return Json(new JsonObject
         {
             ["Code"] = 1000,
-            ["Address"] = new JsonObject { ["Keys"] = new JsonArray(new JsonObject { ["Flags"] = 3, ["PublicKey"] = AddressPublicKey }) },
+            ["Address"] = new JsonObject { ["Keys"] = new JsonArray(new JsonObject { ["Flags"] = 3, ["PublicKey"] = key ?? AddressPublicKey }) },
             ["Unverified"] = null,
             ["CatchAll"] = null,
             ["Warnings"] = new JsonArray(),
