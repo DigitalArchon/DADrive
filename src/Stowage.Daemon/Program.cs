@@ -7,7 +7,7 @@ using Stowage.Core;
 using Stowage.Core.Backend;
 using Stowage.Core.Backend.ProtonAccount;
 using Stowage.Core.Configuration;
-using Stowage.Daemon;
+using Stowage.Core.Logging;
 using Stowage.Ipc;
 using Stowage.Secrets;
 
@@ -33,9 +33,8 @@ if (string.IsNullOrEmpty(stateHome) || !Path.IsPathRooted(stateHome))
     stateHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
 }
 
-using var log = new FileLoggerProvider(
-    Path.Combine(stateHome, "stowage", "daemon.log"),
-    Environment.GetEnvironmentVariable("STOWAGE_LOG") == "debug" ? LogLevel.Debug : LogLevel.Information);
+// The detailed log (Settings) goes to a file of its own, deleted when it is turned off.
+using var log = new FileLoggerProvider(Path.Combine(stateHome, "stowage", "daemon.log"), Path.Combine(stateHome, "stowage", "daemon-detailed.log"));
 var logger = log.CreateLogger("Daemon");
 
 var backendKind = Environment.GetEnvironmentVariable("STOWAGE_BACKEND") ?? "proton";
@@ -45,7 +44,7 @@ IBackendProvider provider = backendKind == "test"
 
 logger.LogInformation("Starting, backend {Backend}", provider.Kind);
 
-var service = new StowageService(paths, provider, new KeyringSecretStore("default", log.CreateLogger("Keyring")), log);
+var service = new StowageService(paths, provider, new KeyringSecretStore("default", log.CreateLogger("Keyring")), log, detailedLog: log);
 var shutdown = new TaskCompletionSource();
 var requests = new RequestDispatcher(service, () => shutdown.TrySetResult());
 

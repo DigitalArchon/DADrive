@@ -17,6 +17,9 @@ public sealed record AppSettings
 
     public int MassRemovalQuietMinutes { get; init; } = 5;
 
+    /// <summary>Whether everything is logged in full, for troubleshooting. Off unless the user turns it on: it names files and the account.</summary>
+    public bool DetailedLog { get; init; }
+
     public AppSettings Validated() => this with
     {
         JournalRetentionDays = Math.Clamp(JournalRetentionDays, 1, 3650),

@@ -70,6 +70,22 @@
                        Text="Separately, a folder that is found missing, rather than seen being deleted, is never removed from your Drive without asking, however small." />
           </StackPanel>
         </Border>
+
+        <Border Classes="card">
+          <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="h2" Text="Detailed log" />
+                <TextBlock Classes="wrap muted"
+                           Text="For tracking down a problem. Stowage always keeps a log, but it leaves out the names of your files and your account's address. The detailed log has everything, those included." />
+              </StackPanel>
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding DetailedLog}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+            </Grid>
+            <TextBlock Classes="wrap small"
+                       Text="It stays on this computer, and turning it off deletes it. Look at it before you pass it on to anyone." />
+            <SelectableTextBlock Classes="small muted" TextWrapping="Wrap" Text="{Binding DetailedLogPath, StringFormat='Written to {0}'}" IsVisible="{Binding DetailedLogPath, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          </StackPanel>
+        </Border>
       </StackPanel>
     </ScrollViewer>
   </DockPanel>

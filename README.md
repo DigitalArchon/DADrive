@@ -29,6 +29,10 @@ What exists so far:
   built yet.
 - A background sync service and a desktop app (Avalonia) that talks to it: sign-in, sync
   folders, a Drive browser, held removals, settings.
+- A log that names no files and not the account (Proton's components write `<private>`
+  instead), and leaves out the text of errors that name a file. For tracking down a
+  problem, a detailed log can be turned on in Settings; it has everything, goes to a file
+  of its own, and is deleted when it is turned off.
 - The connection to Proton, on the same API code Proton's Windows app uses (sessions and
   token refresh, retries, TLS pinning, the Drive's change feed), with the parts that report
   to Proton left out. Signing in happens in the browser, on Proton's own page; Stowage never

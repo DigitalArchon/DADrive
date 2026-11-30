@@ -7,6 +7,7 @@ using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using Stowage.Core.Backend;
 using Stowage.Core.Backend.ProtonAccount;
 using Stowage.Core.Configuration;
+using Stowage.Core.Logging;
 using Stowage.Core.Sync;
 using Stowage.Ipc;
 using Stowage.Secrets;
@@ -46,6 +47,7 @@ public sealed class StowageService : IAsyncDisposable
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
     private readonly FolderSyncOptions _folderOptions;
+    private readonly IDetailedLog? _detailedLog;
     private readonly Lock _lock = new();
     private readonly Dictionary<int, FolderSync> _engines = [];
     private readonly Dictionary<int, string> _folderProblems = [];
@@ -74,9 +76,17 @@ public sealed class StowageService : IAsyncDisposable
     private ChangeJournal? _journal;
     private int _nextTransferId = 1;
 
-    public StowageService(StowagePaths paths, IBackendProvider provider, ISecretStore keyring, ILoggerFactory loggerFactory, FolderSyncOptions? folderOptions = null)
+    /// <param name="detailedLog">The log's detailed mode, turned on and off by the setting; none in tests.</param>
+    public StowageService(
+        StowagePaths paths,
+        IBackendProvider provider,
+        ISecretStore keyring,
+        ILoggerFactory loggerFactory,
+        FolderSyncOptions? folderOptions = null,
+        IDetailedLog? detailedLog = null)
     {
         _paths = paths;
+        _detailedLog = detailedLog;
         _provider = provider;
         _keyring = keyring;
         _loggerFactory = loggerFactory;
@@ -98,6 +108,7 @@ public sealed class StowageService : IAsyncDisposable
     {
         _paths.EnsureExist();
         _settings = (JsonFile.Read<AppSettings>(_paths.SettingsFile) ?? new AppSettings()).Validated();
+        _detailedLog?.Set(_settings.DetailedLog);
         _folders = JsonFile.Read<SyncFolderList>(_paths.FoldersFile) ?? SyncFolderList.Empty;
         Gate.SetBrakeOptions(BrakeOptions(_settings));
 
@@ -195,7 +206,9 @@ public sealed class StowageService : IAsyncDisposable
                     _settings.JournalRetentionDays,
                     _settings.MassRemovalThreshold,
                     _settings.MassRemovalWindowMinutes,
-                    _settings.MassRemovalQuietMinutes),
+                    _settings.MassRemovalQuietMinutes,
+                    _settings.DetailedLog,
+                    _detailedLog?.Location),
                 problem);
         }
     }
@@ -483,12 +496,14 @@ public sealed class StowageService : IAsyncDisposable
                 MassRemovalThreshold = requested.MassRemovalThreshold,
                 MassRemovalWindowMinutes = requested.MassRemovalWindowMinutes,
                 MassRemovalQuietMinutes = requested.MassRemovalQuietMinutes,
+                DetailedLog = requested.DetailedLog,
             }.Validated();
 
             JsonFile.Write(_paths.SettingsFile, settings);
             var journalWasOn = _settings.JournalEnabled;
             _settings = settings;
             Gate.SetBrakeOptions(BrakeOptions(settings));
+            _detailedLog?.Set(settings.DetailedLog);
 
             if (journalWasOn && !settings.JournalEnabled && _journal is not null)
             {

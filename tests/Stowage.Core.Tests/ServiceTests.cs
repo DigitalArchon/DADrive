@@ -170,6 +170,47 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task The_log_names_no_files_unless_the_detailed_log_is_on_which_is_deleted_when_turned_off()
+    {
+        await using var f = await ServiceFixture.StartAsync();
+        var settings = (await f.GetStateAsync()).Settings;
+        Assert.False(settings.DetailedLog);
+        Assert.Equal(f.DetailedLogPath, settings.DetailedLogPath);
+
+        await f.SignInAsync();
+        var documents = await f.DriveItemAsync("Documents");
+        var local = Path.Combine(f.Home, "Docs");
+        Directory.CreateDirectory(local);
+        await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
+
+        // Synced with the detailed log off: the engine's messages are there, the names are not.
+        await SyncNewFileAsync(f, local, documents.Id, "quietly named.txt");
+        var normal = ReadShared(f.LogPath);
+        Assert.Contains("<private>", normal);
+        Assert.DoesNotContain("quietly named", normal);
+        Assert.DoesNotContain("Welcome", normal);
+        Assert.False(File.Exists(f.DetailedLogPath));
+
+        // On: everything goes to the detailed log, names included, and none of it to the normal one.
+        await f.Client.CallAsync(Methods.UpdateSettings, settings with { DetailedLog = true }, cancellationToken: Ct);
+        Assert.True((await f.GetStateAsync()).Settings.DetailedLog);
+        await SyncNewFileAsync(f, local, documents.Id, "loudly named.txt");
+        Assert.Contains("loudly named", ReadShared(f.DetailedLogPath));
+        Assert.DoesNotContain("loudly named", ReadShared(f.LogPath));
+
+        // Off: the detailed log is deleted, and the normal log is as clean as before.
+        await f.Client.CallAsync(Methods.UpdateSettings, settings with { DetailedLog = false }, cancellationToken: Ct);
+        Assert.False(File.Exists(f.DetailedLogPath));
+        Assert.False((await f.GetStateAsync()).Settings.DetailedLog);
+        await SyncNewFileAsync(f, local, documents.Id, "quietly again.txt");
+        normal = ReadShared(f.LogPath);
+        Assert.DoesNotContain("loudly named", normal);
+        Assert.DoesNotContain("quietly again", normal);
+        Assert.Contains("Detailed logging is off", normal);
+    }
+
+    [Fact]
     public async Task Files_can_be_uploaded_and_downloaded_from_the_browser_and_a_download_never_replaces_a_file()
     {
         await using var f = await ServiceFixture.StartAsync();
@@ -226,5 +267,19 @@ public sealed class ServiceTests
         }
 
         await Assert.ThrowsAsync<ServiceUnavailableException>(() => IpcClient.ConnectAsync(path, TimeSpan.FromSeconds(2), Ct));
+    }
+
+    private static async Task SyncNewFileAsync(ServiceFixture f, string local, string remoteFolderId, string name)
+    {
+        File.WriteAllText(Path.Combine(local, name), "contents");
+        await f.WaitUntilAsync(() => f.ListAsync(remoteFolderId).Result.Any(i => i.Name == name), $"{name} uploaded");
+    }
+
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+
+        return reader.ReadToEnd();
     }
 }

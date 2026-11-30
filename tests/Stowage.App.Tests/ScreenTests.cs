@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Avalonia.Controls;
 using Avalonia.Styling;
+using Avalonia.VisualTree;
 using Stowage.App.Services;
 using Stowage.App.ViewModels;
 using Stowage.Ipc;
@@ -167,14 +169,23 @@ public sealed class ScreenTests
         Assert.False(model.Settings.IsChanged);
         model.Settings.JournalEnabled = true;
         model.Settings.Threshold = 250;
+        model.Settings.DetailedLog = true;
         Assert.True(model.Settings.IsChanged);
         Headless.Screenshot(window, "12-settings");
+        foreach (var scroller in window.GetVisualDescendants().OfType<ScrollViewer>())
+        {
+            scroller.ScrollToEnd();
+        }
+
+        Headless.Screenshot(window, "12b-settings-detailed-log");
 
         await model.Settings.SaveCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.UpdateSettings, (object?)new SettingsInfo(true, 90, 250, 10, 5)), service.Calls[^1]);
+        var saved = new SettingsInfo(true, 90, 250, 10, 5, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/stowage/daemon-detailed.log");
+        Assert.Equal((Methods.UpdateSettings, (object?)saved), service.Calls[^1]);
 
-        service.Set(FakeService.Busy() with { Settings = new SettingsInfo(true, 90, 250, 10, 5) });
+        service.Set(FakeService.Busy() with { Settings = saved });
         Assert.False(model.Settings.IsChanged);
+        Assert.Equal(saved.DetailedLogPath, model.Settings.DetailedLogPath);
     });
 
     [Fact]

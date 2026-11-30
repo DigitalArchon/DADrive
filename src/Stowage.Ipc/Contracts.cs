@@ -87,12 +87,16 @@ public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, D
 /// <param name="Direction">"ToDrive" or "ToLocal".</param>
 public sealed record HeldMassRemovalInfo(string Direction, int Items, int Files, DateTime SinceUtc);
 
+/// <param name="DetailedLog">Whether everything is logged in full, file names included, for troubleshooting.</param>
+/// <param name="DetailedLogPath">Where the detailed log is written while it is on (from the service; not a setting).</param>
 public sealed record SettingsInfo(
     bool JournalEnabled,
     int JournalRetentionDays,
     int MassRemovalThreshold,
     int MassRemovalWindowMinutes,
-    int MassRemovalQuietMinutes);
+    int MassRemovalQuietMinutes,
+    bool DetailedLog = false,
+    string? DetailedLogPath = null);
 
 /// <summary>A download or upload started from the Drive browser.</summary>
 public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error);

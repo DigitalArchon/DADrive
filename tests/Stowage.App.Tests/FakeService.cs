@@ -45,7 +45,7 @@ internal sealed class FakeService : IServiceClient
         [],
         [],
         [],
-        new SettingsInfo(false, 90, 100, 10, 5),
+        new SettingsInfo(false, 90, 100, 10, 5, DetailedLogPath: "/home/me/.local/state/stowage/daemon-detailed.log"),
         null);
 
     public static ServiceState Busy() => new(
@@ -68,7 +68,7 @@ internal sealed class FakeService : IServiceClient
         [],
         [],
         [],
-        new SettingsInfo(false, 90, 100, 10, 5),
+        new SettingsInfo(false, 90, 100, 10, 5, DetailedLogPath: "/home/me/.local/state/stowage/daemon-detailed.log"),
         null);
 
     public static ServiceState NeedsAttention() => Busy() with

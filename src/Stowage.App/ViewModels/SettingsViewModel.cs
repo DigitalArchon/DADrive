@@ -36,6 +36,14 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     public partial decimal QuietMinutes { get; set; } = 5;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial bool DetailedLog { get; set; }
+
+    /// <summary>Where the detailed log is written while it is on, as the service says.</summary>
+    [ObservableProperty]
+    public partial string? DetailedLogPath { get; set; }
+
+    [ObservableProperty]
     public partial bool IsConfirmingWipe { get; set; }
 
     public bool IsChanged => _saved is not null && Current() != _saved;
@@ -45,6 +53,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         var wasChanged = IsChanged;
         var previous = _saved;
         _saved = state.Settings;
+        DetailedLogPath = state.Settings.DetailedLogPath;
 
         // What the user is still editing is left alone; only what they have not touched follows the service.
         if (!wasChanged || previous is null)
@@ -54,6 +63,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             Threshold = state.Settings.MassRemovalThreshold;
             WindowMinutes = state.Settings.MassRemovalWindowMinutes;
             QuietMinutes = state.Settings.MassRemovalQuietMinutes;
+            DetailedLog = state.Settings.DetailedLog;
         }
 
         OnPropertyChanged(nameof(IsChanged));
@@ -72,6 +82,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             Threshold = saved.MassRemovalThreshold;
             WindowMinutes = saved.MassRemovalWindowMinutes;
             QuietMinutes = saved.MassRemovalQuietMinutes;
+            DetailedLog = saved.DetailedLog;
         }
     }
 
@@ -96,5 +107,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         (int)JournalRetentionDays,
         (int)Threshold,
         (int)WindowMinutes,
-        (int)QuietMinutes);
+        (int)QuietMinutes,
+        DetailedLog,
+        _saved?.DetailedLogPath);
 }

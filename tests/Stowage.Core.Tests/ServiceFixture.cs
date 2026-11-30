@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Stowage.Core;
 using Stowage.Core.Backend;
 using Stowage.Core.Configuration;
+using Stowage.Core.Logging;
 using Stowage.Core.Sync;
 using Stowage.Ipc;
 using Stowage.Secrets;
@@ -32,15 +33,27 @@ internal sealed class ServiceFixture : IAsyncDisposable
         Home = _folder.Combine("home");
         Directory.CreateDirectory(Home);
 
+        // The log as the service program keeps it, so tests can see what it holds.
+        LogPath = _folder.Combine("state", "daemon.log");
+        DetailedLogPath = _folder.Combine("state", "daemon-detailed.log");
+        Log = new FileLoggerProvider(LogPath, DetailedLogPath);
+
         Service = new StowageService(
             Paths,
             new TestBackendProvider(_folder.Path, NullLogger.Instance),
             new UnusedKeyring(),
-            NullLoggerFactory.Instance,
-            new FolderSyncOptions { Trash = new DesktopTrash(TrashPath), MinDelayBeforeFileUpload = minDelayBeforeFileUpload });
+            Log,
+            new FolderSyncOptions { Trash = new DesktopTrash(TrashPath), MinDelayBeforeFileUpload = minDelayBeforeFileUpload },
+            detailedLog: Log);
     }
 
     public StowagePaths Paths { get; }
+
+    public FileLoggerProvider Log { get; }
+
+    public string LogPath { get; }
+
+    public string DetailedLogPath { get; }
 
     public string RuntimeDirectory { get; }
 
@@ -158,6 +171,7 @@ internal sealed class ServiceFixture : IAsyncDisposable
         }
 
         await Service.StopAsync();
+        Log.Dispose();
         _folder.Dispose();
         Directory.Delete(RuntimeDirectory, recursive: true);
     }
