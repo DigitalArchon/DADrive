@@ -36,8 +36,7 @@ What exists so far:
   pinned keys. Tested against a stand-in for Proton's servers only: **it has not yet been
   run against Proton itself.**
 
-Not there yet: a run against a real Proton account, thumbnails, a finished AppImage (the
-build is there; the runtime that goes in front of it is not pinned yet).
+Not there yet: a run against a real Proton account, thumbnails.
 
 To try the app on the stand-in Drive (nothing leaves the computer):
 
@@ -105,9 +104,6 @@ mksquashfs by version, the AppImage runtime by version and SHA-256 in
 leaves no trace in the output. Inside the AppImage, the background service is started
 through the AppImage itself (`Stowage-….AppImage --daemon`), so it keeps running after
 the window is closed.
-
-Not yet: the AppImage runtime still has to be pinned in `build/appimage/runtime.lock`;
-until then only the image (`--image-only`) can be built.
 
 The tests work on real files and must run on ext4 or btrfs. Set `STOWAGE_TEST_DIR` to
 choose where.
