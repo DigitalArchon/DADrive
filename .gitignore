@@ -41,3 +41,6 @@ testaccount*
 # AppImage builds and the downloaded runtime
 /out/
 /build/cache/
+
+# Reviews and responses to them are for internal use only.
+docs/review-*.md
