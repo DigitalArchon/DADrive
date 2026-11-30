@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared;
 using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using Stowage.Core.Backend;
+using Stowage.Core.Backend.ProtonAccount;
 using Stowage.Core.Configuration;
 using Stowage.Core.Sync;
 using Stowage.Ipc;
@@ -43,15 +44,21 @@ public sealed class StowageService : IAsyncDisposable
     private readonly LinkedList<ActivityInfo> _activity = new();
     private readonly Dictionary<int, TransferInfo> _transfers = [];
     private readonly SemaphoreSlim _changes = new(1, 1);
+    private readonly CancellationTokenSource _stopping = new();
 
     private AppSettings _settings = new();
     private SyncFolderList _folders = SyncFolderList.Empty;
     private SecretVault? _vault;
     private string? _problem;
     private IDriveBackend? _backend;
+
+    /// <summary>The backend's session is up: engines can run and the Drive can be browsed.</summary>
+    private bool _backendReady;
+    private string? _accountNotice;
     private CancellationTokenSource? _signIn;
     private string? _signInUrl;
     private string? _signInError;
+    private bool _signInCancelled;
     private StorageUse? _storage;
     private ChangeJournal? _journal;
     private int _nextTransferId = 1;
@@ -114,6 +121,7 @@ public sealed class StowageService : IAsyncDisposable
     public async Task StopAsync()
     {
         _signIn?.Cancel();
+        await _stopping.CancelAsync().ConfigureAwait(false);
 
         await StopEnginesAsync().ConfigureAwait(false);
 
@@ -123,10 +131,12 @@ public sealed class StowageService : IAsyncDisposable
             _journal = null;
         }
 
-        if (_backend is not null)
+        if (_backend is { } backend)
         {
-            await _backend.DisposeAsync().ConfigureAwait(false);
+            Unsubscribe(backend);
             _backend = null;
+            _backendReady = false;
+            await backend.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -149,8 +159,12 @@ public sealed class StowageService : IAsyncDisposable
             var heldFolders = Gate.HeldFolderRemovals.Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
             var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc)).ToList();
 
+            var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
+            string?[] problems = [_problem, _accountNotice, connectionProblem];
+            var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
+
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count > 0),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count > 0, connectionProblem is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -171,14 +185,17 @@ public sealed class StowageService : IAsyncDisposable
                     _settings.MassRemovalThreshold,
                     _settings.MassRemovalWindowMinutes,
                     _settings.MassRemovalQuietMinutes),
-                _problem);
+                problem);
         }
     }
 
     // --- Account
 
-    /// <summary>Starts signing in. The state shows the page to open, and later the result.</summary>
-    public async Task BeginSignInAsync()
+    /// <summary>
+    /// Starts signing in and returns at once. The state shows the page to open as soon as Proton has given a
+    /// sign-in code, and later the result.
+    /// </summary>
+    public Task BeginSignInAsync()
     {
         if (_backend is not null)
         {
@@ -190,39 +207,61 @@ public sealed class StowageService : IAsyncDisposable
         {
             if (_signIn is not null)
             {
+                cancel.Dispose();
+
                 throw new ServiceException("A sign-in is already under way");
             }
 
             _signIn = cancel;
+            _signInCancelled = false;
             _signInUrl = null;
             _signInError = null;
         }
 
         OnChanged();
+        _ = SignInAsync(cancel);
 
+        return Task.CompletedTask;
+    }
+
+    private async Task SignInAsync(CancellationTokenSource cancel)
+    {
+        SignInStart start;
         try
         {
-            var start = await _provider.BeginSignInAsync(_vault, cancel.Token).ConfigureAwait(false);
-            lock (_lock)
-            {
-                _signInUrl = start.Url;
-            }
-
-            OnChanged();
-            _ = FinishSignInAsync(start.Completion, cancel);
+            start = await _provider.BeginSignInAsync(_vault, cancel.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            var message = ex is ServiceException ? ex.Message : $"Signing in could not start: {ex.Message}";
-            EndSignIn(cancel, ex is OperationCanceledException ? null : message);
+            var message = ex is OperationCanceledException ? null
+                : ex is ServiceException or SignInException ? ex.Message
+                : $"Signing in could not start: {ex.Message}";
+            _logger.LogWarning("Signing in could not start: {ExceptionType}", ex.GetType().Name);
+            EndSignIn(cancel, message);
 
-            throw ex as ServiceException ?? new ServiceException(message);
+            return;
         }
+
+        lock (_lock)
+        {
+            if (_signIn == cancel)
+            {
+                _signInUrl = start.Url;
+            }
+        }
+
+        OnChanged();
+        await FinishSignInAsync(start.Completion, cancel).ConfigureAwait(false);
     }
 
     public void CancelSignIn()
     {
-        _signIn?.Cancel();
+        var signIn = _signIn;
+        if (signIn is not null)
+        {
+            _signInCancelled = true;
+            signIn.Cancel();
+        }
     }
 
     /// <summary>
@@ -240,6 +279,7 @@ public sealed class StowageService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            Unsubscribe(backend);
             await StopEnginesAsync().ConfigureAwait(false);
 
             foreach (var folder in _folders.Folders)
@@ -252,13 +292,22 @@ public sealed class StowageService : IAsyncDisposable
             lock (_lock)
             {
                 _backend = null;
+                _backendReady = false;
                 _storage = null;
+                _accountNotice = null;
                 _activity.Clear();
                 _transfers.Clear();
             }
 
-            await backend.DisposeAsync().ConfigureAwait(false);
-            await _provider.SignOutAsync(backend, _vault, cancellationToken).ConfigureAwait(false);
+            // Signing out needs the backend (it ends the session at Proton), so it goes before the backend is closed.
+            try
+            {
+                await _provider.SignOutAsync(backend, _vault, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await backend.DisposeAsync().ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -314,7 +363,7 @@ public sealed class StowageService : IAsyncDisposable
             }
 
             var folder = new SyncFolder(_folders.NextId, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), localFolderId, remoteFolderId, remoteFolderName);
-            SaveFolders(new SyncFolderList(_folders.NextId + 1, [.. _folders.Folders, folder]));
+            SaveFolders(_folders with { NextId = _folders.NextId + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
 
             await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
             OnChanged();
@@ -571,11 +620,16 @@ public sealed class StowageService : IAsyncDisposable
         _ => ActivityStatus.Cancelled,
     };
 
-    private static OverallStatus OverallStatusOf(IReadOnlyList<FolderInfo> folders, bool removalsHeld)
+    private static OverallStatus OverallStatusOf(IReadOnlyList<FolderInfo> folders, bool removalsHeld, bool unreachable)
     {
         if (folders.Count == 0)
         {
             return OverallStatus.NotSyncing;
+        }
+
+        if (unreachable && !removalsHeld)
+        {
+            return OverallStatus.Offline;
         }
 
         if (removalsHeld || folders.Any(f => f.Status is FolderStatus.Missing))
@@ -648,6 +702,11 @@ public sealed class StowageService : IAsyncDisposable
             return "Sign in first";
         }
 
+        if (!_backendReady)
+        {
+            return "Not connected to the Drive yet";
+        }
+
         if (string.IsNullOrWhiteSpace(localPath) || !Path.IsPathRooted(localPath))
         {
             return "Choose a folder";
@@ -714,7 +773,12 @@ public sealed class StowageService : IAsyncDisposable
             path == folder || path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "/", StringComparison.Ordinal);
     }
 
-    private IDriveBrowser Browser() => (_backend ?? throw new ServiceException("Not signed in")).Browser;
+    private IDriveBrowser Browser()
+    {
+        var backend = _backend ?? throw new ServiceException("Not signed in");
+
+        return _backendReady ? backend.Browser : throw new ServiceException(backend.ConnectionProblem ?? "Not connected to the Drive yet");
+    }
 
     private async Task<T> Browse<T>(Func<IDriveBrowser, Task<T>> call, CancellationToken cancellationToken)
     {
@@ -793,12 +857,12 @@ public sealed class StowageService : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            EndSignIn(cancel, cancel.IsCancellationRequested ? null : "Signing in took too long");
+            EndSignIn(cancel, _signInCancelled ? null : "Signing in took too long. Try again.");
         }
         catch (Exception ex)
         {
             _logger.LogWarning("Signing in failed: {ExceptionType}", ex.GetType().Name);
-            EndSignIn(cancel, $"Signing in failed: {ex.Message}");
+            EndSignIn(cancel, ex is SignInException ? ex.Message : $"Signing in failed: {ex.Message}");
         }
     }
 
@@ -818,19 +882,192 @@ public sealed class StowageService : IAsyncDisposable
         OnChanged();
     }
 
+    /// <summary>
+    /// Takes the backend into use. Whose sync folders these are is settled first, before anything can see the
+    /// backend; the engines start once it is ready, which for a resumed Proton session can be later, when Proton
+    /// can be reached.
+    /// </summary>
     private async Task UseBackendAsync(IDriveBackend backend, CancellationToken cancellationToken)
     {
-        lock (_lock)
+        backend.ConnectionChanged += OnBackendConnectionChanged;
+        backend.Ended += OnBackendEnded;
+
+        var ready = backend.WaitUntilReadyAsync(_stopping.Token);
+
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            _backend = backend;
+            KeepFoldersToTheirAccount(backend);
+
+            lock (_lock)
+            {
+                _backend = backend;
+                _backendReady = ready.IsCompletedSuccessfully;
+            }
+
+            if (ready.IsCompletedSuccessfully)
+            {
+                await StartSyncingAsync(backend, cancellationToken).ConfigureAwait(false);
+
+                return;
+            }
+        }
+        finally
+        {
+            _changes.Release();
         }
 
+        _ = StartWhenReadyAsync(backend, ready);
+    }
+
+    private async Task StartWhenReadyAsync(IDriveBackend backend, Task ready)
+    {
+        try
+        {
+            await ready.ConfigureAwait(false);
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The session ended before it could be resumed. That may have happened before anyone was listening
+            // for it, so it is dealt with here too (whichever comes first does it).
+            _logger.LogInformation("The Drive did not become ready: {ExceptionType}", ex.GetType().Name);
+            OnBackendEnded(backend, ex.Message);
+
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_backend == backend)
+            {
+                lock (_lock)
+                {
+                    _backendReady = true;
+                }
+
+                await StartSyncingAsync(backend, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Sync folders are only ever synced with the account they were set up with. Signed in to another one, they are
+    /// taken off the list (their files stay). Called holding <see cref="_changes"/>.
+    /// </summary>
+    private void KeepFoldersToTheirAccount(IDriveBackend backend)
+    {
+        if (_folders.AccountId is { } owner && owner != backend.AccountId)
+        {
+            var count = _folders.Folders.Count;
+            foreach (var folder in _folders.Folders)
+            {
+                DeleteEngineState(folder.Id);
+            }
+
+            SaveFolders(SyncFolderList.Empty with { AccountId = backend.AccountId });
+            _accountNotice = count == 0 ? null : count == 1
+                ? "This is not the account the sync folder was set up with, so it was taken off the list. Its files are untouched."
+                : $"This is not the account the {count} sync folders were set up with, so they were taken off the list. Their files are untouched.";
+            _logger.LogWarning("Signed in to another account; {Count} sync folders taken off the list", count);
+        }
+        else if (_folders.AccountId is null)
+        {
+            SaveFolders(_folders with { AccountId = backend.AccountId });
+        }
+    }
+
+    /// <summary>The backend is ready: start syncing. Called holding <see cref="_changes"/>.</summary>
+    private async Task StartSyncingAsync(IDriveBackend backend, CancellationToken cancellationToken)
+    {
         _ = RefreshStorageAsync(backend);
 
         foreach (var folder in _folders.Folders.Where(f => !f.Paused))
         {
             await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private void OnBackendConnectionChanged(object? sender, EventArgs e) => OnChanged();
+
+    /// <summary>
+    /// The session ended on Proton's side. Syncing stops and the stored session is forgotten, but the sync folders
+    /// stay on the list: signing in again with the same account carries on where it left off.
+    /// </summary>
+    private void OnBackendEnded(object? sender, string reason)
+    {
+        if (sender is not IDriveBackend backend)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_backend != backend)
+                {
+                    return;
+                }
+
+                Unsubscribe(backend);
+                await StopEnginesAsync().ConfigureAwait(false);
+
+                lock (_lock)
+                {
+                    _backend = null;
+                    _backendReady = false;
+                    _storage = null;
+                    _signInError = reason;
+                }
+
+                try
+                {
+                    await _provider.SignOutAsync(backend, _vault, CancellationToken.None).WaitAsync(EngineStopLimit).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("Forgetting the ended session failed: {ExceptionType}", ex.GetType().Name);
+                }
+
+                await backend.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _changes.Release();
+            }
+
+            OnChanged();
+        });
+    }
+
+    private void Unsubscribe(IDriveBackend backend)
+    {
+        backend.ConnectionChanged -= OnBackendConnectionChanged;
+        backend.Ended -= OnBackendEnded;
     }
 
     private async Task RefreshStorageAsync(IDriveBackend backend)
@@ -854,8 +1091,9 @@ public sealed class StowageService : IAsyncDisposable
     private async Task StartEngineAsync(SyncFolder folder, CancellationToken cancellationToken)
     {
         var backend = _backend;
-        if (backend is null)
+        if (backend is null || !_backendReady)
         {
+            // Started once the backend is ready.
             return;
         }
 

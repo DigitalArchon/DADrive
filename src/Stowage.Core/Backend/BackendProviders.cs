@@ -103,7 +103,23 @@ public sealed class TestBackendProvider : IBackendProvider
             _timer = new Timer(_ => SaveIfChanged(), null, SaveInterval, SaveInterval);
         }
 
+        public event EventHandler? ConnectionChanged
+        {
+            add => _inner.ConnectionChanged += value;
+            remove => _inner.ConnectionChanged -= value;
+        }
+
+        public event EventHandler<string>? Ended
+        {
+            add => _inner.Ended += value;
+            remove => _inner.Ended -= value;
+        }
+
         public string Kind => _inner.Kind;
+
+        public string AccountId => _inner.AccountId;
+
+        public string? ConnectionProblem => _inner.ConnectionProblem;
 
         public string AccountName => _inner.AccountName;
 
@@ -120,6 +136,8 @@ public sealed class TestBackendProvider : IBackendProvider
         public IDriveBrowser Browser => _inner.Browser;
 
         public Task<StorageUse> GetStorageUseAsync(CancellationToken cancellationToken) => _inner.GetStorageUseAsync(cancellationToken);
+
+        public Task WaitUntilReadyAsync(CancellationToken cancellationToken) => _inner.WaitUntilReadyAsync(cancellationToken);
 
         public void SaveNow()
         {

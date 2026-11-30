@@ -28,10 +28,15 @@ What exists so far:
   groundwork for putting the whole Drive back as it was at an earlier time, which is not
   built yet.
 - A background sync service and a desktop app (Avalonia) that talks to it: sign-in, sync
-  folders, a Drive browser, held removals, settings. It runs on the stand-in Drive today.
+  folders, a Drive browser, held removals, settings.
+- The connection to Proton, on the same API code Proton's Windows app uses (sessions and
+  token refresh, retries, TLS pinning, the Drive's change feed), with the parts that report
+  to Proton left out. Signing in happens in the browser, on Proton's own page; Stowage never
+  sees the password. Certificates must pass the ordinary checks *and* carry one of Proton's
+  pinned keys. Tested against a stand-in for Proton's servers only: **it has not yet been
+  run against Proton itself.**
 
-Not there yet: the connection to Proton's servers (signing in to Proton says so plainly;
-nothing has been run against them), thumbnails, packaging.
+Not there yet: a run against a real Proton account, thumbnails, packaging.
 
 To try the app on the stand-in Drive (nothing leaves the computer):
 
@@ -60,6 +65,12 @@ Proton's sources are used at pinned commits with a few small patches, kept in
 `build/patches`. Each one says what it changes and why; the one that changes behaviour
 removes the Windows client's fallback of deleting a local file permanently when moving
 it to the Recycle Bin fails.
+
+Stowage tells Proton what it is, as Proton asks of third-party apps: its requests carry
+`x-pm-appversion: external-drive-stowage@<version>-alpha`. It sends no telemetry, error
+reports or reports of failed pin checks, and asks for no feature flags; besides the work
+itself, the only regular request is the Drive's change feed, at the pace Proton's own app
+uses (every 90 seconds or so per sync folder).
 
 ## Building and testing
 

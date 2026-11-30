@@ -24,6 +24,10 @@ public sealed class TestDriveBackend : IDriveBackend
 
     public string Kind => "test";
 
+    public string AccountId => "test";
+
+    public string? ConnectionProblem => null;
+
     public string AccountName => "Test Drive (nothing leaves this computer)";
 
     public string VolumeId => FakeDrive.VolumeId;
@@ -44,6 +48,21 @@ public sealed class TestDriveBackend : IDriveBackend
 
         return Task.FromResult(new StorageUse(used, 5L * 1024 * 1024 * 1024));
     }
+
+    // The stand-in is always there and never signs out by itself.
+    public event EventHandler? ConnectionChanged
+    {
+        add { }
+        remove { }
+    }
+
+    public event EventHandler<string>? Ended
+    {
+        add { }
+        remove { }
+    }
+
+    public Task WaitUntilReadyAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 

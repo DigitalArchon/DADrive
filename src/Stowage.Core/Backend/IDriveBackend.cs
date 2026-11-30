@@ -36,6 +36,9 @@ public interface IDriveBackend : IAsyncDisposable
     /// <summary>"proton", or "test" for the stand-in.</summary>
     string Kind { get; }
 
+    /// <summary>Tells accounts apart; not shown.</summary>
+    string AccountId { get; }
+
     /// <summary>The account as shown to the user.</summary>
     string AccountName { get; }
 
@@ -52,5 +55,20 @@ public interface IDriveBackend : IAsyncDisposable
 
     IDriveBrowser Browser { get; }
 
+    /// <summary>Why the Drive cannot be reached just now, or null.</summary>
+    string? ConnectionProblem { get; }
+
+    /// <summary><see cref="ConnectionProblem"/> changed.</summary>
+    event EventHandler? ConnectionChanged;
+
+    /// <summary>The account's session ended on the server's side: the user has to sign in again.</summary>
+    event EventHandler<string>? Ended;
+
     Task<StorageUse> GetStorageUseAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Completes when the Drive can be used: at once for the stand-in; for Proton once the stored session has
+    /// been resumed, which waits while Proton cannot be reached. Fails if the session has ended.
+    /// </summary>
+    Task WaitUntilReadyAsync(CancellationToken cancellationToken);
 }

@@ -31,7 +31,8 @@ public sealed record AppSettings
 /// <param name="LocalFolderId">The file ID the local folder had when it was set up: "the folder that was set up".</param>
 public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false);
 
-public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders)
+/// <param name="AccountId">The account the folders are synced with; folders are never synced with another one.</param>
+public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null)
 {
     public static SyncFolderList Empty { get; } = new(1, []);
 }

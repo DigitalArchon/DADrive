@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Stowage.Core;
 using Stowage.Core.Backend;
+using Stowage.Core.Backend.ProtonAccount;
 using Stowage.Core.Configuration;
 using Stowage.Daemon;
 using Stowage.Ipc;
@@ -40,7 +41,7 @@ var logger = log.CreateLogger("Daemon");
 var backendKind = Environment.GetEnvironmentVariable("STOWAGE_BACKEND") ?? "proton";
 IBackendProvider provider = backendKind == "test"
     ? new TestBackendProvider(paths.DataDirectory, log.CreateLogger("TestDrive"))
-    : new NotYetConnectedProvider();
+    : new ProtonBackendProvider(log);
 
 logger.LogInformation("Starting, backend {Backend}", provider.Kind);
 
@@ -104,19 +105,3 @@ catch (TimeoutException)
 logger.LogInformation("Stopped");
 
 return 0;
-
-/// <summary>
-/// Stands in for the Proton account until the connection to Proton's servers is built: it says so, rather than
-/// pretending.
-/// </summary>
-internal sealed class NotYetConnectedProvider : IBackendProvider
-{
-    public string Kind => "proton";
-
-    public Task<IDriveBackend?> RestoreAsync(SecretVault? vault, CancellationToken cancellationToken) => Task.FromResult<IDriveBackend?>(null);
-
-    public Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken) =>
-        throw new ServiceException("Signing in to Proton is not built yet. Start Stowage with STOWAGE_BACKEND=test to try it with a stand-in Drive.");
-
-    public Task SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken) => Task.CompletedTask;
-}

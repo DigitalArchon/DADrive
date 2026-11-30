@@ -76,16 +76,17 @@ public sealed class DaemonProcessTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_backend_signing_in_says_why_instead_of_pretending()
+    public async Task With_Proton_and_no_keyring_it_starts_signed_out_and_says_the_sign_in_cannot_be_kept()
     {
+        // Nothing here asks Proton for anything: signing in is not started.
         Start(backend: "proton");
         await using var client = await ConnectAsync();
 
-        var error = await Assert.ThrowsAsync<ServiceException>(() => client.CallAsync(Methods.SignIn, cancellationToken: Ct));
-        Assert.Contains("not built yet", error.Message);
-
         var state = await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct);
-        Assert.False(state!.Account.SignInInProgress);
+        Assert.Equal("proton", state!.Account.BackendKind);
+        Assert.False(state.Account.SignedIn);
+        Assert.False(state.Account.SignInInProgress);
+        Assert.Contains("keyring", state.Problem, StringComparison.Ordinal);
 
         await client.CallAsync(Methods.Quit, cancellationToken: Ct);
     }
@@ -126,6 +127,11 @@ public sealed class DaemonProcessTests : IDisposable
         info.Environment["XDG_DATA_HOME"] = _folder.Combine("data");
         info.Environment["XDG_STATE_HOME"] = _folder.Combine("state");
         info.Environment["STOWAGE_BACKEND"] = backend;
+
+        // Never the desktop's own session bus, so never the user's keyring: a bus that is not there.
+        info.Environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + _folder.Combine("no-session-bus");
+        info.Environment.Remove("DISPLAY");
+        info.Environment.Remove("WAYLAND_DISPLAY");
 
         // The same .NET runtime as the tests, wherever it is installed.
         info.Environment["DOTNET_ROOT"] = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", ".."));
