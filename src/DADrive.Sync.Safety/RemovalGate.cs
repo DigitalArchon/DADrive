@@ -5,14 +5,20 @@ using Microsoft.Extensions.Logging;
 namespace DADrive.Sync.Safety;
 
 /// <summary>A local sync folder as it was when syncing it was set up: where it is and which folder it is.</summary>
-public sealed record SyncRootIdentity(string Path, long FolderId);
+/// <param name="FolderId">The folder's file ID.</param>
+/// <param name="FileSystemId">
+/// Which file system (or btrfs subvolume) it is on; 0 if not known. A folder ID alone does not say which folder it is:
+/// the top folder of every ext4 file system has the same one, and so does that of every btrfs subvolume.
+/// </param>
+public sealed record SyncRootIdentity(string Path, long FolderId, ulong FileSystemId = 0);
 
 /// <summary>Looks at a local sync folder to see whether it is still the folder that was set up.</summary>
 public interface ILocalRootInspector
 {
     /// <summary>
-    /// True if <see cref="SyncRootIdentity.Path"/> leads to a folder whose ID is <see cref="SyncRootIdentity.FolderId"/>.
-    /// False if nothing is there, or another folder is (for example the empty mount point of a disk that is not mounted).
+    /// True if <see cref="SyncRootIdentity.Path"/> leads to a folder whose ID is <see cref="SyncRootIdentity.FolderId"/>,
+    /// on the file system recorded (when one is). False if nothing is there, or another folder is (for example the empty
+    /// mount point of a disk that is not mounted, or another disk mounted in its place).
     /// </summary>
     bool IsInPlace(SyncRootIdentity root);
 }

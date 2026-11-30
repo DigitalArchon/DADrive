@@ -497,7 +497,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var problem = CheckNewFolder(localPath, remoteFolderId, out var localFolderId)
+            var problem = CheckNewFolder(localPath, remoteFolderId, out var root)
                 ?? await CheckDriveFolderOverlapAsync(remoteFolderId, cancellationToken).ConfigureAwait(false);
             if (problem is not null)
             {
@@ -513,7 +513,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException("The Drive folder could not be found");
             }
 
-            var folder = new SyncFolder(_folders.NextId, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), localFolderId, remoteFolderId, remoteFolderName);
+            var folder = new SyncFolder(_folders.NextId, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
             SaveFolders(_folders with { NextId = _folders.NextId + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
 
             await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
@@ -867,7 +867,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         lock (_lock)
         {
-            return [.. _folders.Folders.Where(f => !f.Paused).Select(f => new SyncRootIdentity(f.LocalPath, f.LocalFolderId))];
+            return [.. _folders.Folders.Where(f => !f.Paused).Select(f => f.Root)];
         }
     }
 
@@ -880,7 +880,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (_folderProblems.ContainsKey(folder.Id))
         {
-            return new LinuxRootInspector().IsInPlace(new SyncRootIdentity(folder.LocalPath, folder.LocalFolderId)) ? FolderStatus.Failed : FolderStatus.Missing;
+            return new LinuxRootInspector().IsInPlace(folder.Root) ? FolderStatus.Failed : FolderStatus.Missing;
         }
 
         if (!_engines.TryGetValue(folder.Id, out var engine))
@@ -901,9 +901,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Why a folder cannot be synced with a Drive folder, or null if it can.</summary>
-    private string? CheckNewFolder(string localPath, string remoteFolderId, out long localFolderId)
+    private string? CheckNewFolder(string localPath, string remoteFolderId, out SyncRootIdentity root)
     {
-        localFolderId = 0;
+        root = new SyncRootIdentity(localPath, 0);
 
         if (_backend is null)
         {
@@ -969,8 +969,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             return "That folder is on a file system DA Drive does not sync (ext4 and btrfs are supported).";
         }
 
-        var identity = new LinuxFileSystemIdentityProvider(_loggerFactory.CreateLogger<LinuxFileSystemIdentityProvider>());
-        if (!identity.TryGetIdFromPath(path, out localFolderId))
+        if (!LinuxRootInspector.TryIdentify(path, out root))
         {
             return "That folder could not be read.";
         }
@@ -1353,6 +1352,19 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
+        folder = RecordFileSystemOf(folder);
+        if (!new LinuxRootInspector().IsInPlace(folder.Root))
+        {
+            lock (_lock)
+            {
+                _folderProblems[folder.Id] = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
+            }
+
+            _logger.LogWarning("Sync folder {FolderId} is not the folder that was set up; it is not synced", folder.Id);
+
+            return;
+        }
+
         ContentRecords content;
         lock (_lock)
         {
@@ -1422,11 +1434,31 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             else
             {
-                _folderProblems[folder.Id] = new LinuxRootInspector().IsInPlace(new SyncRootIdentity(folder.LocalPath, folder.LocalFolderId))
+                _folderProblems[folder.Id] = new LinuxRootInspector().IsInPlace(folder.Root)
                     ? "Syncing could not start for this folder."
                     : "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
             }
         }
+    }
+
+    /// <summary>
+    /// A folder set up before its file system was recorded gets it recorded now, if it is still the folder that was set
+    /// up by its ID. Called holding <see cref="_changes"/>.
+    /// </summary>
+    private SyncFolder RecordFileSystemOf(SyncFolder folder)
+    {
+        if (folder.LocalFileSystemId != 0
+            || !LinuxRootInspector.TryIdentify(folder.LocalPath, out var now)
+            || now.FolderId != folder.LocalFolderId)
+        {
+            return folder;
+        }
+
+        var recorded = folder with { LocalFileSystemId = now.FileSystemId };
+        SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? recorded : f)] });
+        _logger.LogInformation("Recorded the file system of sync folder {FolderId}", folder.Id);
+
+        return recorded;
     }
 
     private async Task StopEngineAsync(int folderId)

@@ -234,6 +234,12 @@ internal static unsafe partial class Libc
         [FieldOffset(0)] public long Type;
         [FieldOffset(8)] public long BlockSize;
         [FieldOffset(32)] public ulong BlocksAvailable;
+
+        /// <summary>
+        /// <c>f_fsid</c>: on ext4 made from the file system's UUID, on btrfs from its UUID and the subvolume's ID, so it
+        /// tells one file system (or subvolume) from another mounted at the same place.
+        /// </summary>
+        [FieldOffset(56)] public ulong FileSystemId;
     }
 
     [StructLayout(LayoutKind.Sequential)]

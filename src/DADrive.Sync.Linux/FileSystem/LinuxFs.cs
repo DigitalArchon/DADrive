@@ -205,6 +205,21 @@ internal static unsafe class LinuxFs
         return true;
     }
 
+    /// <summary>
+    /// What tells the file system an open descriptor is on from any other (its <c>f_fsid</c>): another disk, or the same
+    /// disk reformatted, or another btrfs subvolume (a snapshot rolled back to, say), gives another value.
+    /// </summary>
+    public static ulong GetFileSystemId(SafeFd fd)
+    {
+        Libc.StatFsBuffer buffer;
+        if (Libc.FStatFs(fd.Value, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "fstatfs");
+        }
+
+        return buffer.FileSystemId;
+    }
+
     /// <summary>The file system type number ("magic") of the file system an open descriptor is on.</summary>
     public static long GetFileSystemType(SafeFd fd, out long availableBytes)
     {

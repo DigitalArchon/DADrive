@@ -445,6 +445,23 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_with_the_right_id_on_another_file_system_is_not_the_folder_that_was_set_up()
+    {
+        // The top folder of every ext4 file system has the same ID, as has that of every btrfs subvolume: another disk
+        // mounted at the same place, or a snapshot rolled back to, would pass on the ID alone.
+        Assert.True(LinuxRootInspector.TryIdentify(_root, out var identity));
+        Assert.Equal(TestFolder.IdOf(_root), identity.FolderId);
+        Assert.NotEqual(0UL, identity.FileSystemId);
+
+        var inspector = new LinuxRootInspector();
+        Assert.True(inspector.IsInPlace(identity));
+        Assert.False(inspector.IsInPlace(identity with { FileSystemId = identity.FileSystemId ^ 1 }));
+
+        // Recorded before file systems were: the ID alone decides.
+        Assert.True(inspector.IsInPlace(identity with { FileSystemId = 0 }));
+    }
+
+    [Fact]
     public void The_local_contents_counter_counts_at_any_depth_and_stops_at_the_cap()
     {
         var tree = _folder.Combine("tree");

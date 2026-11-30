@@ -136,6 +136,10 @@ DA Drive's first rule is not to lose your files.
   Trash, say), the question goes away by itself within about a quarter of an hour.
 - **A missing folder is not a delete.** A sync folder that is found missing, rather than seen
   being deleted, is never removed from your Drive without asking, however small.
+- **Only the folder that was set up is synced.** A sync folder is known by its own ID and by the
+  file system it is on, so another disk mounted in its place (or the same disk reformatted, or
+  a btrfs snapshot rolled back to) is not taken for it: nothing is synced until the right one
+  is back.
 - **Conflicts keep both versions.**
 - **Items DA Drive cannot trust are held, not deleted.** See [Held items](#held-items).
 - **What is held stays held.** Removals waiting for your answer, damaged files and held Drive

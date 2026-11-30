@@ -2,6 +2,7 @@
 
 using DADrive.Core.Configuration;
 using DADrive.Ipc;
+using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Safety;
 
 namespace DADrive.Core.Tests;
@@ -149,6 +150,44 @@ public sealed class SafetyStateTests : IDisposable
         {
             Assert.Empty(service.GetState().HeldMassRemovals);
             Assert.Empty(service.GetState().HeldFolderRemovals);
+        }
+    }
+
+    [Fact]
+    public async Task A_sync_folder_found_on_another_file_system_is_not_synced()
+    {
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        string remote;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            var folder = await service.AddFolderAsync(local, remote, "Sync", Ct);
+            await service.SetFolderPausedAsync(folder.Id, true, Ct);
+        }
+
+        // Recorded with the file system it is on.
+        var folders = Configuration.JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile)!;
+        var recorded = Assert.Single(folders.Folders);
+        Assert.True(LinuxRootInspector.TryIdentify(local, out var now));
+        Assert.Equal((now.FolderId, now.FileSystemId), (recorded.LocalFolderId, recorded.LocalFileSystemId));
+
+        // As if another disk were mounted in its place, with a top folder of the same ID, holding a file.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "on the other disk");
+        Configuration.JsonFile.Write(_drive.Paths.FoldersFile, folders with
+        {
+            Folders = [recorded with { Paused = false, LocalFileSystemId = recorded.LocalFileSystemId ^ 1 }],
+        });
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem is not null, "the folder refused");
+            var shown = service.GetState().Folders.Single();
+            Assert.Contains("not the folder that was set up", shown.Problem, StringComparison.Ordinal);
+            Assert.Null(service.ContentRecordsOf(shown.Id));
+
+            // Nothing synced either way.
+            await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+            Assert.Empty(await service.ListDriveAsync(remote, Ct));
         }
     }
 
