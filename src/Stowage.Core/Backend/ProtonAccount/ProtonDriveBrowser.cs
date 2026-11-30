@@ -94,6 +94,7 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
     {
         var current = await CurrentAsync(id, cancellationToken).ConfigureAwait(false);
         var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+        var created = false;
 
         try
         {
@@ -106,6 +107,8 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
                 Options = FileOptions.Asynchronous,
             }))
             {
+                created = true;
+
                 // Proton's client checks the content against what the Drive says it should be as it goes.
                 await source.CopyContentToAsync(new ProgressStream(destination, source.Size, progress), cancellationToken).ConfigureAwait(false);
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -122,7 +125,11 @@ internal sealed class ProtonDriveBrowser(IFileSystemClient<string> client) : IDr
         }
         finally
         {
-            File.Delete(temporary);
+            // Only ever the file this download made: a file of that name that was there before is not touched.
+            if (created)
+            {
+                File.Delete(temporary);
+            }
         }
 
         progress?.Report(1);

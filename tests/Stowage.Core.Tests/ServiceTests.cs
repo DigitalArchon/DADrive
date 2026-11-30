@@ -166,6 +166,15 @@ public sealed class ServiceTests
 
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.Download, new DownloadRequest(uploaded.Id, "../escape.jpg", downloads), cancellationToken: Ct));
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(photos.Id, "a/b"), cancellationToken: Ct));
+
+        // A file that happens to have the name a download works under is the user's: the download fails and
+        // leaves it alone.
+        var inTheWay = Path.Combine(downloads, ".~copy.jpg-download.tmp");
+        File.WriteAllText(inTheWay, "not Stowage's");
+        await f.Client.CallAsync<int>(Methods.Download, new DownloadRequest(uploaded.Id, "copy.jpg", downloads), cancellationToken: Ct);
+        await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Name == "copy.jpg" && t.Status == ActivityStatus.Failed), "download failed", 30);
+        Assert.Equal("not Stowage's", File.ReadAllText(inTheWay));
+        Assert.False(File.Exists(Path.Combine(downloads, "copy.jpg")));
     }
 
     [Fact]

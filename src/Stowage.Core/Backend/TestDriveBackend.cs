@@ -109,17 +109,26 @@ public sealed class TestDriveBackend : IDriveBackend
         {
             var content = drive.ReadContent(id);
             var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+            var created = false;
 
             try
             {
-                await File.WriteAllBytesAsync(temporary, content, cancellationToken).ConfigureAwait(false);
+                await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
+                }
 
                 // Never over an existing file: the name must still be free when the download is complete.
                 File.Move(temporary, localFilePath, overwrite: false);
             }
             finally
             {
-                File.Delete(temporary);
+                // Only ever the file this download made: a file of that name that was there before is not touched.
+                if (created)
+                {
+                    File.Delete(temporary);
+                }
             }
 
             progress?.Report(1);
