@@ -285,7 +285,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | Phase | What | Size | Status |
 |---|---|---|---|
 | A | Quick fixes: HTTPS-and-Proton-only requests (done); no accepted manifest failures (moved to right after Phase 0, which it needs for its test) | S | HTTPS rule done |
-| 0 | A hostile test server and the attack tests | L | Not started |
+| 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
 | 1 | Trusted keys at one point | S-M | Not started |
 | H | A held state in the engine | M-L | Not started |
 | 2 | Let verification decide | M | Not started |
