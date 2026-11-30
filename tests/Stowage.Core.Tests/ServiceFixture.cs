@@ -23,7 +23,7 @@ internal sealed class ServiceFixture : IAsyncDisposable
     private readonly List<ServiceState> _states = [];
     private IpcServer? _server;
 
-    private ServiceFixture()
+    private ServiceFixture(TimeSpan minDelayBeforeFileUpload)
     {
         // A socket path must be short (108 bytes), so the runtime folder goes in /tmp.
         RuntimeDirectory = Path.Combine(Path.GetTempPath(), "stw-" + Guid.NewGuid().ToString("N")[..10]);
@@ -37,7 +37,7 @@ internal sealed class ServiceFixture : IAsyncDisposable
             new TestBackendProvider(_folder.Path, NullLogger.Instance),
             new UnusedKeyring(),
             NullLoggerFactory.Instance,
-            new FolderSyncOptions { Trash = new DesktopTrash(TrashPath), MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1) });
+            new FolderSyncOptions { Trash = new DesktopTrash(TrashPath), MinDelayBeforeFileUpload = minDelayBeforeFileUpload });
     }
 
     public StowagePaths Paths { get; }
@@ -66,9 +66,10 @@ internal sealed class ServiceFixture : IAsyncDisposable
         }
     }
 
-    public static async Task<ServiceFixture> StartAsync()
+    /// <param name="minDelayBeforeFileUpload">How long after its last change a file is left alone before it is uploaded.</param>
+    public static async Task<ServiceFixture> StartAsync(TimeSpan? minDelayBeforeFileUpload = null)
     {
-        var fixture = new ServiceFixture();
+        var fixture = new ServiceFixture(minDelayBeforeFileUpload ?? TimeSpan.FromSeconds(1));
         await fixture.Service.StartAsync(TestContext.Current.CancellationToken);
 
         var dispatcher = new RequestDispatcher(fixture.Service, () => fixture.QuitRequested = true);

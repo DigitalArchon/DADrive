@@ -2,6 +2,7 @@
 
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using Stowage.Core.Backend;
 using Stowage.Core.Backend.ProtonAccount;
@@ -32,6 +33,13 @@ public sealed class StowageService : IAsyncDisposable
     private static readonly TimeSpan EngineStopLimit = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan BrowserCallLimit = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// How long a file the engine held back (it had only just changed) counts as still to go up. Proton's engine
+    /// tries such files again a minute after its pass; one with no news for longer than this went some other way
+    /// (it was removed before it could go up, say), so the folder is not left saying it is syncing.
+    /// </summary>
+    private static readonly TimeSpan HeldBackFor = TimeSpan.FromMinutes(2);
+
     private readonly StowagePaths _paths;
     private readonly IBackendProvider _provider;
     private readonly ISecretStore _keyring;
@@ -42,6 +50,9 @@ public sealed class StowageService : IAsyncDisposable
     private readonly Dictionary<int, FolderSync> _engines = [];
     private readonly Dictionary<int, string> _folderProblems = [];
     private readonly LinkedList<ActivityInfo> _activity = new();
+
+    /// <summary>Files the engine has held back because they had only just changed, and when it said so.</summary>
+    private readonly Dictionary<(int FolderId, string Folder, string Name), DateTime> _heldBack = [];
     private readonly Dictionary<int, TransferInfo> _transfers = [];
     private readonly SemaphoreSlim _changes = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
@@ -296,6 +307,7 @@ public sealed class StowageService : IAsyncDisposable
                 _storage = null;
                 _accountNotice = null;
                 _activity.Clear();
+                _heldBack.Clear();
                 _transfers.Clear();
             }
 
@@ -616,6 +628,9 @@ public sealed class StowageService : IAsyncDisposable
         SyncActivityItemStatus.InProgress => item.Stage == SyncActivityStage.Preparation ? ActivityStatus.Waiting : ActivityStatus.InProgress,
         SyncActivityItemStatus.Succeeded or SyncActivityItemStatus.Warning => ActivityStatus.Done,
         SyncActivityItemStatus.Failed => ActivityStatus.Failed,
+
+        // Held back because it changed moments ago (it may still be being written); it goes up shortly.
+        SyncActivityItemStatus.Skipped when IsHeldBack(item) => ActivityStatus.Waiting,
         SyncActivityItemStatus.Skipped => ActivityStatus.Skipped,
         _ => ActivityStatus.Cancelled,
     };
@@ -682,7 +697,7 @@ public sealed class StowageService : IAsyncDisposable
 
         return engine.Status switch
         {
-            SyncStatus.Idle => FolderStatus.UpToDate,
+            SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,
             SyncStatus.Paused => FolderStatus.Paused,
             SyncStatus.Failed => FolderStatus.Failed,
@@ -1245,8 +1260,20 @@ public sealed class StowageService : IAsyncDisposable
             DateTime.UtcNow,
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
 
+        var heldBack = IsHeldBack(item);
         lock (_lock)
         {
+            // Any later news of a held-back file (it went up, failed, was removed) ends its wait.
+            var key = (folderId, info.Folder, info.Name);
+            if (heldBack)
+            {
+                _heldBack[key] = info.UpdatedUtc;
+            }
+            else
+            {
+                _heldBack.Remove(key);
+            }
+
             // One line per item: an update replaces the line it updates.
             for (var node = _activity.First; node is not null; node = node.Next)
             {
@@ -1264,7 +1291,30 @@ public sealed class StowageService : IAsyncDisposable
             }
         }
 
+        if (heldBack)
+        {
+            // Should the engine say no more of it, the folder stops counting it once the wait has lapsed; the app is
+            // told then, as nothing else may change in the meantime.
+            _ = Task.Delay(HeldBackFor + TimeSpan.FromSeconds(1), _stopping.Token)
+                .ContinueWith(_ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        }
+
         OnChanged();
+    }
+
+    private static bool IsHeldBack(SyncActivityItem<long> item) =>
+        item.Status is SyncActivityItemStatus.Skipped && item.ErrorCode is FileSystemErrorCode.LastWriteTimeTooRecent;
+
+    /// <summary>Whether the folder's engine is holding back files that have yet to go up. Called under the lock.</summary>
+    private bool IsHoldingBack(int folderId)
+    {
+        var now = DateTime.UtcNow;
+        foreach (var lapsed in _heldBack.Where(h => now - h.Value > HeldBackFor).Select(h => h.Key).ToList())
+        {
+            _heldBack.Remove(lapsed);
+        }
+
+        return _heldBack.Keys.Any(k => k.FolderId == folderId);
     }
 
     private void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);

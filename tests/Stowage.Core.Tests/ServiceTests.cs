@@ -83,6 +83,33 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task A_file_held_back_because_it_just_changed_shows_as_waiting_and_the_folder_as_syncing()
+    {
+        // Found against the real Drive: files written moments before the engine reached them were held back for a
+        // minute, as in Proton's app (so a file still being written is not uploaded half done), while the folder
+        // said it was up to date and every one of them said "skipped".
+        await using var f = await ServiceFixture.StartAsync(minDelayBeforeFileUpload: TimeSpan.FromMinutes(10));
+        await f.SignInAsync();
+        var documents = await f.DriveItemAsync("Documents");
+        var local = Path.Combine(f.Home, "Docs");
+        Directory.CreateDirectory(local);
+        await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
+
+        File.WriteAllText(Path.Combine(local, "just written.txt"), "new");
+
+        var held = await f.WaitForStateAsync(s => s.Activity.Any(a => a.Name == "just written.txt" && a.Status == ActivityStatus.Waiting), "the file held back");
+        Assert.Null(held.Activity.Single(a => a.Name == "just written.txt").Error);
+
+        // Still so once the engine has nothing else to do: the file has not gone up yet.
+        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        var state = await f.GetStateAsync();
+        Assert.Equal(FolderStatus.Syncing, state.Folders.Single().Status);
+        Assert.Equal(OverallStatus.Syncing, state.Status);
+        Assert.DoesNotContain(await f.ListAsync(documents.Id), i => i.Name == "just written.txt");
+    }
+
+    [Fact]
     public async Task Folders_that_must_not_be_synced_are_refused_with_a_reason()
     {
         await using var f = await ServiceFixture.StartAsync();
