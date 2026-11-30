@@ -77,6 +77,7 @@ public sealed class ProtonAccountTests : IDisposable
         var http = api.Services.GetRequiredService<IHttpClientFactory>();
 
         Assert.Matches(@"^external-drive-stowage@\d+\.\d+\.\d+-alpha$", ProtonApi.AppVersion);
+        Assert.Equal(ProtonApi.Version, typeof(ProtonApi).Assembly.GetName().Version!.ToString(3));
 
         foreach (var name in NamedClients)
         {

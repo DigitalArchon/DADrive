@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The AppImage's entry point. Without arguments it starts the app; with --daemon, the background sync
+# service. The service is started through the AppImage itself (the app runs "$APPIMAGE --daemon"), so that
+# it has a mount of its own and keeps running after the app's window, and its mount, are gone.
+here=$(dirname "$(readlink -f "$0")")
+
+case "${1:-}" in
+    --daemon)
+        shift
+        exec "$here/usr/lib/stowage/daemon/stowage-daemon" "$@"
+        ;;
+    *)
+        exec "$here/usr/lib/stowage/app/stowage" "$@"
+        ;;
+esac

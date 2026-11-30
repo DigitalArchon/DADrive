@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds Stowage-<version>-x86_64.AppImage, reproducibly: the same commit gives the same file, byte for byte.
+#
+#   build/build-appimage.sh [--clean] [--image-only] [<output folder>]   (default output: ./out)
+#
+#   --clean        build Stowage's own projects from nothing (their bin/ and obj/ are removed first)
+#   --image-only   stop at the file system image, without the AppImage runtime in front of it
+#
+# How it stays reproducible:
+#   - every tool is pinned: the .NET SDK (global.json), NuGet packages (lock files), Proton's sources
+#     (build/upstream.lock), mksquashfs (exact version, below) and the AppImage runtime (version and SHA-256,
+#     build/appimage/runtime.lock);
+#   - SOURCE_DATE_EPOCH is the last commit's time; every file in the image gets it, root as owner and fixed
+#     permissions, and mksquashfs sorts the entries;
+#   - the build folder is mapped away (PathMap, ContinuousIntegrationBuild) and no debug files are shipped.
+# build/check-appimage.sh builds twice from clean and compares the results.
+#
+# Needs: the upstream chain built (build/build-upstream.sh), mksquashfs, and curl and sha256sum for the runtime.
+
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+dotnet="$root/.dotnet/dotnet"
+
+MKSQUASHFS_VERSION="4.6.1"
+
+clean=false
+image_only=false
+out="$root/out"
+for arg in "$@"; do
+    case "$arg" in
+        --clean) clean=true ;;
+        --image-only) image_only=true ;;
+        -*) echo "unknown option: $arg" >&2; exit 2 ;;
+        *) out=$arg ;;
+    esac
+done
+
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1
+export TZ=UTC LC_ALL=C
+SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
+export SOURCE_DATE_EPOCH
+
+if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
+    echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
+fi
+
+version=$(sed -n 's|.*<Version>\([0-9][0-9.]*\)</Version>.*|\1|p' "$root/src/Directory.Build.props")
+[ -n "$version" ] || { echo "no <Version> in src/Directory.Build.props" >&2; exit 1; }
+
+found=$(mksquashfs -version 2>/dev/null | head -1 || true)
+case "$found" in
+    "mksquashfs version $MKSQUASHFS_VERSION "*) ;;
+    *) echo "mksquashfs $MKSQUASHFS_VERSION is needed, found: ${found:-none}" >&2; exit 1 ;;
+esac
+
+# shellcheck source=appimage/runtime.lock
+. "$root/build/appimage/runtime.lock"
+if ! $image_only && { [ -z "$RUNTIME_URL" ] || [ -z "$RUNTIME_SHA256" ]; }; then
+    echo "The AppImage runtime is not pinned yet (build/appimage/runtime.lock). Use --image-only, or pin it." >&2
+    exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if $clean; then
+    for project in "$root"/src/*/; do
+        rm -rf "${project}bin" "${project}obj"
+    done
+fi
+
+# --- The app and the service, each self-contained, in sibling folders (they use different versions of
+# some of the same libraries, so they cannot share one).
+appdir="$work/AppDir"
+lib="$appdir/usr/lib/stowage"
+
+publish() {
+    "$dotnet" publish "$root/src/$1/$1.csproj" -c Release -r linux-x64 --self-contained \
+        -p:ContinuousIntegrationBuild=true -p:DebugType=none -p:DebugSymbols=false \
+        "-p:PathMap=$root=/stowage" -o "$2" -v q -nologo
+}
+
+publish Stowage.App "$lib/app"
+publish Stowage.Daemon "$lib/daemon"
+
+install -D -m 755 "$root/build/appimage/AppRun" "$appdir/AppRun"
+install -D -m 644 "$root/build/appimage/stowage.desktop" "$appdir/stowage.desktop"
+install -D -m 644 "$root/build/appimage/stowage.desktop" "$appdir/usr/share/applications/stowage.desktop"
+install -D -m 644 "$root/src/Stowage.App/Assets/stowage.png" "$appdir/stowage.png"
+install -D -m 644 "$root/src/Stowage.App/Assets/stowage.png" "$appdir/usr/share/icons/hicolor/256x256/apps/stowage.png"
+ln -s stowage.png "$appdir/.DirIcon"
+
+# Licences: Stowage's own, and those of Proton's code it is built on.
+doc="$appdir/usr/share/doc/stowage"
+install -D -m 644 "$root/LICENSE" "$doc/LICENSE"
+install -D -m 644 "$root/upstream/windows-drive/LICENSE.md" "$doc/windows-drive/LICENSE.md"
+install -D -m 644 "$root/upstream/windows-drive/LICENSE-MIT.md" "$doc/windows-drive/LICENSE-MIT.md"
+install -D -m 644 "$root/upstream/sdk/LICENSE.md" "$doc/sdk/LICENSE.md"
+install -D -m 644 "$root/upstream/dotnet-crypto/LICENSE.txt" "$doc/dotnet-crypto/LICENSE.txt"
+
+# --- Normalise what mksquashfs does not: permissions and times. Programs and native libraries keep their
+# execute bit; everything else is read-only data.
+find "$appdir" -type d -exec chmod 755 {} +
+find "$appdir" -type f -exec chmod 644 {} +
+chmod 755 "$appdir/AppRun" "$lib/app/stowage" "$lib/daemon/stowage-daemon"
+find "$appdir" -type f -name '*.so' -exec chmod 755 {} +
+find "$appdir" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
+
+# SOURCE_DATE_EPOCH sets the image's time and every entry's.
+mksquashfs "$appdir" "$work/image.squashfs" -noappend -quiet -no-progress \
+    -all-root -no-xattrs -comp zstd -Xcompression-level 19 -b 1M >/dev/null
+
+mkdir -p "$out"
+if $image_only; then
+    target="$out/Stowage-$version-x86_64.squashfs"
+    cp "$work/image.squashfs" "$target.part"
+else
+    # The runtime, checked against its pinned hash on every build, not only when it is fetched.
+    runtime="$root/build/cache/appimage-runtime-$RUNTIME_VERSION-x86_64"
+    if [ ! -f "$runtime" ]; then
+        mkdir -p "$root/build/cache"
+        curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$runtime.part" "$RUNTIME_URL"
+        mv "$runtime.part" "$runtime"
+    fi
+    echo "$RUNTIME_SHA256  $runtime" | sha256sum --check --quiet
+
+    target="$out/Stowage-$version-x86_64.AppImage"
+    cat "$runtime" "$work/image.squashfs" > "$target.part"
+    chmod 755 "$target.part"
+fi
+
+touch --date="@$SOURCE_DATE_EPOCH" "$target.part"
+mv "$target.part" "$target"
+sha256sum "$target"

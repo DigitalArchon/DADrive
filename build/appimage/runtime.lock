@@ -1,0 +1,7 @@
+# The AppImage runtime: the small program at the front of every AppImage that mounts the image and runs AppRun.
+# From https://github.com/AppImage/type2-runtime, pinned by version and SHA-256. Both must be filled in
+# (from that project's release page) before build/build-appimage.sh can make an AppImage; until then it can
+# only make and check the image (--image-only).
+RUNTIME_VERSION=
+RUNTIME_URL=
+RUNTIME_SHA256=

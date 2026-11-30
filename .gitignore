@@ -37,3 +37,7 @@ target/
 *.pem
 credentials*.json
 testaccount*
+
+# AppImage builds and the downloaded runtime
+/out/
+/build/cache/

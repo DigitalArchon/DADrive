@@ -15,6 +15,9 @@ public enum ConnectionStatus
     Unavailable,
 }
 
+/// <summary>A program to run, with its arguments, to start the sync service.</summary>
+public sealed record DaemonCommand(string File, IReadOnlyList<string> Arguments);
+
 /// <summary>What the app's screens use to reach the sync service. A fake one stands in for it in tests.</summary>
 public interface IServiceClient
 {
@@ -50,15 +53,15 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private static readonly TimeSpan StartupWait = TimeSpan.FromSeconds(20);
 
     private readonly string _socketPath;
-    private readonly string? _daemonPath;
+    private readonly DaemonCommand? _daemon;
     private readonly SemaphoreSlim _connecting = new(1, 1);
     private IpcClient? _client;
     private bool _quitting;
 
-    public ServiceConnection(string socketPath, string? daemonPath)
+    public ServiceConnection(string socketPath, DaemonCommand? daemon)
     {
         _socketPath = socketPath;
-        _daemonPath = daemonPath;
+        _daemon = daemon;
     }
 
     public event EventHandler? Changed;
@@ -69,23 +72,36 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
     public ServiceState? State { get; private set; }
 
-    /// <summary>The service program: next to the app, or where STOWAGE_DAEMON says (during development).</summary>
-    public static string? FindDaemon()
+    /// <summary>
+    /// How to start the service: through the AppImage the app runs from, or the program next to the app, or where
+    /// STOWAGE_DAEMON says (during development).
+    /// </summary>
+    public static DaemonCommand? FindDaemon() =>
+        FindDaemon(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, File.Exists);
+
+    internal static DaemonCommand? FindDaemon(Func<string, string?> environment, string appDirectory, Func<string, bool> exists)
     {
-        if (Environment.GetEnvironmentVariable("STOWAGE_DAEMON") is { Length: > 0 } given && File.Exists(given))
+        if (environment("STOWAGE_DAEMON") is { Length: > 0 } given && exists(given))
         {
-            return given;
+            return new DaemonCommand(given, []);
+        }
+
+        // Inside an AppImage the app's files exist only while the app runs, so the service is started through
+        // the AppImage itself: it gets a mount of its own and outlives the window.
+        if (environment("APPIMAGE") is { Length: > 0 } appImage && environment("APPDIR") is { Length: > 0 } && exists(appImage))
+        {
+            return new DaemonCommand(appImage, ["--daemon"]);
         }
 
         // The app and the service live in sibling folders (app/ and daemon/): they use different versions of
         // some of the same libraries, so they cannot share one.
         string[] candidates =
         [
-            Path.Combine(AppContext.BaseDirectory, "..", "daemon", "stowage-daemon"),
-            Path.Combine(AppContext.BaseDirectory, "stowage-daemon"),
+            Path.Combine(appDirectory, "..", "daemon", "stowage-daemon"),
+            Path.Combine(appDirectory, "stowage-daemon"),
         ];
 
-        return candidates.Select(Path.GetFullPath).FirstOrDefault(File.Exists);
+        return candidates.Select(Path.GetFullPath).Where(exists).Select(path => new DaemonCommand(path, [])).FirstOrDefault();
     }
 
     public async Task ConnectAsync()
@@ -207,14 +223,14 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     /// </summary>
     private bool StartDaemon()
     {
-        if (_daemonPath is null)
+        if (_daemon is null)
         {
             return false;
         }
 
         try
         {
-            var info = new ProcessStartInfo("setsid", ["-f", _daemonPath])
+            var info = new ProcessStartInfo("setsid", ["-f", _daemon.File, .. _daemon.Arguments])
             {
                 UseShellExecute = false,
                 RedirectStandardInput = true,

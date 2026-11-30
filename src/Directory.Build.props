@@ -16,6 +16,9 @@
     <!-- Linux x86-64 is the only target. Declared for every project, so that a plain build and a publish
          for linux-x64 restore the same packages and write the same lock file. -->
     <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
+    <!-- The one place the version is set. The AppImage is named after it, and what Proton is told
+         (ProtonApi.AppVersion) must match it; a test checks that. -->
+    <Version>0.1.0</Version>
     <Product>Stowage</Product>
     <Copyright>GPL-3.0-or-later</Copyright>
   </PropertyGroup>

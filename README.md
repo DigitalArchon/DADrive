@@ -36,7 +36,8 @@ What exists so far:
   pinned keys. Tested against a stand-in for Proton's servers only: **it has not yet been
   run against Proton itself.**
 
-Not there yet: a run against a real Proton account, thumbnails, packaging.
+Not there yet: a run against a real Proton account, thumbnails, a finished AppImage (the
+build is there; the runtime that goes in front of it is not pinned yet).
 
 To try the app on the stand-in Drive (nothing leaves the computer):
 
@@ -89,6 +90,24 @@ build/build-upstream.sh    # build the crypto library, the SDK and the engine
 tests/run-keyring-tests.sh [<ssh-host>]   # the keyring, on a private throwaway keyring
 tests/run-on-host.sh <ssh-host>    # all suites on another machine, e.g. one with btrfs
 ```
+
+### The AppImage
+
+```
+build/build-appimage.sh [--clean] [--image-only] [<output folder>]
+build/check-appimage.sh [--image-only]    # builds twice from clean and compares the SHA-256
+```
+
+The build is reproducible: the same commit gives the same file, byte for byte. Every tool
+is pinned (the .NET SDK, NuGet packages by lock file, Proton's sources by commit,
+mksquashfs by version, the AppImage runtime by version and SHA-256 in
+`build/appimage/runtime.lock`), file times come from the commit, and the build folder
+leaves no trace in the output. Inside the AppImage, the background service is started
+through the AppImage itself (`Stowage-….AppImage --daemon`), so it keeps running after
+the window is closed.
+
+Not yet: the AppImage runtime still has to be pinned in `build/appimage/runtime.lock`;
+until then only the image (`--image-only`) can be built.
 
 The tests work on real files and must run on ext4 or btrfs. Set `STOWAGE_TEST_DIR` to
 choose where.
