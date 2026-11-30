@@ -202,7 +202,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
-    public async Task A_new_version_replaces_the_file_and_keeps_its_permissions()
+    public async Task A_new_version_replaces_the_file_keeps_its_permissions_and_puts_the_old_one_in_the_Trash()
     {
         File.WriteAllText(In("notes.txt"), "old");
         File.SetUnixFileMode(In("notes.txt"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
@@ -222,6 +222,32 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(["notes.txt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
         Assert.Equal(TestFolder.IdOf(In("notes.txt")), result.Id);
         Assert.NotEqual(before.Id, result.Id);
+
+        // The version replaced is in the Trash under its own name, recorded as coming from the file's place.
+        Assert.Equal("old", File.ReadAllText(Path.Combine(_trash, "files", "notes.txt")));
+        Assert.Equal(before.Id, TestFolder.IdOf(Path.Combine(_trash, "files", "notes.txt")));
+        Assert.Contains($"Path={In("notes.txt")}\n", Uri.UnescapeDataString(File.ReadAllText(Path.Combine(_trash, "info", "notes.txt.trashinfo"))), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_new_version_is_not_put_in_place_when_the_old_one_cannot_go_to_the_Trash()
+    {
+        File.WriteAllText(In("notes.txt"), "old");
+        var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
+
+        // No usable Trash: where it should be, there is a file.
+        File.WriteAllText(_trash, "not a folder");
+
+        await using (var revision = await _client.CreateRevisionAsync(Known(before, In("notes.txt")), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await Assert.ThrowsAsync<FileSystemClientException<long>>(() => revision.FinishAsync(FileContentChecksum.Empty, Ct));
+        }
+
+        // Nothing destroyed, nothing left behind.
+        Assert.Equal("old", File.ReadAllText(In("notes.txt")));
+        Assert.Equal(before.Id, TestFolder.IdOf(In("notes.txt")));
+        Assert.Equal(["notes.txt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
     }
 
     [Fact]

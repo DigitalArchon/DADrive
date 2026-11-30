@@ -2,13 +2,14 @@
 
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
+using Proton.Drive.Shared.IO;
 
 namespace DADrive.Sync.Safety;
 
 /// <summary>
-/// Wraps the factory of local clients so that every removal from a local sync folder goes through the
-/// <see cref="RemovalGate"/> first, and a file held back from uploading (found damaged on disk) is not read for an
-/// upload. Everything else passes straight through.
+/// Wraps the factory of local clients so that every removal from a local sync folder, and every file replaced by a
+/// download, goes through the <see cref="RemovalGate"/> first, and a file held back from uploading (found damaged on
+/// disk) is not read for an upload. Everything else passes straight through.
 /// </summary>
 public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClientFactory
 {
@@ -66,6 +67,26 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
         {
             await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
             await base.DeleteAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>A local file about to be replaced by the Drive's version counts toward the brake, as a removal does.</summary>
+        public override async Task<IDestinationRevision<long>> CreateRevisionAsync(
+            NodeInfo<long> info,
+            long size,
+            DateTime lastWriteTime,
+            string? tempFileName,
+            IThumbnailProvider thumbnailProvider,
+            IFileMetadataProvider fileMetadataProvider,
+            Action<Progress>? progressCallback,
+            CancellationToken cancellationToken)
+        {
+            if (await _gate.GetLocalReplacementRefusalAsync(info.Id, cancellationToken).ConfigureAwait(false) is { } refusal)
+            {
+                throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+
+            return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         public override async Task DeletePermanentlyAsync(NodeInfo<long> info, CancellationToken cancellationToken)

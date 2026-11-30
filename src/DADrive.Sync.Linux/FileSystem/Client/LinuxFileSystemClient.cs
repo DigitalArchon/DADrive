@@ -500,6 +500,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 finalInfo.Copy().WithParentId(parentStat.Id),
                 progressCallback,
                 _loggerFactory.CreateLogger<LinuxRevisionCreationProcess>(),
+                _trash,
                 _contentWitness);
         }
         catch

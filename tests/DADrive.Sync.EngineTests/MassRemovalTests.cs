@@ -82,6 +82,33 @@ public sealed class MassRemovalToDriveTests
     }
 
     [Fact]
+    public async Task Files_changed_locally_all_at_once_stop_at_the_threshold_until_the_user_says_go()
+    {
+        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await h.ConvergeAsync();
+
+        // As a program scrambling files would: every file rewritten.
+        for (var i = 0; i < 25; i++)
+        {
+            h.WriteLocal($"photos/img{i:D2}.jpg", $"scrambled {i}");
+        }
+
+        await h.WaitUntilAsync(() => h.Gate.HeldMassRemovals.Count > 0, "the brake to engage");
+        await h.SettleAsync();
+
+        int NewVersions() => Enumerable.Range(0, 30).Count(i => h.Drive.RevisionCountOf($"photos/img{i:D2}.jpg") > 1);
+        Assert.Equal(10, NewVersions());
+        var held = Assert.Single(h.Gate.HeldMassRemovals);
+        Assert.Equal(RemovalDirection.ToDrive, held.Direction);
+        Assert.Equal(held.ItemsHeld, held.Replaced);
+
+        h.Gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        await h.ConvergeAsync(timeoutSeconds: 180);
+
+        Assert.Equal(25, NewVersions());
+    }
+
+    [Fact]
     public async Task A_few_removals_go_through_without_asking()
     {
         await using var h = await EngineHarness.StartAsync(
@@ -133,6 +160,39 @@ public sealed class MassRemovalToLocalTests
         h.Gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
+        Assert.Equal(25, Directory.GetFiles(Path.Combine(h.TrashPath, "files")).Length);
+    }
+
+    [Fact]
+    public async Task Files_replaced_on_the_drive_stop_at_the_threshold_locally_and_the_old_versions_go_to_the_Trash()
+    {
+        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await h.ConvergeAsync();
+
+        // As a server replaying other versions would, or another device scrambling files: every file given new content.
+        for (var i = 0; i < 25; i++)
+        {
+            h.Drive.PutFile($"photos/img{i:D2}.jpg", $"replaced {i}");
+        }
+
+        await h.WaitUntilAsync(() => h.Gate.HeldMassRemovals.Count > 0, "the brake to engage");
+        await h.SettleAsync();
+
+        int Replaced() => Enumerable.Range(0, 30).Count(i => File.ReadAllText(h.Local("photos", $"img{i:D2}.jpg")) != $"image {i}");
+        Assert.Equal(10, Replaced());
+        var held = Assert.Single(h.Gate.HeldMassRemovals);
+        Assert.Equal(RemovalDirection.ToLocal, held.Direction);
+        Assert.Equal(held.ItemsHeld, held.Replaced);
+
+        // Each version replaced is in the Trash, not gone.
+        var trashed = Directory.GetFiles(Path.Combine(h.TrashPath, "files"));
+        Assert.Equal(10, trashed.Length);
+        Assert.All(trashed, f => Assert.StartsWith("image ", File.ReadAllText(f), StringComparison.Ordinal));
+
+        h.Gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
+        await h.ConvergeAsync(timeoutSeconds: 180);
+
+        Assert.Equal(25, Replaced());
         Assert.Equal(25, Directory.GetFiles(Path.Combine(h.TrashPath, "files")).Length);
     }
 

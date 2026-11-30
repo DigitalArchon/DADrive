@@ -33,7 +33,8 @@ public sealed record RemovalBrakeOptions
 /// <summary>A mass removal in one direction, held until the user answers.</summary>
 /// <param name="ItemsHeld">How many removals the engine has asked for and been refused since the brake engaged.</param>
 /// <param name="FilesHeld">How many files those removals involve, counting the contents of folders (each folder counted up to the threshold).</param>
-public sealed record HeldMassRemoval(RemovalDirection Direction, int ItemsHeld, int FilesHeld, DateTime HeldSinceUtc);
+/// <param name="Replaced">How many of the items held are files that would be replaced by another version rather than removed.</param>
+public sealed record HeldMassRemoval(RemovalDirection Direction, int ItemsHeld, int FilesHeld, DateTime HeldSinceUtc, int Replaced = 0);
 
 /// <summary>One removal the brake knows of: the item's key, how many files it counts for, and when it was let through or held.</summary>
 public sealed record BrakeEntry(string Key, int Weight, DateTime AtUtc);
@@ -53,12 +54,15 @@ public sealed record RemovalBrakeState(
 }
 
 /// <summary>
-/// Counts removals in one direction and stops them once too many come in a short time. Each removal is
-/// known by a key (the ID of the item), so the engine retrying a refused removal is not counted twice.
+/// Counts removals in one direction, and files replaced by another version, and stops them once too many come in a
+/// short time. Each is known by a key (the ID of the item), so the engine retrying a refused one is not counted twice.
 /// </summary>
 /// <remarks>Not thread-safe on its own; <see cref="RemovalGate"/> calls it under a lock.</remarks>
 internal sealed class RemovalBrake
 {
+    /// <summary>Starts the key of a replacement (a file given another version), as against a removal.</summary>
+    public const string ReplacementPrefix = "replace:";
+
     private readonly RemovalDirection _direction;
     private readonly Dictionary<string, (DateTime At, int Weight)> _admitted = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (DateTime At, int Weight)> _held = new(StringComparer.Ordinal);
@@ -85,7 +89,7 @@ internal sealed class RemovalBrake
     public bool IsEngaged => _held.Count > 0 || _holdingAll;
 
     public HeldMassRemoval? Held => _held.Count > 0
-        ? new HeldMassRemoval(_direction, _held.Count, _held.Values.Sum(h => h.Weight), _heldSince)
+        ? new HeldMassRemoval(_direction, _held.Count, _held.Values.Sum(h => h.Weight), _heldSince, _held.Keys.Count(k => k.StartsWith(ReplacementPrefix, StringComparison.Ordinal)))
         : null;
 
     /// <summary>The largest weight worth computing: anything above it engages the brake on its own.</summary>

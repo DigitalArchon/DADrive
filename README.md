@@ -57,8 +57,10 @@ Some of this is still in progress, and some of it no client can do. The
 [manual](MANUAL.md#how-far-it-goes) has the full list, attack by attack.
 
 **It does not lose your files**
-- Deletes go to the desktop Trash locally and to Proton's trash on the Drive.
-- When many files go at once, in either direction, the rest is held until you say so.
+- Deletes go to the desktop Trash locally and to Proton's trash on the Drive. A local file
+  replaced by a newer version from the Drive goes to the Trash too.
+- When many files are removed or replaced at once, in either direction, the rest is held
+  until you say so.
 - A sync folder that goes missing is never taken as "delete everything".
 - When two versions conflict, both are kept.
 
@@ -159,8 +161,9 @@ closed.
 
 ## Rules this project holds itself to
 
-- Deletes are always recoverable: the desktop Trash locally, Proton's trash remotely.
-- Many removals at once are held until you confirm them, in both directions.
+- Nothing sync removes or replaces is destroyed: the desktop Trash locally, Proton's trash
+  and version history remotely.
+- Many removals or replacements at once are held until you confirm them, in both directions.
 - A missing local folder is never taken as a delete without asking you.
 - When two versions conflict, both are kept.
 - A signature that fails is a refusal, never a log line. An item that fails is held, never

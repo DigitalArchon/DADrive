@@ -109,9 +109,9 @@ kept: one under its own name and one renamed. Nothing is overwritten.
 
 ### Settings
 
-- **Many removals at once**: how many files may be removed, and within how many minutes,
-  before DA Drive holds the rest back and asks (default: more than 100 files within 10
-  minutes), and how long it must be quiet before it asks again after you said go ahead.
+- **Many removals at once**: how many files may be removed or replaced, and within how many
+  minutes, before DA Drive holds the rest back and asks (default: more than 100 files within
+  10 minutes), and how long it must be quiet before it asks again after you said go ahead.
 - **Change journal** (off by default): see [the change journal](#the-change-journal).
 - **Detailed log** (off by default): see [Logs](#logs).
 
@@ -119,13 +119,18 @@ kept: one under its own name and one renamed. Nothing is overwritten.
 
 DA Drive's first rule is not to lose your files.
 
-- **Deletes are recoverable.** A file removed locally because it was removed on the Drive
-  goes to the desktop Trash, where you can restore it. A file removed on the Drive because you
-  removed it locally goes to Proton's trash. One of Proton's patches is changed so that a
-  failed move to the Trash never falls back to deleting the file for good.
-- **Many removals are held.** When more files would go than the limit in Settings, in either
-  direction, the rest are held, and the app asks you before passing them on. Files inside a
-  removed folder count.
+- **Nothing sync removes or replaces is destroyed.** A file removed locally because it was
+  removed on the Drive goes to the desktop Trash, where you can restore it. So does the old
+  version of a local file replaced by a newer one from the Drive, under its own name. A file
+  removed on the Drive because you removed it locally goes to Proton's trash, and Proton keeps
+  the old versions of a file replaced there. One of Proton's patches is changed so that a
+  failed move to the Trash never falls back to deleting the file for good; if the Trash cannot
+  be used, the file stays as it is and the download waits.
+- **Many removals or replacements are held.** When more files would be removed or replaced
+  than the limit in Settings, in either direction, the rest are held, and the app asks you
+  before passing them on. Files inside a removed folder count. This is what stops a server
+  replaying old versions of everything, or a program here scrambling your files, from going
+  through unasked.
 - **A missing folder is not a delete.** A sync folder that is found missing, rather than seen
   being deleted, is never removed from your Drive without asking, however small.
 - **Conflicts keep both versions.**
@@ -297,7 +302,7 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | 4 | Leaks through shared links | Not applicable | Not applicable: DA Drive makes no links |
 | 5 | Encryption without integrity | Passes | Passes: the encryption library refuses it |
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
-| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, but names within a folder can be swapped or rolled back, and a file rolled back to an older version. Planned: detect it |
+| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, but names within a folder can be swapped or rolled back, and a file rolled back to an older version (the local version it replaces goes to the Trash, and many at once are held). Planned: detect it |
 | 8 | Metadata the server can change | Partly fails | Partly: a changed author is refused. Still to do: the file type, the server's fallback size and time, its "checksum verified" flag |
 | 9 | Files planted by the server | Fails | **Fixed**: held, not synced, and never moved or signed as yours |
 | 10 | Folders planted by the server | Fails | **Fixed**: held, and nothing is uploaded into a planted folder |
@@ -349,8 +354,9 @@ the settings for the corruption check.
   app that signs in through the browser can control. The study leaves code served by the
   provider out of scope for the same reason.
 - **Availability.** A server can refuse service, withhold files or delete what it stores. DA
-  Drive makes sure that does not destroy your local copies without asking: removals over the
-  limit are held, others go to the desktop Trash. Keep backups of what matters.
+  Drive makes sure that does not destroy your local copies without asking: removals and
+  replacements over the limit are held, others go to the desktop Trash. Keep backups of what
+  matters.
 - **Name swaps within a folder** can be detected, not prevented, without a change to Proton's
   format.
 - **Your own computer.** DA Drive cannot protect files from someone who controls your

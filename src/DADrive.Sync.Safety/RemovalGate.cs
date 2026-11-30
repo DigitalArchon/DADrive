@@ -57,9 +57,11 @@ public sealed record RemovalGateState(
 /// or after the watcher lost track, is held and offered to the user, however small it is.
 /// </item>
 /// <item>
-/// In each direction, once more files would be removed in a short time than <see cref="RemovalBrakeOptions.Threshold"/>
-/// (counting the files inside removed folders), that removal and every later one in that direction are
-/// held until the user lets them go ahead. Removals the user confirmed folder by folder do not count.
+/// In each direction, once more files would be removed or replaced in a short time than
+/// <see cref="RemovalBrakeOptions.Threshold"/> (counting the files inside removed folders), that one and every later
+/// one in that direction are held until the user lets them go ahead. A replacement (a file given another version)
+/// counts as a removal does: it takes away what was there, and a server replaying old versions, or a program
+/// scrambling files here, does it to many files at once. Removals the user confirmed folder by folder do not count.
 /// </item>
 /// </list>
 /// <para>
@@ -339,9 +341,21 @@ public sealed class RemovalGate
         return CheckBrakeAsync(_toLocal, "local:" + localId, isFolder, countContents, cancellationToken);
     }
 
+    /// <summary>Asks whether a file on the Drive may be given a new version now, replacing the one there.</summary>
+    /// <returns>Null if it may; otherwise why not, in words fit for a log.</returns>
+    public Task<string?> GetRemoteReplacementRefusalAsync(string remoteId, CancellationToken cancellationToken) =>
+        CheckBrakeAsync(_toDrive, RemovalBrake.ReplacementPrefix + "remote:" + remoteId, isFolder: false, NothingInside, cancellationToken);
+
+    /// <summary>Asks whether a local file may be replaced now by another version (one downloaded from the Drive).</summary>
+    /// <returns>Null if it may; otherwise why not, in words fit for a log.</returns>
+    public Task<string?> GetLocalReplacementRefusalAsync(long localId, CancellationToken cancellationToken) =>
+        CheckBrakeAsync(_toLocal, RemovalBrake.ReplacementPrefix + "local:" + localId, isFolder: false, NothingInside, cancellationToken);
+
+    private static Task<int> NothingInside(int cap, CancellationToken cancellationToken) => Task.FromResult(0);
+
     private static string RefusalFor(RemovalDirection direction) => direction == RemovalDirection.ToDrive
-        ? "Many items are being removed from the Drive at once; they stay until the user lets the removal go ahead"
-        : "Many items are being removed from this computer at once; they stay until the user lets the removal go ahead";
+        ? "Many items are being removed or replaced on the Drive at once; they stay as they are until the user lets this go ahead"
+        : "Many items are being removed or replaced on this computer at once; they stay as they are until the user lets this go ahead";
 
     private DateTime UtcNow() => _time.GetUtcNow().UtcDateTime;
 

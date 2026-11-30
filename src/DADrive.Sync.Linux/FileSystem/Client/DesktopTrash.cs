@@ -46,8 +46,9 @@ public sealed unsafe class DesktopTrash
     /// </summary>
     /// <param name="originalPath">The entry's full path, recorded so the file manager can put it back.</param>
     /// <param name="device">The device number of the entry.</param>
+    /// <param name="trashedAs">The name to give it in the Trash, when not its own (a file replaced by a download is under a temporary name by then).</param>
     /// <exception cref="LinuxIoException">No usable Trash, or the move failed. The entry is then still in place.</exception>
-    internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device)
+    internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device, string? trashedAs = null)
     {
         using var trash = OpenTrashFor(parent, device, out var topDirectoryPath);
         using var files = LinuxFs.Open(trash.Value, "files", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
@@ -59,7 +60,8 @@ public sealed unsafe class DesktopTrash
             $"[Trash Info]\nPath={EscapePath(recordedPath)}\nDeletionDate={DateTime.Now.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)}\n");
 
         // The name in the Trash needs room for the ".trashinfo" of its record.
-        var baseName = Encoding.UTF8.GetByteCount(name) + InfoSuffix.Length <= NameValidator.MaxNameBytes ? name : "trashed";
+        var shownName = trashedAs ?? name;
+        var baseName = Encoding.UTF8.GetByteCount(shownName) + InfoSuffix.Length <= NameValidator.MaxNameBytes ? shownName : "trashed";
 
         for (var attempt = 0; attempt < MaxNameAttempts; attempt++)
         {

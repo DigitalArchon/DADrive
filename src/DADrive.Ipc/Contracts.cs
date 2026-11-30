@@ -85,7 +85,7 @@ public sealed record ActivityInfo(
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc);
 
 /// <param name="Direction">"ToDrive" or "ToLocal".</param>
-public sealed record HeldMassRemovalInfo(string Direction, int Items, int Files, DateTime SinceUtc);
+public sealed record HeldMassRemovalInfo(string Direction, int Items, int Files, DateTime SinceUtc, int Replaced = 0);
 
 /// <param name="DetailedLog">Whether everything is logged in full, file names included, for troubleshooting.</param>
 /// <param name="DetailedLogPath">Where the detailed log is written while it is on (from the service; not a setting).</param>

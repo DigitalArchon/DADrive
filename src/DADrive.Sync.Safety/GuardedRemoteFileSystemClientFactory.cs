@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.IO;
 
 namespace DADrive.Sync.Safety;
 
 /// <summary>
-/// Wraps the factory of remote clients so that every removal from the Drive goes through the
-/// <see cref="RemovalGate"/> first. Everything else passes straight through.
+/// Wraps the factory of remote clients so that every removal from the Drive, and every new version of a file on it,
+/// goes through the <see cref="RemovalGate"/> first. Everything else passes straight through.
 /// </summary>
 public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClientFactory
 {
@@ -46,6 +47,26 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
             await base.DeletePermanentlyAsync(info, cancellationToken).ConfigureAwait(false);
             RecordRemoved(info);
+        }
+
+        public override async Task<IDestinationRevision<string>> CreateRevisionAsync(
+            NodeInfo<string> info,
+            long size,
+            DateTime lastWriteTime,
+            string? tempFileName,
+            IThumbnailProvider thumbnailProvider,
+            IFileMetadataProvider fileMetadataProvider,
+            Action<Progress>? progressCallback,
+            CancellationToken cancellationToken)
+        {
+            if (!string.IsNullOrEmpty(info.Id)
+                && await _gate.GetRemoteReplacementRefusalAsync(info.Id, cancellationToken).ConfigureAwait(false) is { } refusal)
+            {
+                throw new FileSystemClientException<string>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+
+            return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         private void RecordRemoved(NodeInfo<string> info)

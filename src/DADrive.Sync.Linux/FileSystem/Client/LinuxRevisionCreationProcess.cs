@@ -22,6 +22,10 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// looked at: if it is not the file that was expected (it was edited or replaced in the meantime), the
 /// swap is undone and the operation fails, leaving the newer local file in place.
 /// </item>
+/// <item>
+/// The version replaced goes to the desktop Trash under its own name, as a removed file would: a download never
+/// destroys what was here. If it cannot go to the Trash, the swap is undone and the operation fails.
+/// </item>
 /// <item>The folder is written through to disk before success is reported.</item>
 /// </list>
 /// </remarks>
@@ -36,6 +40,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     private readonly Action<Progress>? _progressCallback;
     private readonly ILogger _logger;
     private readonly IContentWitness? _contentWitness;
+    private readonly DesktopTrash _trash;
     private FdStream? _fileStream;
     private Stream? _contentStream;
     private bool _succeeded;
@@ -54,9 +59,11 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         NodeInfo<long> finalInfo,
         Action<Progress>? progressCallback,
         ILogger logger,
+        DesktopTrash trash,
         IContentWitness? contentWitness = null)
     {
         _contentWitness = contentWitness;
+        _trash = trash;
         _parent = parent;
         _file = file;
         _tempName = tempName;
@@ -231,16 +238,24 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
 
         try
         {
-            ThrowIfNotExpected(DescribeOriginal(_tempName), _initialInfo);
+            var replaced = DescribeOriginal(_tempName);
+            ThrowIfNotExpected(replaced, _initialInfo);
+
+            // The version replaced is kept in the Trash, under its own name and with its own place recorded.
+            Errors.Mapped(() => _trash.MoveToTrash(_parent, _tempName, _finalInfo.Path, replaced.Device, trashedAs: _finalName), _initialInfo.Id);
         }
         catch
         {
-            // Put the local file back under its name. The download is still under the temporary name and is removed on disposal.
-            _ = Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE);
+            // Put the local file back under its name. The download is still under the temporary name and is removed on
+            // disposal. Should this fail too, both are still there, each under one of the two names.
+            if (Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE) != 0)
+            {
+                _logger.LogError("A replaced file could not be put back under its name: error {ErrorCode}", Marshal.GetLastPInvokeError());
+                _succeeded = true;
+            }
+
             throw;
         }
-
-        Check(Libc.UnlinkAt(_parent.Value, _tempName, 0), "unlink");
     }
 
     private NodeStat DescribeOriginal(string name)

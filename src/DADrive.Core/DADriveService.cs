@@ -277,7 +277,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 .ToList();
 
             var heldFolders = Gate.HeldFolderRemovals.Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
-            var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc)).ToList();
+            var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
 
             var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
 
