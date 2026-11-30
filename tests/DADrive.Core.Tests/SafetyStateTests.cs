@@ -192,6 +192,70 @@ public sealed class SafetyStateTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_list_that_cannot_be_read_is_set_aside_and_said_and_its_numbers_are_not_given_out_again()
+    {
+        int first;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            first = (await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName, remote, "Sync", Ct)).Id;
+        }
+
+        await File.WriteAllTextAsync(_drive.Paths.FoldersFile, "{ \"NextId\": 2, \"Folders\": [ cut short", Ct);
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            var state = service.GetState();
+            Assert.Empty(state.Folders);
+            Assert.Contains("The list of sync folders could not be read, so nothing is synced.", state.Problem, StringComparison.Ordinal);
+            var aside = Assert.Single(Directory.GetFiles(_drive.Paths.ConfigDirectory, "folders.json.damaged-*"));
+            Assert.Contains(Path.GetFileName(aside), state.Problem, StringComparison.Ordinal);
+
+            // Added again: under a new number, as the old one's records are still there; the notice has been acted on.
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Again", Ct);
+            var again = await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Again here")).FullName, remote, "Again", Ct);
+            Assert.NotEqual(first, again.Id);
+            Assert.DoesNotContain("could not be read", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
+            Assert.Equal("{ \"NextId\": 2, \"Folders\": [ cut short", await File.ReadAllTextAsync(aside, Ct));
+        }
+    }
+
+    [Fact]
+    public async Task Settings_that_cannot_be_read_are_set_aside_and_said_and_the_defaults_used()
+    {
+        Directory.CreateDirectory(_drive.Paths.ConfigDirectory);
+        await File.WriteAllTextAsync(_drive.Paths.SettingsFile, "not settings", Ct);
+
+        await using var service = await _drive.StartServiceAsync();
+        var state = service.GetState();
+        Assert.Equal(100, state.Settings.MassRemovalThreshold);
+        Assert.Contains("Settings could not be read, so the defaults are used.", state.Problem, StringComparison.Ordinal);
+        var aside = Assert.Single(Directory.GetFiles(_drive.Paths.ConfigDirectory, "settings.json.damaged-*"));
+        Assert.Equal("not settings", await File.ReadAllTextAsync(aside, Ct));
+
+        await service.UpdateSettingsAsync(state.Settings, Ct);
+        Assert.DoesNotContain("Settings could not be read", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Folder_numbers_are_not_given_out_again_after_signing_out()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        var first = (await service.AddFolderAsync(local, remote, "Sync", Ct)).Id;
+
+        await service.SignOutAsync(Ct);
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
+        await _drive.WaitUntilAsync(async () => { try { await service.ListDriveAsync(remote, Ct); return true; } catch (ServiceException) { return false; } }, "the Drive ready");
+
+        Assert.NotEqual(first, (await service.AddFolderAsync(local, remote, "Sync", Ct)).Id);
+    }
+
+    [Fact]
     public async Task The_record_is_readable_only_by_the_user()
     {
         await using (var service = await _drive.StartServiceAsync())

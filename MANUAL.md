@@ -402,7 +402,8 @@ Only the requests the work needs, to Proton, over HTTPS:
   (`~/.local/share/dadrive/engine`): the folder's tree, file names included, readable only by
   your user account. It is not encrypted, as the synced files themselves are not.
 - **The change journal**, if you turn it on: encrypted, on this computer only.
-- **Settings** in `~/.config/dadrive`.
+- **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files cannot
+  be read, it is set aside under a new name (never written over), and the app says so.
 
 ### Logs
 

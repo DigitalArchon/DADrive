@@ -86,6 +86,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     private bool _signInCancelled;
     private StorageUse? _storage;
     private ChangeJournal? _journal;
+
+    /// <summary>The list of sync folders could not be read at start; until a folder is added again.</summary>
+    private string? _foldersNotice;
+
+    /// <summary>The settings could not be read at start; until they are saved again.</summary>
+    private string? _settingsNotice;
     private int _nextTransferId = 1;
 
     /// <summary>Keeps what is held for the user's answer across restarts; from <see cref="StartAsync"/> on.</summary>
@@ -132,9 +138,21 @@ public sealed partial class DADriveService : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _paths.EnsureExist();
-        _settings = (JsonFile.Read<AppSettings>(_paths.SettingsFile) ?? new AppSettings()).Validated();
+        _settings = (ReadOwnFile<AppSettings>(_paths.SettingsFile, out var settingsAside) ?? new AppSettings()).Validated();
         _detailedLog?.Set(_settings.DetailedLog);
-        _folders = JsonFile.Read<SyncFolderList>(_paths.FoldersFile) ?? SyncFolderList.Empty;
+        _folders = ReadOwnFile<SyncFolderList>(_paths.FoldersFile, out var foldersAside) ?? SyncFolderList.Empty;
+
+        if (foldersAside is not null)
+        {
+            // Which sync folders there were is not known, so none is synced; their numbers are not given out again.
+            _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
+            _foldersNotice = $"The list of sync folders could not be read, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Add your sync folders again: nothing in them is lost.";
+        }
+
+        if (settingsAside is not null)
+        {
+            _settingsNotice = $"Settings could not be read, so the defaults are used. The old file is kept as {Path.GetFileName(settingsAside)}.";
+        }
         Gate.SetBrakeOptions(BrakeOptions(_settings));
         TakeUpSafetyRecord();
 
@@ -205,6 +223,54 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             Gate.HoldAllRemovals(_folders.Folders.Select(f => f.Id));
         }
+    }
+
+    /// <summary>
+    /// Reads a file of DA Drive's own. One that cannot be read is set aside under another name (it is never overwritten,
+    /// so nothing in it is lost), and <paramref name="setAsideAs"/> says where.
+    /// </summary>
+    private T? ReadOwnFile<T>(string path, out string? setAsideAs)
+    {
+        setAsideAs = null;
+        try
+        {
+            return JsonFile.Read<T>(path);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("{File} could not be read ({ExceptionType})", Path.GetFileName(path), ex.GetType().Name);
+
+            var aside = path + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                File.Move(path, aside);
+                setAsideAs = aside;
+            }
+            catch (Exception moveException) when (moveException is IOException or UnauthorizedAccessException)
+            {
+                // It stays where it is; it is not written over, as nothing is saved until the user changes something.
+                _logger.LogWarning("{File} could not be set aside ({ExceptionType})", Path.GetFileName(path), moveException.GetType().Name);
+                setAsideAs = path;
+            }
+
+            return default;
+        }
+    }
+
+    /// <summary>
+    /// The first sync folder number from <paramref name="from"/> on that no records are kept under: a number is never
+    /// given to a new folder while an old one's engine records or content record could still be there.
+    /// </summary>
+    private int FirstUnusedFolderId(int from)
+    {
+        var id = Math.Max(from, 1);
+        while (Directory.Exists(Path.Combine(_paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            || _vault?.Read(ContentRecords.ItemName(id)) is not null)
+        {
+            id++;
+        }
+
+        return id;
     }
 
     /// <summary>What is held for the user's answer, as it is now, for saving.</summary>
@@ -284,7 +350,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
             // the user signs in again, and the reason is the problem to show.
             var signedOutWithFolders = _backend is null && folders.Count > 0;
-            string?[] problems = [_problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null];
+            string?[] problems = [_foldersNotice, _settingsNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
             var damaged = _damaged
@@ -429,7 +495,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DeleteEngineState(folder.Id);
             }
 
-            SaveFolders(SyncFolderList.Empty);
+            SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId });
 
             lock (_lock)
             {
@@ -513,8 +579,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException("The Drive folder could not be found");
             }
 
-            var folder = new SyncFolder(_folders.NextId, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
-            SaveFolders(_folders with { NextId = _folders.NextId + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
+            var id = FirstUnusedFolderId(_folders.NextId);
+            var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
+            SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
+            _foldersNotice = null;
 
             await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
             OnChanged();
@@ -674,6 +742,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }.Validated();
 
             JsonFile.Write(_paths.SettingsFile, settings);
+            _settingsNotice = null;
             var journalWasOn = _settings.JournalEnabled;
             _settings = settings;
             Gate.SetBrakeOptions(BrakeOptions(settings));
@@ -1188,7 +1257,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DeleteEngineState(folder.Id);
             }
 
-            SaveFolders(SyncFolderList.Empty with { AccountId = backend.AccountId });
+            SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId, AccountId = backend.AccountId });
             Gate.Reset();
             _accountNotice = count == 0 ? null : count == 1
                 ? "This is not the account the sync folder was set up with, so it was taken off the list. Its files are untouched."

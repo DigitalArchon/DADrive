@@ -38,6 +38,7 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
     public SyncRootIdentity Root => new(LocalPath, LocalFolderId, LocalFileSystemId);
 }
 
+/// <param name="NextId">The number the next sync folder gets. It only goes up, signing out included, so that no folder ever gets the number of another's records.</param>
 /// <param name="AccountId">The account the folders are synced with; folders are never synced with another one.</param>
 public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null)
 {
