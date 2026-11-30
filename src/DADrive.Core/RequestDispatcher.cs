@@ -121,6 +121,20 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
             }
 
+            case Methods.RestoreDamagedFile:
+            {
+                var request = Params<DamagedFileRequest>();
+                await service.RestoreDamagedFileAsync(request.FolderId, request.Path, ct);
+                return null;
+            }
+
+            case Methods.KeepDamagedFile:
+            {
+                var request = Params<DamagedFileRequest>();
+                await service.KeepDamagedFileAsync(request.FolderId, request.Path, ct);
+                return null;
+            }
+
             case Methods.Quit:
                 quit();
                 return null;

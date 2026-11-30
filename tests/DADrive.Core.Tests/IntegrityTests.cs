@@ -73,6 +73,198 @@ public sealed class IntegrityTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task A_file_that_changed_on_disk_without_being_edited_is_reported_and_not_uploaded()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Thesis.odt", 300_000), ("Notes.txt", 2_000));
+        await using var _ = service;
+        var drive = _drive.Proton.Drive;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        var versionBefore = DriveFile(remote, "Thesis.odt").ActiveRevisionId;
+
+        // As rot leaves it: one byte different, the same size and the same time.
+        var time = File.GetLastWriteTimeUtc(thesis);
+        var flipped = (byte)~ReadByteAt(thesis, 150_000);
+        using (var file = File.OpenWrite(thesis))
+        {
+            file.Position = 150_000;
+            file.WriteByte(flipped);
+        }
+
+        File.SetLastWriteTimeUtc(thesis, time);
+
+        await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Path == thesis) == true, "the damage reported");
+        var state = service.GetState();
+        var damaged = Assert.Single(state.DamagedFiles!);
+        Assert.Contains("without the file being edited", damaged.Problem, StringComparison.Ordinal);
+        Assert.Equal(OverallStatus.NeedsAttention, state.Status);
+
+        // The Drive keeps the good copy: nothing was uploaded.
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Equal(versionBefore, DriveFile(remote, "Thesis.odt").ActiveRevisionId);
+        Assert.Single(drive.Find(DriveFile(remote, "Thesis.odt").Id)!.Revisions);
+    }
+
+    [Fact]
+    public async Task An_ordinary_edit_is_not_reported_and_syncs_as_usual()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Notes.txt", 2_000));
+        await using var _ = service;
+        var notes = Path.Combine(local, "Notes.txt");
+        var before = DriveFile(remote, "Notes.txt").ActiveRevisionId;
+
+        await ProtonDriveHarness.WriteOldAsync(notes, "rewritten on purpose");
+        File.SetLastWriteTimeUtc(notes, DateTime.UtcNow.AddSeconds(-30));
+
+        await _drive.WaitUntilAsync(() => DriveFile(remote, "Notes.txt").ActiveRevisionId != before, "the edit uploaded");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+    }
+
+    [Fact]
+    public async Task Stopping_the_service_stops_a_slow_check_within_seconds()
+    {
+        // A check reading a large file very slowly: stopping must not wait for it.
+        _drive.Integrity = Quick() with { BytesPerSecond = 10_000 };
+        var (service, _, _) = await SyncedFolderAsync(("Big.bin", 2_000_000));
+
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        var stopping = System.Diagnostics.Stopwatch.StartNew();
+        await service.DisposeAsync();
+
+        Assert.InRange(stopping.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public async Task Restore_puts_the_Drives_copy_back_into_the_same_file_and_keeps_the_damaged_one_in_the_Trash()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        await using var _ = service;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        var (id, time) = (TestFolder.IdOf(thesis), File.GetLastWriteTimeUtc(thesis));
+        var damaged = await DamageAsync(service, thesis);
+
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+        await service.RestoreDamagedFileAsync(folderId, thesis, Ct);
+
+        Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
+        Assert.Equal(id, TestFolder.IdOf(thesis));
+        Assert.Equal(time, File.GetLastWriteTimeUtc(thesis));
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+
+        // The damaged copy is in the Trash, recorded as coming from the file's own place.
+        var trashed = Assert.Single(Directory.GetFiles(Path.Combine(_drive.TrashPath, "files")));
+        Assert.Equal(damaged, await File.ReadAllBytesAsync(trashed, Ct));
+        var info = await File.ReadAllTextAsync(Path.Combine(_drive.TrashPath, "info", Path.GetFileName(trashed) + ".trashinfo"), Ct);
+        Assert.Contains("Thesis.odt", Uri.UnescapeDataString(info), StringComparison.Ordinal);
+
+        // Nothing to sync afterwards: the Drive still has its one version.
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Single(_drive.Proton.Drive.Find(DriveFile(remote, "Thesis.odt").Id)!.Revisions);
+    }
+
+    [Fact]
+    public async Task Keep_uploads_the_file_as_it_is_now_and_a_held_edit_waits_for_the_choice()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        await using var _ = service;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        var file = DriveFile(remote, "Thesis.odt");
+        await DamageAsync(service, thesis);
+
+        // An edit of a held file is not uploaded over the Drive's good copy.
+        var edited = RandomNumberGenerator.GetBytes(1_000);
+        await File.WriteAllBytesAsync(thesis, edited, Ct);
+        File.SetLastWriteTimeUtc(thesis, DateTime.UtcNow.AddSeconds(-30));
+        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        Assert.Single(_drive.Proton.Drive.Find(file.Id)!.Revisions);
+
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+        await service.KeepDamagedFileAsync(folderId, thesis, Ct);
+
+        await _drive.WaitUntilAsync(() => _drive.Proton.Drive.Find(file.Id)!.Revisions.Count(r => r.State == FakeDrive.RevisionState.Active) == 1 && _drive.Proton.Drive.Find(file.Id)!.Revisions.Count == 2, "the kept file uploaded");
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+        var copy = _drive.Folder.Combine("from the Drive.odt");
+        service.StartDownload(file.Id, "from the Drive.odt", _drive.Folder.Path);
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the download");
+        Assert.Equal(edited, await File.ReadAllBytesAsync(copy, Ct));
+    }
+
+    /// <summary>Damages a synced file the way rot does, waits until it is reported, and returns its content now.</summary>
+    private async Task<byte[]> DamageAsync(DADriveService service, string path)
+    {
+        var time = File.GetLastWriteTimeUtc(path);
+        var flipped = (byte)~ReadByteAt(path, 1_000);
+        using (var file = File.OpenWrite(path))
+        {
+            file.Position = 1_000;
+            file.WriteByte(flipped);
+        }
+
+        File.SetLastWriteTimeUtc(path, time);
+        await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Path == path) == true, "the damage reported");
+
+        return await File.ReadAllBytesAsync(path, Ct);
+    }
+
+    /// <summary>Checks over and over, with no pause, as if a month went by every second.</summary>
+    private static IntegrityCheckOptions Quick() => new()
+    {
+        StartDelay = TimeSpan.Zero,
+        Interval = TimeSpan.FromMilliseconds(500),
+        Recheck = TimeSpan.FromMilliseconds(100),
+        BytesPerSecond = 0,
+        OnBattery = () => false,
+    };
+
+    private static int ReadByteAt(string path, long position)
+    {
+        using var file = File.OpenRead(path);
+        file.Position = position;
+
+        return file.ReadByte();
+    }
+
+    private FakeDrive.Node DriveFile(string folderId, string name) =>
+        _drive.Proton.Drive.ChildrenOf(folderId).Single(n => n.Type == FakeDrive.LinkType.File && NameOf(n) == name);
+
+    /// <summary>Which stored file is which: the stand-in cannot read names, so it is told them as files are synced.</summary>
+    private string NameOf(FakeDrive.Node node) => _names.GetValueOrDefault(node.Id, string.Empty);
+
+    private readonly Dictionary<string, string> _names = [];
+
+    /// <summary>A folder synced with a Drive folder, holding files of the given sizes, all up to date.</summary>
+    private readonly Dictionary<string, byte[]> _contents = [];
+
+    private async Task<(DADriveService Service, string Local, string Remote)> SyncedFolderAsync(params (string Name, int Size)[] files)
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        foreach (var (name, size) in files)
+        {
+            _contents[name] = RandomNumberGenerator.GetBytes(size);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, name), _contents[name]);
+        }
+
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == files.Length, "the files uploaded");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        foreach (var item in await service.ListDriveAsync(remote, Ct))
+        {
+            _names[item.Id] = item.Name;
+        }
+
+        return (service, local, remote);
+    }
+
     private static void AssertRecorded(ContentRecords records, string path, byte[] content)
     {
         Assert.True(records.TryGet(TestFolder.IdOf(path), out var record), $"no record for {Path.GetFileName(path)}");

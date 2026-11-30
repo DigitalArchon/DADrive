@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 
 namespace DADrive.Core.Integrity;
 
-/// <summary>What one local file held when DA Drive last saw its whole content.</summary>
-public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] Sha256, byte[] Sha1, DateTime RecordedUtc);
+/// <summary>What one local file held when DA Drive last saw its whole content, and when that was last checked.</summary>
+public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] Sha256, byte[] Sha1, DateTime RecordedUtc, DateTime CheckedUtc);
 
 /// <summary>
 /// The content record of one sync folder: for each file (by its file ID, never its name), its size, time and hashes
@@ -28,8 +28,9 @@ public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] 
 /// </remarks>
 public sealed class ContentRecords : IContentWitness, IAsyncDisposable
 {
-    private const byte FormatVersion = 1;
-    private const int EntrySize = (8 * 4) + 32 + 20;
+    private const byte FormatVersion = 2;
+    private const int HeaderSize = 1 + 8 + 8 + 4;
+    private const int EntrySize = (8 * 5) + 32 + 20;
     private static readonly TimeSpan SaveLimit = TimeSpan.FromSeconds(10);
 
     private readonly Dictionary<long, ContentRecord> _records;
@@ -41,6 +42,8 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     private readonly CancellationTokenSource _closing = new();
     private bool _dirty;
     private bool _saveScheduled;
+    private DateTime? _passStartedUtc;
+    private DateTime? _lastPassFinishedUtc;
 
     private ContentRecords(Dictionary<long, ContentRecord> records, SecretVault? vault, string itemName, ILogger logger)
     {
@@ -66,17 +69,43 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
 
     public static string ItemName(int folderId) => $"content-{folderId}";
 
+    /// <summary>When the check pass under way began, or null if none is.</summary>
+    public DateTime? PassStartedUtc
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _passStartedUtc;
+            }
+        }
+    }
+
+    /// <summary>When the last complete check pass ended, or null if none has.</summary>
+    public DateTime? LastPassFinishedUtc
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _lastPassFinishedUtc;
+            }
+        }
+    }
+
     /// <summary>The folder's record as last saved; an empty one if there is none or it cannot be read.</summary>
     public static ContentRecords Open(SecretVault? vault, int folderId, ILogger logger)
     {
         var name = ItemName(folderId);
         var records = new Dictionary<long, ContentRecord>();
+        DateTime? passStarted = null;
+        DateTime? lastPassFinished = null;
 
         try
         {
             if (vault?.Read(name) is { } bytes)
             {
-                records = Parse(bytes);
+                (records, passStarted, lastPassFinished) = Parse(bytes);
             }
         }
         catch (Exception ex) when (ex is VaultItemUnreadableException or IOException or FormatException)
@@ -85,7 +114,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
             logger.LogWarning("The content record of sync folder {FolderId} could not be read ({ExceptionType}); starting a new one", folderId, ex.GetType().Name);
         }
 
-        return new ContentRecords(records, vault, name, logger);
+        return new ContentRecords(records, vault, name, logger) { _passStartedUtc = passStarted, _lastPassFinishedUtc = lastPassFinished };
     }
 
     /// <summary>Deletes a folder's saved record (the folder is no longer synced).</summary>
@@ -95,9 +124,50 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     {
         lock (_lock)
         {
-            _records[fileId] = new ContentRecord(size, lastWriteTimeUtc, hashes.Sha256, hashes.Sha1, DateTime.UtcNow);
-            _dirty = true;
-            ScheduleSave();
+            var now = DateTime.UtcNow;
+            _records[fileId] = new ContentRecord(size, lastWriteTimeUtc, hashes.Sha256, hashes.Sha1, now, now);
+            Changed();
+        }
+    }
+
+    /// <summary>The file was read again and still holds what was recorded.</summary>
+    public void Checked(long fileId)
+    {
+        lock (_lock)
+        {
+            if (_records.TryGetValue(fileId, out var record))
+            {
+                _records[fileId] = record with { CheckedUtc = DateTime.UtcNow };
+                Changed();
+            }
+        }
+    }
+
+    /// <summary>Starts a check pass, unless one is under way (it is then resumed).</summary>
+    public DateTime BeginPass()
+    {
+        lock (_lock)
+        {
+            _passStartedUtc ??= DateTime.UtcNow;
+            Changed();
+
+            return _passStartedUtc.Value;
+        }
+    }
+
+    /// <summary>Ends a check pass that looked at every file: records of files no longer there are dropped.</summary>
+    public void EndPass(IReadOnlySet<long> seen)
+    {
+        lock (_lock)
+        {
+            foreach (var gone in _records.Keys.Where(id => !seen.Contains(id)).ToList())
+            {
+                _records.Remove(gone);
+            }
+
+            _passStartedUtc = null;
+            _lastPassFinishedUtc = DateTime.UtcNow;
+            Changed();
         }
     }
 
@@ -123,7 +193,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
                     return;
                 }
 
-                bytes = Serialize(_records);
+                bytes = Serialize(_records, _passStartedUtc, _lastPassFinishedUtc);
                 _dirty = false;
             }
 
@@ -161,41 +231,50 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
-    private static Dictionary<long, ContentRecord> Parse(byte[] bytes)
+    // Layout: version, pass started (ticks, 0 for none), last pass finished (ticks, 0 for none), count; then per
+    // file: ID, size, time, recorded, checked (each 8 bytes), SHA-256 (32), SHA-1 (20). All little-endian.
+    private static (Dictionary<long, ContentRecord>, DateTime?, DateTime?) Parse(byte[] bytes)
     {
-        if (bytes.Length < 5 || bytes[0] != FormatVersion)
+        if (bytes.Length < HeaderSize || bytes[0] != FormatVersion)
         {
             throw new FormatException("Unknown content record format");
         }
 
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1));
-        if (count < 0 || bytes.Length != 5 + ((long)count * EntrySize))
+        var passStarted = Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(1)));
+        var lastPassFinished = Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(9)));
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(17));
+        if (count < 0 || bytes.Length != HeaderSize + ((long)count * EntrySize))
         {
             throw new FormatException("Content record cut short");
         }
 
         var records = new Dictionary<long, ContentRecord>(count);
-        for (var offset = 5; offset < bytes.Length; offset += EntrySize)
+        for (var offset = HeaderSize; offset < bytes.Length; offset += EntrySize)
         {
             var entry = bytes.AsSpan(offset, EntrySize);
             records[BinaryPrimitives.ReadInt64LittleEndian(entry)] = new ContentRecord(
                 BinaryPrimitives.ReadInt64LittleEndian(entry[8..]),
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[16..]), DateTimeKind.Utc),
-                entry.Slice(32, 32).ToArray(),
-                entry.Slice(64, 20).ToArray(),
-                new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[24..]), DateTimeKind.Utc));
+                entry.Slice(40, 32).ToArray(),
+                entry.Slice(72, 20).ToArray(),
+                new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[24..]), DateTimeKind.Utc),
+                new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[32..]), DateTimeKind.Utc));
         }
 
-        return records;
+        return (records, passStarted, lastPassFinished);
+
+        static DateTime? Time(long ticks) => ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
     }
 
-    private static byte[] Serialize(Dictionary<long, ContentRecord> records)
+    private static byte[] Serialize(Dictionary<long, ContentRecord> records, DateTime? passStarted, DateTime? lastPassFinished)
     {
-        var bytes = new byte[5 + (records.Count * EntrySize)];
+        var bytes = new byte[HeaderSize + (records.Count * EntrySize)];
         bytes[0] = FormatVersion;
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(1), records.Count);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(1), passStarted?.Ticks ?? 0);
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(9), lastPassFinished?.Ticks ?? 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(17), records.Count);
 
-        var offset = 5;
+        var offset = HeaderSize;
         foreach (var (fileId, record) in records)
         {
             var entry = bytes.AsSpan(offset, EntrySize);
@@ -203,12 +282,20 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
             BinaryPrimitives.WriteInt64LittleEndian(entry[8..], record.Size);
             BinaryPrimitives.WriteInt64LittleEndian(entry[16..], record.LastWriteTimeUtc.Ticks);
             BinaryPrimitives.WriteInt64LittleEndian(entry[24..], record.RecordedUtc.Ticks);
-            record.Sha256.CopyTo(entry.Slice(32, 32));
-            record.Sha1.CopyTo(entry.Slice(64, 20));
+            BinaryPrimitives.WriteInt64LittleEndian(entry[32..], record.CheckedUtc.Ticks);
+            record.Sha256.CopyTo(entry.Slice(40, 32));
+            record.Sha1.CopyTo(entry.Slice(72, 20));
             offset += EntrySize;
         }
 
         return bytes;
+    }
+
+    /// <summary>Called under the lock.</summary>
+    private void Changed()
+    {
+        _dirty = true;
+        ScheduleSave();
     }
 
     /// <summary>Called under the lock.</summary>

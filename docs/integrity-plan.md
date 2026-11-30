@@ -86,6 +86,16 @@ limits and stops at the first sign of throttling.
 - Run on ext4 and btrfs (on btrfs a rotted block is reported by the file system as a read error; that must be
   reported as corruption too, not as a crash or a skipped file).
 
+## Status (2026-11-30)
+
+- **Done:** the content record (1), the background check (2) and Restore, Keep and the hold (3), with tests for
+  each through the whole service on the stand-in Drive, including that a damaged file is not uploaded, that
+  Restore keeps the same file (so there is nothing to sync) and that a held edit waits for the choice.
+- **Found while building it:** Proton's sync engine does not upload a file whose content changed but whose size
+  and time did not. So rot is not spread on its own; the danger was the next edit, which the hold now covers.
+- **Still to do:** a Settings section (the reading rate, how often, deleting the record), showing in the app when
+  the last full check finished and how far the current one is, and the optional check of the Drive's copies (4).
+
 ## Order
 
 After Phase 1 of the hostile-server plan, before its Phase H: rot on an ext4 disk is a far likelier way to lose a

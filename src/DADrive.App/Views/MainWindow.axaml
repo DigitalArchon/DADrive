@@ -79,8 +79,11 @@
                     <PathIcon Data="{StaticResource WarningIcon}" Margin="0,2,12,0" VerticalAlignment="Top" />
                     <TextBlock Grid.Column="1" Text="{Binding Message}" FontWeight="SemiBold" Classes="wrap" />
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Detail}" Classes="wrap small muted" Margin="0,4,0,0" />
-                    <Button Grid.Column="2" Grid.RowSpan="2" VerticalAlignment="Center" Margin="16,0,0,0"
-                            Content="{Binding ActionLabel}" Command="{Binding Action}" />
+                    <StackPanel Grid.Column="2" Grid.RowSpan="2" VerticalAlignment="Center" Margin="16,0,0,0" Spacing="8">
+                      <Button HorizontalAlignment="Stretch" Content="{Binding ActionLabel}" Command="{Binding Action}" />
+                      <Button HorizontalAlignment="Stretch" Content="{Binding OtherActionLabel}" Command="{Binding OtherAction}"
+                              IsVisible="{Binding HasOtherAction}" />
+                    </StackPanel>
                   </Grid>
                 </Border>
               </DataTemplate>

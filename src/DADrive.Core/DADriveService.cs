@@ -7,13 +7,15 @@ using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Core.Configuration;
+using System.Security.Cryptography;
 using DADrive.Core.Integrity;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.Client;
 using DADrive.Core.Logging;
 using DADrive.Core.Sync;
 using DADrive.Ipc;
 using DADrive.Secrets;
 using DADrive.Sync.Journal;
-using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Safety;
 
 namespace DADrive.Core;
@@ -54,6 +56,12 @@ public sealed class DADriveService : IAsyncDisposable
 
     /// <summary>Each running folder's content record (what its files held when last seen whole).</summary>
     private readonly Dictionary<int, ContentRecords> _content = [];
+
+    /// <summary>Each running folder's background check for silent corruption.</summary>
+    private readonly Dictionary<int, IntegrityCheck> _checks = [];
+
+    /// <summary>Files found damaged, by folder and file ID.</summary>
+    private readonly Dictionary<(int FolderId, long FileId), IntegrityFinding> _damaged = [];
     private readonly Dictionary<int, string> _folderProblems = [];
     private readonly LinkedList<ActivityInfo> _activity = new();
 
@@ -193,8 +201,13 @@ public sealed class DADriveService : IAsyncDisposable
             string?[] problems = [_problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
+            var damaged = _damaged
+                .Select(d => new DamagedFileInfo(d.Key.FolderId, d.Value.Path, Describe(d.Value.Problem), d.Value.FoundUtc))
+                .OrderBy(d => d.SinceUtc)
+                .ToList();
+
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count > 0, connectionProblem is not null, signedOutWithFolders),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count > 0, connectionProblem is not null, signedOutWithFolders),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -217,9 +230,17 @@ public sealed class DADriveService : IAsyncDisposable
                     _settings.MassRemovalQuietMinutes,
                     _settings.DetailedLog,
                     _detailedLog?.Location),
-                problem);
+                problem,
+                damaged);
         }
     }
+
+    private static string Describe(IntegrityProblem problem) => problem switch
+    {
+        IntegrityProblem.ContentChanged =>
+            "Its content changed on the disk without the file being edited, which a failing disk can do. The copy on your Drive is not affected.",
+        _ => "The disk could not read it, which a failing disk can do. The copy on your Drive is not affected.",
+    };
 
     // --- Account
 
@@ -1158,7 +1179,8 @@ public sealed class DADriveService : IAsyncDisposable
             Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             _loggerFactory,
             _folderOptions,
-            content);
+            content,
+            fileId => UploadRefusal(folder.Id, fileId));
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
@@ -1189,6 +1211,17 @@ public sealed class DADriveService : IAsyncDisposable
             {
                 _engines[folder.Id] = engine;
                 _folderProblems.Remove(folder.Id);
+
+                var check = new IntegrityCheck(
+                    folder.LocalPath,
+                    content,
+                    _folderOptions.Integrity ?? new IntegrityCheckOptions(),
+                    () => engine.Status is not SyncStatus.Idle,
+                    finding => OnDamagedFile(folder.Id, finding),
+                    _loggerFactory.CreateLogger<IntegrityCheck>(),
+                    seen => ForgetDamagedFilesGone(folder.Id, seen));
+                _checks[folder.Id] = check;
+                check.Start();
             }
             else
             {
@@ -1213,7 +1246,199 @@ public sealed class DADriveService : IAsyncDisposable
             await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
         }
 
+        await StopChecksAsync([folderId]).ConfigureAwait(false);
         await CloseContentRecordsAsync([folderId]).ConfigureAwait(false);
+    }
+
+    private void OnDamagedFile(int folderId, IntegrityFinding finding)
+    {
+        lock (_lock)
+        {
+            // Found again on a later pass: it stays as first found.
+            if (!_damaged.TryAdd((folderId, finding.FileId), finding))
+            {
+                return;
+            }
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>A file found damaged is no longer in the folder (replaced by a download, or removed): nothing to ask about.</summary>
+    private void ForgetDamagedFilesGone(int folderId, IReadOnlySet<long> seen)
+    {
+        bool changed;
+        lock (_lock)
+        {
+            var gone = _damaged.Keys.Where(k => k.FolderId == folderId && !seen.Contains(k.FileId)).ToList();
+            gone.ForEach(k => _damaged.Remove(k));
+            changed = gone.Count > 0;
+        }
+
+        if (changed)
+        {
+            OnChanged();
+        }
+    }
+
+    /// <summary>A file found damaged is held: its content is not uploaded until the user has chosen what to do.</summary>
+    private string? UploadRefusal(int folderId, long fileId)
+    {
+        lock (_lock)
+        {
+            return _damaged.ContainsKey((folderId, fileId))
+                ? "Held: this file changed on the disk without being edited. Choose Restore or Keep in DA Drive."
+                : null;
+        }
+    }
+
+    // --- Damaged files
+
+    /// <summary>
+    /// Puts the Drive's copy back into a file found damaged on the disk. The damaged file is kept in the Trash, and
+    /// the Drive's content (checked as every download is, and against what was recorded when the file was synced) is
+    /// written into the same file, with the time it had, so that there is nothing to sync.
+    /// </summary>
+    public async Task RestoreDamagedFileAsync(int folderId, string path, CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var (folder, finding) = DamagedFile(folderId, path);
+            var backend = _backend is { } b && _backendReady ? b : throw new ServiceException("Not connected to the Drive.");
+            var record = RecordOf(folderId, finding.FileId)
+                ?? throw new ServiceException("There is no record of what this file held, so the right copy cannot be told. Keep this version, or restore the file from a backup.");
+
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            limit.CancelAfter(BrowserCallLimit);
+            var remoteId = await FindOnDriveAsync(backend, folder, path, limit.Token).ConfigureAwait(false)
+                ?? throw new ServiceException("This file is not on your Drive, so there is no good copy to put back. Keep this version, or restore it from a backup.");
+
+            var download = Path.Combine(_paths.DataDirectory, "restore", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.GetDirectoryName(download)!);
+            try
+            {
+                await backend.Browser.DownloadAsync(remoteId, download, null, limit.Token).ConfigureAwait(false);
+                if (!await Task.Run(() => SHA256.HashData(File.ReadAllBytes(download)).AsSpan().SequenceEqual(record.Sha256), limit.Token).ConfigureAwait(false))
+                {
+                    throw new ServiceException("The copy on your Drive is not the version this file was synced with: it was changed elsewhere since. Keep this version, or download the Drive's from the Drive page.");
+                }
+
+                // The engine is stopped while the file is put right, so that it never sees it half done.
+                await StopEngineAsync(folderId).ConfigureAwait(false);
+                try
+                {
+                    await Task.Run(
+                        () => ContentRestorer.Restore(path, finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
+                        CancellationToken.None).ConfigureAwait(false);
+
+                    lock (_lock)
+                    {
+                        _damaged.Remove((folderId, finding.FileId));
+                    }
+                }
+                finally
+                {
+                    if (CurrentFolder(folderId) is { Paused: false } current)
+                    {
+                        await StartEngineAsync(current, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+            }
+            finally
+            {
+                File.Delete(download);
+            }
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Keeps a file found damaged as it is: the hold is lifted and the file is given a new time, so that the engine
+    /// uploads it as a new version, as it would any edit.
+    /// </summary>
+    public async Task KeepDamagedFileAsync(int folderId, string path, CancellationToken cancellationToken)
+    {
+        var (_, finding) = DamagedFile(folderId, path);
+        lock (_lock)
+        {
+            _damaged.Remove((folderId, finding.FileId));
+        }
+
+        await Task.Run(() => File.SetLastWriteTimeUtc(path, DateTime.UtcNow), cancellationToken).ConfigureAwait(false);
+        OnChanged();
+    }
+
+    private (SyncFolder Folder, IntegrityFinding Finding) DamagedFile(int folderId, string path)
+    {
+        lock (_lock)
+        {
+            var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId) ?? throw new ServiceException("No such sync folder.");
+            var finding = _damaged.Where(d => d.Key.FolderId == folderId && d.Value.Path == path).Select(d => d.Value).FirstOrDefault()
+                ?? throw new ServiceException("That file is not listed as damaged.");
+
+            return (folder, finding);
+        }
+    }
+
+    private SyncFolder? CurrentFolder(int folderId)
+    {
+        lock (_lock)
+        {
+            return _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+        }
+    }
+
+    /// <summary>What was recorded for a file: from the folder's open record, or read from the vault if its engine is not running.</summary>
+    private ContentRecord? RecordOf(int folderId, long fileId)
+    {
+        var records = ContentRecordsOf(folderId) ?? ContentRecords.Open(_vault, folderId, _logger);
+
+        return records.TryGet(fileId, out var record) ? record : null;
+    }
+
+    /// <summary>The Drive item at the same place in the folder's Drive folder as the local file, found by its names.</summary>
+    private static async Task<string?> FindOnDriveAsync(IDriveBackend backend, SyncFolder folder, string path, CancellationToken cancellationToken)
+    {
+        var parts = Path.GetRelativePath(folder.LocalPath, path).Split('/');
+        var current = folder.RemoteFolderId;
+
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var last = i == parts.Length - 1;
+            var items = await backend.Browser.ListAsync(current, cancellationToken).ConfigureAwait(false);
+            var match = items.FirstOrDefault(item => item.Name == parts[i] && item.IsFolder != last);
+            if (match is null)
+            {
+                return null;
+            }
+
+            current = match.Id;
+        }
+
+        return current;
+    }
+
+    private async Task StopChecksAsync(IEnumerable<int> folderIds)
+    {
+        var stopping = new List<IntegrityCheck>();
+        lock (_lock)
+        {
+            foreach (var folderId in folderIds)
+            {
+                if (_checks.Remove(folderId, out var check))
+                {
+                    stopping.Add(check);
+                }
+            }
+        }
+
+        await Task.WhenAll(stopping.Select(c => c.DisposeAsync().AsTask())).ConfigureAwait(false);
     }
 
     /// <summary>The folder's content record, while its engine runs (for tests and the integrity check).</summary>
@@ -1256,6 +1481,7 @@ public sealed class DADriveService : IAsyncDisposable
 
         // Side by side, each with its own limit, so stopping takes at most that long in all.
         await Task.WhenAll(engines.Select(e => e.StopAsync(EngineStopLimit))).ConfigureAwait(false);
+        await StopChecksAsync(folderIds).ConfigureAwait(false);
         await CloseContentRecordsAsync(folderIds).ConfigureAwait(false);
     }
 

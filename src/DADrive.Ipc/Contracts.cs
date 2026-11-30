@@ -98,6 +98,11 @@ public sealed record SettingsInfo(
     bool DetailedLog = false,
     string? DetailedLogPath = null);
 
+/// <summary>A synced file found damaged on disk: its content changed without it being edited, or the disk cannot read it.</summary>
+/// <param name="Path">Where it is, in full.</param>
+/// <param name="Problem">What is wrong, in words for the user.</param>
+public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, DateTime SinceUtc);
+
 /// <summary>A download or upload started from the Drive browser.</summary>
 public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error);
 
@@ -112,7 +117,8 @@ public sealed record ServiceState(
     IReadOnlyList<HeldMassRemovalInfo> HeldMassRemovals,
     IReadOnlyList<TransferInfo> Transfers,
     SettingsInfo Settings,
-    string? Problem);
+    string? Problem,
+    IReadOnlyList<DamagedFileInfo>? DamagedFiles = null);
 
 public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc);
 
@@ -147,6 +153,8 @@ public static class Methods
     public const string Upload = "upload";
     public const string Download = "download";
     public const string Quit = "quit";
+    public const string RestoreDamagedFile = "restoreDamagedFile";
+    public const string KeepDamagedFile = "keepDamagedFile";
 }
 
 // Parameters of the methods that take any.
@@ -154,6 +162,9 @@ public static class Methods
 public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName);
 
 public sealed record FolderIdRequest(int FolderId);
+
+/// <summary>A damaged file, as listed in <see cref="ServiceState.DamagedFiles"/>.</summary>
+public sealed record DamagedFileRequest(int FolderId, string Path);
 
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 

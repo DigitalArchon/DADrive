@@ -9,8 +9,20 @@ using DADrive.Ipc;
 namespace DADrive.App.ViewModels;
 
 /// <summary>A held removal, shown across the top of every page until it is answered.</summary>
-public sealed class BannerViewModel(string message, string actionLabel, IAsyncRelayCommand action, string detail)
+public sealed class BannerViewModel(
+    string message,
+    string actionLabel,
+    IAsyncRelayCommand action,
+    string detail,
+    string? otherActionLabel = null,
+    IAsyncRelayCommand? otherAction = null)
 {
+    public string? OtherActionLabel { get; } = otherActionLabel;
+
+    public IAsyncRelayCommand? OtherAction { get; } = otherAction;
+
+    public bool HasOtherAction => OtherAction is not null;
+
     public string Message { get; } = message;
 
     public string Detail { get; } = detail;
@@ -228,6 +240,18 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 toDrive
                     ? "They are kept on your Drive until you let the removal go ahead. If they were deleted here by mistake, restore them from the Trash first."
                     : "They are kept on this computer until you let the removal go ahead. Whatever goes is moved to the Trash."));
+        }
+
+        foreach (var damaged in state.DamagedFiles ?? [])
+        {
+            var request = new DamagedFileRequest(damaged.FolderId, damaged.Path);
+            Banners.Add(new BannerViewModel(
+                $"\"{Path.GetFileName(damaged.Path)}\" is damaged on this computer.",
+                "Restore from Drive",
+                new AsyncRelayCommand(() => ConfirmAsync(Methods.RestoreDamagedFile, request)),
+                $"{damaged.Problem} Restore puts the Drive's copy back and moves the damaged one to the Trash. Until you choose, it is not uploaded. ({damaged.Path})",
+                "Keep this version",
+                new AsyncRelayCommand(() => ConfirmAsync(Methods.KeepDamagedFile, request))));
         }
     }
 

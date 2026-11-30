@@ -7,23 +7,31 @@ namespace DADrive.Sync.Safety;
 
 /// <summary>
 /// Wraps the factory of local clients so that every removal from a local sync folder goes through the
-/// <see cref="RemovalGate"/> first. Everything else passes straight through.
+/// <see cref="RemovalGate"/> first, and a file held back from uploading (found damaged on disk) is not read for an
+/// upload. Everything else passes straight through.
 /// </summary>
 public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClientFactory
 {
     private readonly ILocalFileSystemClientFactory _inner;
     private readonly RemovalGate _gate;
     private readonly Func<string, int, CancellationToken, int> _countContents;
+    private readonly Func<long, string?>? _uploadRefusal;
 
     /// <param name="countContents">Counts the files and folders inside the local folder at a path, stopping at the number given.</param>
-    public GuardedLocalFileSystemClientFactory(ILocalFileSystemClientFactory inner, RemovalGate gate, Func<string, int, CancellationToken, int> countContents)
+    /// <param name="uploadRefusal">Why a file (by ID) must not be uploaded now, or null if it may be.</param>
+    public GuardedLocalFileSystemClientFactory(
+        ILocalFileSystemClientFactory inner,
+        RemovalGate gate,
+        Func<string, int, CancellationToken, int> countContents,
+        Func<long, string?>? uploadRefusal = null)
     {
         _inner = inner;
         _gate = gate;
         _countContents = countContents;
+        _uploadRefusal = uploadRefusal;
     }
 
-    public IFileSystemClient<long> CreateClassicClient() => new GuardedClient(_inner.CreateClassicClient(), _gate, _countContents);
+    public IFileSystemClient<long> CreateClassicClient() => new GuardedClient(_inner.CreateClassicClient(), _gate, _countContents, _uploadRefusal);
 
     public IFileSystemClient<long> CreateOnDemandHydrationClient() => _inner.CreateOnDemandHydrationClient();
 
@@ -33,12 +41,25 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
     {
         private readonly RemovalGate _gate;
         private readonly Func<string, int, CancellationToken, int> _countContents;
+        private readonly Func<long, string?>? _uploadRefusal;
 
-        public GuardedClient(IFileSystemClient<long> inner, RemovalGate gate, Func<string, int, CancellationToken, int> countContents)
+        public GuardedClient(IFileSystemClient<long> inner, RemovalGate gate, Func<string, int, CancellationToken, int> countContents, Func<long, string?>? uploadRefusal)
             : base(inner)
         {
             _gate = gate;
             _countContents = countContents;
+            _uploadRefusal = uploadRefusal;
+        }
+
+        public override Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)
+        {
+            if (_uploadRefusal?.Invoke(info.Id) is { } refusal)
+            {
+                // As for a held removal: the engine leaves its records alone and tries again later.
+                throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+
+            return base.OpenFileForReadingAsync(info, cancellationToken);
         }
 
         public override async Task DeleteAsync(NodeInfo<long> info, CancellationToken cancellationToken)

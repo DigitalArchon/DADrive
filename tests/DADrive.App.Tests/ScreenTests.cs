@@ -88,6 +88,30 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task A_damaged_file_shows_across_the_top_with_restore_and_keep() => Headless.RunAsync(async () =>
+    {
+        var damaged = new DamagedFileInfo(
+            1,
+            "/home/jamie/Documents/Thesis.odt",
+            "Its content changed on the disk without the file being edited, which a failing disk can do. The copy on your Drive is not affected.",
+            DateTime.UtcNow);
+        var service = new FakeService { State = FakeService.Busy() with { Status = OverallStatus.NeedsAttention, DamagedFiles = [damaged] } };
+        var (window, model) = Headless.Open(service);
+
+        var banner = Assert.Single(model.Banners);
+        Assert.Equal("\"Thesis.odt\" is damaged on this computer.", banner.Message);
+        Assert.Equal(("Restore from Drive", "Keep this version"), (banner.ActionLabel, banner.OtherActionLabel));
+        Assert.Equal("A file is damaged on this computer; see above.", model.Overview.Detail);
+        Headless.Screenshot(window, "04b-damaged-file");
+
+        await banner.Action.ExecuteAsync(null);
+        Assert.Equal((Methods.RestoreDamagedFile, (object?)new DamagedFileRequest(1, damaged.Path)), service.Calls[^1]);
+
+        await banner.OtherAction!.ExecuteAsync(null);
+        Assert.Equal((Methods.KeepDamagedFile, (object?)new DamagedFileRequest(1, damaged.Path)), service.Calls[^1]);
+    });
+
+    [Fact]
     public Task The_folders_page_lists_folders_and_adds_one_in_three_steps() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

@@ -35,6 +35,9 @@ public sealed record FolderSyncOptions
 
     /// <summary>How often the Drive's change feed is looked at. Proton's 90 seconds if not given (tests shorten it).</summary>
     public TimeSpan? EventsPollingInterval { get; init; }
+
+    /// <summary>The background check for silent corruption; its defaults if not given (tests shorten them).</summary>
+    public Integrity.IntegrityCheckOptions? Integrity { get; init; }
 }
 
 /// <summary>
@@ -60,6 +63,7 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly ILoggerFactory _loggerFactory;
     private readonly FolderSyncOptions _options;
     private readonly IContentWitness? _contentWitness;
+    private readonly Func<long, string?>? _uploadRefusal;
     private readonly ILogger _logger;
     private SyncAgent? _agent;
 
@@ -71,9 +75,11 @@ public sealed class FolderSync : IAsyncDisposable
         string stateDirectory,
         ILoggerFactory loggerFactory,
         FolderSyncOptions? options = null,
-        IContentWitness? contentWitness = null)
+        IContentWitness? contentWitness = null,
+        Func<long, string?>? uploadRefusal = null)
     {
         _contentWitness = contentWitness;
+        _uploadRefusal = uploadRefusal;
         _folder = folder;
         _backend = backend;
         _gate = gate;
@@ -133,7 +139,8 @@ public sealed class FolderSync : IAsyncDisposable
             new GuardedLocalFileSystemClientFactory(
                 new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness),
                 _gate,
-                LocalTreeCounter.Count),
+                LocalTreeCounter.Count,
+                _uploadRefusal),
             new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this)),
             rootDeletion,
             new NoFolderProtection(),

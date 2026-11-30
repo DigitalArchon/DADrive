@@ -38,6 +38,9 @@ internal sealed class ProtonDriveHarness : IDisposable
 
     public DADrivePaths Paths => new(Folder.Combine("config"), Folder.Combine("data"), _runtime);
 
+    /// <summary>The integrity check's timings; by default it never starts during a test.</summary>
+    public Integrity.IntegrityCheckOptions Integrity { get; set; } = new() { StartDelay = TimeSpan.FromDays(1) };
+
     public string TrashPath => Folder.Combine("Trash");
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -76,6 +79,7 @@ internal sealed class ProtonDriveHarness : IDisposable
                 Trash = new DesktopTrash(TrashPath),
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
                 EventsPollingInterval = TimeSpan.FromSeconds(1),
+                Integrity = Integrity,
             });
 
         await service.StartAsync(Ct);
