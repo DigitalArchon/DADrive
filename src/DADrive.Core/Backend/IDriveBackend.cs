@@ -19,6 +19,15 @@ public interface IDriveBrowser
 {
     Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken);
 
+    /// <summary>A folder's items one by one, as they are read (a large folder takes a while).</summary>
+    async IAsyncEnumerable<DriveItem> EnumerateAsync(string folderId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        foreach (var item in await ListAsync(folderId, cancellationToken).ConfigureAwait(false))
+        {
+            yield return item;
+        }
+    }
+
     Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken);
 
     Task RenameAsync(string id, string newName, CancellationToken cancellationToken);

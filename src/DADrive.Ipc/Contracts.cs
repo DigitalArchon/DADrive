@@ -141,7 +141,8 @@ public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceU
 /// <param name="Items">Files and folders read so far (or in all).</param>
 /// <param name="FinishedUtc">When the last check that went through to the end finished.</param>
 /// <param name="Problem">Why the last check stopped before the end, if it did.</param>
-public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTime? FinishedUtc, string? Problem);
+/// <param name="NotChecked">Folders that could not be read even when tried again (the rest was checked), by path.</param>
+public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTime? FinishedUtc, string? Problem, IReadOnlyList<string>? NotChecked = null);
 
 /// <summary>What the app learns before adding a sync folder, so it can say what will happen.</summary>
 /// <param name="Problem">Why the folder cannot be added, if it cannot.</param>

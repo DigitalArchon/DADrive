@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
@@ -17,20 +18,28 @@ internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSyste
 {
     public async Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
     {
-        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var items = new List<DriveItem>();
+        await foreach (var item in EnumerateAsync(folderId, cancellationToken).ConfigureAwait(false))
+        {
+            items.Add(item);
+        }
+
+        return items;
+    }
+
+    public async IAsyncEnumerable<DriveItem> EnumerateAsync(string folderId, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         await foreach (var info in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
         {
             if (info.Id is { Length: > 0 } id)
             {
                 // Held (could not be read): shown, but with no name, size or time to show.
-                items.Add(info.IsHeld
+                yield return info.IsHeld
                     ? new DriveItem(id, folderId, "Unreadable item", info.Attributes.HasFlag(FileAttributes.Directory), null, null, Held: true)
-                    : ToItem(info, id, folderId));
+                    : ToItem(info, id, folderId);
             }
         }
-
-        return items;
     }
 
     public async Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken)

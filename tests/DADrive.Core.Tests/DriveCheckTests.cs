@@ -91,6 +91,38 @@ public sealed class DriveCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_that_stalls_is_tried_again_then_named_and_the_rest_is_still_checked()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        var slow = await service.CreateDriveFolderAsync(root, "Slow", Ct);
+        var fine = await service.CreateDriveFolderAsync(root, "Fine", Ct);
+        await service.CreateDriveFolderAsync(fine, "Inside", Ct);
+
+        // Proton stops answering for that one folder's listing, longer than the check waits for a next item.
+        _drive.Proton.DelayFor = path => path.Contains($"/folders/{slow}/children", StringComparison.Ordinal) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero;
+        var limit = DADriveService.DriveCheckStallLimit;
+        DADriveService.DriveCheckStallLimit = TimeSpan.FromSeconds(1);
+        try
+        {
+            service.StartDriveCheck();
+            await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check finished");
+        }
+        finally
+        {
+            DADriveService.DriveCheckStallLimit = limit;
+        }
+
+        var check = service.GetState().DriveCheck!;
+        Assert.NotNull(check.FinishedUtc);
+        Assert.Equal(["My files/Slow"], check.NotChecked);
+        Assert.Equal("1 folder could not be read, even when tried again. The rest was checked.", check.Problem);
+
+        // My files, Fine and Inside were read: three folders, holding Slow, Fine and Inside.
+        Assert.Equal((3, 3), (check.Folders, check.Items));
+    }
+
+    [Fact]
     public async Task A_check_can_be_stopped_and_says_it_did_not_finish()
     {
         await using var service = await _drive.StartServiceAsync();

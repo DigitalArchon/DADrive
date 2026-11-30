@@ -42,6 +42,10 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial bool HasHeldItems { get; set; }
 
+    /// <summary>The folders the last check could not read, if any; empty otherwise.</summary>
+    [ObservableProperty]
+    public partial string NotCheckedText { get; set; } = string.Empty;
+
     /// <summary>The items on the Drive that are held: found while checking it, or while syncing.</summary>
     public ObservableCollection<HeldItemRow> HeldItems { get; } = [];
 
@@ -58,6 +62,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         var held = state.HeldDriveItems ?? [];
         IsChecking = state.DriveCheck?.Running == true;
         CheckStatus = DescribeCheck(state.DriveCheck, held.Count);
+        NotCheckedText = DescribeNotChecked(state.DriveCheck?.NotChecked);
 
         var rows = held.Select(HeldItemRow.From).ToList();
         if (!rows.SequenceEqual(HeldItems))
@@ -100,6 +105,18 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         return check.FinishedUtc is { } finished
             ? $"Checked {finished.ToLocalTime().ToString("d MMM, HH:mm", CultureInfo.CurrentCulture)}: {read}; {found}."
             : string.Empty;
+    }
+
+    internal static string DescribeNotChecked(IReadOnlyList<string>? folders, int shown = 10)
+    {
+        if (folders is not { Count: > 0 })
+        {
+            return string.Empty;
+        }
+
+        var listed = string.Join("\n", folders.Take(shown).Select(f => $"• {f}"));
+
+        return folders.Count > shown ? $"Not checked:\n{listed}\n…and {folders.Count - shown} more" : $"Not checked:\n{listed}";
     }
 
     [RelayCommand]

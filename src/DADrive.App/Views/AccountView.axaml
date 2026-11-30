@@ -37,6 +37,7 @@
         <TextBlock Classes="wrap muted"
                    Text="Reads every file and folder on your Drive the way syncing does, and lists any that DA Drive would hold, without syncing or changing anything. Worth doing before you sync an account that has been in use for a while." />
         <TextBlock Classes="wrap" Text="{Binding CheckStatus}" IsVisible="{Binding CheckStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <TextBlock Classes="wrap small" Text="{Binding NotCheckedText}" IsVisible="{Binding NotCheckedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <StackPanel Orientation="Horizontal" Spacing="8">
           <Button Content="Check my Drive" Command="{Binding StartCheckCommand}" IsVisible="{Binding !IsChecking}" />
           <Button Content="Stop" Command="{Binding StopCheckCommand}" IsVisible="{Binding IsChecking}" />

@@ -15,6 +15,9 @@ public sealed partial class DADriveService
     /// <summary>How often a running check tells the app how far it has got.</summary>
     private static readonly TimeSpan DriveCheckReportEvery = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>How long the check waits for the next item of a folder before it gives the folder up (for now).</summary>
+    internal static TimeSpan DriveCheckStallLimit { get; set; } = TimeSpan.FromMinutes(2);
+
     /// <summary>Where each held item is and whether it is a folder, as learnt while checking (in memory only).</summary>
     private readonly Dictionary<string, (string Location, bool IsFolder)> _heldPlaces = [];
 
@@ -85,84 +88,169 @@ public sealed partial class DADriveService
         var items = 0;
         var finished = false;
         string? problem = null;
+        List<string>? notChecked = null;
         var reported = Stopwatch.GetTimestamp();
         var queue = new Queue<(string Id, string Path)>([(root, "My files")]);
-        var at = "My files";
+        var failed = new List<(string Id, string Path)>();
 
         try
         {
-            while (queue.TryDequeue(out var folder))
+            // Every folder once; then those that failed once more (Proton may have been busy), and what is below them.
+            for (var round = 0; round < 2; round++)
             {
-                at = folder.Path;
-                var children = await browser.ListAsync(folder.Id, check.Token).WaitAsync(BrowserCallLimit, check.Token).ConfigureAwait(false);
-                folders++;
-
-                foreach (var child in children)
+                while (queue.TryDequeue(out var folder))
                 {
-                    items++;
-                    if (child.Held)
+                    try
                     {
-                        lock (_lock)
-                        {
-                            _heldPlaces[child.Id] = (folder.Path, child.IsFolder);
-                        }
+                        await ReadFolderAsync(folder).ConfigureAwait(false);
+                        folders++;
+                        ReportNowAndThen();
                     }
-                    else if (child.IsFolder)
+                    catch (FileSystemClientException<string> ex) when (folder.Id == root && ex.InnerException is CryptographicException cause)
                     {
-                        queue.Enqueue((child.Id, $"{folder.Path}/{child.Name}"));
+                        // Proton's client says only "Unknown"; the reason is underneath. Nothing can be read below the top.
+                        _logger.LogWarning("The check of the Drive stopped: \"My files\" could not be read or verified");
+                        problem = $"Stopped: \"My files\" could not be read or verified, so nothing in it could be checked ({cause.Message}).";
+
+                        return;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !check.IsCancellationRequested)
+                    {
+                        _logger.LogWarning("A folder could not be checked ({ExceptionType}); it is tried again at the end", ex.GetType().Name);
+                        failed.Add(folder);
                     }
                 }
 
-                if (Stopwatch.GetElapsedTime(reported) >= DriveCheckReportEvery)
+                if (round == 0)
                 {
-                    reported = Stopwatch.GetTimestamp();
-                    Report(running: true);
+                    foreach (var folder in failed)
+                    {
+                        queue.Enqueue(folder);
+                    }
+
+                    failed.Clear();
                 }
             }
 
             finished = true;
+            if (failed.Count > 0)
+            {
+                notChecked = [.. failed.Select(f => f.Path)];
+                problem = failed.Count == 1
+                    ? "1 folder could not be read, even when tried again. The rest was checked."
+                    : $"{failed.Count} folders could not be read, even when tried again. The rest was checked.";
+            }
         }
         catch (OperationCanceledException) when (check.IsCancellationRequested)
         {
             problem = "Stopped before the end.";
         }
-        catch (TimeoutException)
+        finally
         {
-            problem = "Stopped: the Drive did not answer in time.";
-        }
-        catch (FileSystemClientException<string> ex) when (ex.InnerException is CryptographicException cause)
-        {
-            // Proton's client says only "Unknown"; the reason is underneath. (A folder below the top that fails is held and
-            // never listed, so in practice this is "My files" itself.)
-            _logger.LogWarning("The check of the Drive stopped: a folder could not be read or verified");
-            problem = $"Stopped: \"{at}\" could not be read or verified, so nothing in it could be checked ({cause.Message}).";
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("The check of the Drive stopped: {ExceptionType}", ex.GetType().Name);
-            problem = $"Stopped: {ex.Message}";
+            lock (_lock)
+            {
+                // Not if it was forgotten meanwhile (signed out).
+                if (_driveCheck == check)
+                {
+                    _driveCheck = null;
+                    _driveCheckInfo = new DriveCheckInfo(false, folders, items, finished ? DateTime.UtcNow : _driveCheckInfo?.FinishedUtc, problem, notChecked);
+                }
+            }
+
+            check.Dispose();
+            OnChanged();
         }
 
-        lock (_lock)
+        // Reads one folder item by item. It is given up on only if no item comes for a while (a large folder of old
+        // items can take minutes, and that is fine); what it found counts only if it was read to the end.
+        async Task ReadFolderAsync((string Id, string Path) folder)
         {
-            // Not if it was forgotten meanwhile (signed out).
-            if (_driveCheck == check)
+            using var reading = CancellationTokenSource.CreateLinkedTokenSource(check.Token);
+            var enumerator = browser.EnumerateAsync(folder.Id, reading.Token).GetAsyncEnumerator(reading.Token);
+            var counted = 0;
+            var subfolders = new List<(string Id, string Path)>();
+            var held = new List<(string Id, bool IsFolder)>();
+            var stuck = false;
+
+            try
             {
-                _driveCheck = null;
-                _driveCheckInfo = new DriveCheckInfo(false, folders, items, finished ? DateTime.UtcNow : _driveCheckInfo?.FinishedUtc, problem);
+                while (true)
+                {
+                    bool more;
+                    try
+                    {
+                        more = await enumerator.MoveNextAsync().AsTask().WaitAsync(DriveCheckStallLimit, check.Token).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        stuck = true;
+                        throw;
+                    }
+
+                    if (!more)
+                    {
+                        break;
+                    }
+
+                    var child = enumerator.Current;
+                    counted++;
+                    items++;
+                    if (child.Held)
+                    {
+                        held.Add((child.Id, child.IsFolder));
+                    }
+                    else if (child.IsFolder)
+                    {
+                        subfolders.Add((child.Id, $"{folder.Path}/{child.Name}"));
+                    }
+
+                    ReportNowAndThen();
+                }
+            }
+            catch
+            {
+                items -= counted;
+                throw;
+            }
+            finally
+            {
+                await reading.CancelAsync().ConfigureAwait(false);
+
+                // A read stuck on the network is let go of, not waited for.
+                if (!stuck && !check.IsCancellationRequested)
+                {
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
+            lock (_lock)
+            {
+                foreach (var (id, isFolder) in held)
+                {
+                    _heldPlaces[id] = (folder.Path, isFolder);
+                }
+            }
+
+            foreach (var subfolder in subfolders)
+            {
+                queue.Enqueue(subfolder);
             }
         }
 
-        check.Dispose();
-        OnChanged();
-
-        void Report(bool running)
+        // Tells the app how far it has got, at most every so often.
+        void ReportNowAndThen()
         {
+            if (Stopwatch.GetElapsedTime(reported) < DriveCheckReportEvery)
+            {
+                return;
+            }
+
+            reported = Stopwatch.GetTimestamp();
             lock (_lock)
             {
                 if (_driveCheck == check)
                 {
-                    _driveCheckInfo = new DriveCheckInfo(running, folders, items, _driveCheckInfo?.FinishedUtc, null);
+                    _driveCheckInfo = new DriveCheckInfo(true, folders, items, _driveCheckInfo?.FinishedUtc, null);
                 }
             }
 
