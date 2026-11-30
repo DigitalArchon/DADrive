@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:services="using:DADrive.App.Services"
              xmlns:vm="using:DADrive.App.ViewModels"
              xmlns:ipc="using:DADrive.Ipc"
              xmlns:app="using:DADrive.App"
@@ -42,7 +43,7 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:Crumb">
                 <StackPanel Orientation="Horizontal">
-                  <Button Classes="link" Content="{Binding Name}"
+                  <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
                           Command="{Binding $parent[ItemsControl].((vm:FoldersViewModel)DataContext).Picker.GoToCommand}" CommandParameter="{Binding}" />
                   <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
                 </StackPanel>
@@ -54,7 +55,7 @@
               <DataTemplate x:DataType="ipc:DriveItemInfo">
                 <StackPanel Orientation="Horizontal" Spacing="10">
                   <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" />
-                  <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -75,7 +76,7 @@
           <TextBlock Classes="h2" Text="3. Check and start" />
           <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto">
             <TextBlock Classes="muted" Text="This computer" Margin="0,0,16,4" />
-            <TextBlock Grid.Column="1" Text="{Binding LocalPath}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Text="{Binding LocalPath, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Row="1" Classes="muted" Text="Your Drive" Margin="0,0,16,0" />
             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Picker.CurrentName}" />
           </Grid>
@@ -109,8 +110,8 @@
                   <Grid ColumnDefinitions="Auto,*,Auto">
                     <PathIcon Data="{StaticResource FolderIcon}" Margin="0,2,14,0" VerticalAlignment="Top" Foreground="{DynamicResource SystemAccentColor}" />
                     <StackPanel Grid.Column="1" Spacing="2">
-                      <TextBlock Classes="h2" Text="{Binding LocalName}" />
-                      <TextBlock Classes="small muted" Text="{Binding LocalPath}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Classes="h2" Text="{Binding LocalName, Converter={x:Static services:DisplayText.Converter}}" />
+                      <TextBlock Classes="small muted" Text="{Binding LocalPath, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
                       <StackPanel Orientation="Horizontal" Spacing="6">
                         <TextBlock Classes="small muted" Text="Synced with" />
                         <PathIcon Data="{StaticResource CloudIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" />

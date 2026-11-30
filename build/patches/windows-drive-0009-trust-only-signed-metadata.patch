@@ -1,0 +1,96 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs
+index a4b8a0e..efc4711 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs
+@@ -56,8 +56,11 @@ internal sealed class RemoteFileRevision : ISourceRevision
+             {
+                 var sha1 = Convert.FromHexString(hexSha1);
+ 
++                // DA Drive: a download whose SHA-1 differs from the one in the version's signed attributes is always refused.
++                // Proton's client refused it only when the server's unsigned "ChecksumVerified" flag said so, so a server
++                // could turn the check off.
+                 return sha1.Length == SHA1.HashSizeInBytes
+-                    ? new FileContentChecksum { Sha1 = sha1, Sha1Verified = _checksumVerified ?? false }
++                    ? new FileContentChecksum { Sha1 = sha1, Sha1Verified = true }
+                     : FileContentChecksum.Empty;
+             }
+             catch (FormatException)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+index a6d8899..1e93e46 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+@@ -331,7 +331,7 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+ 
+         if (nodeToMove is RemoteFile remoteFile)
+         {
+-            destinationName = RemoteFile.ConvertLocalNameToRemoteName(destinationName, remoteFile.MediaType);
++            destinationName = RemoteFile.ConvertLocalNameToRemoteName(destinationName, remoteFile.MediaTypeForLocalName);
+         }
+ 
+         var isRenameOnly = string.IsNullOrEmpty(destinationInfo.ParentId) || nodeToMove.ParentId == destinationInfo.ParentId;
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs
+index cfc442f..a067748 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs
+@@ -19,7 +19,7 @@ internal sealed record RemoteFile(
+     ExtendedAttributes? ExtendedAttributes)
+     : RemoteNode(
+         Link,
+-        ConvertRemoteNameToLocalName(Name, Link.MediaType),
++        ConvertRemoteNameToLocalName(Name, DocumentMediaType(Link, ExtendedAttributes)),
+         NameSessionKey,
+         ParentPath,
+         PrivateKey,
+@@ -36,9 +36,26 @@ internal sealed record RemoteFile(
+     public long SizeOnStorage => Link.FileProperties?.ActiveRevision?.Size ?? 0;
+     public long? PlainSize => ExtendedAttributes?.Common?.Size;
+     public string MediaType => Link.MediaType ?? MediaTypeNames.Application.Octet;
++
++    /// <summary>DA Drive: the media type as it may affect the local name (see <see cref="DocumentMediaType"/>).</summary>
++    public string? MediaTypeForLocalName => DocumentMediaType(Link, ExtendedAttributes);
+     public ReadOnlyMemory<byte> ContentKeyPacket => Link.FileProperties!.ContentKeyPacket;
+     public RevisionHeader? ActiveRevision => Link.FileProperties!.ActiveRevision;
+ 
++    /// <summary>
++    /// DA Drive: the media type, if it may change the file's local name. The media type is the server's, unsigned, and
++    /// marking a file as a Proton Doc or Sheet adds an extension to its name here. That is only done for a file with no
++    /// content (as Proton's documents are on the Drive): one whose signed attributes say it is empty, or which has none
++    /// and holds nothing. Any other file keeps its name, whatever the server says it is.
++    /// </summary>
++    public static string? DocumentMediaType(Link link, ExtendedAttributes? extendedAttributes)
++    {
++        var signedSize = extendedAttributes?.Common?.Size;
++        var storedSize = link.FileProperties?.ActiveRevision?.Size ?? 0;
++
++        return signedSize is null or 0 && storedSize == 0 ? link.MediaType : null;
++    }
++
+     public static string ConvertRemoteNameToLocalName(string remoteName, string? mediaType)
+     {
+         if (mediaType is null || !MediaTypeToLocalExtensionMap.TryGetValue(mediaType, out var extension) || remoteName.EndsWith(extension))
+@@ -62,7 +79,7 @@ internal sealed record RemoteFile(
+ 
+     public override bool MatchesRemoteName(string remoteName)
+     {
+-        return string.Equals(ConvertRemoteNameToLocalName(remoteName, Link.MediaType), Name, StringComparison.Ordinal);
++        return string.Equals(ConvertRemoteNameToLocalName(remoteName, DocumentMediaType(Link, ExtendedAttributes)), Name, StringComparison.Ordinal);
+     }
+ 
+     public override NodeInfo<string> ToNodeInfo()
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
+index 1b809b2..1b62493 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
+@@ -76,8 +76,11 @@ internal sealed class SdkRemoteFileRevision : ISourceRevision
+             {
+                 var sha1 = Convert.FromHexString(hexSha1);
+ 
++                // DA Drive: a download whose SHA-1 differs from the one in the version's signed attributes is always refused.
++                // Proton's client refused it only when the server's unsigned "ChecksumVerified" flag said so, so a server
++                // could turn the check off.
+                 return sha1.Length == SHA1.HashSizeInBytes
+-                    ? new FileContentChecksum { Sha1 = sha1, Sha1Verified = _checksumVerified ?? false }
++                    ? new FileContentChecksum { Sha1 = sha1, Sha1Verified = true }
+                     : FileContentChecksum.Empty;
+             }
+             catch (FormatException)

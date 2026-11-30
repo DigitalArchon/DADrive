@@ -258,6 +258,60 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "E1")]
+    public async Task E1_a_file_the_server_calls_a_proton_doc_keeps_its_name_here()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        var (fileId, content) = await UploadAsync(service, remote, "Report.pdf", blocks: 1);
+        var copy = Path.Combine(local, "Report.pdf");
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await service.DisposeAsync();
+
+        // The media type is the server's, unsigned; Proton's client added ".protondoc" to the local name for it. (Seen
+        // after a restart: a running client keeps the items it has read.)
+        var file = Server.Find(fileId)!;
+        file.MediaType = "application/vnd.proton.doc";
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+
+        await using var restarted = await _drive.StartServiceAsync(signIn: false);
+        Assert.Equal("Report.pdf", Assert.Single(await restarted.ListDriveAsync(remote, Ct)).Name);
+        await _drive.WaitUntilAsync(() => restarted.GetState().Status == OverallStatus.UpToDate, "up to date after the restart");
+        await Task.Delay(TimeSpan.FromSeconds(5), Ct);
+
+        Assert.Equal(["Report.pdf"], Directory.GetFiles(local).Select(f => Path.GetFileName(f)));
+        Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "E5")]
+    public async Task E5_a_download_whose_sha1_differs_from_its_signed_one_is_refused_whatever_the_server_flags()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, _) = await UploadAsync(service, remote, "Ledger.ods", blocks: 1);
+        var copy = Path.Combine(local, "Ledger.ods");
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await ProtonDriveHarness.WriteOldAsync(copy, "a newer ledger");
+        var file = Server.Find(fileId)!;
+        await _drive.WaitUntilAsync(() => file.Revisions.Count == 2 && service.GetState().Status == OverallStatus.UpToDate, "the edit uploaded");
+        var time = File.GetLastWriteTimeUtc(copy);
+
+        // The current content offered again with the first version's signed details (its SHA-1, size and time), and the
+        // server's "checksum verified" flag off. The block list and both signatures check out; only the SHA-1 differs.
+        var first = file.Revisions[0];
+        Server.ReplayAsNewRevision(file, replay =>
+        {
+            replay.XAttr = first.XAttr;
+            replay.ChecksumVerified = false;
+        });
+        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal("a newer ledger", await File.ReadAllTextAsync(copy, Ct));
+        Assert.Equal(time, File.GetLastWriteTimeUtc(copy));
+    }
+
+    [Fact]
     [Trait("Attack", "R1")]
     public async Task R1_one_item_that_cannot_be_read_does_not_stop_the_rest_of_its_folder()
     {

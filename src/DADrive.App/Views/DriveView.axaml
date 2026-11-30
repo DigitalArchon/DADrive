@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:services="using:DADrive.App.Services"
              xmlns:vm="using:DADrive.App.ViewModels"
              xmlns:ipc="using:DADrive.Ipc"
              xmlns:app="using:DADrive.App"
@@ -18,7 +19,7 @@
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="vm:Crumb">
             <StackPanel Orientation="Horizontal">
-              <Button Classes="link" Content="{Binding Name}"
+              <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
                       Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).GoToCommand}" CommandParameter="{Binding}" />
               <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
             </StackPanel>
@@ -78,7 +79,7 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:Crumb">
                 <StackPanel Orientation="Horizontal">
-                  <Button Classes="link" Content="{Binding Name}"
+                  <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
                           Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).MovePicker.GoToCommand}" CommandParameter="{Binding}" />
                   <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
                 </StackPanel>
@@ -90,7 +91,7 @@
               <DataTemplate x:DataType="ipc:DriveItemInfo">
                 <StackPanel Orientation="Horizontal" Spacing="10">
                   <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" />
-                  <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -110,7 +111,7 @@
           <DataTemplate x:DataType="vm:TransferItemViewModel">
             <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
               <PathIcon Data="{Binding Icon, Converter={x:Static app:IconConverter.Instance}}" Width="14" Height="14" Margin="0,0,10,0" />
-              <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
               <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
                 <ProgressBar Width="120" Value="{Binding Progress}" Maximum="100" IsVisible="{Binding InProgress}" VerticalAlignment="Center" />
                 <TextBlock Classes="small muted" Text="{Binding What}" VerticalAlignment="Center" />
@@ -133,7 +134,7 @@
                   <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" IsVisible="{Binding IsFolder}" />
                   <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding !IsFolder}" />
                 </Panel>
-                <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />
                 <TextBlock Grid.Column="3" Classes="small muted" Text="{Binding ModifiedText}" VerticalAlignment="Center" />
               </Grid>
