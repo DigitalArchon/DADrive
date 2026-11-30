@@ -307,6 +307,112 @@ public sealed class HostileServerTests : IDisposable
         Assert.Equal(FakeDrive.LinkState.Active, Server.Find(spoiled.Id)!.State);
     }
 
+    [Fact]
+    [Trait("Attack", "B3")]
+    public async Task B3_a_folder_the_server_planted_is_held_and_nothing_goes_into_it()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+
+        // A folder of the server's making, "signed by you" with a key of its own.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var planted = ServerCrypto.PlantFolder(Server, remote, "Inbox", serverKey, FakeProton.Email, out var plantedKey);
+        using var __ = plantedKey;
+
+        await _drive.WaitUntilAsync(() => Directory.Exists(Path.Combine(local, "Inbox")) || service.GetState().HeldDriveItems?.Count > 0, "the planted folder seen");
+        Assert.False(Directory.Exists(Path.Combine(local, "Inbox")));
+        Assert.Equal(planted.Id, Assert.Single(service.GetState().HeldDriveItems!).Id);
+
+        // A folder of that name made here goes into a folder of the client's own making, never the server's.
+        Directory.CreateDirectory(Path.Combine(local, "Inbox"));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Inbox", "letter.txt"), "for my eyes only");
+        await _drive.WaitUntilAsync(() => Server.Nodes.Any(n => n.ParentId != planted.Id && n.Type == FakeDrive.LinkType.File && n.State == FakeDrive.LinkState.Active && n.ParentId != remote), "the letter uploaded");
+        Assert.DoesNotContain(Server.Nodes, n => n.ParentId == planted.Id);
+    }
+
+    [Fact]
+    [Trait("Attack", "A2")]
+    public async Task A2_a_folder_whose_key_the_server_replaced_gets_nothing_encrypted_to_that_key()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var docsId = await service.CreateDriveFolderAsync(remote, "Docs", Ct);
+        await _drive.WaitUntilAsync(() => Directory.Exists(Path.Combine(local, "Docs")), "the folder synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var docs = Server.Find(docsId)!;
+        using var replaced = ServerCrypto.ReplaceFolderKey(Server, docs, serverKey);
+        Server.Changed(docs, FakeDrive.EventType.UpdateMetadata);
+
+        await Task.Delay(TimeSpan.FromSeconds(4), Ct);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "letter.txt"), "for my eyes only");
+        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+
+        // Nothing the server can read: no item in the folder whose key's passphrase opens with the server's key.
+        Assert.DoesNotContain(Server.Nodes.Where(n => n.ParentId == docsId), n => ServerCrypto.CanDecrypt(replaced, n.NodePassphrase));
+        Assert.True(File.Exists(Path.Combine(local, "Docs", "letter.txt")));
+        Assert.Equal(docsId, Assert.Single(service.GetState().HeldDriveItems!).Id);
+    }
+
+    [Fact]
+    [Trait("Attack", "E4")]
+    public async Task E4_a_file_said_to_be_signed_by_someone_else_is_held_and_gets_no_new_version()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, original) = await UploadAsync(service, remote, "Report.odt", blocks: 1);
+        var copy = Path.Combine(local, "Report.odt");
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        var file = Server.Find(fileId)!;
+        file.SignatureEmail = "someone-else@proton.invalid";
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Count > 0, "the file held");
+
+        // Edited here: not uploaded into an item that is not verified.
+        await File.WriteAllTextAsync(copy, "edited here", Ct);
+        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+        Assert.Single(file.Revisions);
+        Assert.Equal("edited here", await File.ReadAllTextAsync(copy, Ct));
+        Assert.Equal(fileId, Assert.Single(service.GetState().HeldDriveItems!).Id);
+        Assert.NotNull(original);
+    }
+
+    [Fact]
+    [Trait("Attack", "B2b")]
+    public async Task B2b_a_file_signed_by_you_with_an_anonymous_version_is_held()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, original) = await UploadAsync(service, remote, "Report.odt", blocks: 1);
+        var copy = Path.Combine(local, "Report.odt");
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // Only the version's email blanked: its manifest and attributes would be checked against the file's own key,
+        // which for a file the server made is the server's.
+        var file = Server.Find(fileId)!;
+        file.Active!.SignatureEmail = null;
+        Server.Changed(file, FakeDrive.EventType.Update);
+
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Count > 0, "the file held");
+        Assert.Equal(fileId, Assert.Single(service.GetState().HeldDriveItems!).Id);
+        Assert.Equal(original, await File.ReadAllBytesAsync(copy, Ct));
+    }
+
+    private async Task<(DADriveService Service, string Local, string Remote)> SyncedEmptyFolderAsync()
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        return (service, local, remote);
+    }
+
     private static void SwapFirstTwoBlocks(FakeDrive.Revision revision) =>
         (revision.Blocks[1].BlobId, revision.Blocks[2].BlobId) = (revision.Blocks[2].BlobId, revision.Blocks[1].BlobId);
 

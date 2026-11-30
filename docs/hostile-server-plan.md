@@ -292,7 +292,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
 | 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
 | H | A held state in the engine | M-L | Done for items that cannot be decrypted (patch 0007; R1 passes); verification failures join in Phase 2 |
-| 2 | Let verification decide | M | Not started |
+| 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path and the accept step to do |
 | 3 | Names and metadata | M | Not started |
 | 5 | Guards for what already passes | S | Not started |
 | 4 | Other people's keys and links | M | Before any sharing ships |
@@ -467,6 +467,18 @@ The engine must be able to keep an item it will not sync, without deleting it an
   unverified items marked, refuse to download them without the accept step, and refuse create,
   upload and move actions inside or on them.
 - Passing: A1, A1b, A2, A3, A3b, B1, B2, B2b, B3, B4, E4.
+- **Legacy path done 2026-11-30 (patch 0008).** A failed signature on the share, an item's key passphrase, its name,
+  a folder's hash key, a file's content key or readable extended attributes, or an item anonymous in some parts and
+  signed in others, now raises `UnverifiedNodeException` (a `CryptographicException`), so the item is held (Phase H)
+  instead of synced. Since every SDK upload, new version and download first reads the item (or its folder) through
+  the legacy path, this already stops encrypting to a swapped folder key or uploading into a planted folder. Tests:
+  B3 (planted folder held, nothing goes into it), A2 (a folder whose key the server replaced gets nothing the server
+  can read; before the patch the letter put in it was readable by the server), E4, B2b.
+- The content key is still checked against the file's own key **and** its author's address keys, against the note
+  above: Proton's older clients signed it with the address key, and since Phase 1 those can only be the user's own
+  unlocked keys, so this costs no security and keeps old data readable.
+- **Still to do in Phase 2:** the SDK path (a server could answer the legacy check and the SDK's own reads
+  differently), the root share check (A1b), moves (B4), and the accept step for held items.
 
 ### Phase 3: names and metadata (size M)
 

@@ -40,9 +40,11 @@ while read -r name url commit _; do
         git -C "$dir" fetch --quiet --depth 1 origin "$commit"
     fi
 
-    # Discards changes to tracked files (a previously applied patch), keeps build outputs.
-    git -C "$dir" checkout --quiet --detach "$commit"
+    # Discards a previously applied patch: changes to tracked files, and files a patch added (untracked, so a plain
+    # reset leaves them, and applying that patch again then fails). Build outputs are ignored files and are kept.
+    git -C "$dir" checkout --quiet --force --detach "$commit"
     git -C "$dir" reset --quiet --hard "$commit"
+    git -C "$dir" clean --quiet --force -d
 
     actual=$(git -C "$dir" rev-parse HEAD)
     if [ "$actual" != "$commit" ]; then

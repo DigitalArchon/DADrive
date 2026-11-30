@@ -104,6 +104,18 @@ internal sealed class FakeDrive
         return replay;
     }
 
+    /// <summary>An ID for a new item, as the server gives them.</summary>
+    public string NewLinkId() => NewId("link");
+
+    /// <summary>As a server can: puts an item of its own making into the Drive, and announces it.</summary>
+    public Node Plant(Node node)
+    {
+        Add(node);
+        Changed(node, EventType.Create);
+
+        return node;
+    }
+
     /// <summary>Records a change to an item, as the server does when anything about it changes.</summary>
     public void Changed(Node node, int type)
     {
