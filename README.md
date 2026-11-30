@@ -37,10 +37,12 @@ What exists so far:
   token refresh, retries, TLS pinning, the Drive's change feed), with the parts that report
   to Proton left out. Signing in happens in the browser, on Proton's own page; Stowage never
   sees the password. Certificates must pass the ordinary checks *and* carry one of Proton's
-  pinned keys. Tested against a stand-in for Proton's servers only: **it has not yet been
-  run against Proton itself.**
+  pinned keys. Tested on two different Proton accounts: sign-in, the Drive browser,
+  two-way sync, restarts, conflicts and a few hundred files worked, and files Stowage
+  uploaded opened in Proton's web app and the other way round. Those were short runs, not
+  a track record.
 
-Not there yet: a run against a real Proton account, thumbnails.
+Not there yet: thumbnails, starting at login, long runs on real accounts.
 
 To try the app on the stand-in Drive (nothing leaves the computer):
 
