@@ -47,6 +47,9 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>Keys the server lists for the account's address ahead of its real one (an attack).</summary>
     public List<JsonObject> ExtraAddressKeys { get; } = [];
 
+    /// <summary>The flags the address's own key is listed with: 3 is neither compromised nor obsolete.</summary>
+    public int AddressKeyFlags { get; set; } = 3;
+
     /// <summary>The server's key directory, if it answers for an email itself (an attack): an armored public key, or null.</summary>
     public Func<string, string?>? KeysDirectory { get; set; }
 
@@ -149,6 +152,30 @@ internal sealed class FakeProton : HttpMessageHandler
         response.RequestMessage = request;
 
         return response;
+    }
+
+    /// <summary>
+    /// Another key of the user's own for the address, made as Proton's apps make one: its passphrase (the token)
+    /// encrypted to the user key and signed with it. Listed before the address's first key, with the given flags.
+    /// </summary>
+    public void AddOwnAddressKey(string id, int flags, bool primary)
+    {
+        using var key = PgpPrivateKey.Generate("address", Email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
+        using var userKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(_userKey), Encoding.UTF8.GetBytes(KeyPassword), PgpEncoding.AsciiArmor);
+        var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var locked = key.Lock(Encoding.UTF8.GetBytes(passphrase));
+
+        ExtraAddressKeys.Add(new JsonObject
+        {
+            ["ID"] = id,
+            ["Version"] = 3,
+            ["Primary"] = primary ? 1 : 0,
+            ["Active"] = 1,
+            ["Flags"] = flags,
+            ["PrivateKey"] = Encoding.ASCII.GetString(locked.ToBytes(PgpEncoding.AsciiArmor)),
+            ["Token"] = Encoding.ASCII.GetString(PgpEncrypter.EncryptAndSign(Encoding.UTF8.GetBytes(passphrase), userKey.ToPublic(), new PgpPrivateKeyRing([userKey]), PgpEncoding.AsciiArmor, timeProviderOverride: TimeProvider.System)),
+            ["Signature"] = Encoding.ASCII.GetString(userKey.Sign(Encoding.UTF8.GetBytes(passphrase), PgpEncoding.AsciiArmor, SigningOutputType.SignatureOnly, timeProviderOverride: TimeProvider.System)),
+        });
     }
 
     /// <summary>
@@ -297,7 +324,7 @@ internal sealed class FakeProton : HttpMessageHandler
                 ["Version"] = 3,
                 ["Primary"] = 1,
                 ["Active"] = 1,
-                ["Flags"] = 3,
+                ["Flags"] = AddressKeyFlags,
                 ["PrivateKey"] = _addressKey,
             }]),
         }),

@@ -25,19 +25,40 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <item>emails are compared without regard to case (the server could otherwise spell yours differently and so
 /// reach its key directory);</item>
 /// <item>nobody else's keys, until DA Drive keeps keys of its own for other people (pinned, not taken from the
-/// server).</item>
+/// server);</item>
+/// <item>a key you marked compromised is never used to check a signature (anyone who stole it could sign), and the
+/// primary key, which new things are encrypted to and signed with, is one marked neither compromised nor obsolete
+/// where there is one.</item>
 /// </list>
+/// <para>
+/// The marks come from the server, unsigned. Heeding them can only make DA Drive trust less: a server that marks a good
+/// key compromised gets items held, which it could cause anyway. A server that hides a real compromise is not caught
+/// here; that needs Proton's Key Transparency (out of scope).
+/// </para>
 /// </remarks>
 internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApiClient addresses) : IAddressKeyProvider
 {
+    // Proton's key flags (as in its web app): the key is not compromised, so signatures by it count; the key is not
+    // obsolete, so things may be encrypted to it. Proton's C# enum gives a third flag the value 3, so plain numbers here.
+    private const int NotCompromised = 1;
+    private const int NotObsolete = 2;
+
     private readonly SemaphoreSlim _listing = new(1, 1);
-    private IReadOnlyList<(string Id, string Email)>? _ownAddresses;
+    private Listing? _own;
 
-    public async Task<Address> GetAddressAsync(string addressId, CancellationToken cancellationToken) =>
-        Trusted(await proton.GetAddressAsync(addressId, cancellationToken).ConfigureAwait(false));
+    public async Task<Address> GetAddressAsync(string addressId, CancellationToken cancellationToken)
+    {
+        var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
 
-    public async Task<Address> GetUserDefaultAddressAsync(CancellationToken cancellationToken) =>
-        Trusted(await proton.GetUserDefaultAddressAsync(cancellationToken).ConfigureAwait(false));
+        return Trusted(await proton.GetAddressAsync(addressId, cancellationToken).ConfigureAwait(false), own.Flags);
+    }
+
+    public async Task<Address> GetUserDefaultAddressAsync(CancellationToken cancellationToken)
+    {
+        var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
+
+        return Trusted(await proton.GetUserDefaultAddressAsync(cancellationToken).ConfigureAwait(false), own.Flags);
+    }
 
     public async Task<IReadOnlyCollection<AddressKey>> GetAddressKeysAsync(IReadOnlyCollection<string> addressIds, CancellationToken cancellationToken)
     {
@@ -49,7 +70,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     public async Task<IReadOnlyList<PgpPublicKey>> GetPublicKeysForEmailAddressAsync(string emailAddress, CancellationToken cancellationToken)
     {
         var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
-        var ids = own.Where(a => string.Equals(a.Email, emailAddress, StringComparison.OrdinalIgnoreCase)).Select(a => a.Id).ToList();
+        var ids = own.Addresses.Where(a => string.Equals(a.Email, emailAddress, StringComparison.OrdinalIgnoreCase)).Select(a => a.Id).ToList();
         if (ids.Count == 0)
         {
             // Someone else's address: no key is trusted that DA Drive did not pin itself, and it pins none yet.
@@ -58,33 +79,44 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
 
         var keys = await GetAddressKeysAsync(ids, cancellationToken).ConfigureAwait(false);
 
-        return [.. keys.Select(k => k.PrivateKey.ToPublic())];
+        return [.. keys.Where(k => Has(own.Flags, k.Id, NotCompromised)).Select(k => k.PrivateKey.ToPublic())];
     }
 
     public void ClearUserAddressesCache()
     {
-        _ownAddresses = null;
+        _own = null;
         proton.ClearUserAddressesCache();
     }
 
-    /// <summary>The address with only its unlocked keys, and an unlocked one as its primary key.</summary>
-    private static Address Trusted(Address address)
+    /// <summary>Whether the key has the flag; a key the listing did not mention has none.</summary>
+    private static bool Has(IReadOnlyDictionary<string, int> flags, string keyId, int flag) =>
+        flags.TryGetValue(keyId, out var keyFlags) && (keyFlags & flag) != 0;
+
+    /// <summary>
+    /// The address with only its unlocked keys, and an unlocked one as its primary key: the one the server marked primary
+    /// if it is marked neither compromised nor obsolete, otherwise the first that is, otherwise (none is) as before.
+    /// </summary>
+    private static Address Trusted(Address address, IReadOnlyDictionary<string, int> flags)
     {
-        var primary = address.Keys[address.PrimaryKeyIndex];
+        var marked = address.Keys[address.PrimaryKeyIndex];
         var keys = address.Keys.Where(k => k.PrivateKeyIsUnlocked).ToList();
         if (keys.Count == 0)
         {
             throw new UnknownUserAddressException(address.Id);
         }
 
-        var primaryIndex = primary.PrivateKeyIsUnlocked ? keys.IndexOf(primary) : 0;
+        bool Usable(AddressKey key) => Has(flags, key.Id, NotCompromised) && Has(flags, key.Id, NotObsolete);
 
-        return address with { Keys = keys.AsReadOnly(), PrimaryKeyIndex = primaryIndex };
+        var primary = keys.Contains(marked) && Usable(marked)
+            ? marked
+            : keys.FirstOrDefault(Usable) ?? (keys.Contains(marked) ? marked : keys[0]);
+
+        return address with { Keys = keys.AsReadOnly(), PrimaryKeyIndex = keys.IndexOf(primary) };
     }
 
-    private async Task<IReadOnlyList<(string Id, string Email)>> OwnAddressesAsync(CancellationToken cancellationToken)
+    private async Task<Listing> OwnAddressesAsync(CancellationToken cancellationToken)
     {
-        if (_ownAddresses is { } known)
+        if (_own is { } known)
         {
             return known;
         }
@@ -92,17 +124,22 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         await _listing.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_ownAddresses is null)
+            if (_own is null)
             {
                 var response = await addresses.GetAddressesAsync(cancellationToken).ThrowOnFailure().ConfigureAwait(false);
-                _ownAddresses = [.. response.Addresses.Select(a => (a.Id, a.EmailAddress))];
+                _own = new Listing(
+                    [.. response.Addresses.Select(a => (a.Id, a.EmailAddress))],
+                    response.Addresses.SelectMany(a => a.Keys).GroupBy(k => k.Id).ToDictionary(g => g.Key, g => (int)g.First().Flags));
             }
 
-            return _ownAddresses;
+            return _own;
         }
         finally
         {
             _listing.Release();
         }
     }
+
+    /// <summary>The user's own addresses, and the flags of each of their keys by key ID, as listed once.</summary>
+    private sealed record Listing(IReadOnlyList<(string Id, string Email)> Addresses, IReadOnlyDictionary<string, int> Flags);
 }

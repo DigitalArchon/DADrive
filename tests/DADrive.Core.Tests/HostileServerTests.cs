@@ -225,6 +225,39 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "K1")]
+    public async Task K1_signatures_by_a_key_marked_compromised_are_not_trusted()
+    {
+        // The Drive is made and signed with the address's key.
+        await using (await _drive.StartServiceAsync())
+        {
+        }
+
+        // Later the key is marked compromised (as Proton lets you mark a key someone may have stolen): whoever has it could
+        // sign as you, so nothing signed by it counts any more, here "My files" itself.
+        _drive.Proton.AddressKeyFlags = 2;
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check stopped");
+
+        Assert.StartsWith("Stopped: \"My files\" could not be read or verified", service.GetState().DriveCheck!.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Attack", "K2")]
+    public async Task K2_nothing_new_is_encrypted_to_a_key_marked_obsolete()
+    {
+        // The address's first key, marked primary, is obsolete; a second key of the user's own is not.
+        _drive.Proton.AddressKeyFlags = 1;
+        _drive.Proton.AddOwnAddressKey("address-key-2", flags: 3, primary: false);
+
+        // A new account: the client makes its volume, and the share's key is encrypted to the address's primary key.
+        await using var backend = await _drive.SignInAsync();
+
+        Assert.Equal("address-key-2", Server.Share!.AddressKeyId);
+    }
+
+    [Fact]
     [Trait("Attack", "R1")]
     public async Task R1_one_item_that_cannot_be_read_does_not_stop_the_rest_of_its_folder()
     {
