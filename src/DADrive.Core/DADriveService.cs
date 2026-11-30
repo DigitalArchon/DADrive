@@ -1421,6 +1421,17 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         await Task.Run(() => File.SetLastWriteTimeUtc(path, DateTime.UtcNow), cancellationToken).ConfigureAwait(false);
+
+        // The engine may have refused this file's upload while it was held, and would then look again only on its next
+        // pass, a minute or more away: it is asked to look now.
+        lock (_lock)
+        {
+            if (_engines.TryGetValue(folderId, out var engine))
+            {
+                engine.SyncNow();
+            }
+        }
+
         OnChanged();
     }
 
