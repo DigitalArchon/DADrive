@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.App.Services;
+using DADrive.Ipc;
+
+namespace DADrive.App.Tests;
+
+/// <summary>A stand-in for the sync service: a state to show, and answers to the calls the screens make.</summary>
+internal sealed class FakeService : IServiceClient
+{
+    public static readonly DateTime Now = DateTime.UtcNow;
+
+    public List<(string Method, object? Parameters)> Calls { get; } = [];
+
+    public Dictionary<string, List<DriveItemInfo>> Drive { get; } = new()
+    {
+        ["root"] =
+        [
+            new("docs", "root", "Documents", true, null, Now.AddDays(-2)),
+            new("photos", "root", "Photos", true, null, Now.AddDays(-20)),
+            new("music", "root", "Music", true, null, Now.AddDays(-90)),
+            new("f1", "root", "Budget 2026.ods", false, 48_211, Now.AddHours(-5)),
+            new("f2", "root", "Passport scan.pdf", false, 2_402_118, Now.AddDays(-40)),
+            new("f3", "root", "notes.md", false, 3_120, Now.AddMinutes(-12)),
+        ],
+        ["docs"] = [new("taxes", "docs", "Taxes", true, null, Now.AddDays(-3)), new("w", "docs", "Welcome.txt", false, 120, Now.AddDays(-3))],
+        ["photos"] = [],
+        ["music"] = [],
+        ["taxes"] = [],
+    };
+
+    public event EventHandler? Changed;
+
+    public ConnectionStatus Status { get; set; } = ConnectionStatus.Connected;
+
+    public string? Problem { get; set; }
+
+    public ServiceState? State { get; set; } = SignedOut();
+
+    public static ServiceState SignedOut() => new(
+        OverallStatus.NotSyncing,
+        new AccountInfo(false, null, "proton", false, null, null, null, null),
+        [],
+        [],
+        [],
+        [],
+        [],
+        new SettingsInfo(false, 90, 100, 10, 5, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
+        null);
+
+    public static ServiceState Busy() => new(
+        OverallStatus.Syncing,
+        new AccountInfo(true, "jamie@example.com", "proton", false, null, null, 1_480_000_000_000, 3_000_000_000_000),
+        [
+            new FolderInfo(1, "/home/jamie/Documents", "docs", "Documents", false, FolderStatus.Syncing, null),
+            new FolderInfo(2, "/home/jamie/Pictures/Camera", "photos", "Photos", false, FolderStatus.UpToDate, null),
+            new FolderInfo(3, "/mnt/data/Music", "music", "Music", true, FolderStatus.Paused, null),
+        ],
+        [
+            new ActivityInfo(1, "Quarterly report.odt", "Work", TransferDirection.Upload, ActivityStatus.InProgress, 0.62, 4_800_000, null, Now),
+            new ActivityInfo(2, "IMG_20261128_141502.jpg", "2026/11", TransferDirection.Download, ActivityStatus.InProgress, 0.18, 6_100_000, null, Now),
+            new ActivityInfo(1, "notes.md", string.Empty, TransferDirection.Upload, ActivityStatus.Done, 1, 3_120, null, Now.AddMinutes(-3)),
+            new ActivityInfo(1, "old draft.odt", "Work", TransferDirection.RemoveFromDrive, ActivityStatus.Done, 1, null, null, Now.AddMinutes(-9)),
+            new ActivityInfo(2, "IMG_20261127_090211.jpg", "2026/11", TransferDirection.Download, ActivityStatus.Done, 1, 5_200_000, null, Now.AddHours(-2)),
+            new ActivityInfo(1, "locked.xlsx", "Work", TransferDirection.Upload, ActivityStatus.Failed, 0, 12_000, "The file is in use", Now.AddHours(-3)),
+            new ActivityInfo(2, "2026", string.Empty, TransferDirection.Download, ActivityStatus.Done, 1, null, null, Now.AddHours(-4), IsFolder: true),
+        ],
+        [],
+        [],
+        [],
+        new SettingsInfo(false, 90, 100, 10, 5, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
+        null);
+
+    public static ServiceState NeedsAttention() => Busy() with
+    {
+        Status = OverallStatus.NeedsAttention,
+        HeldFolderRemovals = [new HeldFolderRemovalInfo("taxes", "Taxes", Now.AddMinutes(-1))],
+        HeldMassRemovals = [new HeldMassRemovalInfo("ToDrive", 37, 412, Now.AddMinutes(-2))],
+    };
+
+    public void Set(ServiceState state)
+    {
+        State = state;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public Task ConnectAsync()
+    {
+        Changed?.Invoke(this, EventArgs.Empty);
+
+        return Task.CompletedTask;
+    }
+
+    public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null)
+    {
+        Calls.Add((method, parameters));
+        object? result = method switch
+        {
+            Methods.DriveRoot => "root",
+            Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
+            Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
+            Methods.CreateDriveFolder => "new-folder",
+            _ => null,
+        };
+
+        return Task.FromResult((T?)result);
+    }
+
+    public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null)
+    {
+        Calls.Add((method, parameters));
+
+        return Task.CompletedTask;
+    }
+
+    public Task QuitServiceAsync()
+    {
+        Calls.Add(("quit", null));
+
+        return Task.CompletedTask;
+    }
+}

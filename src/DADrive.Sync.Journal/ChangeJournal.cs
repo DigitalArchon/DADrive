@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+
+namespace DADrive.Sync.Journal;
+
+public sealed record ChangeJournalOptions
+{
+    /// <summary>How far back the journal reaches. Older history is folded into one snapshot and the detail dropped.</summary>
+    public TimeSpan Retention { get; init; } = TimeSpan.FromDays(90);
+}
+
+/// <summary>
+/// An optional record of how the Drive changed over time: for every item, which folder it was in, what it was
+/// called and which version was current, from moment to moment. It is what a later "put everything back as it
+/// was on that day" needs, because Proton keeps old versions of files but not a history of the whole Drive.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Privacy: the journal holds file and folder names and when they changed, which is sensitive in itself. It is
+/// therefore off unless the user turns it on; everything in it is encrypted (AES-256-GCM, with a key of its own
+/// kept in the vault); it keeps only <see cref="ChangeJournalOptions.Retention"/> of history; and
+/// <see cref="Wipe"/> removes it entirely. What remains visible on disk is how much was recorded on which day.
+/// </para>
+/// <para>
+/// It records what the sync engine learns anyway, and asks the Drive for nothing extra: the folder listings the
+/// engine reads (on the first sync, and whenever it has to look again) and the Drive's change events. Times are
+/// when the journal learned of a change, a few seconds after it happened. Where changes may have been missed, a
+/// gap is recorded, so that a restore can say how sure it is.
+/// </para>
+/// <para>
+/// Storage: one file per day (UTC), each an append-only list of separately encrypted records, plus one
+/// checkpoint file with the state at the start of the retained period. A record is bound to its file and
+/// position, so records cannot be moved or swapped unnoticed. A record cut short by a crash is dropped.
+/// </para>
+/// <para>
+/// Recording never holds up sync: records are queued and written by a background task. If writing fails,
+/// the journal logs it and a gap is recorded once writing works again.
+/// </para>
+/// </remarks>
+public sealed class ChangeJournal : IAsyncDisposable
+{
+    public const string KeyName = "journal-key";
+
+    private const string SegmentSuffix = ".seg";
+    private const string CheckpointName = "checkpoint";
+    private const int NonceSize = 12;
+    private const int TagSize = 16;
+    private const int MaxRecordSize = 16 * 1024 * 1024;
+
+    private static readonly byte[] Magic = "STJ1"u8.ToArray();
+    private static readonly TimeSpan DisposeTimeout = TimeSpan.FromSeconds(5);
+    private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+
+    private readonly string _directory;
+    private readonly byte[] _key;
+    private readonly ChangeJournalOptions _options;
+    private readonly ILogger _logger;
+    private readonly TimeProvider _time;
+    private readonly Channel<JournalRecord> _queue = Channel.CreateUnbounded<JournalRecord>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Dictionary<string, long> _nextIndex = new(StringComparer.Ordinal);
+    private readonly Lock _fileLock = new();
+    private readonly Task _writer;
+    private long _queued;
+    private long _written;
+    private bool _writeFailed;
+
+    public ChangeJournal(string directory, byte[] key, ChangeJournalOptions options, ILogger logger, TimeProvider? time = null)
+    {
+        if (key.Length != 32)
+        {
+            throw new ArgumentException("The journal key must be 256 bits", nameof(key));
+        }
+
+        _directory = directory;
+        _key = key;
+        _options = options;
+        _logger = logger;
+        _time = time ?? TimeProvider.System;
+
+        Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        _writer = Task.Run(WriteLoopAsync);
+    }
+
+    /// <summary>Where the journal lives by default: <c>$XDG_DATA_HOME/dadrive/journal</c>.</summary>
+    public static string DefaultDirectory()
+    {
+        var dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        if (string.IsNullOrEmpty(dataHome) || !Path.IsPathRooted(dataHome))
+        {
+            dataHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        }
+
+        return Path.Combine(dataHome, "dadrive", "journal");
+    }
+
+    /// <summary>
+    /// Removes the journal from disk: what turning it off and choosing to delete the history does. The caller
+    /// also deletes the journal key from the vault, so that any copy of the files left elsewhere is unreadable.
+    /// </summary>
+    public static void Wipe(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(directory))
+        {
+            File.Delete(file);
+        }
+
+        Directory.Delete(directory);
+    }
+
+    public void RecordPresent(string id, string? parentId, string name, bool isFolder, string? revisionId, long? size, DateTime? lastWriteTimeUtc)
+    {
+        Enqueue(new JournalRecord(Now(), JournalRecordKind.Present, id, parentId, name, isFolder, revisionId, size, lastWriteTimeUtc));
+    }
+
+    public void RecordRemoved(string id)
+    {
+        Enqueue(new JournalRecord(Now(), JournalRecordKind.Removed, id));
+    }
+
+    public void RecordListing(string folderId, IReadOnlyList<string> childIds)
+    {
+        Enqueue(new JournalRecord(Now(), JournalRecordKind.Listing, folderId, Children: childIds));
+    }
+
+    public void RecordGap()
+    {
+        Enqueue(new JournalRecord(Now(), JournalRecordKind.Gap));
+    }
+
+    /// <summary>Waits until everything recorded so far is on disk, or the time is up.</summary>
+    public async Task<bool> FlushAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var target = Interlocked.Read(ref _queued);
+        var start = _time.GetTimestamp();
+
+        while (Interlocked.Read(ref _written) < target)
+        {
+            if (_time.GetElapsedTime(start) > timeout)
+            {
+                return false;
+            }
+
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>Every record, oldest first, starting with the checkpoint. Records that cannot be read end their file.</summary>
+    public List<JournalRecord> ReadAll()
+    {
+        lock (_fileLock)
+        {
+            var records = new List<JournalRecord>();
+            foreach (var name in FilesInOrder())
+            {
+                records.AddRange(ReadFile(name, out _));
+            }
+
+            return records;
+        }
+    }
+
+    /// <summary>What the journal says the Drive held at <paramref name="utc"/>: every item it knew of then, by ID.</summary>
+    public Dictionary<string, JournalNode> StateAt(DateTime utc)
+    {
+        var state = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+        foreach (var record in ReadAll())
+        {
+            if (record.At > utc)
+            {
+                break;
+            }
+
+            Apply(state, record);
+        }
+
+        return state;
+    }
+
+    /// <summary>
+    /// What the folder <paramref name="rootId"/> held at <paramref name="utc"/>, by path relative to it: the item
+    /// at each path. Items whose folder was gone by then are left out.
+    /// </summary>
+    public SortedDictionary<string, JournalNode> TreeAt(DateTime utc, string rootId)
+    {
+        var state = StateAt(utc);
+        var children = state.Values.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, StringComparer.Ordinal);
+        var result = new SortedDictionary<string, JournalNode>(StringComparer.Ordinal);
+        var pending = new Stack<(string Id, string Prefix)>();
+        pending.Push((rootId, string.Empty));
+
+        while (pending.TryPop(out var folder))
+        {
+            foreach (var child in children[folder.Id])
+            {
+                var path = folder.Prefix + child.Name;
+                result[path] = child;
+                if (child.IsFolder)
+                {
+                    pending.Push((child.Id, path + "/"));
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>The moments after <paramref name="sinceUtc"/> at which changes may have been missed.</summary>
+    public List<DateTime> GapsSince(DateTime sinceUtc)
+    {
+        return ReadAll().Where(r => r.Kind == JournalRecordKind.Gap && r.At >= sinceUtc).Select(r => r.At).ToList();
+    }
+
+    /// <summary>
+    /// Drops the detail older than the retention period: the state at the start of the oldest day kept is written
+    /// as the new checkpoint, then the older day files are deleted.
+    /// </summary>
+    public async Task PruneAsync(CancellationToken cancellationToken = default)
+    {
+        await FlushAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+
+        var keepFrom = (Now() - _options.Retention).Date;
+
+        lock (_fileLock)
+        {
+            var old = Directory.EnumerateFiles(_directory, "*" + SegmentSuffix)
+                .Select(Path.GetFileNameWithoutExtension)
+                .Where(n => n != CheckpointName && DayOf(n!) is { } day && day < keepFrom)
+                .Order(StringComparer.Ordinal)
+                .ToList();
+
+            if (old.Count == 0)
+            {
+                return;
+            }
+
+            // Everything up to the start of the first day kept, folded into one state.
+            var state = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+            foreach (var name in new[] { CheckpointName }.Concat(old!))
+            {
+                foreach (var record in ReadFile(name!, out _))
+                {
+                    Apply(state, record);
+                }
+            }
+
+            var checkpoint = state.Values
+                .Select(n => new JournalRecord(keepFrom, JournalRecordKind.Present, n.Id, n.ParentId, n.Name, n.IsFolder, n.RevisionId, n.Size, n.LastWriteTimeUtc))
+                .ToList();
+
+            WriteWholeFile(CheckpointName, checkpoint);
+
+            foreach (var name in old)
+            {
+                File.Delete(PathOf(name!));
+                _nextIndex.Remove(name!);
+            }
+        }
+
+        _logger.LogInformation("Change journal history before {Cutoff:yyyy-MM-dd} folded into its checkpoint", keepFrom);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _queue.Writer.TryComplete();
+
+        try
+        {
+            await _writer.WaitAsync(DisposeTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Quitting must not wait on the journal. What was not written is lost; a gap is not noticeable from
+            // the outside, but the next session starts with listings anyway.
+            _logger.LogWarning("The change journal did not finish writing in time");
+        }
+    }
+
+    internal static void Apply(Dictionary<string, JournalNode> state, JournalRecord record)
+    {
+        switch (record.Kind)
+        {
+            case JournalRecordKind.Present when record.Id is not null && record.Name is not null:
+                state[record.Id] = new JournalNode(record.Id, record.ParentId, record.Name, record.IsFolder, record.RevisionId, record.Size, record.LastWriteTimeUtc);
+                break;
+
+            case JournalRecordKind.Removed when record.Id is not null:
+                state.Remove(record.Id);
+                break;
+
+            case JournalRecordKind.Listing when record.Id is not null && record.Children is not null:
+                var listed = record.Children.ToHashSet(StringComparer.Ordinal);
+                foreach (var gone in state.Values.Where(n => n.ParentId == record.Id && !listed.Contains(n.Id)).Select(n => n.Id).ToList())
+                {
+                    state.Remove(gone);
+                }
+
+                break;
+        }
+    }
+
+    private static DateTime? DayOf(string segmentName)
+    {
+        return DateTime.TryParseExact(segmentName, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var day)
+            ? day
+            : null;
+    }
+
+    private static string SegmentNameFor(DateTime utc) => utc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static byte[] AssociatedData(string fileName, long index) => Encoding.UTF8.GetBytes($"dadrive-journal:{fileName}:{index}");
+
+    private DateTime Now() => _time.GetUtcNow().UtcDateTime;
+
+    private void Enqueue(JournalRecord record)
+    {
+        Interlocked.Increment(ref _queued);
+        if (!_queue.Writer.TryWrite(record))
+        {
+            // Closed: the journal is being shut down.
+            Interlocked.Increment(ref _written);
+        }
+    }
+
+    private async Task WriteLoopAsync()
+    {
+        var batch = new List<JournalRecord>();
+
+        while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            batch.Clear();
+            while (batch.Count < 1000 && _queue.Reader.TryRead(out var record))
+            {
+                batch.Add(record);
+            }
+
+            try
+            {
+                lock (_fileLock)
+                {
+                    if (_writeFailed)
+                    {
+                        // Some records were lost: say so in the history itself.
+                        AppendRecords(SegmentNameFor(batch[0].At), [new JournalRecord(batch[0].At, JournalRecordKind.Gap)]);
+                        _writeFailed = false;
+                    }
+
+                    foreach (var group in batch.GroupBy(r => SegmentNameFor(r.At)))
+                    {
+                        AppendRecords(group.Key, group.ToList());
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _writeFailed = true;
+                _logger.LogWarning("Could not write to the change journal: {ExceptionType}", ex.GetType().Name);
+            }
+            finally
+            {
+                Interlocked.Add(ref _written, batch.Count);
+            }
+        }
+    }
+
+    private IEnumerable<string> FilesInOrder()
+    {
+        if (File.Exists(PathOf(CheckpointName)))
+        {
+            yield return CheckpointName;
+        }
+
+        foreach (var name in Directory.EnumerateFiles(_directory, "*" + SegmentSuffix)
+                     .Select(Path.GetFileNameWithoutExtension)
+                     .Where(n => n != CheckpointName && DayOf(n!) is not null)
+                     .Order(StringComparer.Ordinal))
+        {
+            yield return name!;
+        }
+    }
+
+    private string PathOf(string name) => Path.Combine(_directory, name + SegmentSuffix);
+
+    /// <summary>Appends records to a file, first cutting off anything a crash left half-written at its end.</summary>
+    private void AppendRecords(string name, IReadOnlyList<JournalRecord> records)
+    {
+        var path = PathOf(name);
+
+        if (!_nextIndex.TryGetValue(name, out var index))
+        {
+            if (File.Exists(path))
+            {
+                index = ReadFile(name, out var goodLength).Count;
+                using var truncate = new FileStream(path, FileMode.Open, FileAccess.Write);
+                if (truncate.Length != goodLength)
+                {
+                    _logger.LogWarning("Dropped the unreadable end of a change journal file");
+                    truncate.SetLength(goodLength);
+                }
+            }
+            else
+            {
+                index = 0;
+            }
+        }
+
+        using (var stream = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.Append,
+            Access = FileAccess.Write,
+            Share = FileShare.Read,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        }))
+        {
+            if (stream.Length == 0)
+            {
+                stream.Write(Magic);
+            }
+
+            foreach (var record in records)
+            {
+                stream.Write(Seal(name, index++, record));
+            }
+
+            stream.Flush(flushToDisk: false);
+        }
+
+        _nextIndex[name] = index;
+    }
+
+    private void WriteWholeFile(string name, IReadOnlyList<JournalRecord> records)
+    {
+        var path = PathOf(name);
+        var temporary = path + ".new";
+
+        using (var stream = new FileStream(temporary, new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        }))
+        {
+            stream.Write(Magic);
+            for (var i = 0; i < records.Count; i++)
+            {
+                stream.Write(Seal(name, i, records[i]));
+            }
+
+            stream.Flush(flushToDisk: true);
+        }
+
+        File.Move(temporary, path, overwrite: true);
+        _nextIndex[name] = records.Count;
+    }
+
+    private byte[] Seal(string fileName, long index, JournalRecord record)
+    {
+        var plaintext = JsonSerializer.SerializeToUtf8Bytes(record, Json);
+        var output = new byte[4 + NonceSize + plaintext.Length + TagSize];
+
+        BinaryPrimitives.WriteInt32LittleEndian(output, NonceSize + plaintext.Length + TagSize);
+        RandomNumberGenerator.Fill(output.AsSpan(4, NonceSize));
+
+        using var aes = new AesGcm(_key, TagSize);
+        aes.Encrypt(
+            output.AsSpan(4, NonceSize),
+            plaintext,
+            output.AsSpan(4 + NonceSize, plaintext.Length),
+            output.AsSpan(4 + NonceSize + plaintext.Length, TagSize),
+            AssociatedData(fileName, index));
+
+        return output;
+    }
+
+    /// <summary>Reads a file's records up to the first one that cannot be read.</summary>
+    /// <param name="goodLength">How many bytes of the file hold readable records.</param>
+    private List<JournalRecord> ReadFile(string name, out long goodLength)
+    {
+        var records = new List<JournalRecord>();
+        goodLength = 0;
+
+        byte[] data;
+        try
+        {
+            data = File.ReadAllBytes(PathOf(name));
+        }
+        catch (FileNotFoundException)
+        {
+            return records;
+        }
+
+        if (data.Length < Magic.Length || !data.AsSpan(0, Magic.Length).SequenceEqual(Magic))
+        {
+            if (data.Length > 0)
+            {
+                _logger.LogWarning("A change journal file is not in a known format and is ignored");
+            }
+
+            return records;
+        }
+
+        using var aes = new AesGcm(_key, TagSize);
+        var position = Magic.Length;
+        goodLength = position;
+
+        while (position + 4 <= data.Length)
+        {
+            var length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(position));
+            if (length < NonceSize + TagSize || length > MaxRecordSize || position + 4 + length > data.Length)
+            {
+                break;
+            }
+
+            var sealedRecord = data.AsSpan(position + 4, length);
+            var plaintext = new byte[length - NonceSize - TagSize];
+
+            try
+            {
+                aes.Decrypt(
+                    sealedRecord[..NonceSize],
+                    sealedRecord.Slice(NonceSize, plaintext.Length),
+                    sealedRecord[^TagSize..],
+                    plaintext,
+                    AssociatedData(name, records.Count));
+            }
+            catch (AuthenticationTagMismatchException)
+            {
+                _logger.LogWarning("A change journal record could not be decrypted; the rest of its file is ignored");
+                break;
+            }
+
+            var record = JsonSerializer.Deserialize<JournalRecord>(plaintext, Json);
+            if (record is null)
+            {
+                break;
+            }
+
+            records.Add(record);
+            position += 4 + length;
+            goodLength = position;
+        }
+
+        return records;
+    }
+}

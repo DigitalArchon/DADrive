@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Microsoft.Extensions.Logging.Abstractions;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.Tests;
+using DADrive.Sync.Safety;
+
+namespace DADrive.Sync.EngineTests;
+
+/// <summary>The rules of the gate in front of removals, on their own.</summary>
+public sealed class RemovalGateTests : IDisposable
+{
+    private static readonly RemovalBrakeOptions Brake = new()
+    {
+        Threshold = 10,
+        Window = TimeSpan.FromMinutes(10),
+        QuietPeriod = TimeSpan.FromMinutes(5),
+    };
+
+    private readonly TestFolder _folder = new();
+    private readonly string _root;
+    private readonly ManualTime _time = new();
+    private readonly RemovalGate _gate;
+    private readonly List<HeldFolderRemoval> _askedAboutFolders = [];
+    private readonly List<HeldMassRemoval> _askedAboutMass = [];
+
+    public RemovalGateTests()
+    {
+        _root = _folder.Combine("sync");
+        Directory.CreateDirectory(_root);
+        var identity = new SyncRootIdentity(_root, TestFolder.IdOf(_root));
+
+        _gate = new RemovalGate(() => [identity], new LinuxRootInspector(), NullLogger<RemovalGate>.Instance, Brake, _time);
+        _gate.FolderRemovalHeld += (_, held) => _askedAboutFolders.Add(held);
+        _gate.MassRemovalHeld += (_, held) => _askedAboutMass.Add(held);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _folder.Dispose();
+
+    [Fact]
+    public async Task A_file_may_be_removed_from_the_drive_when_the_sync_folder_is_in_place()
+    {
+        Assert.Null(await RemoteFile("file-1"));
+        Assert.Empty(_gate.HeldFolderRemovals);
+    }
+
+    [Fact]
+    public async Task Nothing_may_be_removed_from_the_drive_while_the_sync_folder_is_gone()
+    {
+        Directory.Delete(_root);
+
+        Assert.NotNull(await RemoteFile("file-1"));
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 0));
+
+        // Not even what the user had already agreed to: the question was asked about another situation.
+        _gate.ConfirmRemoval("folder-2");
+        Assert.NotNull(await RemoteFolder("folder-2", contents: 0));
+    }
+
+    [Fact]
+    public async Task Nothing_may_be_removed_from_the_drive_while_another_folder_sits_at_the_sync_folders_path()
+    {
+        // An unmounted disk: the path exists, as an empty folder that is not the sync folder.
+        Directory.Move(_root, _root + "-real");
+        Directory.CreateDirectory(_root);
+
+        Assert.NotNull(await RemoteFile("file-1"));
+
+        Directory.Delete(_root);
+        Directory.Move(_root + "-real", _root);
+
+        Assert.Null(await RemoteFile("file-1"));
+    }
+
+    [Fact]
+    public async Task A_folder_removal_nobody_saw_is_held_and_the_user_is_asked_once()
+    {
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 0, name: "docs"));
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 0, name: "docs"));
+
+        var held = Assert.Single(_gate.HeldFolderRemovals);
+        Assert.Equal(("folder-1", "docs"), (held.RemoteFolderId, held.Name));
+        Assert.Equal([held], _askedAboutFolders);
+    }
+
+    [Fact]
+    public async Task A_folder_removal_goes_ahead_once_the_user_confirms_it_however_large()
+    {
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 5000));
+
+        _gate.ConfirmRemoval("folder-1");
+
+        Assert.Null(await RemoteFolder("folder-1", contents: 5000));
+        Assert.Empty(_gate.HeldFolderRemovals);
+        Assert.Empty(_gate.HeldMassRemovals);
+    }
+
+    [Fact]
+    public async Task A_small_folder_removal_that_was_seen_happening_is_not_held()
+    {
+        _gate.RecordWitnessedRemoval("folder-1");
+
+        Assert.Null(await RemoteFolder("folder-1", contents: 3));
+        Assert.NotNull(await RemoteFolder("folder-2", contents: 3));
+        Assert.Equal(["folder-2"], _gate.HeldFolderRemovals.Select(h => h.RemoteFolderId));
+    }
+
+    [Fact]
+    public async Task Removals_up_to_the_threshold_go_ahead_and_the_next_one_engages_the_brake()
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.NotNull(await RemoteFile("file-11"));
+
+        var held = Assert.Single(_gate.HeldMassRemovals);
+        Assert.Equal((RemovalDirection.ToDrive, 2, 2), (held.Direction, held.ItemsHeld, held.FilesHeld));
+        Assert.Single(_askedAboutMass);
+    }
+
+    [Fact]
+    public async Task The_engine_asking_again_about_the_same_item_is_not_counted_twice()
+    {
+        for (var round = 0; round < 5; round++)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                Assert.Null(await RemoteFile($"file-{i}"));
+            }
+        }
+
+        Assert.Empty(_gate.HeldMassRemovals);
+    }
+
+    [Fact]
+    public async Task A_folder_counts_with_everything_in_it()
+    {
+        _gate.RecordWitnessedRemoval("folder-1");
+        _gate.RecordWitnessedRemoval("folder-2");
+
+        Assert.Null(await RemoteFolder("folder-1", contents: 5));
+        Assert.NotNull(await RemoteFolder("folder-2", contents: 5));
+
+        Assert.Equal(6, Assert.Single(_gate.HeldMassRemovals).FilesHeld);
+    }
+
+    [Fact]
+    public async Task A_single_folder_with_more_than_the_threshold_engages_the_brake_even_when_seen_being_removed()
+    {
+        _gate.RecordWitnessedRemoval("folder-1");
+
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 5000));
+
+        var held = Assert.Single(_gate.HeldMassRemovals);
+
+        // Counting stops just past the threshold: there is no need to list all five thousand.
+        Assert.Equal(Brake.Threshold + 2, held.FilesHeld);
+    }
+
+    [Fact]
+    public async Task Once_the_user_lets_a_mass_removal_go_ahead_the_rest_of_the_burst_is_not_asked_about()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+
+        Assert.Null(await RemoteFile("file-10"));
+        Assert.Null(await RemoteFile("file-11"));
+        for (var i = 12; i < 200; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(10));
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.Empty(_gate.HeldMassRemovals);
+        Assert.Single(_askedAboutMass);
+    }
+
+    [Fact]
+    public async Task After_a_quiet_spell_a_new_burst_is_counted_afresh()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        _time.Advance(TimeSpan.FromMinutes(6));
+
+        for (var i = 100; i < 110; i++)
+        {
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.NotNull(await RemoteFile("file-110"));
+        Assert.Equal(2, _askedAboutMass.Count);
+    }
+
+    [Fact]
+    public async Task Removals_spread_over_more_than_the_window_never_engage_the_brake()
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(2));
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.Empty(_askedAboutMass);
+    }
+
+    [Fact]
+    public async Task The_two_directions_are_braked_separately()
+    {
+        for (var i = 0; i < 11; i++)
+        {
+            await LocalFile(i);
+        }
+
+        Assert.Equal(RemovalDirection.ToLocal, Assert.Single(_gate.HeldMassRemovals).Direction);
+        Assert.Null(await RemoteFile("file-1"));
+
+        _gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
+        Assert.Null(await LocalFile(10));
+        Assert.Empty(_gate.HeldMassRemovals);
+    }
+
+    [Fact]
+    public async Task A_folder_whose_contents_cannot_be_counted_is_not_removed_now()
+    {
+        _gate.RecordWitnessedRemoval("folder-1");
+
+        var refusal = await _gate.GetRemoteRemovalRefusalAsync("folder-1", "f", isFolder: true, (_, _) => throw new IOException("offline"), Ct);
+
+        Assert.NotNull(refusal);
+        Assert.Empty(_gate.HeldMassRemovals);
+        Assert.Null(await RemoteFolder("folder-1", contents: 1));
+    }
+
+    [Fact]
+    public void The_local_contents_counter_counts_at_any_depth_and_stops_at_the_cap()
+    {
+        var tree = _folder.Combine("tree");
+        Directory.CreateDirectory(Path.Combine(tree, "a", "b"));
+        for (var i = 0; i < 5; i++)
+        {
+            File.WriteAllText(Path.Combine(tree, "a", "b", $"{i}"), "x");
+        }
+
+        File.CreateSymbolicLink(Path.Combine(tree, "link"), "/etc");
+
+        Assert.Equal(7, LocalTreeCounter.Count(tree, 100, Ct));
+        Assert.Equal(3, LocalTreeCounter.Count(tree, 3, Ct));
+    }
+
+    private Task<string?> RemoteFile(string id) =>
+        _gate.GetRemoteRemovalRefusalAsync(id, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+
+    private Task<string?> RemoteFolder(string id, int contents, string? name = null) =>
+        _gate.GetRemoteRemovalRefusalAsync(id, name ?? id, isFolder: true, (cap, _) => Task.FromResult(Math.Min(contents, cap)), Ct);
+
+    private Task<string?> LocalFile(long id) =>
+        _gate.GetLocalRemovalRefusalAsync(id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+
+    private sealed class ManualTime : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
+    }
+}

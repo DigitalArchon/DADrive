@@ -1,0 +1,13 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj
+index c70c3af..9a85d06 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj
+@@ -22,6 +22,8 @@
+     <InternalsVisibleTo Include="Proton.Drive.App.Tests" />
+     <InternalsVisibleTo Include="Proton.Drive.App.Windows.Tests" />
+     <InternalsVisibleTo Include="Proton.Drive.Sdk.Sync.Adapter.Tests" />
++    <InternalsVisibleTo Include="DADrive.Sync.EngineTests" />
++    <InternalsVisibleTo Include="DADrive.Core" />
+   </ItemGroup>
+ 
+ </Project>

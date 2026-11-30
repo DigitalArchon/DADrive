@@ -29,9 +29,9 @@ using Proton.Sdk.Caching;
 using Proton.Sdk.Configuration;
 using Proton.Sdk.Telemetry;
 
-const string AppVersion = "external-drive-stowage@0.0.1-alpha";
+const string AppVersion = "external-drive-dadrive@0.0.1-alpha";
 const string AuthClientId = "external-drive";
-const string UserAgent = "Stowage/0.0.1 (Linux)";
+const string UserAgent = "DADrive/0.0.1 (Linux)";
 const int ListLimit = 20;
 const int WriteTestSize = 5 * 1024 * 1024;
 
@@ -49,7 +49,7 @@ Console.CancelKeyPress += (_, e) =>
 };
 var ct = cancellation.Token;
 
-Console.WriteLine("Stowage live probe");
+Console.WriteLine("DA Drive live probe");
 Console.WriteLine("This is a third-party application not officially supported by Proton.");
 Console.WriteLine($"Identifying as: {AppVersion}");
 Console.WriteLine();
@@ -234,7 +234,7 @@ try
         return 0;
     }
 
-    var testName = $"stowage-live-test-{DateTime.UtcNow:yyyyMMdd-HHmmss}.bin";
+    var testName = $"dadrive-live-test-{DateTime.UtcNow:yyyyMMdd-HHmmss}.bin";
     var original = RandomNumberGenerator.GetBytes(WriteTestSize);
     var sha1 = SHA1.HashData(original);
 

@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Security.Cryptography;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
+using Proton.Drive.Shared.IO;
+
+namespace DADrive.Core.Backend.ProtonAccount;
+
+/// <summary>
+/// The in-app Drive browser on Proton's remote file system client, the same one the sync engine uses. Every change
+/// is made against what the Drive holds at that moment: the item is looked up first, and Proton's client refuses
+/// to act if it changed in between.
+/// </summary>
+/// <param name="clientAsync">Gives the client once there is a started session to use it with.</param>
+internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync) : IDriveBrowser
+{
+    public async Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var items = new List<DriveItem>();
+        await foreach (var info in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
+        {
+            if (info.Id is { Length: > 0 } id)
+            {
+                items.Add(ToItem(info, id, folderId));
+            }
+        }
+
+        return items;
+    }
+
+    public async Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var created = await client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(parentId).WithName(name), cancellationToken).ConfigureAwait(false);
+
+        return created.Id ?? throw new InvalidOperationException("The new folder has no ID");
+    }
+
+    public async Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
+
+        await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(current.ParentId).WithName(newName), cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
+
+        await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(newParentId).WithName(current.Name), cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task TrashAsync(string id, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
+
+        // Proton's client moves to the Drive's trash; deleting for good is a different call, never made here.
+        await client.DeleteAsync(current, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var file = new FileInfo(localFilePath);
+
+        // The SHA-1 lets Proton's client check that what reached the Drive is what was read here. If the file
+        // changes in the meantime, the check fails and the upload with it, rather than storing a mix.
+        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };
+
+        var info = NodeInfo<string>.File()
+            .WithParentId(parentId)
+            .WithName(file.Name)
+            .WithSize(file.Length)
+            .WithLastWriteTimeUtc(file.LastWriteTimeUtc);
+
+        var plain = new PlainFile(file);
+
+        await using var revision = await client.CreateFileAsync(
+            info,
+            tempFileName: null,
+            plain,
+            plain,
+            p => progress?.Report(p.Maximum > 0 ? Math.Clamp(p.Ratio, 0, 1) : 0),
+            cancellationToken).ConfigureAwait(false);
+
+        await using (var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
+        {
+            await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
+        }
+
+        await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
+        progress?.Report(1);
+    }
+
+    public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
+        var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+        var created = false;
+
+        try
+        {
+            await using (var source = await client.OpenFileForReadingAsync(current, cancellationToken).ConfigureAwait(false))
+            await using (var destination = new FileStream(temporary, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous,
+            }))
+            {
+                created = true;
+
+                // Proton's client checks the content against what the Drive says it should be as it goes.
+                await source.CopyContentToAsync(new ProgressStream(destination, source.Size, progress), cancellationToken).ConfigureAwait(false);
+                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+                destination.Flush(flushToDisk: true);
+            }
+
+            if (current.LastWriteTimeUtc != default)
+            {
+                File.SetLastWriteTimeUtc(temporary, current.LastWriteTimeUtc);
+            }
+
+            // Never over an existing file: the name must still be free when the download is complete.
+            File.Move(temporary, localFilePath, overwrite: false);
+        }
+        finally
+        {
+            // Only ever the file this download made: a file of that name that was there before is not touched.
+            if (created)
+            {
+                File.Delete(temporary);
+            }
+        }
+
+        progress?.Report(1);
+    }
+
+    private static DriveItem ToItem(NodeInfo<string> info, string id, string folderId)
+    {
+        var isFolder = info.Attributes.HasFlag(FileAttributes.Directory);
+
+        return new DriveItem(
+            id,
+            info.ParentId ?? folderId,
+            info.Name,
+            isFolder,
+            isFolder || info.Size < 0 ? null : info.Size,
+            info.LastWriteTimeUtc == default ? null : info.LastWriteTimeUtc);
+    }
+
+    private static async Task<ReadOnlyMemory<byte>> Sha1Async(string path, CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+
+        // SHA-1 because that is the checksum Proton's Drive keeps; it guards against corruption, not tampering.
+#pragma warning disable CA5350
+        return await SHA1.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+#pragma warning restore CA5350
+    }
+
+    private static Task<NodeInfo<string>> CurrentAsync(IFileSystemClient<string> client, string id, CancellationToken cancellationToken) =>
+        client.GetInfoAsync(NodeInfo<string>.Empty().WithId(id), cancellationToken);
+
+    /// <summary>A local file as the upload sees it: its times, and nothing extra (no thumbnail, no photo metadata).</summary>
+    private sealed class PlainFile(FileInfo file) : IThumbnailProvider, IFileMetadataProvider
+    {
+        public DateTime CreationTimeUtc => file.CreationTimeUtc;
+
+        public DateTime LastWriteTimeUtc => file.LastWriteTimeUtc;
+
+        public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken) =>
+            Task.FromResult<ReadOnlyMemory<byte>?>(null);
+
+        public Task<FileMetadata?> GetMetadataAsync() => Task.FromResult<FileMetadata?>(null);
+
+        public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
+    }
+
+    /// <summary>Reports how much of a known total has been written through it.</summary>
+    private sealed class ProgressStream(Stream inner, long total, IProgress<double>? progress) : Stream
+    {
+        private long _written;
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => inner.Length;
+
+        public override long Position
+        {
+            get => inner.Position;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            inner.Write(buffer, offset, count);
+            Advance(count);
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            Advance(buffer.Length);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        private void Advance(int count)
+        {
+            _written += count;
+            if (total > 0)
+            {
+                progress?.Report(Math.Min(1, (double)_written / total));
+            }
+        }
+    }
+}

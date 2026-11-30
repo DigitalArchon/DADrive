@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DA Drive
+GenericName=File Sync
+Comment=Unofficial sync client for Proton Drive
+Exec=dadrive
+Icon=dadrive
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=sync;cloud;drive;backup;
+StartupWMClass=dadrive

@@ -35,7 +35,7 @@ index 60ed00f..1d3ac6a 100644
 -            new FileNameFactory<long>(settings.DeletedNamePattern),
 -            client);
 -
-+        // Stowage: Proton's client wraps the local client here in a decorator that, when moving an item to
++        // DA Drive: Proton's client wraps the local client here in a decorator that, when moving an item to
 +        // the Recycle Bin fails, deletes it permanently instead. That fallback is left out on purpose:
 +        // a local removal that cannot be made recoverable must fail, not destroy the item.
          var transferAbortionClient = new TransferAbortionCapableFileSystemClientDecorator<long>(

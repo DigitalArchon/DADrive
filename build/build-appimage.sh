@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds Stowage-<version>-x86_64.AppImage, reproducibly: the same commit gives the same file, byte for byte.
+# Builds DA Drive-<version>-x86_64.AppImage, reproducibly: the same commit gives the same file, byte for byte.
 #
 #   build/build-appimage.sh [--clean] [--image-only] [<output folder>]   (default output: ./out)
 #
-#   --clean        build Stowage's own projects from nothing (their bin/ and obj/ are removed first)
+#   --clean        build DA Drive's own projects from nothing (their bin/ and obj/ are removed first)
 #   --image-only   stop at the file system image, without the AppImage runtime in front of it
 #
 # How it stays reproducible:
@@ -75,26 +75,26 @@ fi
 # --- The app and the service, each self-contained, in sibling folders (they use different versions of
 # some of the same libraries, so they cannot share one).
 appdir="$work/AppDir"
-lib="$appdir/usr/lib/stowage"
+lib="$appdir/usr/lib/dadrive"
 
 publish() {
     "$dotnet" publish "$root/src/$1/$1.csproj" -c Release -r linux-x64 --self-contained \
         -p:ContinuousIntegrationBuild=true -p:DebugType=none -p:DebugSymbols=false \
-        "-p:PathMap=$root=/stowage" -o "$2" -v q -nologo
+        "-p:PathMap=$root=/dadrive" -o "$2" -v q -nologo
 }
 
-publish Stowage.App "$lib/app"
-publish Stowage.Daemon "$lib/daemon"
+publish DADrive.App "$lib/app"
+publish DADrive.Daemon "$lib/daemon"
 
 install -D -m 755 "$root/build/appimage/AppRun" "$appdir/AppRun"
-install -D -m 644 "$root/build/appimage/stowage.desktop" "$appdir/stowage.desktop"
-install -D -m 644 "$root/build/appimage/stowage.desktop" "$appdir/usr/share/applications/stowage.desktop"
-install -D -m 644 "$root/src/Stowage.App/Assets/stowage.png" "$appdir/stowage.png"
-install -D -m 644 "$root/src/Stowage.App/Assets/stowage.png" "$appdir/usr/share/icons/hicolor/256x256/apps/stowage.png"
-ln -s stowage.png "$appdir/.DirIcon"
+install -D -m 644 "$root/build/appimage/dadrive.desktop" "$appdir/dadrive.desktop"
+install -D -m 644 "$root/build/appimage/dadrive.desktop" "$appdir/usr/share/applications/dadrive.desktop"
+install -D -m 644 "$root/src/DADrive.App/Assets/dadrive.png" "$appdir/dadrive.png"
+install -D -m 644 "$root/src/DADrive.App/Assets/dadrive.png" "$appdir/usr/share/icons/hicolor/256x256/apps/dadrive.png"
+ln -s dadrive.png "$appdir/.DirIcon"
 
-# Licences: Stowage's own, and those of Proton's code it is built on.
-doc="$appdir/usr/share/doc/stowage"
+# Licences: DA Drive's own, and those of Proton's code it is built on.
+doc="$appdir/usr/share/doc/dadrive"
 install -D -m 644 "$root/LICENSE" "$doc/LICENSE"
 install -D -m 644 "$root/upstream/windows-drive/LICENSE.md" "$doc/windows-drive/LICENSE.md"
 install -D -m 644 "$root/upstream/windows-drive/LICENSE-MIT.md" "$doc/windows-drive/LICENSE-MIT.md"
@@ -105,7 +105,7 @@ install -D -m 644 "$root/upstream/dotnet-crypto/LICENSE.txt" "$doc/dotnet-crypto
 # execute bit; everything else is read-only data.
 find "$appdir" -type d -exec chmod 755 {} +
 find "$appdir" -type f -exec chmod 644 {} +
-chmod 755 "$appdir/AppRun" "$lib/app/stowage" "$lib/daemon/stowage-daemon"
+chmod 755 "$appdir/AppRun" "$lib/app/dadrive" "$lib/daemon/dadrive-daemon"
 find "$appdir" -type f -name '*.so' -exec chmod 755 {} +
 find "$appdir" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
 
@@ -115,7 +115,7 @@ mksquashfs "$appdir" "$work/image.squashfs" -noappend -quiet -no-progress \
 
 mkdir -p "$out"
 if $image_only; then
-    target="$out/Stowage-$version-x86_64.squashfs"
+    target="$out/DADrive-$version-x86_64.squashfs"
     cp "$work/image.squashfs" "$target.part"
 else
     # The runtime, checked against its pinned hash on every build, not only when it is fetched.
@@ -127,7 +127,7 @@ else
     fi
     echo "$RUNTIME_SHA256  $runtime" | sha256sum --check --quiet
 
-    target="$out/Stowage-$version-x86_64.AppImage"
+    target="$out/DADrive-$version-x86_64.AppImage"
     cat "$runtime" "$work/image.squashfs" > "$target.part"
     chmod 755 "$target.part"
 fi

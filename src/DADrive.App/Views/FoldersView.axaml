@@ -1,0 +1,149 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:DADrive.App.ViewModels"
+             xmlns:ipc="using:DADrive.Ipc"
+             xmlns:app="using:DADrive.App"
+             x:Class="DADrive.App.Views.FoldersView"
+             x:DataType="vm:FoldersViewModel">
+  <DockPanel>
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
+      <StackPanel Spacing="2">
+        <TextBlock Classes="h1" Text="Folders" />
+        <TextBlock Classes="muted" Text="Folders on this computer kept in sync with folders on your Drive." />
+      </StackPanel>
+      <Button Grid.Column="1" Classes="accent" VerticalAlignment="Center" Command="{Binding StartAddingCommand}" IsVisible="{Binding !IsAdding}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <PathIcon Data="{StaticResource PlusIcon}" Width="14" Height="14" />
+          <TextBlock Text="Add a folder" />
+        </StackPanel>
+      </Button>
+    </Grid>
+
+    <!-- Adding a folder, in three steps. -->
+    <Border DockPanel.Dock="Top" Classes="card" IsVisible="{Binding IsAdding}" Margin="0,0,0,16" Padding="20">
+      <StackPanel Spacing="14">
+        <StackPanel IsVisible="{Binding IsStep1}" Spacing="10">
+          <TextBlock Classes="h2" Text="1. Choose a folder on this computer" />
+          <TextBlock Classes="muted wrap" Text="Everything in it, at any depth, will be synced. A folder of its own, such as one in your home folder, works best." />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Text="{Binding LocalPath}" Watermark="/home/you/Documents" />
+            <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose…" Click="ChooseLocalFolder" />
+          </Grid>
+        </StackPanel>
+
+        <StackPanel IsVisible="{Binding IsStep2}" Spacing="10">
+          <TextBlock Classes="h2" Text="2. Choose where it goes on your Drive" />
+          <ItemsControl ItemsSource="{Binding Picker.Path}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:Crumb">
+                <StackPanel Orientation="Horizontal">
+                  <Button Classes="link" Content="{Binding Name}"
+                          Command="{Binding $parent[ItemsControl].((vm:FoldersViewModel)DataContext).Picker.GoToCommand}" CommandParameter="{Binding}" />
+                  <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <ListBox ItemsSource="{Binding Picker.Folders}" MaxHeight="220" MinHeight="120" DoubleTapped="OpenPickedFolder" x:Name="PickerList">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="ipc:DriveItemInfo">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                  <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" />
+                  <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="Sync with:" Classes="muted" />
+            <PathIcon Data="{StaticResource FolderIcon}" Width="14" Height="14" Foreground="{DynamicResource SystemAccentColor}" />
+            <TextBlock Text="{Binding Picker.CurrentName}" FontWeight="SemiBold" />
+          </StackPanel>
+          <TextBlock Classes="small muted" Text="Double-click a folder to go into it, or make a new one here." />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Text="{Binding Picker.NewFolderName}" Watermark="New folder here…" />
+            <Button Grid.Column="1" Margin="8,0,0,0" Content="Create" Command="{Binding Picker.CreateFolderCommand}" />
+          </Grid>
+        </StackPanel>
+
+        <StackPanel IsVisible="{Binding IsStep3}" Spacing="10">
+          <TextBlock Classes="h2" Text="3. Check and start" />
+          <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto">
+            <TextBlock Classes="muted" Text="This computer" Margin="0,0,16,4" />
+            <TextBlock Grid.Column="1" Text="{Binding LocalPath}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Row="1" Classes="muted" Text="Your Drive" Margin="0,0,16,0" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Picker.CurrentName}" />
+          </Grid>
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
+          <TextBlock Classes="wrap" Text="{Binding PreviewText}" IsVisible="{Binding PreviewText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <TextBlock Classes="wrap error" Text="{Binding PreviewProblem}" IsVisible="{Binding PreviewProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+          <Button Content="Cancel" Command="{Binding CancelAddingCommand}" />
+          <Button Content="Back" Command="{Binding BackCommand}" IsVisible="{Binding !IsStep1}" />
+          <Button Classes="accent" Content="Next" Command="{Binding NextCommand}" IsVisible="{Binding !IsStep3}" />
+          <Button Classes="accent" Content="Start syncing" Command="{Binding AddCommand}" IsVisible="{Binding IsStep3}" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <Panel>
+      <TextBlock Classes="muted" Text="No folders yet." IsVisible="{Binding !HasFolders}" />
+      <ScrollViewer>
+        <ItemsControl ItemsSource="{Binding Folders}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Spacing="10" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:FolderItemViewModel">
+              <Border Classes="card">
+                <StackPanel Spacing="10">
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <PathIcon Data="{StaticResource FolderIcon}" Margin="0,2,14,0" VerticalAlignment="Top" Foreground="{DynamicResource SystemAccentColor}" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Classes="h2" Text="{Binding LocalName}" />
+                      <TextBlock Classes="small muted" Text="{Binding LocalPath}" TextTrimming="CharacterEllipsis" />
+                      <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Classes="small muted" Text="Synced with" />
+                        <PathIcon Data="{StaticResource CloudIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" />
+                        <TextBlock Classes="small" Text="{Binding RemoteName}" />
+                      </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                      <PathIcon Data="{Binding StatusIcon, Converter={x:Static app:IconConverter.Instance}}" Width="14" Height="14" />
+                      <TextBlock Classes="small" Text="{Binding StatusText}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock Classes="error wrap small" Text="{Binding Problem}" IsVisible="{Binding HasProblem}" />
+                  <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
+                    <Button Content="Open folder" Command="{Binding OpenCommand}" />
+                    <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
+                    <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />
+                  </StackPanel>
+                  <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBlock Classes="wrap" VerticalAlignment="Center"
+                                 Text="Stop syncing this folder? Its files stay where they are, on this computer and on your Drive." />
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                        <Button Content="Cancel" Command="{Binding CancelRemoveCommand}" />
+                        <Button Classes="accent" Content="Stop syncing" Command="{Binding RemoveCommand}" />
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Panel>
+  </DockPanel>
+</UserControl>

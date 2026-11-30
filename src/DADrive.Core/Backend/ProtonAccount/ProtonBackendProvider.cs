@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.Immutable;
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Agent.Volumes;
+using Proton.Drive.Sdk.Sync.Client.Authentication;
+using Proton.Drive.Sdk.Sync.Client.Authentication.Contracts;
+using Proton.Drive.Sdk.Sync.Client.Configuration;
+using Proton.Drive.Sdk.Sync.Client.Cryptography;
+using Proton.Drive.Sdk.Sync.Client.Volumes;
+using Proton.Drive.Sdk.Sync.Client.Volumes.Contracts;
+using Proton.Drive.Shared.Repository;
+using DADrive.Secrets;
+
+namespace DADrive.Core.Backend.ProtonAccount;
+
+/// <summary>Signs in to Proton through the browser, resumes the session at startup, and signs out.</summary>
+public sealed class ProtonBackendProvider : IBackendProvider
+{
+    private static readonly TimeSpan SignOutLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>For ending the session of a sign-in that was cancelled or failed: the user is waiting on it.</summary>
+    private static readonly TimeSpan AbandonLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SetUpLimit = TimeSpan.FromMinutes(2);
+
+    private readonly ILoggerFactory _loggerFactory;
+    private readonly ProtonApiSettings _settings;
+    private readonly ILogger _logger;
+
+    public ProtonBackendProvider(ILoggerFactory loggerFactory)
+        : this(loggerFactory, ProtonApiSettings.Proton)
+    {
+    }
+
+    internal ProtonBackendProvider(ILoggerFactory loggerFactory, ProtonApiSettings settings)
+    {
+        _loggerFactory = loggerFactory;
+        _settings = settings;
+        _logger = loggerFactory.CreateLogger<ProtonBackendProvider>();
+    }
+
+    public string Kind => "proton";
+
+    /// <summary>
+    /// The account signed in last time, without waiting for Proton: the session is resumed in the background, and
+    /// the backend says when it is ready. Nothing is stored without the vault, so there is nothing to restore.
+    /// </summary>
+    public Task<IDriveBackend?> RestoreAsync(SecretVault? vault, CancellationToken cancellationToken)
+    {
+        if (ProtonAccountRecord.Load(vault) is not { } account)
+        {
+            return Task.FromResult<IDriveBackend?>(null);
+        }
+
+        var api = ProtonApi.Create(vault, _loggerFactory, _settings);
+        var backend = new ProtonDriveBackend(api, account, _loggerFactory.CreateLogger<ProtonDriveBackend>());
+        backend.ResumeInBackground();
+
+        return Task.FromResult<IDriveBackend?>(backend);
+    }
+
+    public async Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken)
+    {
+        // A session left over from an account whose session ended is not used again.
+        Forget(vault);
+
+        var api = ProtonApi.Create(vault, _loggerFactory, _settings);
+        try
+        {
+            var auth = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.AuthHttpClientName);
+            var pending = await ForkSignIn.StartAsync(auth, cancellationToken).ConfigureAwait(false);
+
+            return new SignInStart(pending.Url, CompleteSignInAsync(api, auth, pending, vault, cancellationToken));
+        }
+        catch
+        {
+            await api.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public async Task SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)
+    {
+        if (backend is ProtonDriveBackend proton)
+        {
+            await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
+        }
+
+        Forget(vault);
+    }
+
+    /// <summary>Removes everything stored for the account: the session, the key passphrase, the account record.</summary>
+    internal static void Forget(SecretVault? vault)
+    {
+        if (vault is null)
+        {
+            return;
+        }
+
+        foreach (var name in new[] { "Session", "KeyPassphrases" })
+        {
+            vault.Delete(VaultRepositoryFactory.ItemPrefix + name);
+        }
+
+        vault.Delete(ProtonAccountRecord.ItemName);
+    }
+
+    private async Task<IDriveBackend> CompleteSignInAsync(ProtonApi api, HttpClient auth, ForkSignIn.Pending pending, SecretVault? vault, CancellationToken cancellationToken)
+    {
+        var authentication = api.Services.GetRequiredService<IAuthenticationService>();
+        var forked = false;
+        try
+        {
+            var fork = await ForkSignIn.WaitAsync(auth, pending, cancellationToken).ConfigureAwait(false);
+            forked = true;
+
+            using var setUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            setUp.CancelAfter(SetUpLimit);
+
+            var account = await SetUpSessionAsync(api, authentication, fork, setUp.Token).ConfigureAwait(false);
+            account.Save(vault);
+
+            _logger.LogInformation("Signed in to Proton; main volume {VolumeId}", account.VolumeId);
+
+            var backend = new ProtonDriveBackend(api, account, _loggerFactory.CreateLogger<ProtonDriveBackend>());
+            backend.SetReady();
+
+            return backend;
+        }
+        catch (Exception ex)
+        {
+            if (forked)
+            {
+                // Proton made a session for DA Drive; it is ended rather than left behind.
+                try
+                {
+                    await authentication.EndSessionAsync().WaitAsync(AbandonLimit, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    _logger.LogWarning("Proton did not answer the sign-out of the unfinished session in time");
+                }
+            }
+
+            Forget(vault);
+            await api.DisposeAsync().ConfigureAwait(false);
+
+            if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                throw new SignInException("Proton took too long to answer while setting up the account");
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Hands the forked session to Proton's session handling, unlocks the account's keys with the key password, and
+    /// finds "My files".
+    /// </summary>
+    private static async Task<ProtonAccountRecord> SetUpSessionAsync(ProtonApi api, IAuthenticationService authentication, ForkedSession fork, CancellationToken cancellationToken)
+    {
+        var sessions = api.Services.GetRequiredService<IProtectedRepository<Session>>();
+        var passphrases = api.Services.GetRequiredService<IProtectedRepository<KeyPassphrases>>();
+        var keyPassword = Encoding.UTF8.GetBytes(fork.KeyPassword);
+
+        // Proton tries every passphrase it has on a key it cannot match by ID, so one entry is enough to start;
+        // it is filed under the user's key IDs once they are known.
+        passphrases.Set(new KeyPassphrases(new Dictionary<string, ReadOnlyMemory<byte>> { ["fork"] = keyPassword }));
+        sessions.Set(new Session
+        {
+            Id = fork.SessionId,
+            AccessToken = fork.AccessToken,
+            RefreshToken = fork.RefreshToken,
+            Scopes = fork.Scopes.ToImmutableList(),
+            UserId = fork.UserId,
+            PasswordMode = PasswordMode.Single,
+        });
+
+        var started = await authentication.StartSessionAsync(cancellationToken).ConfigureAwait(false);
+        if (!started.IsSuccess)
+        {
+            throw new SignInException(started.Response.Error is { Length: > 0 } error
+                ? $"Proton did not accept the new session: {error}"
+                : "Proton did not accept the new session");
+        }
+
+        var user = await api.Services.GetRequiredService<IUserClient>().GetUserAsync(cancellationToken).ConfigureAwait(false);
+        if (user.Keys.Count > 0)
+        {
+            passphrases.Set(new KeyPassphrases(user.Keys.ToDictionary(key => key.Id, _ => (ReadOnlyMemory<byte>)keyPassword)));
+        }
+
+        bool unlocked;
+        try
+        {
+            var address = await api.Services.GetRequiredService<IAddressKeyProvider>().GetUserDefaultAddressAsync(cancellationToken).ConfigureAwait(false);
+            unlocked = address.GetPrimaryKey().PrivateKeyIsUnlocked;
+        }
+        catch (Exception ex) when (ex is KeyPassphraseUnavailableException or System.Security.Cryptography.CryptographicException)
+        {
+            unlocked = false;
+        }
+
+        if (!unlocked)
+        {
+            throw new SignInException("The account's keys could not be unlocked with what the browser handed over. Sign in again.");
+        }
+
+        var volume = await MainVolumeAsync(api, cancellationToken).ConfigureAwait(false);
+
+        return new ProtonAccountRecord(user.Id, user.EmailAddress, volume.Id, volume.RootShareId, volume.RootLinkId);
+    }
+
+    /// <summary>
+    /// The account's Drive. A new account may not have one yet: Proton's apps make it on first use, and so does
+    /// DA Drive. One that exists but is not active (locked after a password reset) is left for Proton's own apps.
+    /// </summary>
+    private static async Task<VolumeInfo> MainVolumeAsync(ProtonApi api, CancellationToken cancellationToken)
+    {
+        var volumes = api.Services.GetRequiredService<IActiveVolumeService>();
+        if (await volumes.GetMainVolumeAsync(cancellationToken).ConfigureAwait(false) is { } main)
+        {
+            return main;
+        }
+
+        var all = await api.Services.GetRequiredService<IVolumeClient>().GetVolumesAsync(cancellationToken).ConfigureAwait(false);
+        if (all.Any(v => v.Type == VolumeType.Main))
+        {
+            throw new SignInException("The account's Drive is not active (it may be locked after a password reset). Open Proton Drive in the browser to restore it, then sign in again.");
+        }
+
+        return await volumes.CreateMainVolumeAsync(cancellationToken).ConfigureAwait(false);
+    }
+}

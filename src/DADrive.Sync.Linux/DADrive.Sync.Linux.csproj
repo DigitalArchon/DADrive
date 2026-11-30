@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>DADrive.Sync.Linux</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../DADrive.Sync.Safety/DADrive.Sync.Safety.csproj" />
+    <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Shared/Proton.Drive.Shared.csproj" />
+    <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Proton.Drive.Sdk.Sync.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DADrive.Sync.Linux.Tests" />
+    <InternalsVisibleTo Include="DADrive.Sync.EngineTests" />
+    <InternalsVisibleTo Include="DADrive.Core" />
+    <InternalsVisibleTo Include="DADrive.Core.Tests" />
+  </ItemGroup>
+
+</Project>

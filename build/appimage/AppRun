@@ -9,9 +9,9 @@ here=$(dirname "$(readlink -f "$0")")
 case "${1:-}" in
     --daemon)
         shift
-        exec "$here/usr/lib/stowage/daemon/stowage-daemon" "$@"
+        exec "$here/usr/lib/dadrive/daemon/dadrive-daemon" "$@"
         ;;
     *)
-        exec "$here/usr/lib/stowage/app/stowage" "$@"
+        exec "$here/usr/lib/dadrive/app/dadrive" "$@"
         ;;
 esac

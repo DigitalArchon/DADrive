@@ -1,10 +1,23 @@
-# Stowage
+# DA Drive
 
 An unofficial Linux desktop client for Proton Drive.
 
 > **This is a third-party application not officially supported by Proton.**
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
+
+## Why the name doesn't say "Proton Drive"
+
+The obvious name would have said what this is, something like "Proton Drive for Linux
+(unofficial)". **Proton does not allow that.** Its rules for third-party Drive apps say:
+
+> Your application must not use Proton logos, trademarks, or design elements. It must be
+> clearly distinguishable as an unofficial, third-party product.
+
+([Proton Drive SDK: Product and legal requirements](https://github.com/ProtonDriveApps/sdk#product-and-legal-requirements))
+
+An app that breaks these rules can be limited or blocked from Proton's servers. So this app
+has a name of its own, DA Drive, and says what it is in its description instead.
 
 **Status: early development. Nothing here is usable yet, and nothing here should be
 pointed at an account that holds data you care about.**
@@ -35,10 +48,10 @@ What exists so far:
   of its own, and is deleted when it is turned off.
 - The connection to Proton, on the same API code Proton's Windows app uses (sessions and
   token refresh, retries, TLS pinning, the Drive's change feed), with the parts that report
-  to Proton left out. Signing in happens in the browser, on Proton's own page; Stowage never
+  to Proton left out. Signing in happens in the browser, on Proton's own page; DA Drive never
   sees the password. Certificates must pass the ordinary checks *and* carry one of Proton's
   pinned keys. Tested on two different Proton accounts: sign-in, the Drive browser,
-  two-way sync, restarts, conflicts and a few hundred files worked, and files Stowage
+  two-way sync, restarts, conflicts and a few hundred files worked, and files DA Drive
   uploaded opened in Proton's web app and the other way round. Those were short runs, not
   a track record.
 
@@ -47,8 +60,8 @@ Not there yet: thumbnails, starting at login, long runs on real accounts.
 To try the app on the stand-in Drive (nothing leaves the computer):
 
 ```
-build/publish-dev.sh /tmp/stowage
-STOWAGE_BACKEND=test /tmp/stowage/app/stowage
+build/publish-dev.sh /tmp/dadrive
+DADRIVE_BACKEND=test /tmp/dadrive/app/dadrive
 ```
 
 ## What it is meant to be
@@ -72,8 +85,8 @@ Proton's sources are used at pinned commits with a few small patches, kept in
 removes the Windows client's fallback of deleting a local file permanently when moving
 it to the Recycle Bin fails.
 
-Stowage tells Proton what it is, as Proton asks of third-party apps: its requests carry
-`x-pm-appversion: external-drive-stowage@<version>-alpha`. It sends no telemetry, error
+DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
+`x-pm-appversion: external-drive-dadrive@<version>-alpha`. It sends no telemetry, error
 reports or reports of failed pin checks, and asks for no feature flags; besides the work
 itself, the only regular request is the Drive's change feed, at the pace Proton's own app
 uses: every 90 seconds or so, one request for all the sync folders on the Drive, as in
@@ -88,11 +101,11 @@ Needs git, bash, cargo and the .NET SDK version named in `global.json`, unpacked
 ```
 build/fetch-upstream.sh    # fetch Proton's sources at the pinned commits into ./upstream
 build/build-upstream.sh    # build the crypto library, the SDK and the engine
-./.dotnet/dotnet test --project tests/Stowage.Sync.Linux.Tests/Stowage.Sync.Linux.Tests.csproj   # the file layer
-./.dotnet/dotnet test --project tests/Stowage.Sync.EngineTests/Stowage.Sync.EngineTests.csproj   # the engine on top of it
-./.dotnet/dotnet test --project tests/Stowage.Secrets.Tests/Stowage.Secrets.Tests.csproj   # the secrets store
-./.dotnet/dotnet test --project tests/Stowage.Core.Tests/Stowage.Core.Tests.csproj   # the sync service and its program
-./.dotnet/dotnet test --project tests/Stowage.App.Tests/Stowage.App.Tests.csproj   # the app's screens (drawn headless)
+./.dotnet/dotnet test --project tests/DADrive.Sync.Linux.Tests/DADrive.Sync.Linux.Tests.csproj   # the file layer
+./.dotnet/dotnet test --project tests/DADrive.Sync.EngineTests/DADrive.Sync.EngineTests.csproj   # the engine on top of it
+./.dotnet/dotnet test --project tests/DADrive.Secrets.Tests/DADrive.Secrets.Tests.csproj   # the secrets store
+./.dotnet/dotnet test --project tests/DADrive.Core.Tests/DADrive.Core.Tests.csproj   # the sync service and its program
+./.dotnet/dotnet test --project tests/DADrive.App.Tests/DADrive.App.Tests.csproj   # the app's screens (drawn headless)
 tests/run-keyring-tests.sh [<ssh-host>]   # the keyring, on a private throwaway keyring
 tests/run-on-host.sh <ssh-host>    # all suites on another machine, e.g. one with btrfs
 ```
@@ -109,10 +122,10 @@ is pinned (the .NET SDK, NuGet packages by lock file, Proton's sources by commit
 mksquashfs by version, the AppImage runtime by version and SHA-256 in
 `build/appimage/runtime.lock`), file times come from the commit, and the build folder
 leaves no trace in the output. Inside the AppImage, the background service is started
-through the AppImage itself (`Stowage-….AppImage --daemon`), so it keeps running after
+through the AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after
 the window is closed.
 
-The tests work on real files and must run on ext4 or btrfs. Set `STOWAGE_TEST_DIR` to
+The tests work on real files and must run on ext4 or btrfs. Set `DADRIVE_TEST_DIR` to
 choose where.
 
 ## Rules this project holds itself to

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DADrive.App.Services;
+using DADrive.Ipc;
+
+namespace DADrive.App.ViewModels;
+
+/// <summary>One line of the activity list.</summary>
+public sealed class ActivityItemViewModel(ActivityInfo info)
+{
+    public string Name { get; } = info.Name;
+
+    public string Folder { get; } = string.IsNullOrEmpty(info.Folder) ? string.Empty : info.Folder;
+
+    public string Icon { get; } = info.Direction switch
+    {
+        TransferDirection.Upload or TransferDirection.Download when info.IsFolder => "FolderIcon",
+        TransferDirection.Upload => "UploadIcon",
+        TransferDirection.Download => "DownloadIcon",
+        TransferDirection.RemoveFromDrive or TransferDirection.RemoveHere => "TrashIcon",
+        _ => "SyncIcon",
+    };
+
+    public string What { get; } = (info.Direction, info.Status) switch
+    {
+        (_, ActivityStatus.Failed) => "Failed: " + (info.Error ?? "unknown error"),
+        (TransferDirection.Upload, ActivityStatus.Done) when info.IsFolder => "Folder created on the Drive",
+        (TransferDirection.Download, ActivityStatus.Done) when info.IsFolder => "Folder created here",
+        (_, ActivityStatus.Skipped) => "Skipped",
+        (_, ActivityStatus.Cancelled) => "Cancelled",
+        (TransferDirection.Upload, ActivityStatus.Done) => "Uploaded",
+        (TransferDirection.Download, ActivityStatus.Done) => "Downloaded",
+        (TransferDirection.RemoveFromDrive, ActivityStatus.Done) => "Moved to the Drive's trash",
+        (TransferDirection.RemoveHere, ActivityStatus.Done) => "Moved to the Trash",
+        (_, ActivityStatus.Done) => "Done",
+        (TransferDirection.Upload, _) => "Uploading",
+        (TransferDirection.Download, _) => "Downloading",
+        (TransferDirection.RemoveFromDrive, _) => "Moving to the Drive's trash",
+        (TransferDirection.RemoveHere, _) => "Moving to the Trash",
+        _ => "Working",
+    };
+
+    public string When { get; } = Desktop.Ago(info.UpdatedUtc);
+
+    public double Progress { get; } = info.Progress * 100;
+
+    public bool ShowProgress { get; } = info.Status is ActivityStatus.InProgress && info.Direction is TransferDirection.Upload or TransferDirection.Download;
+
+    public bool IsFailed { get; } = info.Status is ActivityStatus.Failed;
+}
+
+public sealed partial class OverviewViewModel(IServiceClient service, Action<string> report, Action<PageViewModel> navigate) : PageViewModel(service, report)
+{
+    public override string Title => "Overview";
+
+    public override string Icon => "OverviewIcon";
+
+    public IReadOnlyList<PageViewModel> Pages { get; set; } = [];
+
+    public ObservableCollection<ActivityItemViewModel> Activity { get; } = [];
+
+    [ObservableProperty]
+    public partial string Headline { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string Detail { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string HeadlineIcon { get; set; } = "CheckIcon";
+
+    [ObservableProperty]
+    public partial bool HasFolders { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasActivity { get; set; }
+
+    [ObservableProperty]
+    public partial string StorageText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial double StoragePercent { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasStorage { get; set; }
+
+    public override void Update(ServiceState state)
+    {
+        HasFolders = state.Folders.Count > 0;
+        var inProgress = state.Activity.Count(a => a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting);
+        var failed = state.Folders.Count(f => f.Status is FolderStatus.Failed or FolderStatus.Missing);
+
+        (Headline, HeadlineIcon) = state.Status switch
+        {
+            OverallStatus.NotSyncing => ("No folders are being synced yet", "InfoIcon"),
+            OverallStatus.Starting => ("Getting ready…", "SyncIcon"),
+            OverallStatus.UpToDate => ("Everything is up to date", "CheckIcon"),
+            OverallStatus.Syncing => (inProgress > 0 ? $"Syncing {inProgress} item{(inProgress == 1 ? string.Empty : "s")}…" : "Syncing…", "SyncIcon"),
+            OverallStatus.Paused => ("Syncing is paused", "PauseIcon"),
+            OverallStatus.NeedsAttention => ("Something needs your attention", "WarningIcon"),
+            OverallStatus.Offline => ("Offline: changes will sync when the connection is back", "WarningIcon"),
+            _ => ("Syncing has run into a problem", "WarningIcon"),
+        };
+
+        Detail = state.Status switch
+        {
+            OverallStatus.NotSyncing => "Add a folder to keep it in sync with your Drive.",
+            OverallStatus.NeedsAttention when failed > 0 => "A sync folder is missing or has been replaced. See Folders.",
+            OverallStatus.NeedsAttention when state.HeldFolderRemovals.Count + state.HeldMassRemovals.Count > 0 => "Sync is holding back removals until you say so; see above.",
+            OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
+            _ => $"{state.Folders.Count} folder{(state.Folders.Count == 1 ? string.Empty : "s")} synced",
+        };
+
+        HasStorage = state.Account.TotalBytes is > 0;
+        if (state.Account is { UsedBytes: { } used, TotalBytes: { } total } && total > 0)
+        {
+            StoragePercent = Math.Clamp(100.0 * used / total, 0, 100);
+            StorageText = $"{Desktop.Bytes(used)} of {Desktop.Bytes(total)} used";
+        }
+
+        Activity.Clear();
+        foreach (var item in state.Activity.Take(100))
+        {
+            Activity.Add(new ActivityItemViewModel(item));
+        }
+
+        HasActivity = Activity.Count > 0;
+    }
+
+    [RelayCommand]
+    private Task SyncNowAsync() => TryAsync(() => Service.CallAsync(Methods.SyncNow));
+
+    [RelayCommand]
+    private void GoToFolders()
+    {
+        if (Pages.OfType<FoldersViewModel>().FirstOrDefault() is { } folders)
+        {
+            navigate(folders);
+            folders.StartAddingCommand.Execute(null);
+        }
+    }
+}

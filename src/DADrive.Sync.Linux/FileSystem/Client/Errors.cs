@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Text;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using DADrive.Sync.Linux.Interop;
+
+namespace DADrive.Sync.Linux.FileSystem.Client;
+
+/// <summary>Turns Linux error numbers into the error codes the engine decides by.</summary>
+internal static class Errors
+{
+    /// <summary>What the failing call was looking for, which decides how "not there" is reported.</summary>
+    public enum Target
+    {
+        Object,
+        ParentDirectory,
+    }
+
+    public static FileSystemClientException<long> Map(LinuxIoException exception, long id, Target target = Target.Object)
+    {
+        var code = exception.Errno switch
+        {
+            Libc.ENOENT => target == Target.ParentDirectory ? FileSystemErrorCode.DirectoryNotFound : FileSystemErrorCode.PathNotFound,
+            Libc.ENOTDIR => FileSystemErrorCode.DirectoryNotFound,
+
+            // A symbolic link where a file or folder was expected. Links are never synced, so to the engine there is nothing there.
+            Libc.ELOOP => target == Target.ParentDirectory ? FileSystemErrorCode.DirectoryNotFound : FileSystemErrorCode.PathNotFound,
+            Libc.EEXIST or Libc.ENOTEMPTY => FileSystemErrorCode.DuplicateName,
+            Libc.EACCES or Libc.EPERM or Libc.EROFS => FileSystemErrorCode.UnauthorizedAccess,
+            Libc.ENOSPC or Libc.EDQUOT or Libc.EFBIG => FileSystemErrorCode.FreeSpaceExceeded,
+            Libc.ENAMETOOLONG => FileSystemErrorCode.InvalidName,
+            Libc.EBUSY or Libc.ETXTBSY => FileSystemErrorCode.SharingViolation,
+            Libc.EISDIR => FileSystemErrorCode.MetadataMismatch,
+            Libc.EIO => FileSystemErrorCode.LocalStorageError,
+            _ => FileSystemErrorCode.Unknown,
+        };
+
+        // The inner exception names the failed call and the error number, never a path.
+        return new FileSystemClientException<long>($"{code}", code, id, exception);
+    }
+
+    public static T Mapped<T>(Func<T> action, long id, Target target = Target.Object)
+    {
+        try
+        {
+            return action();
+        }
+        catch (LinuxIoException ex)
+        {
+            throw Map(ex, id, target);
+        }
+    }
+
+    public static void Mapped(Action action, long id, Target target = Target.Object)
+    {
+        try
+        {
+            action();
+        }
+        catch (LinuxIoException ex)
+        {
+            throw Map(ex, id, target);
+        }
+    }
+}
+
+/// <summary>
+/// Decides whether a name may be used for a file or folder in a sync folder. Names arrive from the
+/// remote side, so this is a safety check as much as a correctness one: a name must never be able to
+/// point outside the folder it is meant for.
+/// </summary>
+internal static class NameValidator
+{
+    /// <summary>The longest name ext4 and btrfs accept, in bytes of UTF-8.</summary>
+    public const int MaxNameBytes = 255;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    public static bool IsValid(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name is "." or ".." || name.AsSpan().ContainsAny('/', '\0'))
+        {
+            return false;
+        }
+
+        try
+        {
+            return StrictUtf8.GetByteCount(name) <= MaxNameBytes;
+        }
+        catch (ArgumentException)
+        {
+            // Unpaired surrogates: not representable on disk.
+            return false;
+        }
+    }
+
+    public static void ThrowIfInvalid(string? name)
+    {
+        if (!IsValid(name))
+        {
+            throw new FileSystemClientException<long>("The name cannot be used on this file system", FileSystemErrorCode.InvalidName, objectId: 0);
+        }
+    }
+}

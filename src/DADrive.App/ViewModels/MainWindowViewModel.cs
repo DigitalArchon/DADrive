@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DADrive.App.Services;
+using DADrive.Ipc;
+
+namespace DADrive.App.ViewModels;
+
+/// <summary>A held removal, shown across the top of every page until it is answered.</summary>
+public sealed class BannerViewModel(string message, string actionLabel, IAsyncRelayCommand action, string detail)
+{
+    public string Message { get; } = message;
+
+    public string Detail { get; } = detail;
+
+    public string ActionLabel { get; } = actionLabel;
+
+    public IAsyncRelayCommand Action { get; } = action;
+}
+
+public sealed partial class MainWindowViewModel : ViewModelBase
+{
+    private readonly IServiceClient _service;
+    private readonly Action _exitApp;
+    private CancellationTokenSource? _messageTimer;
+
+    public MainWindowViewModel(IServiceClient service, Action exitApp)
+    {
+        _service = service;
+        _exitApp = exitApp;
+
+        Welcome = new WelcomeViewModel(service, ShowMessage);
+        Overview = new OverviewViewModel(service, ShowMessage, page => SelectedPage = page);
+        Folders = new FoldersViewModel(service, ShowMessage);
+        Drive = new DriveViewModel(service, ShowMessage);
+        Settings = new SettingsViewModel(service, ShowMessage);
+        Account = new AccountViewModel(service, ShowMessage);
+        About = new AboutViewModel(service, ShowMessage);
+        Pages = [Overview, Folders, Drive, Settings, Account, About];
+        Overview.Pages = Pages;
+        SelectedPage = Overview;
+
+        service.Changed += (_, _) => Refresh();
+        Refresh();
+    }
+
+    public WelcomeViewModel Welcome { get; }
+
+    public OverviewViewModel Overview { get; }
+
+    public FoldersViewModel Folders { get; }
+
+    public DriveViewModel Drive { get; }
+
+    public SettingsViewModel Settings { get; }
+
+    public AccountViewModel Account { get; }
+
+    public AboutViewModel About { get; }
+
+    public IReadOnlyList<PageViewModel> Pages { get; }
+
+    public ObservableCollection<BannerViewModel> Banners { get; } = [];
+
+    [ObservableProperty]
+    public partial PageViewModel SelectedPage { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsConnected { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsSignedIn { get; set; }
+
+    [ObservableProperty]
+    public partial string ConnectionText { get; set; } = "Starting the sync service…";
+
+    [ObservableProperty]
+    public partial bool CanRetry { get; set; }
+
+    [ObservableProperty]
+    public partial string StatusText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string? Problem { get; set; }
+
+    [ObservableProperty]
+    public partial string? Message { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsTestDrive { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsConfirmingQuit { get; set; }
+
+    /// <summary>Not (yet) connected to the service: the connection screen shows.</summary>
+    public bool ShowConnection => !IsConnected;
+
+    /// <summary>Connected but signed out: the welcome screen shows.</summary>
+    public bool ShowWelcome => IsConnected && !IsSignedIn;
+
+    /// <summary>Connected and signed in: the sidebar and pages show.</summary>
+    public bool ShowShell => IsConnected && IsSignedIn;
+
+    public void ShowMessage(string message)
+    {
+        Message = message;
+        _messageTimer?.Cancel();
+        var timer = _messageTimer = new CancellationTokenSource();
+        _ = Task.Delay(TimeSpan.FromSeconds(8), timer.Token).ContinueWith(
+            _ => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (_messageTimer == timer)
+                {
+                    Message = null;
+                }
+            }),
+            TaskScheduler.Default);
+    }
+
+    [RelayCommand]
+    private void DismissMessage() => Message = null;
+
+    [RelayCommand]
+    private Task RetryAsync() => _service.ConnectAsync();
+
+    [RelayCommand]
+    private void AskToQuit() => IsConfirmingQuit = true;
+
+    [RelayCommand]
+    private void CancelQuit() => IsConfirmingQuit = false;
+
+    /// <summary>Quits the app and the sync service. Never waits on the service for more than a couple of seconds.</summary>
+    [RelayCommand]
+    private async Task QuitAsync()
+    {
+        await _service.QuitServiceAsync();
+        _exitApp();
+    }
+
+    partial void OnSelectedPageChanged(PageViewModel value)
+    {
+        _ = value.ShownAsync();
+    }
+
+    partial void OnIsConnectedChanged(bool value) => NotifyScreens();
+
+    partial void OnIsSignedInChanged(bool value)
+    {
+        NotifyScreens();
+        if (value)
+        {
+            SelectedPage = Overview;
+        }
+    }
+
+    private void NotifyScreens()
+    {
+        OnPropertyChanged(nameof(ShowConnection));
+        OnPropertyChanged(nameof(ShowWelcome));
+        OnPropertyChanged(nameof(ShowShell));
+    }
+
+    private static string Describe(OverallStatus status) => status switch
+    {
+        OverallStatus.NotSyncing => "Not syncing",
+        OverallStatus.Starting => "Starting…",
+        OverallStatus.UpToDate => "Up to date",
+        OverallStatus.Syncing => "Syncing…",
+        OverallStatus.Paused => "Paused",
+        OverallStatus.NeedsAttention => "Needs your attention",
+        OverallStatus.Offline => "Offline",
+        _ => "Something is wrong",
+    };
+
+    private void Refresh()
+    {
+        IsConnected = _service.Status == ConnectionStatus.Connected && _service.State is not null;
+        CanRetry = _service.Status == ConnectionStatus.Unavailable;
+        ConnectionText = _service.Status switch
+        {
+            ConnectionStatus.Unavailable => _service.Problem ?? "The sync service is not running.",
+            _ => _service.Problem ?? "Starting the sync service…",
+        };
+
+        if (_service.State is not { } state)
+        {
+            return;
+        }
+
+        IsSignedIn = state.Account.SignedIn;
+        IsTestDrive = state.Account.BackendKind == "test";
+        Problem = state.Problem;
+        StatusText = Describe(state.Status);
+
+        Welcome.Update(state);
+        foreach (var page in Pages)
+        {
+            page.Update(state);
+        }
+
+        UpdateBanners(state);
+    }
+
+    private void UpdateBanners(ServiceState state)
+    {
+        Banners.Clear();
+
+        foreach (var held in state.HeldFolderRemovals)
+        {
+            Banners.Add(new BannerViewModel(
+                $"The folder \"{held.Name}\" is missing here, but it was not seen being deleted.",
+                "Remove it from the Drive too",
+                new AsyncRelayCommand(() => ConfirmAsync(Methods.ConfirmFolderRemoval, new RemoteIdRequest(held.RemoteFolderId))),
+                "It stays on your Drive until you say otherwise. If it was deleted by mistake, restore it from the Trash and nothing more happens."));
+        }
+
+        foreach (var held in state.HeldMassRemovals)
+        {
+            var toDrive = held.Direction == "ToDrive";
+            Banners.Add(new BannerViewModel(
+                toDrive
+                    ? $"Many files are being removed from your Drive at once ({held.Files}+ so far)."
+                    : $"Many files are being removed from this computer at once ({held.Files}+ so far).",
+                "Go ahead",
+                new AsyncRelayCommand(() => ConfirmAsync(Methods.ConfirmMassRemoval, new DirectionRequest(held.Direction))),
+                toDrive
+                    ? "They are kept on your Drive until you let the removal go ahead. If they were deleted here by mistake, restore them from the Trash first."
+                    : "They are kept on this computer until you let the removal go ahead. Whatever goes is moved to the Trash."));
+        }
+    }
+
+    private async Task ConfirmAsync(string method, object parameters)
+    {
+        try
+        {
+            await _service.CallAsync(method, parameters);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            ShowMessage(ex.Message);
+        }
+    }
+}

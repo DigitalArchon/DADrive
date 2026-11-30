@@ -15,7 +15,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-project="$root/tests/Stowage.Secrets.Tests/Stowage.Secrets.Tests.csproj"
+project="$root/tests/DADrive.Secrets.Tests/DADrive.Secrets.Tests.csproj"
 host=${1:-}
 
 # What runs where the tests are: $1 is the test program.
@@ -41,14 +41,14 @@ env -u DISPLAY -u WAYLAND_DISPLAY GIO_USE_VFS=local \
             exit 1
         fi
         # The throwaway keyring is created with this password and unlocked at once.
-        printf "stowage-test" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-        STOWAGE_TEST_PRIVATE_KEYRING=1 "$1" --filter-class "*KeyringSecretStoreTests" 2>&1 | grep -v "^\[+" | grep -v "^$" | tail -15
+        printf "dadrive-test" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+        DADRIVE_TEST_PRIVATE_KEYRING=1 "$1" --filter-class "*KeyringSecretStoreTests" 2>&1 | grep -v "^\[+" | grep -v "^$" | tail -15
         exit "${PIPESTATUS[0]}"
     ' _ "$exe" || status=1
 
 echo "== keyring that never answers"
 env -u DBUS_SESSION_BUS_ADDRESS \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=$work/silent.sock" STOWAGE_TEST_HANGING_BUS_SOCKET="$work/silent.sock" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$work/silent.sock" DADRIVE_TEST_HANGING_BUS_SOCKET="$work/silent.sock" \
     timeout 120 "$exe" --filter-class "*KeyringSecretStoreTests" 2>&1 | grep -v "^\[+" | grep -v "^$" | tail -15
 [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 
@@ -60,13 +60,13 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1
 if [ -z "$host" ]; then
     "$root/.dotnet/dotnet" build "$project" -v q -clp:ErrorsOnly
     export DOTNET_ROOT="$root/.dotnet"
-    bash -c "$steps" _ "$root/tests/Stowage.Secrets.Tests/bin/Debug/net10.0/linux-x64/Stowage.Secrets.Tests"
+    bash -c "$steps" _ "$root/tests/DADrive.Secrets.Tests/bin/Debug/net10.0/linux-x64/DADrive.Secrets.Tests"
 else
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
     "$root/.dotnet/dotnet" publish "$project" -c Debug -r linux-x64 --self-contained true -o "$out" -v q -clp:ErrorsOnly
-    timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/Stowage.Secrets.Tests/"
+    timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:dadrive-tests/DADrive.Secrets.Tests/"
     # bash is named explicitly: the login shell on the other side may be something else.
     printf '%s\n' "$steps" | timeout 600 ssh -o ConnectTimeout=10 "$host" \
-        bash -s -- '"$HOME/stowage-tests/Stowage.Secrets.Tests/Stowage.Secrets.Tests"'
+        bash -s -- '"$HOME/dadrive-tests/DADrive.Secrets.Tests/DADrive.Secrets.Tests"'
 fi

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>dadrive-daemon</AssemblyName>
+    <RootNamespace>DADrive.Daemon</RootNamespace>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../DADrive.Core/DADrive.Core.csproj" />
+    <ProjectReference Include="../DADrive.Ipc/DADrive.Ipc.csproj" />
+  </ItemGroup>
+
+</Project>

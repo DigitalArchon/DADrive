@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+
+namespace DADrive.Sync.Safety;
+
+/// <summary>
+/// Wraps the factory of remote clients so that every removal from the Drive goes through the
+/// <see cref="RemovalGate"/> first. Everything else passes straight through.
+/// </summary>
+public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClientFactory
+{
+    private readonly IRemoteFileSystemClientFactory _inner;
+    private readonly RemovalGate _gate;
+
+    public GuardedRemoteFileSystemClientFactory(IRemoteFileSystemClientFactory inner, RemovalGate gate)
+    {
+        _inner = inner;
+        _gate = gate;
+    }
+
+    public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters)
+    {
+        return new GuardedClient(_inner.CreateClient(parameters), _gate);
+    }
+
+    private sealed class GuardedClient : FileSystemClientDecoratorBase<string>
+    {
+        private readonly RemovalGate _gate;
+
+        public GuardedClient(IFileSystemClient<string> inner, RemovalGate gate)
+            : base(inner)
+        {
+            _gate = gate;
+        }
+
+        public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+        {
+            await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
+            await base.DeleteAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        public override async Task DeletePermanentlyAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+        {
+            await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
+            await base.DeletePermanentlyAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task ThrowIfRefusedAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrEmpty(info.Id))
+            {
+                return;
+            }
+
+            var refusal = await _gate.GetRemoteRemovalRefusalAsync(
+                    info.Id,
+                    info.Name,
+                    info.Attributes.HasFlag(FileAttributes.Directory),
+                    (cap, ct) => CountContentsAsync(info.Id, cap, ct),
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (refusal is not null)
+            {
+                // This error code makes the engine leave its own records alone and try the operation again later.
+                throw new FileSystemClientException<string>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+        }
+
+        /// <summary>Counts what is in a Drive folder, folder by folder, and stops as soon as the count reaches <paramref name="cap"/>.</summary>
+        private async Task<int> CountContentsAsync(string folderId, int cap, CancellationToken cancellationToken)
+        {
+            var count = 0;
+            var pending = new Queue<string>();
+            pending.Enqueue(folderId);
+
+            while (pending.TryDequeue(out var id) && count < cap)
+            {
+                await foreach (var child in base.EnumerateAsync(NodeInfo<string>.Directory().WithId(id), cancellationToken).ConfigureAwait(false))
+                {
+                    if (++count >= cap)
+                    {
+                        break;
+                    }
+
+                    if (child.Attributes.HasFlag(FileAttributes.Directory) && !string.IsNullOrEmpty(child.Id))
+                    {
+                        pending.Enqueue(child.Id);
+                    }
+                }
+            }
+
+            return count;
+        }
+    }
+}

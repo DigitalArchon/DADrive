@@ -1,0 +1,13 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj
+index dcfa223..73b84ab 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj
+@@ -27,6 +27,8 @@
+     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+     <InternalsVisibleTo Include="Proton.Drive.App.Tests" />
+     <InternalsVisibleTo Include="Proton.Drive.Sdk.Sync.Agent.Tests" />
++    <InternalsVisibleTo Include="DADrive.Core" />
++    <InternalsVisibleTo Include="DADrive.Core.Tests" />
+   </ItemGroup>
+ 
+ </Project>

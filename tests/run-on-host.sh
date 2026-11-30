@@ -22,7 +22,7 @@ trap 'rm -rf "$out"' EXIT
 # The suites: the file layer on its own, Proton's sync engine running on top of it, the secrets store
 # (its keyring tests are skipped here; tests/run-keyring-tests.sh runs them on a private keyring), the
 # sync service (including the service program itself, published beside them), and the app's screens.
-suites=(Stowage.Sync.Linux.Tests Stowage.Sync.EngineTests Stowage.Secrets.Tests Stowage.Core.Tests Stowage.App.Tests)
+suites=(DADrive.Sync.Linux.Tests DADrive.Sync.EngineTests DADrive.Secrets.Tests DADrive.Core.Tests DADrive.App.Tests)
 
 for suite in "${suites[@]}"; do
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1 "$root/.dotnet/dotnet" publish \
@@ -31,10 +31,10 @@ for suite in "${suites[@]}"; do
 done
 
 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
-    "$root/src/Stowage.Daemon/Stowage.Daemon.csproj" \
+    "$root/src/DADrive.Daemon/DADrive.Daemon.csproj" \
     -c Debug -r linux-x64 --self-contained true -o "$out/daemon" -v q -clp:ErrorsOnly
 
-timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:stowage-tests/"
+timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:dadrive-tests/"
 
 # bash is named explicitly: the login shell on the other side may be something else. The test folder
 # is written into the script that is sent (an empty argument would not survive the trip through ssh).
@@ -42,13 +42,13 @@ timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$h
     printf 'test_dir=%q\n' "$remote_test_dir"
     cat <<'REMOTE'
 set -uo pipefail
-if [ -n "$test_dir" ]; then export STOWAGE_TEST_DIR=$test_dir; fi
-export STOWAGE_DAEMON=$HOME/stowage-tests/daemon/stowage-daemon
-target=${STOWAGE_TEST_DIR:-$HOME/stowage-tests}
+if [ -n "$test_dir" ]; then export DADRIVE_TEST_DIR=$test_dir; fi
+export DADRIVE_DAEMON=$HOME/dadrive-tests/daemon/dadrive-daemon
+target=${DADRIVE_TEST_DIR:-$HOME/dadrive-tests}
 echo "host: $(uname -n), kernel $(uname -r), file system: $(findmnt -no FSTYPE -T "$target")"
 status=0
 for suite in "$@"; do
-    cd "$HOME/stowage-tests/$suite" || exit 1
+    cd "$HOME/dadrive-tests/$suite" || exit 1
     chmod +x "$suite"
     log=$(mktemp)
     DOTNET_CLI_TELEMETRY_OPTOUT=1 timeout 1500 "./$suite" > "$log" 2>&1 || status=1

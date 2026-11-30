@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DADrive.App.Services;
+using DADrive.Ipc;
+
+namespace DADrive.App.ViewModels;
+
+public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBase
+{
+    public DriveItemInfo Info { get; } = info;
+
+    public string Name => Info.Name;
+
+    public bool IsFolder => Info.IsFolder;
+
+    public string Icon => Info.IsFolder ? "FolderIcon" : "FileIcon";
+
+    public string SizeText => Info.IsFolder ? string.Empty : Desktop.Bytes(Info.Size);
+
+    public string ModifiedText => Info.ModifiedUtc is { } modified ? modified.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
+}
+
+public sealed class TransferItemViewModel(TransferInfo info)
+{
+    public string Name { get; } = info.Name;
+
+    public string Icon { get; } = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
+
+    public string What { get; } = info.Status switch
+    {
+        ActivityStatus.Done => info.Direction == TransferDirection.Upload ? "Uploaded" : "Downloaded",
+        ActivityStatus.Failed => "Failed: " + info.Error,
+        _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
+    };
+
+    public double Progress { get; } = info.Progress * 100;
+
+    public bool InProgress { get; } = info.Status == ActivityStatus.InProgress;
+}
+
+/// <summary>
+/// Browsing the Drive without syncing it: open folders, make one, rename, move, move to the trash, upload and
+/// download single files.
+/// </summary>
+public sealed partial class DriveViewModel : PageViewModel
+{
+    public DriveViewModel(IServiceClient service, Action<string> report)
+        : base(service, report)
+    {
+        MovePicker = new RemoteFolderPickerViewModel(service, report);
+    }
+
+    public override string Title => "Drive";
+
+    public override string Icon => "CloudIcon";
+
+    public ObservableCollection<Crumb> Path { get; } = [];
+
+    public ObservableCollection<DriveItemViewModel> Items { get; } = [];
+
+    public ObservableCollection<TransferItemViewModel> Transfers { get; } = [];
+
+    public RemoteFolderPickerViewModel MovePicker { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile))]
+    public partial DriveItemViewModel? Selected { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsLoading { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsEmpty { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasTransfers { get; set; }
+
+    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash" or "move".</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving))]
+    public partial string Mode { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string NameInput { get; set; } = string.Empty;
+
+    public bool HasSelection => Selected is not null;
+
+    public bool SelectedIsFile => Selected is { IsFolder: false };
+
+    public bool IsNaming => Mode is "new-folder" or "rename";
+
+    public bool IsConfirmingTrash => Mode == "trash";
+
+    public bool IsMoving => Mode == "move";
+
+    public string CurrentId => Path.Count > 0 ? Path[^1].Id : string.Empty;
+
+    public override async Task ShownAsync()
+    {
+        if (Path.Count == 0)
+        {
+            try
+            {
+                var root = await Service.CallAsync<string>(Methods.DriveRoot);
+                Path.Add(new Crumb(root!, "My files"));
+            }
+            catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+            {
+                Report(ex.Message);
+
+                return;
+            }
+        }
+
+        await LoadAsync();
+    }
+
+    public override void Update(ServiceState state)
+    {
+        if (!state.Account.SignedIn)
+        {
+            Path.Clear();
+            Items.Clear();
+        }
+
+        Transfers.Clear();
+        foreach (var transfer in state.Transfers.Take(8))
+        {
+            Transfers.Add(new TransferItemViewModel(transfer));
+        }
+
+        HasTransfers = Transfers.Count > 0;
+    }
+
+    /// <summary>Uploads a file chosen in the file dialog into the folder shown.</summary>
+    public Task UploadAsync(string localPath) =>
+        TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, CurrentId)));
+
+    /// <summary>Downloads the selected file into a folder chosen in the folder dialog.</summary>
+    public Task DownloadAsync(string localFolder) => Selected is { IsFolder: false } item
+        ? TryAsync(() => Service.CallAsync(Methods.Download, new DownloadRequest(item.Info.Id, item.Name, localFolder)))
+        : Task.CompletedTask;
+
+    [RelayCommand]
+    private async Task OpenAsync(DriveItemViewModel? item)
+    {
+        if (item is { IsFolder: true })
+        {
+            Path.Add(new Crumb(item.Info.Id, item.Name));
+            await LoadAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task GoToAsync(Crumb crumb)
+    {
+        while (Path.Count > 1 && Path[^1] != crumb)
+        {
+            Path.RemoveAt(Path.Count - 1);
+        }
+
+        await LoadAsync();
+    }
+
+    [RelayCommand]
+    private Task RefreshAsync() => LoadAsync();
+
+    [RelayCommand]
+    private void StartNewFolder()
+    {
+        NameInput = string.Empty;
+        Mode = "new-folder";
+    }
+
+    [RelayCommand]
+    private void StartRename()
+    {
+        if (Selected is { } item)
+        {
+            NameInput = item.Name;
+            Mode = "rename";
+        }
+    }
+
+    [RelayCommand]
+    private void StartTrash()
+    {
+        if (Selected is not null)
+        {
+            Mode = "trash";
+        }
+    }
+
+    [RelayCommand]
+    private async Task StartMoveAsync()
+    {
+        if (Selected is not null)
+        {
+            Mode = "move";
+            await MovePicker.StartAsync();
+        }
+    }
+
+    [RelayCommand]
+    private void CancelMode() => Mode = string.Empty;
+
+    [RelayCommand]
+    private async Task ConfirmNameAsync()
+    {
+        var name = NameInput.Trim();
+        if (name.Length == 0)
+        {
+            return;
+        }
+
+        var ok = Mode == "new-folder"
+            ? await TryAsync(() => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name)))
+            : Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name)));
+
+        if (ok)
+        {
+            Mode = string.Empty;
+            await LoadAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task ConfirmTrashAsync()
+    {
+        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id))))
+        {
+            Mode = string.Empty;
+            await LoadAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task ConfirmMoveAsync()
+    {
+        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId))))
+        {
+            Mode = string.Empty;
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Path.Count == 0)
+        {
+            return;
+        }
+
+        IsLoading = true;
+        OnPropertyChanged(nameof(CurrentId));
+        try
+        {
+            var items = await Service.CallAsync<List<DriveItemInfo>>(Methods.ListDrive, new RemoteIdRequest(CurrentId));
+            Items.Clear();
+            foreach (var item in items!)
+            {
+                Items.Add(new DriveItemViewModel(item));
+            }
+
+            IsEmpty = Items.Count == 0;
+            Selected = null;
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            Report(ex.Message);
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+}
