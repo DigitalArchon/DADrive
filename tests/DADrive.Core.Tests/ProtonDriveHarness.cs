@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Core.Backend;
+using DADrive.Core.Backend.ProtonAccount;
+using DADrive.Core.Configuration;
+using DADrive.Core.Sync;
+using DADrive.Secrets;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Tests;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// DA Drive signed in to the stand-in Proton with a new account: the client makes the volume with keys of its own,
+/// and from then on the stand-in Drive keeps whatever the client sends. Proton's timings are shortened.
+/// </summary>
+internal sealed class ProtonDriveHarness : IDisposable
+{
+    private readonly TimeSpan _pollInterval = ForkSignIn.PollInterval;
+
+    // A socket path must be short (108 bytes), so the service's runtime folder goes in /tmp.
+    private readonly string _runtime = Path.Combine(Path.GetTempPath(), "dad-" + Guid.NewGuid().ToString("N")[..10]);
+
+    public ProtonDriveHarness()
+    {
+        ForkSignIn.PollInterval = TimeSpan.FromMilliseconds(20);
+    }
+
+    public TestFolder Folder { get; } = new();
+
+    public FakeProton Proton { get; } = new() { HasVolume = false };
+
+    public RecordingLogger Log { get; } = new();
+
+    public string TrashPath => Folder.Combine("Trash");
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose()
+    {
+        ForkSignIn.PollInterval = _pollInterval;
+        Folder.Dispose();
+        if (Directory.Exists(_runtime))
+        {
+            Directory.Delete(_runtime, recursive: true);
+        }
+    }
+
+    /// <summary>The backend on its own (the Drive browser), signed in.</summary>
+    public async Task<IDriveBackend> SignInAsync()
+    {
+        var vault = await SecretVault.OpenAsync(new MemoryKeyring(), Folder.Combine("vault"), NullLogger.Instance, Ct);
+        var provider = new ProtonBackendProvider(Log.Factory(), Settings());
+        var start = await provider.BeginSignInAsync(vault, Ct);
+        Proton.SignInInBrowser(start.Url!);
+
+        return await start.Completion.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+    }
+
+    /// <summary>The whole service, signed in.</summary>
+    public async Task<DADriveService> StartServiceAsync()
+    {
+        var paths = new DADrivePaths(Folder.Combine("config"), Folder.Combine("data"), _runtime);
+        var service = new DADriveService(
+            paths,
+            new ProtonBackendProvider(Log.Factory(), Settings()),
+            new MemoryKeyring(),
+            Log.Factory(),
+            new FolderSyncOptions
+            {
+                Trash = new DesktopTrash(TrashPath),
+                MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
+                EventsPollingInterval = TimeSpan.FromSeconds(1),
+            });
+
+        await service.StartAsync(Ct);
+        await service.BeginSignInAsync();
+        await WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in");
+
+        return service;
+    }
+
+    public Task WaitUntilAsync(Func<bool> condition, string what) => WaitUntilAsync(() => Task.FromResult(condition()), what);
+
+    public async Task WaitUntilAsync(Func<Task<bool>> condition, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(90);
+        while (!await condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
+                Assert.Fail($"Timed out waiting for {what}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}");
+            }
+
+            await Task.Delay(100, Ct);
+        }
+    }
+
+    /// <summary>A file with a modification time a minute ago, so the engine does not hold it back as just changed.</summary>
+    public static async Task WriteOldAsync(string path, string text) => await WriteOldAsync(path, System.Text.Encoding.UTF8.GetBytes(text));
+
+    public static async Task WriteOldAsync(string path, byte[] content)
+    {
+        await File.WriteAllBytesAsync(path, content, Ct);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
+    }
+
+    private ProtonApiSettings Settings() => new()
+    {
+        TestNetwork = () => new Forwarder(Proton),
+
+        // Proton's client waits at least 20 seconds between two looks at the change feed.
+        TestConfiguration = new Dictionary<string, string?> { ["DriveApi:EventsThrottleInterval"] = "00:00:00.1" },
+    };
+}

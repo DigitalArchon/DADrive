@@ -1,0 +1,15 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
+index a7667ed..1b809b2 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
+@@ -106,10 +106,6 @@ internal sealed class SdkRemoteFileRevision : ISourceRevision
+                 await controller.Completion.ConfigureAwait(false);
+             }
+         }
+-        catch (DataIntegrityException) when (controller?.GetIsDownloadCompleteWithVerificationIssue() == true)
+-        {
+-            // Content download succeeded, but the revision manifest signature verification produced non-successful result
+-        }
+         catch (Exception ex) when (ExceptionMapping.TryMapSdkClientException(ex, id: null, includeObjectId: false, out var mappedException))
+         {
+             throw mappedException;

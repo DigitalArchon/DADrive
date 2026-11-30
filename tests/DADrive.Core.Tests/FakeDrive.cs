@@ -68,6 +68,42 @@ internal sealed class FakeDrive
 
     public void ReplaceBlob(string blobId, byte[] bytes) => _blobs[blobId] = bytes;
 
+    /// <summary>
+    /// As a server can: offers the file's current version again as a new one (same blocks, same signatures), changed
+    /// by <paramref name="change"/>, and announces it in the change feed.
+    /// </summary>
+    public Revision ReplayAsNewRevision(Node file, Action<Revision> change)
+    {
+        var current = file.Active ?? throw new InvalidOperationException("The file has no version");
+        var replay = new Revision
+        {
+            Id = NewId("revision"),
+            State = RevisionState.Active,
+            ClientUid = current.ClientUid,
+            CreateTime = Now(),
+            VerificationCode = current.VerificationCode,
+            ManifestSignature = current.ManifestSignature,
+            SignatureEmail = current.SignatureEmail,
+            XAttr = current.XAttr,
+            ChecksumVerified = current.ChecksumVerified,
+            EncryptedSize = current.EncryptedSize,
+        };
+
+        foreach (var block in current.Blocks.Values)
+        {
+            replay.Blocks[block.Index] = new Block { Index = block.Index, BlobId = block.BlobId, EncSignature = block.EncSignature };
+        }
+
+        change(replay);
+        current.State = RevisionState.Obsolete;
+        file.Revisions.Add(replay);
+        file.ActiveRevisionId = replay.Id;
+        file.ModifyTime = Now();
+        Changed(file, EventType.Update);
+
+        return replay;
+    }
+
     /// <summary>Records a change to an item, as the server does when anything about it changes.</summary>
     public void Changed(Node node, int type)
     {

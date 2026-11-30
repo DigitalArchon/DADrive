@@ -113,7 +113,9 @@ Every fix below has to cover both paths.
    that failure and accepts the content (`SdkRemoteFileRevision.cs:109-112`). The engine and the
    browser both go through it. So a server can reorder, drop or duplicate a file's blocks (each is
    encrypted with the same key) and the result is accepted. Gaps in block numbering are still
-   refused (`RevisionReader.cs:330-335`). The SDK also checks the manifest only after the
+   refused (`RevisionReader.cs:330-335`). (The sync engine has one more check: it compares a download's SHA-1
+  with the digest in the version's signed extended attributes, which catches reordered blocks. A server can drop
+  the attributes, though, and the browser does not check the SHA-1 at all.) The SDK also checks the manifest only after the
    plaintext has been written to the caller's stream, so consumers must write to a temporary file
    and discard it on failure.
 
@@ -284,7 +286,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 
 | Phase | What | Size | Status |
 |---|---|---|---|
-| A | Quick fixes: HTTPS-and-Proton-only requests (done); no accepted manifest failures (moved to right after Phase 0, which it needs for its test) | S | HTTPS rule done |
+| A | Quick fixes: HTTPS-and-Proton-only requests; no accepted manifest failures (done right after Phase 0's stand-in Drive, which its tests need) | S | Done |
 | 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
 | 1 | Trusted keys at one point | S-M | Not started |
 | H | A held state in the engine | M-L | Not started |
