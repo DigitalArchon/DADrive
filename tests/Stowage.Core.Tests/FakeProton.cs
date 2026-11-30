@@ -58,6 +58,12 @@ internal sealed class FakeProton : HttpMessageHandler
 
     public int VolumesCreated { get; private set; }
 
+    /// <summary>The newest place in the volume's change feed. Moves only when the test says something changed.</summary>
+    public int FeedHead { get; set; } = 20;
+
+    /// <summary>Every request for the volume's changes: the place in the feed it asked from.</summary>
+    public ConcurrentQueue<string> FeedRequests { get; } = new();
+
     /// <summary>The user signs in on the page at <paramref name="signInUrl"/>.</summary>
     public void SignInInBrowser(string signInUrl)
     {
@@ -98,6 +104,9 @@ internal sealed class FakeProton : HttpMessageHandler
                 ("GET", "/core/v4/addresses") => Authenticated(request, Addresses),
                 ("GET", "/drive/volumes") => Authenticated(request, Volumes),
                 ("POST", "/drive/volumes") => Authenticated(request, CreateVolume),
+                ("GET", "/drive/volumes/volume-1/events/latest") => Authenticated(request, () => new JsonObject { ["Code"] = 1000, ["EventID"] = $"event-{FeedHead}" }),
+                ("GET", var feed) when feed.StartsWith("/drive/volumes/volume-1/events/", StringComparison.Ordinal) =>
+                    Authenticated(request, () => Changes(feed["/drive/volumes/volume-1/events/".Length..])),
                 _ => NotHere(request),
             };
         }
@@ -252,6 +261,21 @@ internal sealed class FakeProton : HttpMessageHandler
             }),
         }),
     };
+
+    /// <summary>The changes since a place in the feed: none are described, but the place moves on to the head.</summary>
+    private JsonNode Changes(string anchor)
+    {
+        FeedRequests.Enqueue(anchor);
+
+        return new JsonObject
+        {
+            ["Code"] = 1000,
+            ["EventID"] = $"event-{FeedHead}",
+            ["Events"] = new JsonArray(),
+            ["More"] = 0,
+            ["Refresh"] = 0,
+        };
+    }
 
     private JsonNode Volumes() => new JsonObject
     {

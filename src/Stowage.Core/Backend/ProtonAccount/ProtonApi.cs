@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Agent.Volumes;
 using Proton.Drive.Sdk.Sync.Client.Configuration;
 using Proton.Drive.Sdk.Sync.Client.Cryptography.TimeProvision;
+using Proton.Drive.Sdk.Sync.Client.Volumes.Events;
 using Proton.Drive.Shared;
 using Proton.Drive.Shared.Caching;
 using Proton.Drive.Shared.Configuration;
@@ -36,6 +37,12 @@ internal sealed record ProtonApiSettings
 
     /// <summary>Replaces the network for tests: every request goes to this handler instead.</summary>
     public Func<HttpMessageHandler>? TestNetwork { get; init; }
+
+    /// <summary>
+    /// Changes to Proton's settings file for tests (timings). They cannot weaken the connection: the checks of
+    /// pinning, HTTPS and the app's name come after them.
+    /// </summary>
+    public IReadOnlyDictionary<string, string?>? TestConfiguration { get; init; }
 }
 
 /// <summary>
@@ -75,7 +82,7 @@ internal sealed class ProtonApi : IAsyncDisposable
     {
         settings ??= ProtonApiSettings.Proton;
 
-        var configuration = LoadConfiguration();
+        var configuration = LoadConfiguration(settings.TestConfiguration);
         var appConfig = configuration.Get<AppConfig>(options => options.BindNonPublicProperties = true)
             ?? throw new InvalidOperationException("The API settings could not be read");
         var apiConfig = configuration.GetSection("DriveApi").Get<DriveApiConfig>(options => options.BindNonPublicProperties = true)
@@ -121,6 +128,9 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Registered after Proton's own, so these win.
         services.AddSingleton<ITlsPinningReportClient, NoPinningReports>();
         services.AddSingleton(ServerTime);
+
+        // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
+        services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>()));
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             if (settings.TestNetwork is { } network)
@@ -165,7 +175,7 @@ internal sealed class ProtonApi : IAsyncDisposable
             errors == SslPolicyErrors.None && pinCheck(sender, certificate, chain, errors);
     }
 
-    private static IConfigurationRoot LoadConfiguration()
+    private static IConfigurationRoot LoadConfiguration(IReadOnlyDictionary<string, string?>? testConfiguration)
     {
         using var settings = Assembly.GetExecutingAssembly().GetManifestResourceStream("ProtonDrive.config.json")
             ?? throw new InvalidOperationException("The API settings are missing from the build");
@@ -185,6 +195,7 @@ internal sealed class ProtonApi : IAsyncDisposable
 
         return new ConfigurationBuilder()
             .AddJsonStream(settings)
+            .AddInMemoryCollection(testConfiguration ?? new Dictionary<string, string?>())
             .AddInMemoryCollection(overrides)
             .Build();
     }

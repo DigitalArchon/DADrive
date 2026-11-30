@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Proton.Drive.Sdk.Sync.Client.Events;
+using Proton.Drive.Sdk.Sync.Client.Volumes.Events;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.Repository;
+
+namespace Stowage.Core.Backend.ProtonAccount;
+
+// One look at a Drive's change feed for all the sync folders on it, as in Proton's app, which makes one remote
+// event client per volume for all the folders it syncs there.
+//
+// Here each sync folder has an engine of its own, and each engine keeps Proton's own event client, with its own
+// place in the feed (saved only once the engine has taken the changes in). What is shared is the asking: the
+// clients of a volume are asked to look at the same moment, and SharedVolumeEventClient answers all that ask from
+// the same place in the feed with one request. A folder that is behind (it was paused, or has just been added)
+// catches up with requests of its own until it is where the others are, and shares from then on.
+
+/// <summary>Makes the engines' event clients for a volume look at the feed together.</summary>
+internal sealed class SharedPollingEventLogClientFactory(IRemoteEventLogClientFactory proton) : IRemoteEventLogClientFactory, IDisposable
+{
+    /// <summary>Long enough that a client's own timer does not fire; the volume's shared timer asks instead.</summary>
+    private static readonly TimeSpan OwnTimerOff = TimeSpan.FromDays(24);
+
+    private readonly Dictionary<string, VolumePoller> _pollers = [];
+    private readonly Lock _lock = new();
+    private bool _disposed;
+
+    public IEventLogClient<string> CreateClientForShare(string shareId, IRepository<string> anchorIdRepository, TimeSpan pollInterval) =>
+        proton.CreateClientForShare(shareId, anchorIdRepository, pollInterval);
+
+    /// <param name="pollInterval">How often to look. The first client of a volume sets it for the volume.</param>
+    public IEventLogClient<string> CreateClientForVolume(string volumeId, IRepository<string> anchorIdRepository, TimeSpan pollInterval)
+    {
+        VolumePoller? poller;
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (!_pollers.TryGetValue(volumeId, out poller))
+            {
+                poller = new VolumePoller(pollInterval);
+                _pollers[volumeId] = poller;
+            }
+        }
+
+        return new PolledClient(proton.CreateClientForVolume(volumeId, anchorIdRepository, OwnTimerOff), poller);
+    }
+
+    /// <summary>How many clients of the volume are looking at the feed now (enabled and not disposed).</summary>
+    internal int ClientsOf(string volumeId)
+    {
+        lock (_lock)
+        {
+            return _pollers.TryGetValue(volumeId, out var poller) ? poller.Count : 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _disposed = true;
+            foreach (var poller in _pollers.Values)
+            {
+                poller.Dispose();
+            }
+
+            _pollers.Clear();
+        }
+    }
+
+    /// <summary>The one timer of a volume: at each tick, every enabled client of it looks at the feed.</summary>
+    private sealed class VolumePoller(TimeSpan interval) : IDisposable
+    {
+        private readonly HashSet<PolledClient> _clients = [];
+        private readonly Lock _lock = new();
+        private Timer? _timer;
+        private bool _disposed;
+
+        public int Count
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _clients.Count;
+                }
+            }
+        }
+
+        public void Add(PolledClient client)
+        {
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _clients.Add(client);
+                _timer ??= new Timer(_ => Tick(), null, NextInterval(), Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void Remove(PolledClient client)
+        {
+            lock (_lock)
+            {
+                _clients.Remove(client);
+                if (_clients.Count == 0)
+                {
+                    _timer?.Dispose();
+                    _timer = null;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_lock)
+            {
+                _disposed = true;
+                _clients.Clear();
+                _timer?.Dispose();
+                _timer = null;
+            }
+        }
+
+        private void Tick()
+        {
+            PolledClient[] clients;
+            lock (_lock)
+            {
+                if (_timer is null)
+                {
+                    return;
+                }
+
+                clients = [.. _clients];
+                _timer.Change(NextInterval(), Timeout.InfiniteTimeSpan);
+            }
+
+            // All at once, so that they ask together; each one is never waited on by the others.
+            foreach (var client in clients)
+            {
+                client.Look();
+            }
+        }
+
+        /// <summary>Like Proton's app: the interval varies by up to a fifth either way from one look to the next.</summary>
+        private TimeSpan NextInterval() => interval * (RandomNumberGenerator.GetInt32(800, 1201) / 1000.0);
+    }
+
+    /// <summary>An engine's event client, looking when the volume's timer says.</summary>
+    private sealed class PolledClient(IEventLogClient<string> inner, VolumePoller poller) : IEventLogClient<string>, IDisposable
+    {
+        public event EventHandler<EventLogEntriesReceivedEventArgs<string>> LogEntriesReceived
+        {
+            add => inner.LogEntriesReceived += value;
+            remove => inner.LogEntriesReceived -= value;
+        }
+
+        public void Enable()
+        {
+            inner.Enable();
+            poller.Add(this);
+        }
+
+        public void Disable()
+        {
+            poller.Remove(this);
+            inner.Disable();
+        }
+
+        public Task GetEventsAsync() => inner.GetEventsAsync();
+
+        /// <summary>Starts a look and returns; the client logs its own failures and tries again at the next tick.</summary>
+        public void Look() => _ = Task.Run(async () =>
+        {
+            try
+            {
+                await inner.GetEventsAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Proton's client reports and recovers from its failures itself.
+            }
+        });
+
+        public void Dispose()
+        {
+            poller.Remove(this);
+            (inner as IDisposable)?.Dispose();
+        }
+    }
+}
+
+/// <summary>
+/// Answers everyone who asks for a volume's changes from the same place in the feed, at about the same time, with
+/// one request to Proton.
+/// </summary>
+internal sealed class SharedVolumeEventClient(IVolumeEventClient proton) : IVolumeEventClient
+{
+    private readonly Dictionary<(string VolumeId, string? AnchorId), (Task<DriveEvents> Answer, long AskedAt)> _answers = [];
+    private readonly Lock _lock = new();
+
+    /// <summary>
+    /// How long after a request was made others asking the same are given its answer. The engines of a volume ask
+    /// within moments of each other; an answer is never more than this old for anyone.
+    /// </summary>
+    internal static TimeSpan ShareWindow { get; set; } = TimeSpan.FromSeconds(10);
+
+    public Task<DriveEvents> GetEventsAsync(string volumeId, DriveEventResumeToken resumeToken, CancellationToken cancellationToken)
+    {
+        var key = (volumeId, resumeToken.AnchorId);
+        Task<DriveEvents> answer;
+
+        lock (_lock)
+        {
+            var now = Stopwatch.GetTimestamp();
+            foreach (var old in _answers.Where(a => Stopwatch.GetElapsedTime(a.Value.AskedAt, now) > ShareWindow).Select(a => a.Key).ToList())
+            {
+                _answers.Remove(old);
+            }
+
+            // A failed request is not handed on: whoever asks next asks Proton again.
+            if (!_answers.TryGetValue(key, out var shared) || shared.Answer.IsFaulted || shared.Answer.IsCanceled)
+            {
+                // Not tied to any one asker's cancellation, since others may be waiting for it. Proton's HTTP layer
+                // limits how long it can take; each asker stops waiting when it is cancelled.
+                shared = (proton.GetEventsAsync(volumeId, resumeToken, CancellationToken.None), now);
+                _answers[key] = shared;
+            }
+
+            answer = shared.Answer;
+        }
+
+        return answer.WaitAsync(cancellationToken);
+    }
+}

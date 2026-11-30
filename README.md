@@ -70,7 +70,8 @@ Stowage tells Proton what it is, as Proton asks of third-party apps: its request
 `x-pm-appversion: external-drive-stowage@<version>-alpha`. It sends no telemetry, error
 reports or reports of failed pin checks, and asks for no feature flags; besides the work
 itself, the only regular request is the Drive's change feed, at the pace Proton's own app
-uses (every 90 seconds or so per sync folder).
+uses: every 90 seconds or so, one request for all the sync folders on the Drive, as in
+Proton's app.
 
 ## Building and testing
 

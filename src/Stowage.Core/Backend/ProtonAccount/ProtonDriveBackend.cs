@@ -44,6 +44,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     private readonly ILogger _logger;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _stopping = new();
+    private readonly SharedPollingEventLogClientFactory _sharedEvents;
     private int _ended;
 
     public ProtonDriveBackend(ProtonApi api, ProtonAccountRecord account, ILogger logger)
@@ -55,7 +56,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _users = api.Services.GetRequiredService<IUserClient>();
 
         FileSystemClients = api.Services.GetRequiredService<IRemoteFileSystemClientFactory>();
-        EventLogClients = api.Services.GetRequiredService<IRemoteEventLogClientFactory>();
+        _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
+        EventLogClients = _sharedEvents;
         Browser = new ProtonDriveBrowser(FileSystemClients.CreateClient(new FileSystemClientParameters(account.VolumeId, account.ShareId)));
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
@@ -120,6 +122,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _authentication.SessionEndedImplicitly -= OnSessionEnded;
         await _stopping.CancelAsync().ConfigureAwait(false);
         _ready.TrySetCanceled();
+        _sharedEvents.Dispose();
         await _api.DisposeAsync().ConfigureAwait(false);
     }
 
