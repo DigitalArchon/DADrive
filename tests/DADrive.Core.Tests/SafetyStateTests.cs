@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Core.Configuration;
+using DADrive.Ipc;
+using DADrive.Sync.Safety;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// What DA Drive holds for the user's answer (removals, damaged files, Drive items) is never let through by a restart or
+/// a change of settings.
+/// </summary>
+public sealed class SafetyStateTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+    private readonly TimeSpan _saveDelay = SafetyStore.SaveDelay;
+
+    public SafetyStateTests()
+    {
+        SafetyStore.SaveDelay = TimeSpan.FromMilliseconds(50);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose()
+    {
+        SafetyStore.SaveDelay = _saveDelay;
+        _drive.Dispose();
+    }
+
+    [Fact]
+    public async Task Held_removals_stay_held_through_a_settings_save_and_a_restart()
+    {
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var settings = service.GetState().Settings;
+            await service.UpdateSettingsAsync(settings with { MassRemovalThreshold = 3 }, Ct);
+
+            for (var i = 0; i < 5; i++)
+            {
+                await LocalRemoval(service.Gate, i);
+            }
+
+            Assert.Equal(2, Assert.Single(service.GetState().HeldMassRemovals).Items);
+
+            // Saving any setting, even one that has nothing to do with removals, lets nothing through.
+            await service.UpdateSettingsAsync(service.GetState().Settings with { DetailedLog = true }, Ct);
+            Assert.Equal(2, Assert.Single(service.GetState().HeldMassRemovals).Items);
+            Assert.NotNull(await LocalRemoval(service.Gate, 3));
+        }
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            // Held as before, with nothing asked again; the engine asking again gets the same answer, and so does anything new.
+            var held = Assert.Single(service.GetState().HeldMassRemovals);
+            Assert.Equal((nameof(RemovalDirection.ToLocal), 2), (held.Direction, held.Items));
+            Assert.NotNull(await LocalRemoval(service.Gate, 4));
+            Assert.NotNull(await LocalRemoval(service.Gate, 99));
+
+            // Raising the threshold does not let them through either; the user's answer does.
+            await service.UpdateSettingsAsync(service.GetState().Settings with { MassRemovalThreshold = 1000 }, Ct);
+            Assert.NotNull(await LocalRemoval(service.Gate, 4));
+            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal));
+            Assert.Null(await LocalRemoval(service.Gate, 4));
+        }
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.Empty(service.GetState().HeldMassRemovals);
+        }
+    }
+
+    [Fact]
+    public async Task A_held_folder_removal_is_still_asked_about_after_a_restart()
+    {
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects"));
+            Assert.Equal("Projects", Assert.Single(service.GetState().HeldFolderRemovals).Name);
+        }
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.Equal("Projects", Assert.Single(service.GetState().HeldFolderRemovals).Name);
+            service.ConfirmFolderRemoval("folder-1");
+        }
+
+        // The answer is kept until it is used.
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.Empty(service.GetState().HeldFolderRemovals);
+            Assert.Null(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects"));
+        }
+    }
+
+    [Fact]
+    public async Task A_record_that_cannot_be_read_is_set_aside_and_every_removal_waits_for_the_user()
+    {
+        Directory.CreateDirectory(_drive.Paths.DataDirectory);
+        await File.WriteAllTextAsync(_drive.Paths.SafetyFile, "{ \"Removals\": { cut short", Ct);
+
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            // Kept for looking at, not overwritten.
+            var aside = Assert.Single(Directory.GetFiles(_drive.Paths.DataDirectory, "safety.json.damaged-*"));
+            Assert.Equal("{ \"Removals\": { cut short", await File.ReadAllTextAsync(aside, Ct));
+
+            // What was held before is not known, so even a single removal waits, in either direction.
+            Assert.NotNull(await LocalRemoval(service.Gate, 1));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "file-1", "f", isFolder: false));
+            Assert.Equal(2, service.GetState().HeldMassRemovals.Count);
+            Assert.Equal(OverallStatus.NotSyncing, service.GetState().Status);
+        }
+
+        // Until the user answers, a restart changes nothing.
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.NotNull(await LocalRemoval(service.Gate, 2));
+            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal));
+            Assert.Null(await LocalRemoval(service.Gate, 2));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "file-1", "f", isFolder: false));
+        }
+    }
+
+    [Fact]
+    public async Task Signing_out_forgets_what_was_held()
+    {
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            await service.UpdateSettingsAsync(service.GetState().Settings with { MassRemovalThreshold = 1 }, Ct);
+            await LocalRemoval(service.Gate, 1);
+            await LocalRemoval(service.Gate, 2);
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects"));
+            Assert.NotEmpty(service.GetState().HeldMassRemovals);
+
+            await service.SignOutAsync(Ct);
+
+            Assert.Empty(service.GetState().HeldMassRemovals);
+            Assert.Empty(service.GetState().HeldFolderRemovals);
+        }
+
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            Assert.Empty(service.GetState().HeldMassRemovals);
+            Assert.Empty(service.GetState().HeldFolderRemovals);
+        }
+    }
+
+    [Fact]
+    public async Task The_record_is_readable_only_by_the_user()
+    {
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            await RemoteFolderRemoval(service.Gate, "folder-1", "Projects");
+        }
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_drive.Paths.SafetyFile));
+    }
+
+    private static Task<string?> LocalRemoval(RemovalGate gate, long id) =>
+        gate.GetLocalRemovalRefusalAsync(id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+
+    private static Task<string?> RemoteFolderRemoval(RemovalGate gate, string id, string name, bool isFolder = true) =>
+        gate.GetRemoteRemovalRefusalAsync(id, name, isFolder, (_, _) => Task.FromResult(0), Ct);
+}

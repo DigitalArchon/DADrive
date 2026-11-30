@@ -35,6 +35,23 @@ public sealed record RemovalBrakeOptions
 /// <param name="FilesHeld">How many files those removals involve, counting the contents of folders (each folder counted up to the threshold).</param>
 public sealed record HeldMassRemoval(RemovalDirection Direction, int ItemsHeld, int FilesHeld, DateTime HeldSinceUtc);
 
+/// <summary>One removal the brake knows of: the item's key, how many files it counts for, and when it was let through or held.</summary>
+public sealed record BrakeEntry(string Key, int Weight, DateTime AtUtc);
+
+/// <summary>
+/// What one direction's brake knows, kept across restarts: the removals let through in the current window, those held,
+/// whether it holds everything until the user answers, and until when a released burst goes on.
+/// </summary>
+public sealed record RemovalBrakeState(
+    IReadOnlyList<BrakeEntry> Admitted,
+    IReadOnlyList<BrakeEntry> Held,
+    DateTime? HeldSinceUtc,
+    DateTime? ReleasedUntilUtc,
+    bool HoldingAll = false)
+{
+    public static readonly RemovalBrakeState Empty = new([], [], null, null);
+}
+
 /// <summary>
 /// Counts removals in one direction and stops them once too many come in a short time. Each removal is
 /// known by a key (the ID of the item), so the engine retrying a refused removal is not counted twice.
@@ -43,26 +60,71 @@ public sealed record HeldMassRemoval(RemovalDirection Direction, int ItemsHeld, 
 internal sealed class RemovalBrake
 {
     private readonly RemovalDirection _direction;
-    private readonly RemovalBrakeOptions _options;
     private readonly Dictionary<string, (DateTime At, int Weight)> _admitted = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _held = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (DateTime At, int Weight)> _held = new(StringComparer.Ordinal);
     private DateTime _heldSince;
     private DateTime _releasedUntil = DateTime.MinValue;
+
+    /// <summary>Every removal is held until the user answers, however few (what was held before is not known).</summary>
+    private bool _holdingAll;
 
     public RemovalBrake(RemovalDirection direction, RemovalBrakeOptions options)
     {
         _direction = direction;
-        _options = options;
+        Options = options;
     }
 
     public RemovalDirection Direction => _direction;
 
-    public bool IsEngaged => _held.Count > 0;
+    /// <summary>When the brake engages. Changing it keeps what was let through and what is held.</summary>
+    public RemovalBrakeOptions Options { get; set; }
 
-    public HeldMassRemoval? Held => IsEngaged ? new HeldMassRemoval(_direction, _held.Count, _held.Values.Sum(), _heldSince) : null;
+    /// <summary>Goes up whenever anything worth keeping changes.</summary>
+    public int Version { get; private set; }
+
+    public bool IsEngaged => _held.Count > 0 || _holdingAll;
+
+    public HeldMassRemoval? Held => _held.Count > 0
+        ? new HeldMassRemoval(_direction, _held.Count, _held.Values.Sum(h => h.Weight), _heldSince)
+        : null;
 
     /// <summary>The largest weight worth computing: anything above it engages the brake on its own.</summary>
-    public int WeightCap => _options.Threshold + 1;
+    public int WeightCap => Options.Threshold + 1;
+
+    public RemovalBrakeState Export() => new(
+        [.. _admitted.Select(a => new BrakeEntry(a.Key, a.Value.Weight, a.Value.At))],
+        [.. _held.Select(h => new BrakeEntry(h.Key, h.Value.Weight, h.Value.At))],
+        _held.Count > 0 ? _heldSince : null,
+        _releasedUntil == DateTime.MinValue ? null : _releasedUntil,
+        _holdingAll);
+
+    /// <summary>Takes up what was kept: the brake is as it was when that was saved.</summary>
+    public void Restore(RemovalBrakeState state)
+    {
+        _admitted.Clear();
+        _held.Clear();
+        foreach (var entry in state.Admitted)
+        {
+            _admitted[entry.Key] = (entry.AtUtc, Math.Max(entry.Weight, 0));
+        }
+
+        foreach (var entry in state.Held)
+        {
+            _held[entry.Key] = (entry.AtUtc, Math.Max(entry.Weight, 1));
+        }
+
+        _heldSince = state.HeldSinceUtc ?? (_held.Count > 0 ? _held.Values.Min(h => h.At) : default);
+        _releasedUntil = state.ReleasedUntilUtc ?? DateTime.MinValue;
+        _holdingAll = state.HoldingAll;
+        Version++;
+    }
+
+    /// <summary>From now until the user answers, every removal is held.</summary>
+    public void HoldAll()
+    {
+        _holdingAll = true;
+        Version++;
+    }
 
     /// <summary>Decides without needing the weight, when that is possible. Null means: weigh it and call <see cref="Admit"/>.</summary>
     public bool? TryDecideWithoutWeight(string key, DateTime now)
@@ -78,8 +140,9 @@ internal sealed class RemovalBrake
         if (now <= _releasedUntil)
         {
             // The user let this burst go ahead; it is still going.
-            _releasedUntil = now + _options.QuietPeriod;
+            _releasedUntil = now + Options.QuietPeriod;
             _admitted[key] = (now, 0);
+            Version++;
 
             return true;
         }
@@ -88,7 +151,13 @@ internal sealed class RemovalBrake
         {
             if (!_held.ContainsKey(key))
             {
-                _held[key] = 1;
+                if (_held.Count == 0)
+                {
+                    _heldSince = now;
+                }
+
+                _held[key] = (now, 1);
+                Version++;
             }
 
             return false;
@@ -98,33 +167,32 @@ internal sealed class RemovalBrake
     }
 
     /// <summary>Lets the removal go ahead, or engages the brake.</summary>
-    /// <param name="newlyEngaged">True if this removal is the one that engaged the brake.</param>
-    public bool Admit(string key, int weight, DateTime now, out bool newlyEngaged)
+    public bool Admit(string key, int weight, DateTime now)
     {
-        newlyEngaged = false;
-
         var decided = TryDecideWithoutWeight(key, now);
         if (decided is not null)
         {
-            if (decided == false && _held.TryGetValue(key, out var heldWeight) && heldWeight < weight)
+            if (decided == false && _held.TryGetValue(key, out var held) && held.Weight < weight)
             {
-                _held[key] = weight;
+                _held[key] = (held.At, weight);
+                Version++;
             }
 
             return decided.Value;
         }
 
         var recent = _admitted.Values.Sum(a => a.Weight);
-        if (recent + weight <= _options.Threshold)
+        if (recent + weight <= Options.Threshold)
         {
             _admitted[key] = (now, weight);
+            Version++;
 
             return true;
         }
 
-        _held[key] = weight;
+        _held[key] = (now, weight);
         _heldSince = now;
-        newlyEngaged = true;
+        Version++;
 
         return false;
     }
@@ -138,7 +206,9 @@ internal sealed class RemovalBrake
         }
 
         _held.Clear();
-        _releasedUntil = now + _options.QuietPeriod;
+        _holdingAll = false;
+        _releasedUntil = now + Options.QuietPeriod;
+        Version++;
     }
 
     private void Prune(DateTime now)
@@ -148,6 +218,7 @@ internal sealed class RemovalBrake
             // The released burst is over: start counting afresh.
             _releasedUntil = DateTime.MinValue;
             _admitted.Clear();
+            Version++;
 
             return;
         }
@@ -157,10 +228,11 @@ internal sealed class RemovalBrake
             return;
         }
 
-        var cutoff = now - _options.Window;
+        var cutoff = now - Options.Window;
         foreach (var key in _admitted.Where(a => a.Value.At < cutoff).Select(a => a.Key).ToList())
         {
             _admitted.Remove(key);
+            Version++;
         }
     }
 }

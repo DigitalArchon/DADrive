@@ -196,6 +196,47 @@ public sealed class IntegrityTests : IDisposable
         Assert.Equal(edited, await File.ReadAllBytesAsync(copy, Ct));
     }
 
+    [Fact]
+    public async Task A_damaged_file_is_still_held_after_a_restart_without_waiting_for_the_next_check()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        var thesis = Path.Combine(local, "Thesis.odt");
+        var file = DriveFile(remote, "Thesis.odt");
+        await using (service)
+        {
+            await DamageAsync(service, thesis);
+        }
+
+        // Restarted with the next check a day away: what was found does not wait for it.
+        _drive.Integrity = new IntegrityCheckOptions { StartDelay = TimeSpan.FromDays(1) };
+        await using var restarted = await _drive.StartServiceAsync(signIn: false);
+        Assert.Equal(thesis, Assert.Single(restarted.GetState().DamagedFiles!).Path);
+
+        // So an edit is not uploaded over the Drive's good copy.
+        await File.WriteAllBytesAsync(thesis, RandomNumberGenerator.GetBytes(1_000), Ct);
+        File.SetLastWriteTimeUtc(thesis, DateTime.UtcNow.AddSeconds(-30));
+        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        Assert.Single(_drive.Proton.Drive.Find(file.Id)!.Revisions);
+        Assert.Single(restarted.GetState().DamagedFiles!);
+    }
+
+    [Fact]
+    public async Task A_folder_taken_off_the_list_takes_its_damaged_files_with_it()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, _) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        await using (service)
+        {
+            await DamageAsync(service, Path.Combine(local, "Thesis.odt"));
+            await service.RemoveFolderAsync(Assert.Single(service.GetState().Folders).Id, Ct);
+            Assert.Empty(service.GetState().DamagedFiles ?? []);
+        }
+
+        await using var restarted = await _drive.StartServiceAsync(signIn: false);
+        Assert.Empty(restarted.GetState().DamagedFiles ?? []);
+    }
+
     /// <summary>Damages a synced file the way rot does, waits until it is reported, and returns its content now.</summary>
     private async Task<byte[]> DamageAsync(DADriveService service, string path)
     {

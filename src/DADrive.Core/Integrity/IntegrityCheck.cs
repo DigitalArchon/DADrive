@@ -24,6 +24,7 @@ public sealed record IntegrityCheckOptions
     public Func<bool> OnBattery { get; init; } = PowerSupply.OnBattery;
 }
 
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<IntegrityProblem>))]
 public enum IntegrityProblem
 {
     /// <summary>The content is not what was recorded, though the size and time are: it changed without being edited.</summary>

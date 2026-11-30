@@ -155,6 +155,22 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Has a pass start as soon as the check may run, unless one is under way (it goes on, and reads every file it has not
+    /// read since it began): what the last one found is not known.
+    /// </summary>
+    public void MakePassDue()
+    {
+        lock (_lock)
+        {
+            if (_passStartedUtc is null && _lastPassFinishedUtc is not null)
+            {
+                _lastPassFinishedUtc = null;
+                Changed();
+            }
+        }
+    }
+
     /// <summary>Ends a check pass that looked at every file: records of files no longer there are dropped.</summary>
     public void EndPass(IReadOnlySet<long> seen)
     {

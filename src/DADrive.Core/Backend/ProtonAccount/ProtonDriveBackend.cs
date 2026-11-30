@@ -97,6 +97,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         remove => _api.HeldItems.Changed -= value;
     }
 
+    public void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items) => _api.HeldItems.Restore(items);
+
     internal ProtonApi Api => _api;
 
     /// <summary>Marks the session as started (just signed in).</summary>

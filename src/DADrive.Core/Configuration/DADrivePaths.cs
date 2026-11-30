@@ -17,6 +17,9 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
 
     public string JournalDirectory => Path.Combine(DataDirectory, "journal");
 
+    /// <summary>What is held for the user's answer (removals, damaged files, Drive items), kept across restarts.</summary>
+    public string SafetyFile => Path.Combine(DataDirectory, "safety.json");
+
     /// <summary>The socket the app talks to the sync service through.</summary>
     public string SocketPath => Path.Combine(RuntimeDirectory, "daemon.sock");
 

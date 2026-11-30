@@ -130,6 +130,12 @@ DA Drive's first rule is not to lose your files.
   being deleted, is never removed from your Drive without asking, however small.
 - **Conflicts keep both versions.**
 - **Items DA Drive cannot trust are held, not deleted.** See [Held items](#held-items).
+- **What is held stays held.** Removals waiting for your answer, damaged files and held Drive
+  items are kept on disk, so a restart, a crash or a change of settings lets none of them
+  through. Changing the limits in Settings does not release what is already held: only your
+  answer does. Should that record itself be unreadable, it is set aside and every removal waits
+  for you until you answer, as what was held before cannot be known. Signing out forgets it,
+  along with the sync folders.
 
 ### The change journal
 
@@ -170,7 +176,7 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   - **Keep this version**: for the rare case where the change was yours (some tools put back
     a file's old time after changing it). The file is then synced as an ordinary edit.
 - **Until you choose, the file is held.** If you edit it in the meantime, the edit is not
-  uploaded over the Drive's good copy.
+  uploaded over the Drive's good copy. The hold survives a restart.
 
 ### Limits
 
@@ -375,6 +381,10 @@ Only the requests the work needs, to Proton, over HTTPS:
   of your sync folders' content, and the change journal's key, each in a file encrypted with
   AES-256-GCM. The key is in your desktop keyring. There is no fallback to anything readable:
   without the keyring, DA Drive cannot keep you signed in, and says so.
+- **What is held for your answer** (`~/.local/share/dadrive/safety.json`): removals waiting
+  for you, damaged files and held Drive items, with the names of the folders and files
+  concerned. Readable only by your user account and not encrypted, like the engine's database
+  below, because it must work without the keyring too.
 - **The sync engine's own database** for each sync folder
   (`~/.local/share/dadrive/engine`): the folder's tree, file names included, readable only by
   your user account. It is not encrypted, as the synced files themselves are not.

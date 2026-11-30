@@ -27,6 +27,18 @@ internal sealed class HeldDriveItems : IHeldItems
         }
     }
 
+    /// <summary>Lists again items held before (when the service last ran); one held since stays as it is.</summary>
+    public void Restore(IEnumerable<HeldDriveItem> items)
+    {
+        lock (_lock)
+        {
+            foreach (var item in items)
+            {
+                _items.TryAdd(item.Id, item);
+            }
+        }
+    }
+
     public void Hold(string linkId, string? parentLinkId, string reason)
     {
         lock (_lock)

@@ -20,6 +20,22 @@ public interface ILocalRootInspector
 /// <summary>A folder the engine wants to remove from the Drive, held until the user says whether that is right.</summary>
 public sealed record HeldFolderRemoval(string RemoteFolderId, string Name, DateTime HeldSinceUtc);
 
+/// <summary>A held folder the user said may be removed from the Drive, and until when that answer stands.</summary>
+public sealed record ConfirmedFolderRemoval(string RemoteFolderId, DateTime ValidUntilUtc);
+
+/// <summary>
+/// What the gate must not forget when the service restarts or a setting changes: both brakes, the folder removals
+/// waiting for the user, and the answers the user has given that have not been used yet.
+/// </summary>
+public sealed record RemovalGateState(
+    RemovalBrakeState ToDrive,
+    RemovalBrakeState ToLocal,
+    IReadOnlyList<HeldFolderRemoval> HeldFolders,
+    IReadOnlyList<ConfirmedFolderRemoval> ConfirmedFolders)
+{
+    public static readonly RemovalGateState Empty = new(RemovalBrakeState.Empty, RemovalBrakeState.Empty, [], []);
+}
+
 /// <summary>
 /// Decides whether the engine may remove something, on either side. This is the last check before
 /// the actions that can spread an accident from one side to the other.
@@ -50,11 +66,22 @@ public sealed record HeldFolderRemoval(string RemoteFolderId, string Name, DateT
 /// A refused removal fails as an ordinary failed operation; the engine keeps it pending and tries again
 /// later, by which time the folder may be back, or the user may have answered.
 /// </para>
+/// <para>
+/// What is held, what was let through, and the user's answers are kept across restarts (<see cref="Export"/>,
+/// <see cref="Restore"/>, <see cref="StateChanged"/>); only "seen as it happened" is not, so that after a restart a
+/// folder removal nobody has acted on yet is asked about.
+/// </para>
 /// </remarks>
 public sealed class RemovalGate
 {
     /// <summary>How long a "seen as it happened" stays valid. The engine acts on a removal within seconds or minutes.</summary>
     private static readonly TimeSpan WitnessLifetime = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// How long the user's "yes, remove it" for a held folder stands if it is not used. Once the folder has been
+    /// removed it is used up, so a folder of the same ID found missing again later is asked about again.
+    /// </summary>
+    private static readonly TimeSpan ConfirmationLifetime = TimeSpan.FromHours(24);
 
     private readonly Func<IReadOnlyCollection<SyncRootIdentity>> _syncRoots;
     private readonly ILocalRootInspector _inspector;
@@ -62,10 +89,13 @@ public sealed class RemovalGate
     private readonly TimeProvider _time;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, DateTime> _witnessedFolders = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _confirmedFolders = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _confirmedFolders = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HeldFolderRemoval> _heldFolders = new(StringComparer.Ordinal);
-    private RemovalBrake _toDrive;
-    private RemovalBrake _toLocal;
+    private readonly RemovalBrake _toDrive;
+    private readonly RemovalBrake _toLocal;
+
+    /// <summary>Goes up when a held folder or an answer changes; with the brakes' own, tells when there is something to save.</summary>
+    private int _version;
 
     public RemovalGate(
         Func<IReadOnlyCollection<SyncRootIdentity>> syncRoots,
@@ -89,6 +119,9 @@ public sealed class RemovalGate
 
     /// <summary>Raised when the mass-removal brake engages in one direction, so the user can be asked.</summary>
     public event EventHandler<HeldMassRemoval>? MassRemovalHeld;
+
+    /// <summary>Raised after anything <see cref="Export"/> returns has changed, so that it can be saved.</summary>
+    public event EventHandler? StateChanged;
 
     /// <summary>The folder removals waiting for the user's answer.</summary>
     public IReadOnlyCollection<HeldFolderRemoval> HeldFolderRemovals
@@ -115,16 +148,87 @@ public sealed class RemovalGate
     }
 
     /// <summary>
-    /// Changes when the brake engages, from now on. Removals held under the old limits are let go of here, and
-    /// judged afresh under the new ones when the engine asks again.
+    /// Changes when the brake engages, from now on. What was let through still counts, and what is held stays held
+    /// until the user answers: changing a setting never lets anything through.
     /// </summary>
     public void SetBrakeOptions(RemovalBrakeOptions options)
     {
         lock (_lock)
         {
-            _toDrive = new RemovalBrake(RemovalDirection.ToDrive, options);
-            _toLocal = new RemovalBrake(RemovalDirection.ToLocal, options);
+            _toDrive.Options = options;
+            _toLocal.Options = options;
         }
+    }
+
+    /// <summary>What the gate knows that must outlive the service, for saving.</summary>
+    public RemovalGateState Export()
+    {
+        lock (_lock)
+        {
+            var now = UtcNow();
+
+            return new RemovalGateState(
+                _toDrive.Export(),
+                _toLocal.Export(),
+                [.. _heldFolders.Values.OrderBy(h => h.HeldSinceUtc)],
+                [.. _confirmedFolders.Where(c => c.Value >= now).Select(c => new ConfirmedFolderRemoval(c.Key, c.Value))]);
+        }
+    }
+
+    /// <summary>Takes up what was saved, before the engines start: what was held is held again, and what was let through still counts.</summary>
+    public void Restore(RemovalGateState state)
+    {
+        lock (_lock)
+        {
+            _toDrive.Restore(state.ToDrive ?? RemovalBrakeState.Empty);
+            _toLocal.Restore(state.ToLocal ?? RemovalBrakeState.Empty);
+
+            _heldFolders.Clear();
+            foreach (var held in state.HeldFolders ?? [])
+            {
+                _heldFolders[held.RemoteFolderId] = held;
+            }
+
+            _confirmedFolders.Clear();
+            foreach (var confirmed in state.ConfirmedFolders ?? [])
+            {
+                _confirmedFolders[confirmed.RemoteFolderId] = confirmed.ValidUntilUtc;
+            }
+
+            _version++;
+        }
+    }
+
+    /// <summary>
+    /// Holds every removal, in both directions, until the user answers: for when what was held before cannot be known
+    /// (the saved state was damaged).
+    /// </summary>
+    public void HoldAllRemovals()
+    {
+        lock (_lock)
+        {
+            _toDrive.HoldAll();
+            _toLocal.HoldAll();
+        }
+
+        _logger.LogWarning("Every removal is held until the user answers");
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Forgets everything: the sync folders it was about are no longer synced (signed out).</summary>
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            _toDrive.Restore(RemovalBrakeState.Empty);
+            _toLocal.Restore(RemovalBrakeState.Empty);
+            _heldFolders.Clear();
+            _confirmedFolders.Clear();
+            _witnessedFolders.Clear();
+            _version++;
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>Records that the local folder synced with this Drive folder was seen being removed (or moved out) while the app was watching.</summary>
@@ -142,8 +246,31 @@ public sealed class RemovalGate
     {
         lock (_lock)
         {
-            _confirmedFolders.Add(remoteFolderId);
+            _confirmedFolders[remoteFolderId] = UtcNow() + ConfirmationLifetime;
             _heldFolders.Remove(remoteFolderId);
+            _version++;
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>An item was removed from the Drive: the answer or sighting that let it through is used up.</summary>
+    public void RecordRemoved(string remoteId)
+    {
+        bool changed;
+        lock (_lock)
+        {
+            _witnessedFolders.Remove(remoteId);
+            changed = _confirmedFolders.Remove(remoteId);
+            if (changed)
+            {
+                _version++;
+            }
+        }
+
+        if (changed)
+        {
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -156,6 +283,7 @@ public sealed class RemovalGate
         }
 
         _logger.LogInformation("Mass removal in direction {Direction} released by the user", direction);
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>Asks whether an item may be removed from the Drive now.</summary>
@@ -219,6 +347,8 @@ public sealed class RemovalGate
 
     private RemovalBrake BrakeFor(RemovalDirection direction) => direction == RemovalDirection.ToDrive ? _toDrive : _toLocal;
 
+    private int Version => _version + _toDrive.Version + _toLocal.Version;
+
     private string? CheckFolderWasSeenOrConfirmed(string remoteId, string name, out bool confirmedByUser)
     {
         HeldFolderRemoval? newlyHeld = null;
@@ -226,11 +356,17 @@ public sealed class RemovalGate
 
         lock (_lock)
         {
-            if (_confirmedFolders.Contains(remoteId))
+            if (_confirmedFolders.TryGetValue(remoteId, out var confirmedUntil))
             {
-                confirmedByUser = true;
+                if (UtcNow() <= confirmedUntil)
+                {
+                    confirmedByUser = true;
 
-                return null;
+                    return null;
+                }
+
+                _confirmedFolders.Remove(remoteId);
+                _version++;
             }
 
             if (_witnessedFolders.TryGetValue(remoteId, out var validUntil))
@@ -247,12 +383,14 @@ public sealed class RemovalGate
             {
                 newlyHeld = new HeldFolderRemoval(remoteId, name, UtcNow());
                 _heldFolders[remoteId] = newlyHeld;
+                _version++;
             }
         }
 
         if (newlyHeld is not null)
         {
             _logger.LogWarning("Held the removal of a folder from the Drive: its local removal was not seen as it happened, so the user is asked first");
+            StateChanged?.Invoke(this, EventArgs.Empty);
             FolderRemovalHeld?.Invoke(this, newlyHeld);
         }
 
@@ -267,15 +405,27 @@ public sealed class RemovalGate
         CancellationToken cancellationToken)
     {
         int cap;
+        HeldMassRemoval? newlyHeld = null;
+        bool changed;
+        bool? decided;
         lock (_lock)
         {
-            var decided = brake.TryDecideWithoutWeight(key, UtcNow());
-            if (decided is not null)
+            var (version, wasHeld) = (Version, brake.Held is not null);
+            decided = brake.TryDecideWithoutWeight(key, UtcNow());
+            changed = Version != version;
+            if (!wasHeld && brake.Held is { } held)
             {
-                return decided.Value ? null : RefusalFor(brake.Direction);
+                newlyHeld = held;
             }
 
             cap = brake.WeightCap;
+        }
+
+        if (decided is not null)
+        {
+            Announce(brake, changed, newlyHeld);
+
+            return decided.Value ? null : RefusalFor(brake.Direction);
         }
 
         // Weighed outside the lock: counting a folder's contents can take a moment.
@@ -295,26 +445,37 @@ public sealed class RemovalGate
             }
         }
 
-        HeldMassRemoval? newlyHeld = null;
         bool admitted;
-
         lock (_lock)
         {
-            admitted = brake.Admit(key, weight, UtcNow(), out var newlyEngaged);
-            if (newlyEngaged)
+            var (version, wasHeld) = (Version, brake.Held is not null);
+            admitted = brake.Admit(key, weight, UtcNow());
+            changed |= Version != version;
+            if (!wasHeld && brake.Held is { } held)
             {
-                newlyHeld = brake.Held;
+                newlyHeld = held;
             }
+        }
+
+        Announce(brake, changed, newlyHeld);
+
+        return admitted ? null : RefusalFor(brake.Direction);
+    }
+
+    /// <summary>Tells those listening what changed: something to save, and the brake engaging.</summary>
+    private void Announce(RemovalBrake brake, bool changed, HeldMassRemoval? newlyHeld)
+    {
+        if (changed)
+        {
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
 
         if (newlyHeld is not null)
         {
             _logger.LogWarning(
                 "Mass-removal brake engaged in direction {Direction}: further removals are held until the user lets them go ahead",
-                newlyHeld.Direction);
+                brake.Direction);
             MassRemovalHeld?.Invoke(this, newlyHeld);
         }
-
-        return admitted ? null : RefusalFor(brake.Direction);
     }
 }

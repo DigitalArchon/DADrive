@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Globalization;
+using System.Text.Json;
+using DADrive.Core.Integrity;
+using DADrive.Sync.Safety;
+using Microsoft.Extensions.Logging;
+
+namespace DADrive.Core.Configuration;
+
+/// <summary>A file found damaged in a sync folder, waiting for the user to choose Restore or Keep.</summary>
+public sealed record DamagedFileRecord(int FolderId, long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc);
+
+/// <summary>An item on the Drive that could not be read or verified and is held, with where it is when that is known.</summary>
+public sealed record HeldItemRecord(string Id, string? ParentId, string Reason, DateTime SinceUtc, string? Location = null, bool? IsFolder = null);
+
+/// <summary>
+/// Everything DA Drive holds for the user's answer, kept so that a restart never lets it through: removals held by the
+/// removal gate, damaged files, and Drive items that could not be read or verified (with the account they belong to).
+/// </summary>
+public sealed record SafetyRecord
+{
+    public const int CurrentVersion = 1;
+
+    public int Version { get; init; } = CurrentVersion;
+
+    public RemovalGateState Removals { get; init; } = RemovalGateState.Empty;
+
+    public IReadOnlyList<DamagedFileRecord> DamagedFiles { get; init; } = [];
+
+    /// <summary>The account <see cref="HeldDriveItems"/> are on.</summary>
+    public string? HeldItemsAccountId { get; init; }
+
+    public IReadOnlyList<HeldItemRecord> HeldDriveItems { get; init; } = [];
+}
+
+/// <summary>
+/// Keeps the <see cref="SafetyRecord"/> in a file readable only by the user. A change is saved a moment later, in the
+/// background, one save at a time; stopping saves what is left, waiting a few seconds at most.
+/// </summary>
+/// <remarks>
+/// The file holds IDs and the names of held items, as the sync engine's own records do, so like them it is not
+/// encrypted: it has to work without the keyring too, as letting removals through is the greater harm.
+/// </remarks>
+internal sealed class SafetyStore : IAsyncDisposable
+{
+    private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(5);
+
+    private readonly string _path;
+    private readonly Func<SafetyRecord> _snapshot;
+    private readonly ILogger _logger;
+    private readonly Lock _lock = new();
+    private readonly SemaphoreSlim _saving = new(1, 1);
+    private readonly CancellationTokenSource _closing = new();
+    private bool _dirty;
+    private bool _saveScheduled;
+
+    /// <param name="snapshot">What to save, taken when the save happens.</param>
+    public SafetyStore(string path, Func<SafetyRecord> snapshot, ILogger logger)
+    {
+        _path = path;
+        _snapshot = snapshot;
+        _logger = logger;
+    }
+
+    /// <summary>How long after a change it is saved. Short, so that a crash loses little; a burst of changes is saved once.</summary>
+    internal static TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Reads what was kept. Nothing kept yet gives an empty record. A file that cannot be read is set aside (it is not
+    /// overwritten, so it can be looked at), and <paramref name="damaged"/> says so: what was held is then not known.
+    /// </summary>
+    public static SafetyRecord Load(string path, ILogger logger, out bool damaged)
+    {
+        damaged = false;
+        try
+        {
+            var record = JsonFile.Read<SafetyRecord>(path);
+            if (record is null)
+            {
+                return new SafetyRecord();
+            }
+
+            if (record.Version != SafetyRecord.CurrentVersion)
+            {
+                throw new JsonException($"Unknown version {record.Version}");
+            }
+
+            return record;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            damaged = true;
+            logger.LogWarning("What DA Drive was holding for the user could not be read ({ExceptionType})", ex.GetType().Name);
+
+            var aside = path + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            try
+            {
+                File.Move(path, aside);
+            }
+            catch (Exception moveException) when (moveException is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning("The damaged record could not be set aside: {ExceptionType}", moveException.GetType().Name);
+            }
+
+            return new SafetyRecord();
+        }
+    }
+
+    /// <summary>Something in the record changed: it is saved shortly.</summary>
+    public void Changed()
+    {
+        lock (_lock)
+        {
+            _dirty = true;
+            if (_saveScheduled || _closing.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _saveScheduled = true;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(SaveDelay, _closing.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Closing: DisposeAsync saves.
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _saveScheduled = false;
+                }
+            }
+
+            try
+            {
+                await SaveAsync(_closing.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Closing: DisposeAsync saves.
+            }
+        });
+    }
+
+    /// <summary>Saves now, if anything changed since the last save.</summary>
+    public async Task SaveAsync(CancellationToken cancellationToken)
+    {
+        await _saving.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_lock)
+            {
+                if (!_dirty)
+                {
+                    return;
+                }
+
+                _dirty = false;
+            }
+
+            try
+            {
+                var record = _snapshot();
+                await Task.Run(() => JsonFile.Write(_path, record), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("What DA Drive is holding for the user could not be saved ({ExceptionType}); trying again shortly", ex.GetType().Name);
+                lock (_lock)
+                {
+                    _dirty = true;
+                }
+
+                if (!_closing.IsCancellationRequested)
+                {
+                    _ = Task.Delay(SaveDelay, _closing.Token).ContinueWith(_ => Changed(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+                }
+            }
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    /// <summary>Saves what is unsaved, waiting a few seconds at most, and stops saving.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        await _closing.CancelAsync().ConfigureAwait(false);
+        try
+        {
+            await SaveAsync(CancellationToken.None).WaitAsync(StopLimit).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("What DA Drive is holding for the user was not saved in time");
+        }
+    }
+}

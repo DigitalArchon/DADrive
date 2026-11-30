@@ -88,6 +88,18 @@ public sealed partial class DADriveService : IAsyncDisposable
     private ChangeJournal? _journal;
     private int _nextTransferId = 1;
 
+    /// <summary>Keeps what is held for the user's answer across restarts; from <see cref="StartAsync"/> on.</summary>
+    private SafetyStore? _safety;
+
+    /// <summary>The held Drive items as last known, and the account they are on: kept while no session is open.</summary>
+    private (string AccountId, IReadOnlyList<HeldDriveItem> Items)? _heldItems;
+
+    /// <summary>
+    /// Folders whose files are all to be checked for damage again soon: what was found before is not known, as the record
+    /// of it could not be read.
+    /// </summary>
+    private readonly HashSet<int> _recheckContent = [];
+
     /// <param name="detailedLog">The log's detailed mode, turned on and off by the setting; none in tests.</param>
     public DADriveService(
         DADrivePaths paths,
@@ -108,6 +120,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         Gate = new RemovalGate(SyncRootIdentities, new LinuxRootInspector(), loggerFactory.CreateLogger<RemovalGate>(), BrakeOptions(_settings));
         Gate.FolderRemovalHeld += (_, _) => OnChanged();
         Gate.MassRemovalHeld += (_, _) => OnChanged();
+        Gate.StateChanged += (_, _) => _safety?.Changed();
     }
 
     /// <summary>Something the app shows has changed. Raised often; the listener should coalesce.</summary>
@@ -123,6 +136,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _detailedLog?.Set(_settings.DetailedLog);
         _folders = JsonFile.Read<SyncFolderList>(_paths.FoldersFile) ?? SyncFolderList.Empty;
         Gate.SetBrakeOptions(BrakeOptions(_settings));
+        TakeUpSafetyRecord();
 
         if (_provider.Kind != "test")
         {
@@ -151,6 +165,73 @@ public sealed partial class DADriveService : IAsyncDisposable
         OnChanged();
     }
 
+    /// <summary>
+    /// Takes up what was held for the user's answer when the service last ran, before any engine starts, so that none
+    /// of it goes through in the meantime. If that could not be read, every removal is held until the user answers,
+    /// and every file is checked for damage again.
+    /// </summary>
+    private void TakeUpSafetyRecord()
+    {
+        var record = SafetyStore.Load(_paths.SafetyFile, _logger, out var damaged);
+        _safety = new SafetyStore(_paths.SafetyFile, SafetySnapshot, _logger);
+
+        Gate.Restore(record.Removals ?? RemovalGateState.Empty);
+
+        lock (_lock)
+        {
+            var folderIds = _folders.Folders.Select(f => f.Id).ToHashSet();
+            foreach (var found in (record.DamagedFiles ?? []).Where(d => folderIds.Contains(d.FolderId)))
+            {
+                _damaged[(found.FolderId, found.FileId)] = new IntegrityFinding(found.FileId, found.Path, found.Problem, found.FoundUtc);
+            }
+
+            if (record.HeldItemsAccountId is { } account)
+            {
+                var items = record.HeldDriveItems ?? [];
+                _heldItems = (account, [.. items.Select(h => new HeldDriveItem(h.Id, h.ParentId, h.Reason, h.SinceUtc))]);
+                foreach (var held in items.Where(h => h.Location is not null))
+                {
+                    _heldPlaces[held.Id] = (held.Location!, held.IsFolder ?? false);
+                }
+            }
+
+            if (damaged)
+            {
+                _recheckContent.UnionWith(folderIds);
+            }
+        }
+
+        if (damaged)
+        {
+            Gate.HoldAllRemovals();
+        }
+    }
+
+    /// <summary>What is held for the user's answer, as it is now, for saving.</summary>
+    private SafetyRecord SafetySnapshot()
+    {
+        var removals = Gate.Export();
+        lock (_lock)
+        {
+            if (_backend is { } backend)
+            {
+                _heldItems = (backend.AccountId, backend.HeldItems);
+            }
+
+            return new SafetyRecord
+            {
+                Removals = removals,
+                DamagedFiles = [.. _damaged.Select(d => new DamagedFileRecord(d.Key.FolderId, d.Value.FileId, d.Value.Path, d.Value.Problem, d.Value.FoundUtc))],
+                HeldItemsAccountId = _heldItems?.AccountId,
+                HeldDriveItems = _heldItems is { } held
+                    ? [.. held.Items.Select(h => _heldPlaces.TryGetValue(h.Id, out var place)
+                        ? new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, place.Location, place.IsFolder)
+                        : new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc))]
+                    : [],
+            };
+        }
+    }
+
     /// <summary>Stops everything, waiting at most a few seconds for each engine.</summary>
     public async Task StopAsync()
     {
@@ -158,6 +239,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _stopping.CancelAsync().ConfigureAwait(false);
 
         await StopEnginesAsync().ConfigureAwait(false);
+
+        if (_safety is not null)
+        {
+            await _safety.DisposeAsync().ConfigureAwait(false);
+        }
 
         if (_journal is not null)
         {
@@ -206,7 +292,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 .OrderBy(d => d.SinceUtc)
                 .ToList();
 
-            var heldItems = (_backend?.HeldItems ?? []).Select(DescribeHeldItem).ToList();
+            var heldItems = (_backend?.HeldItems ?? _heldItems?.Items ?? []).Select(DescribeHeldItem).ToList();
 
             return new ServiceState(
                 OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count > 0, connectionProblem is not null, signedOutWithFolders),
@@ -355,8 +441,13 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _activity.Clear();
                 _heldBack.Clear();
                 _transfers.Clear();
+                _heldItems = null;
                 ForgetDriveCheck();
             }
+
+            // The sync folders are forgotten, so what was held about them is too.
+            Gate.Reset();
+            _safety?.Changed();
 
             // Signing out needs the backend (it ends the session at Proton), so it goes before the backend is closed.
             try
@@ -1002,7 +1093,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task UseBackendAsync(IDriveBackend backend, CancellationToken cancellationToken)
     {
         backend.ConnectionChanged += OnBackendConnectionChanged;
-        backend.HeldItemsChanged += OnBackendConnectionChanged;
+        backend.HeldItemsChanged += OnHeldItemsChanged;
         backend.Ended += OnBackendEnded;
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
@@ -1011,6 +1102,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         try
         {
             KeepFoldersToTheirAccount(backend);
+            TakeUpHeldItems(backend);
 
             lock (_lock)
             {
@@ -1093,6 +1185,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             SaveFolders(SyncFolderList.Empty with { AccountId = backend.AccountId });
+            Gate.Reset();
             _accountNotice = count == 0 ? null : count == 1
                 ? "This is not the account the sync folder was set up with, so it was taken off the list. Its files are untouched."
                 : $"This is not the account the {count} sync folders were set up with, so they were taken off the list. Their files are untouched.";
@@ -1102,6 +1195,33 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             SaveFolders(_folders with { AccountId = backend.AccountId });
         }
+    }
+
+    /// <summary>
+    /// The held Drive items kept from before are listed again if they are on this account, and forgotten if not. Called
+    /// holding <see cref="_changes"/>.
+    /// </summary>
+    private void TakeUpHeldItems(IDriveBackend backend)
+    {
+        IReadOnlyList<HeldDriveItem>? kept = null;
+        lock (_lock)
+        {
+            if (_heldItems is { } held && held.AccountId != backend.AccountId)
+            {
+                _heldItems = null;
+                _heldPlaces.Clear();
+            }
+
+            kept = _heldItems?.Items;
+            _heldItems = (backend.AccountId, kept ?? backend.HeldItems);
+        }
+
+        if (kept is { Count: > 0 })
+        {
+            backend.RestoreHeldItems(kept);
+        }
+
+        _safety?.Changed();
     }
 
     /// <summary>The backend is ready: start syncing. Called holding <see cref="_changes"/>.</summary>
@@ -1116,6 +1236,21 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     private void OnBackendConnectionChanged(object? sender, EventArgs e) => OnChanged();
+
+    /// <summary>An item on the Drive was held: it is kept, so that it is still listed after a restart.</summary>
+    private void OnHeldItemsChanged(object? sender, EventArgs e)
+    {
+        lock (_lock)
+        {
+            if (_backend is { } backend)
+            {
+                _heldItems = (backend.AccountId, backend.HeldItems);
+            }
+        }
+
+        _safety?.Changed();
+        OnChanged();
+    }
 
     /// <summary>
     /// The session ended on Proton's side. Syncing stops and the stored session is forgotten, but the sync folders
@@ -1151,6 +1286,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 lock (_lock)
                 {
+                    // What is held stays listed until the user signs in again (or signs out).
+                    _heldItems = (backend.AccountId, backend.HeldItems);
                     _backend = null;
                     _backendReady = false;
                     _storage = null;
@@ -1180,7 +1317,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private void Unsubscribe(IDriveBackend backend)
     {
         backend.ConnectionChanged -= OnBackendConnectionChanged;
-        backend.HeldItemsChanged -= OnBackendConnectionChanged;
+        backend.HeldItemsChanged -= OnHeldItemsChanged;
         backend.Ended -= OnBackendEnded;
     }
 
@@ -1218,6 +1355,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 content = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>());
                 _content[folder.Id] = content;
+            }
+
+            if (_recheckContent.Remove(folder.Id))
+            {
+                content.MakePassDue();
             }
         }
 
@@ -1311,6 +1453,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
         }
 
+        _safety?.Changed();
         OnChanged();
     }
 
@@ -1327,6 +1470,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (changed)
         {
+            _safety?.Changed();
             OnChanged();
         }
     }
@@ -1386,6 +1530,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     {
                         _damaged.Remove((folderId, finding.FileId));
                     }
+
+                    _safety?.Changed();
                 }
                 finally
                 {
@@ -1419,6 +1565,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _damaged.Remove((folderId, finding.FileId));
         }
+
+        _safety?.Changed();
 
         await Task.Run(() => File.SetLastWriteTimeUtc(path, DateTime.UtcNow), cancellationToken).ConfigureAwait(false);
 
@@ -1548,6 +1696,18 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private void DeleteEngineState(int folderId)
     {
+        lock (_lock)
+        {
+            foreach (var key in _damaged.Keys.Where(k => k.FolderId == folderId).ToList())
+            {
+                _damaged.Remove(key);
+            }
+
+            _recheckContent.Remove(folderId);
+        }
+
+        _safety?.Changed();
+
         try
         {
             ContentRecords.Delete(_vault, folderId);

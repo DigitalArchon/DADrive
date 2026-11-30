@@ -245,6 +245,121 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
+    public async Task What_is_held_and_what_went_through_are_taken_up_again_by_a_new_gate()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 0, name: "docs"));
+        var saved = RoundTrip(_gate.Export());
+
+        // As after a restart: a new gate, given what the old one kept.
+        var restarted = NewGate();
+        restarted.Restore(saved);
+
+        var held = Assert.Single(restarted.HeldMassRemovals);
+        Assert.Equal((RemovalDirection.ToDrive, 2, 2), (held.Direction, held.ItemsHeld, held.FilesHeld));
+        Assert.Equal(["folder-1"], restarted.HeldFolderRemovals.Select(h => h.RemoteFolderId));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync("file-10", "file-10", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync("file-99", "file-99", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+
+        // What went through before still counts: a new gate in the same window holds what is past the threshold.
+        var fresh = NewGate();
+        for (var i = 0; i < 8; i++)
+        {
+            await fresh.GetRemoteRemovalRefusalAsync($"file-{i}", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct);
+        }
+
+        var again = NewGate();
+        again.Restore(RoundTrip(fresh.Export()));
+        Assert.Null(await again.GetRemoteRemovalRefusalAsync("file-8", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.Null(await again.GetRemoteRemovalRefusalAsync("file-9", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await again.GetRemoteRemovalRefusalAsync("file-10", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+    }
+
+    [Fact]
+    public async Task Changing_the_settings_never_lets_anything_through()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        _gate.SetBrakeOptions(Brake);
+        _gate.SetBrakeOptions(Brake with { Threshold = 1000 });
+
+        Assert.Equal(2, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.NotNull(await RemoteFile("file-12"));
+
+        // Once the user lets them go ahead, the new threshold applies.
+        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        Assert.Null(await RemoteFile("file-10"));
+        Assert.Empty(_gate.HeldMassRemovals);
+    }
+
+    [Fact]
+    public async Task A_confirmed_folder_is_used_up_once_removed_and_an_unused_answer_lapses()
+    {
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 5));
+        Assert.NotNull(await RemoteFolder("folder-2", contents: 5));
+        _gate.ConfirmRemoval("folder-1");
+        _gate.ConfirmRemoval("folder-2");
+
+        // The engine may ask more than once before the removal is done; the answer stands until it is.
+        Assert.Null(await RemoteFolder("folder-1", contents: 5));
+        Assert.Null(await RemoteFolder("folder-1", contents: 5));
+        _gate.RecordRemoved("folder-1");
+
+        // The same folder found missing again later is asked about again.
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 5));
+
+        // An answer not used within a day lapses.
+        _time.Advance(TimeSpan.FromHours(25));
+        Assert.NotNull(await RemoteFolder("folder-2", contents: 5));
+        Assert.Equal(["folder-1", "folder-2"], _gate.HeldFolderRemovals.Select(h => h.RemoteFolderId).Order());
+    }
+
+    [Fact]
+    public async Task Holding_everything_holds_even_one_removal_until_the_user_answers()
+    {
+        _gate.HoldAllRemovals();
+
+        Assert.NotNull(await RemoteFile("file-1"));
+        Assert.NotNull(await LocalFile(1));
+        Assert.Equal(2, _gate.HeldMassRemovals.Count);
+        Assert.Equal(2, _askedAboutMass.Count);
+
+        // Kept across a restart until answered.
+        var restarted = NewGate();
+        restarted.Restore(RoundTrip(_gate.Export()));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync("file-2", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+
+        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        Assert.Null(await RemoteFile("file-1"));
+        Assert.NotNull(await LocalFile(1));
+    }
+
+    [Fact]
+    public async Task Only_a_change_is_announced_for_saving()
+    {
+        var changes = 0;
+        _gate.StateChanged += (_, _) => changes++;
+
+        Assert.Null(await RemoteFile("file-1"));
+        Assert.Equal(1, changes);
+
+        // Asked again about what already went through: nothing new to keep.
+        Assert.Null(await RemoteFile("file-1"));
+        Assert.Equal(1, changes);
+
+        _gate.ConfirmRemoval("folder-1");
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
     public void The_local_contents_counter_counts_at_any_depth_and_stops_at_the_cap()
     {
         var tree = _folder.Combine("tree");
@@ -259,6 +374,13 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Equal(7, LocalTreeCounter.Count(tree, 100, Ct));
         Assert.Equal(3, LocalTreeCounter.Count(tree, 3, Ct));
     }
+
+    /// <summary>Through JSON and back, as the service keeps it.</summary>
+    private static RemovalGateState RoundTrip(RemovalGateState state) =>
+        System.Text.Json.JsonSerializer.Deserialize<RemovalGateState>(System.Text.Json.JsonSerializer.Serialize(state))!;
+
+    private RemovalGate NewGate() =>
+        new(() => [new SyncRootIdentity(_root, TestFolder.IdOf(_root))], new LinuxRootInspector(), NullLogger<RemovalGate>.Instance, Brake, _time);
 
     private Task<string?> RemoteFile(string id) =>
         _gate.GetRemoteRemovalRefusalAsync(id, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);

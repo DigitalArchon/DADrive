@@ -97,4 +97,9 @@ public interface IDriveBackend : IAsyncDisposable
         add { }
         remove { }
     }
+
+    /// <summary>Lists again the items held when the service last ran (they are still not synced). Raises no event.</summary>
+    void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items)
+    {
+    }
 }

@@ -38,12 +38,22 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
         {
             await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
             await base.DeleteAsync(info, cancellationToken).ConfigureAwait(false);
+            RecordRemoved(info);
         }
 
         public override async Task DeletePermanentlyAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
             await ThrowIfRefusedAsync(info, cancellationToken).ConfigureAwait(false);
             await base.DeletePermanentlyAsync(info, cancellationToken).ConfigureAwait(false);
+            RecordRemoved(info);
+        }
+
+        private void RecordRemoved(NodeInfo<string> info)
+        {
+            if (!string.IsNullOrEmpty(info.Id))
+            {
+                _gate.RecordRemoved(info.Id);
+            }
         }
 
         private async Task ThrowIfRefusedAsync(NodeInfo<string> info, CancellationToken cancellationToken)

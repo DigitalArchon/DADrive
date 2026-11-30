@@ -149,6 +149,39 @@ public sealed class DriveCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task What_was_held_is_still_listed_after_a_restart_and_forgotten_on_signing_out()
+    {
+        string planted;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var photos = await service.CreateDriveFolderAsync(service.DriveRoot(), "Photos", Ct);
+            using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+            planted = ServerCrypto.PlantFolder(Server, photos, "Holiday", serverKey, FakeProton.Email, out var plantedKey).Id;
+            plantedKey.Dispose();
+
+            service.StartDriveCheck();
+            await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false, FinishedUtc: not null }, "the check finished");
+            Assert.Equal(planted, Assert.Single(service.GetState().HeldDriveItems!).Id);
+        }
+
+        // Nothing reads it again after the restart (there is no sync folder): it is listed because it was kept, with where it is.
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            var held = Assert.Single(service.GetState().HeldDriveItems!);
+            Assert.Equal((planted, "My files/Photos", true), (held.Id, held.Location, held.IsFolder));
+            Assert.StartsWith("It is not signed by any of your keys.", held.Problem, StringComparison.Ordinal);
+
+            await service.SignOutAsync(Ct);
+            Assert.Empty(service.GetState().HeldDriveItems!);
+        }
+
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            Assert.Empty(service.GetState().HeldDriveItems!);
+        }
+    }
+
+    [Fact]
     public async Task Signing_out_forgets_the_check()
     {
         await using var service = await _drive.StartServiceAsync();

@@ -18,7 +18,7 @@ public sealed partial class DADriveService
     /// <summary>How long the check waits for the next item of a folder before it gives the folder up (for now).</summary>
     internal static TimeSpan DriveCheckStallLimit { get; set; } = TimeSpan.FromMinutes(2);
 
-    /// <summary>Where each held item is and whether it is a folder, as learnt while checking (in memory only).</summary>
+    /// <summary>Where each held item is and whether it is a folder, as learnt while checking (kept with the held items).</summary>
     private readonly Dictionary<string, (string Location, bool IsFolder)> _heldPlaces = [];
 
     private CancellationTokenSource? _driveCheck;
@@ -223,12 +223,17 @@ public sealed partial class DADriveService
                 }
             }
 
-            lock (_lock)
+            if (held.Count > 0)
             {
-                foreach (var (id, isFolder) in held)
+                lock (_lock)
                 {
-                    _heldPlaces[id] = (folder.Path, isFolder);
+                    foreach (var (id, isFolder) in held)
+                    {
+                        _heldPlaces[id] = (folder.Path, isFolder);
+                    }
                 }
+
+                _safety?.Changed();
             }
 
             foreach (var subfolder in subfolders)
