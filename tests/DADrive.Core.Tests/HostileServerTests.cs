@@ -244,8 +244,11 @@ public sealed class HostileServerTests : IDisposable
         var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
         await service.AddFolderAsync(local, remote, "Sync", Ct);
 
-        await _drive.WaitUntilAsync(() => Directory.GetFiles(local).Length == 4, "the four good files");
-        Assert.Equal(["a.txt", "b.txt", "d.txt", "e.txt"], Directory.GetFiles(local).Select(Path.GetFileName).Order());
+        // The engine's own temporary files (a download under way) are not counted: one of them used to be taken for the
+        // fourth file now and then.
+        string[] Synced() => [.. Directory.GetFiles(local).Select(f => Path.GetFileName(f)).Where(n => !n.StartsWith(".~", StringComparison.Ordinal)).Order()];
+        await _drive.WaitUntilAsync(() => Synced().Length == 4, "the four good files");
+        Assert.Equal(["a.txt", "b.txt", "d.txt", "e.txt"], Synced());
 
         // Reported, and shown on the Drive page for what it is.
         Assert.Equal(spoiled.Id, Assert.Single(service.GetState().HeldDriveItems!).Id);
