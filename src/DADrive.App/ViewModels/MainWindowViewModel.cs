@@ -259,10 +259,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (state.HeldDriveItems is { Count: > 0 } heldItems)
         {
             Banners.Add(new BannerViewModel(
-                heldItems.Count == 1 ? "An item on your Drive could not be read, and is held." : $"{heldItems.Count} items on your Drive could not be read, and are held.",
+                heldItems.Count == 1 ? "An item on your Drive could not be read or verified, and is held." : $"{heldItems.Count} items on your Drive could not be read or verified, and are held.",
                 null,
                 null,
-                "They could not be decrypted, so DA Drive does not sync them; nothing on this computer was changed. Proton's server may be misbehaving, or the items may have been damaged there. They are marked on the Drive page."));
+                "DA Drive does not sync them, and nothing on this computer was changed. They may be old items signed with a key you no longer have, or Proton's server may be misbehaving. They are listed on the Account page and marked on the Drive page."));
         }
     }
 

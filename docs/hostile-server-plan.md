@@ -496,9 +496,12 @@ The engine must be able to keep an item it will not sync, without deleting it an
   refused. `build/build-upstream.sh` now maps build paths away (`ContinuousIntegrationBuild`) and rewrites each package
   with one fixed time (`build/normalize-nupkg.cs`). The native crypto library is not yet checked for being identical
   when built on another machine (Rust embeds paths).
+- **Dry run done 2026-11-30.** "Check my Drive" (Account page) lists every held item, with the folder it is in and a
+  plain reason, by listing every folder through the checked path without syncing anything. It does not check
+  manifests (that needs each version's block list); downloads still do.
 - **Still to do in Phase 2:** the root share check (A1b: the SDK still follows the share the server names, though now
-  only one signed by the user), moves (B4), a dry run of the checks over the whole Drive, and the accept step for held
-  items.
+  only one signed by the user), a test for moves (B4: the legacy move reads the item through the checked path first,
+  so an item that fails cannot be moved or re-signed; to be proved), and the accept step for held items.
 
 ### Phase 3: names and metadata (size M)
 

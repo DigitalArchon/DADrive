@@ -31,5 +31,38 @@
         </Border>
       </StackPanel>
     </Border>
+    <Border Classes="card">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="h2" Text="Check your Drive" />
+        <TextBlock Classes="wrap muted"
+                   Text="Reads every file and folder on your Drive the way syncing does, and lists any that DA Drive would hold, without syncing or changing anything. Worth doing before you sync an account that has been in use for a while." />
+        <TextBlock Classes="wrap" Text="{Binding CheckStatus}" IsVisible="{Binding CheckStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Content="Check my Drive" Command="{Binding StartCheckCommand}" IsVisible="{Binding !IsChecking}" />
+          <Button Content="Stop" Command="{Binding StopCheckCommand}" IsVisible="{Binding IsChecking}" />
+        </StackPanel>
+        <TextBlock FontWeight="SemiBold" Text="Held items" IsVisible="{Binding HasHeldItems}" />
+        <TextBlock Classes="wrap small muted" IsVisible="{Binding HasHeldItems}"
+                   Text="These are not synced, and nothing on this computer was changed because of them. Their names are not shown: a name that does not check out cannot be trusted." />
+        <ItemsControl ItemsSource="{Binding HeldItems}" IsVisible="{Binding HasHeldItems}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Spacing="8" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:HeldItemRow">
+              <Border Classes="notice">
+                <StackPanel Spacing="4">
+                  <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding Title}" />
+                  <TextBlock Classes="wrap small" Text="{Binding Problem}" />
+                  <TextBlock Classes="wrap small muted" Text="{Binding Detail}" />
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </Border>
   </StackPanel>
 </UserControl>

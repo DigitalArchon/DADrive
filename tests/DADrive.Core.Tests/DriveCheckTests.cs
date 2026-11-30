@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// "Check my Drive": every item read the way syncing reads it, without syncing anything, so that what would be held
+/// is known beforehand (for an older account, whose early items may not pass DA Drive's checks).
+/// </summary>
+public sealed class DriveCheckTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private FakeDrive Server => _drive.Proton.Drive;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    [Fact]
+    public async Task The_check_reads_the_whole_drive_and_lists_what_would_be_held_with_where_it_is()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        var photos = await service.CreateDriveFolderAsync(root, "Photos", Ct);
+        var year = await service.CreateDriveFolderAsync(photos, "2019", Ct);
+        await service.CreateDriveFolderAsync(root, "Documents", Ct);
+
+        // Read: My files, Photos, 2019 and Documents (four folders), holding four items. Deep in the tree, one that does
+        // not check out: a folder "signed by you" with a key of the server's.
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        var planted = ServerCrypto.PlantFolder(Server, year, "Holiday", serverKey, FakeProton.Email, out var plantedKey);
+        using var _ = plantedKey;
+        var before = Server.Nodes.Count;
+
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false, FinishedUtc: not null }, "the check finished");
+
+        var state = service.GetState();
+        Assert.Equal(new DriveCheckInfo(false, 4, 4, state.DriveCheck!.FinishedUtc, null), state.DriveCheck);
+        var held = Assert.Single(state.HeldDriveItems!);
+        Assert.Equal(planted.Id, held.Id);
+        Assert.Equal("My files/Photos/2019", held.Location);
+        Assert.True(held.IsFolder);
+        Assert.StartsWith("It is not signed by any of your keys.", held.Problem, StringComparison.Ordinal);
+
+        // Nothing was changed on the Drive, and nothing synced (there are no sync folders).
+        Assert.Equal(before, Server.Nodes.Count);
+        Assert.Empty(state.Folders);
+    }
+
+    [Fact]
+    public async Task A_check_can_be_stopped_and_says_it_did_not_finish()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        for (var i = 0; i < 20; i++)
+        {
+            await service.CreateDriveFolderAsync(root, $"Folder {i}", Ct);
+        }
+
+        // Each listing answered slowly, so that the check is still going when it is stopped.
+        _drive.Proton.Delay = TimeSpan.FromMilliseconds(200);
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: true, Folders: > 0 }, "the check under way");
+
+        var stopped = DateTime.UtcNow;
+        service.StopDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check stopped");
+
+        Assert.True(DateTime.UtcNow - stopped < TimeSpan.FromSeconds(3));
+        var check = service.GetState().DriveCheck!;
+        Assert.Null(check.FinishedUtc);
+        Assert.Equal("Stopped before the end.", check.Problem);
+        Assert.InRange(check.Folders, 1, 20);
+    }
+
+    [Fact]
+    public async Task Signing_out_forgets_the_check()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check finished");
+
+        await service.SignOutAsync(Ct);
+
+        Assert.Null(service.GetState().DriveCheck);
+    }
+}

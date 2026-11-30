@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Reflection;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -29,6 +31,20 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial bool IsConfirmingSignOut { get; set; }
 
+    /// <summary>Whether a check of the Drive is under way.</summary>
+    [ObservableProperty]
+    public partial bool IsChecking { get; set; }
+
+    /// <summary>How far the check of the Drive has got, or how the last one ended; empty if none has run.</summary>
+    [ObservableProperty]
+    public partial string CheckStatus { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasHeldItems { get; set; }
+
+    /// <summary>The items on the Drive that are held: found while checking it, or while syncing.</summary>
+    public ObservableCollection<HeldItemRow> HeldItems { get; } = [];
+
     public override void Update(ServiceState state)
     {
         Name = state.Account.Name ?? string.Empty;
@@ -38,7 +54,59 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
             StoragePercent = Math.Clamp(100.0 * used / total, 0, 100);
             StorageText = $"{Desktop.Bytes(used)} of {Desktop.Bytes(total)} used";
         }
+
+        var held = state.HeldDriveItems ?? [];
+        IsChecking = state.DriveCheck?.Running == true;
+        CheckStatus = DescribeCheck(state.DriveCheck, held.Count);
+
+        var rows = held.Select(HeldItemRow.From).ToList();
+        if (!rows.SequenceEqual(HeldItems))
+        {
+            HeldItems.Clear();
+            foreach (var row in rows)
+            {
+                HeldItems.Add(row);
+            }
+        }
+
+        HasHeldItems = HeldItems.Count > 0;
     }
+
+    internal static string DescribeCheck(DriveCheckInfo? check, int held)
+    {
+        if (check is null)
+        {
+            return string.Empty;
+        }
+
+        var read = $"{check.Items.ToString("N0", CultureInfo.CurrentCulture)} items in {check.Folders.ToString("N0", CultureInfo.CurrentCulture)} folders";
+        var found = held switch
+        {
+            0 => "nothing is held",
+            1 => "1 item is held (below)",
+            _ => $"{held} items are held (below)",
+        };
+
+        if (check.Running)
+        {
+            return $"Checking… {read} so far.";
+        }
+
+        if (check.Problem is { } problem)
+        {
+            return $"{problem} {read} were checked; {found}.";
+        }
+
+        return check.FinishedUtc is { } finished
+            ? $"Checked {finished.ToLocalTime().ToString("d MMM, HH:mm", CultureInfo.CurrentCulture)}: {read}; {found}."
+            : string.Empty;
+    }
+
+    [RelayCommand]
+    private Task StartCheckAsync() => TryAsync(() => Service.CallAsync(Methods.StartDriveCheck));
+
+    [RelayCommand]
+    private Task StopCheckAsync() => TryAsync(() => Service.CallAsync(Methods.StopDriveCheck));
 
     [RelayCommand]
     private void AskToSignOut() => IsConfirmingSignOut = true;
@@ -53,6 +121,24 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         {
             IsConfirmingSignOut = false;
         }
+    }
+}
+
+/// <summary>A held item as the Account page lists it.</summary>
+public sealed record HeldItemRow(string Title, string Problem, string Detail)
+{
+    public static HeldItemRow From(HeldDriveItemInfo item)
+    {
+        var what = item.IsFolder switch
+        {
+            true => "A folder",
+            false => "A file",
+            null => "An item",
+        };
+
+        var title = item.Location is { } location ? $"{what} in {location}" : $"{what} on your Drive";
+
+        return new HeldItemRow(title, item.Problem ?? item.Reason, item.Reason);
     }
 }
 

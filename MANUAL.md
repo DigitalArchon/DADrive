@@ -89,6 +89,19 @@ The Drive page shows your whole Drive. You can open folders, upload, download, r
 and delete without syncing anything. An item DA Drive cannot read or cannot verify is shown
 as **Unreadable item**, without a name (see [Held items](#held-items)).
 
+### Checking your Drive
+
+The Account page has **Check my Drive**. It reads every file and folder on your Drive the way
+syncing does, one folder at a time, without syncing, downloading or changing anything, and
+lists every item DA Drive would hold, with the folder it is in and what is wrong with it.
+Run it before you sync an account that has been in use for a while: items from Proton Drive's
+early days, or signed with keys you no longer have, show up there first. You can stop it at
+any time. It checks each item's keys, name, content key and signed details; a file's list of
+blocks is checked only when the file is downloaded.
+
+Held items are listed without their names: a name that does not check out cannot be trusted,
+and showing it would let a server put words in front of you.
+
 ### Conflicts
 
 When a file was changed on both sides before either change was synced, both versions are
@@ -299,8 +312,6 @@ do, in order:
 - **The share at the root.** Proton's SDK takes whichever share the server names as the root
   of your keys. It now has to be one signed by you, so a share of the server's making is
   refused; DA Drive will also hold it to the one recorded when you signed in.
-- **A dry run.** A check you can run over your whole Drive, before syncing an older account,
-  that lists what would be held.
 - **Accepting a held item.** An item signed with a key that can no longer be checked (for
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
@@ -318,8 +329,8 @@ do, in order:
 **Before running a current build against an older account:** items signed by keys that can
 no longer be checked will be held until accepting is built, and so will items from Proton
 Drive's early days that were never signed (names before 2021, folder hash keys before August
-2021). A new account shows none. A check you can run first, which lists what would be held
-without syncing anything, is planned.
+2021). A new account shows none. Run [Check my Drive](#checking-your-drive) first to see
+what would be held.
 
 Other things not built yet: thumbnails, starting at login, sharing, the Drive-copy check and
 the settings for the corruption check.

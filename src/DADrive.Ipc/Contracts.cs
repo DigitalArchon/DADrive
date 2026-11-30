@@ -119,13 +119,29 @@ public sealed record ServiceState(
     SettingsInfo Settings,
     string? Problem,
     IReadOnlyList<DamagedFileInfo>? DamagedFiles = null,
-    IReadOnlyList<HeldDriveItemInfo>? HeldDriveItems = null);
+    IReadOnlyList<HeldDriveItemInfo>? HeldDriveItems = null,
+    DriveCheckInfo? DriveCheck = null);
 
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was here, not synced.</summary>
-public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc);
+/// <param name="Problem">What is wrong, in words for the user.</param>
+/// <param name="Reason">The technical detail.</param>
+/// <param name="Location">The folder it is in, as a path from "My files", when known.</param>
+/// <param name="IsFolder">Whether it is a folder, when known.</param>
+public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc, string? Problem = null, string? Location = null, bool? IsFolder = null);
+
+/// <summary>
+/// The check of the whole Drive: every item read the way syncing reads it, without syncing anything, so that what would
+/// be held shows up beforehand.
+/// </summary>
+/// <param name="Running">Whether a check is under way.</param>
+/// <param name="Folders">Folders read so far (or in all, once finished).</param>
+/// <param name="Items">Files and folders read so far (or in all).</param>
+/// <param name="FinishedUtc">When the last check that went through to the end finished.</param>
+/// <param name="Problem">Why the last check stopped before the end, if it did.</param>
+public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTime? FinishedUtc, string? Problem);
 
 /// <summary>What the app learns before adding a sync folder, so it can say what will happen.</summary>
 /// <param name="Problem">Why the folder cannot be added, if it cannot.</param>
@@ -160,6 +176,8 @@ public static class Methods
     public const string Quit = "quit";
     public const string RestoreDamagedFile = "restoreDamagedFile";
     public const string KeepDamagedFile = "keepDamagedFile";
+    public const string StartDriveCheck = "startDriveCheck";
+    public const string StopDriveCheck = "stopDriveCheck";
 }
 
 // Parameters of the methods that take any.

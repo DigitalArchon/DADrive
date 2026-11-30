@@ -229,6 +229,43 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task Checking_the_drive_shows_progress_then_the_held_items_and_where_they_are() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() with { DriveCheck = new DriveCheckInfo(true, 12, 340, null, null) } };
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Account;
+
+        Assert.True(model.Account.IsChecking);
+        Assert.Equal("Checking… 340 items in 12 folders so far.", model.Account.CheckStatus);
+        await model.Account.StopCheckCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.StopDriveCheck, service.Calls[^1].Method);
+
+        var held = new HeldDriveItemInfo(
+            "link-9",
+            "The passphrase of link link-9 could not be verified (NoVerifier)",
+            DateTime.UtcNow,
+            "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything.",
+            "My files/Photos/2019",
+            IsFolder: true);
+        service.Set(FakeService.Busy() with
+        {
+            Status = OverallStatus.NeedsAttention,
+            DriveCheck = new DriveCheckInfo(false, 57, 1234, new DateTime(2026, 11, 30, 20, 15, 0, DateTimeKind.Utc), null),
+            HeldDriveItems = [held],
+        });
+
+        Assert.False(model.Account.IsChecking);
+        Assert.EndsWith(": 1,234 items in 57 folders; 1 item is held (below).", model.Account.CheckStatus, StringComparison.Ordinal);
+        var row = Assert.Single(model.Account.HeldItems);
+        Assert.Equal("A folder in My files/Photos/2019", row.Title);
+        Assert.Equal("An item on your Drive could not be read or verified, and is held.", Assert.Single(model.Banners).Message);
+        Headless.Screenshot(window, "13b-account-drive-check");
+
+        await model.Account.StartCheckCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.StartDriveCheck, service.Calls[^1].Method);
+    });
+
+    [Fact]
     public Task Quitting_asks_first_then_stops_the_service_and_the_app() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

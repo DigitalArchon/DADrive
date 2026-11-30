@@ -81,6 +81,9 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>The next answer from the change feed tells the client to look at everything again (Proton's "Refresh").</summary>
     public bool RefreshOnce { get; set; }
 
+    /// <summary>How long each Drive request waits before it is answered (a slow server); none by default.</summary>
+    public TimeSpan Delay { get; set; }
+
     /// <summary>Every request for the volume's changes: the place in the feed it asked from.</summary>
     public ConcurrentQueue<string> FeedRequests { get; } = new();
 
@@ -110,6 +113,11 @@ internal sealed class FakeProton : HttpMessageHandler
 
         var path = request.RequestUri!.AbsolutePath;
         var route = (request.Method.Method, path);
+
+        if (Delay > TimeSpan.Zero && path.StartsWith("/drive/", StringComparison.Ordinal))
+        {
+            await Task.Delay(Delay, cancellationToken).ConfigureAwait(false);
+        }
 
         HttpResponseMessage response;
         lock (_lock)

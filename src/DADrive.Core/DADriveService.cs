@@ -29,7 +29,7 @@ namespace DADrive.Core;
 /// transfers) runs in the background and shows up in the state. All changes are serialised through one lock,
 /// held only for bookkeeping, never across a wait.
 /// </remarks>
-public sealed class DADriveService : IAsyncDisposable
+public sealed partial class DADriveService : IAsyncDisposable
 {
     private const int MaxActivity = 300;
     private const int PreviewCountLimit = 10_000;
@@ -206,7 +206,7 @@ public sealed class DADriveService : IAsyncDisposable
                 .OrderBy(d => d.SinceUtc)
                 .ToList();
 
-            var heldItems = (_backend?.HeldItems ?? []).Select(h => new HeldDriveItemInfo(h.Id, h.Reason, h.SinceUtc)).ToList();
+            var heldItems = (_backend?.HeldItems ?? []).Select(DescribeHeldItem).ToList();
 
             return new ServiceState(
                 OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count > 0, connectionProblem is not null, signedOutWithFolders),
@@ -234,7 +234,8 @@ public sealed class DADriveService : IAsyncDisposable
                     _detailedLog?.Location),
                 problem,
                 damaged,
-                heldItems);
+                heldItems,
+                _driveCheckInfo);
         }
     }
 
@@ -354,6 +355,7 @@ public sealed class DADriveService : IAsyncDisposable
                 _activity.Clear();
                 _heldBack.Clear();
                 _transfers.Clear();
+                ForgetDriveCheck();
             }
 
             // Signing out needs the backend (it ends the session at Proton), so it goes before the backend is closed.
