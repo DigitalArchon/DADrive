@@ -78,6 +78,9 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>The newest place in the volume's change feed. Moves only when the test says something changed.</summary>
     public int FeedHead { get; set; } = 20;
 
+    /// <summary>The next answer from the change feed tells the client to look at everything again (Proton's "Refresh").</summary>
+    public bool RefreshOnce { get; set; }
+
     /// <summary>Every request for the volume's changes: the place in the feed it asked from.</summary>
     public ConcurrentQueue<string> FeedRequests { get; } = new();
 
@@ -294,8 +297,16 @@ internal sealed class FakeProton : HttpMessageHandler
             ["EventID"] = $"event-{FeedHead}",
             ["Events"] = Drive.EventsAfter(from),
             ["More"] = 0,
-            ["Refresh"] = 0,
+            ["Refresh"] = TakeRefresh() ? 1 : 0,
         };
+    }
+
+    private bool TakeRefresh()
+    {
+        var refresh = RefreshOnce;
+        RefreshOnce = false;
+
+        return refresh;
     }
 
     private JsonNode Volumes() => new JsonObject

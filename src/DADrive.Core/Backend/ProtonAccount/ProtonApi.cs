@@ -73,12 +73,16 @@ internal sealed class ProtonApi : IAsyncDisposable
 
     private readonly ServiceProvider _services;
 
-    private ProtonApi(ServiceProvider services)
+    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems)
     {
         _services = services;
+        HeldItems = heldItems;
     }
 
     public IServiceProvider Services => _services;
+
+    /// <summary>Items Proton's client code could not read and held.</summary>
+    public HeldDriveItems HeldItems { get; }
 
     public DriveApiConfig Config => _services.GetRequiredService<DriveApiConfig>();
 
@@ -134,6 +138,10 @@ internal sealed class ProtonApi : IAsyncDisposable
         services.AddSingleton<ITlsPinningReportClient, NoPinningReports>();
         services.AddSingleton(ServerTime);
 
+        // Items that cannot be read are held, and DA Drive is told of them (a DA Drive addition to Proton's code).
+        var heldItems = new HeldDriveItems();
+        services.AddSingleton<IHeldItems>(heldItems);
+
         // Every signature check in both of Proton's clients gets its keys here: only keys DA Drive can trust.
         services.AddSingleton<IAddressKeyProvider>(provider => new TrustedAddressKeys(
             ActivatorUtilities.CreateInstance<AddressKeyProvider>(provider),
@@ -169,7 +177,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
         provider.InitializeApiClients();
 
-        return new ProtonApi(provider);
+        return new ProtonApi(provider, heldItems);
     }
 
     public async ValueTask DisposeAsync()

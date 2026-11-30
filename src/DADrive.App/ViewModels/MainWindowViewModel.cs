@@ -11,8 +11,8 @@ namespace DADrive.App.ViewModels;
 /// <summary>A held removal, shown across the top of every page until it is answered.</summary>
 public sealed class BannerViewModel(
     string message,
-    string actionLabel,
-    IAsyncRelayCommand action,
+    string? actionLabel,
+    IAsyncRelayCommand? action,
     string detail,
     string? otherActionLabel = null,
     IAsyncRelayCommand? otherAction = null)
@@ -27,9 +27,11 @@ public sealed class BannerViewModel(
 
     public string Detail { get; } = detail;
 
-    public string ActionLabel { get; } = actionLabel;
+    public string? ActionLabel { get; } = actionLabel;
 
-    public IAsyncRelayCommand Action { get; } = action;
+    public IAsyncRelayCommand? Action { get; } = action;
+
+    public bool HasAction => Action is not null;
 }
 
 public sealed partial class MainWindowViewModel : ViewModelBase
@@ -252,6 +254,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 $"{damaged.Problem} Restore puts the Drive's copy back and moves the damaged one to the Trash. Until you choose, it is not uploaded. ({damaged.Path})",
                 "Keep this version",
                 new AsyncRelayCommand(() => ConfirmAsync(Methods.KeepDamagedFile, request))));
+        }
+
+        if (state.HeldDriveItems is { Count: > 0 } heldItems)
+        {
+            Banners.Add(new BannerViewModel(
+                heldItems.Count == 1 ? "An item on your Drive could not be read, and is held." : $"{heldItems.Count} items on your Drive could not be read, and are held.",
+                null,
+                null,
+                "They could not be decrypted, so DA Drive does not sync them; nothing on this computer was changed. Proton's server may be misbehaving, or the items may have been damaged there. They are marked on the Drive page."));
         }
     }
 

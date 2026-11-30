@@ -8,7 +8,11 @@ namespace DADrive.Core.Backend;
 public sealed record StorageUse(long UsedBytes, long TotalBytes);
 
 /// <summary>An item in the Drive, as the Drive browser shows it.</summary>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc);
+/// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
+
+/// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
+public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);
 
 /// <summary>What the Drive browser can do. Everything is by ID: the Drive has no paths.</summary>
 public interface IDriveBrowser
@@ -71,4 +75,14 @@ public interface IDriveBackend : IAsyncDisposable
     /// been resumed, which waits while Proton cannot be reached. Fails if the session has ended.
     /// </summary>
     Task WaitUntilReadyAsync(CancellationToken cancellationToken);
+
+    /// <summary>Items that could not be read (decrypted, or verified) and are held: kept as they were, not synced.</summary>
+    IReadOnlyList<HeldDriveItem> HeldItems => [];
+
+    /// <summary><see cref="HeldItems"/> changed.</summary>
+    event EventHandler? HeldItemsChanged
+    {
+        add { }
+        remove { }
+    }
 }

@@ -23,7 +23,10 @@ internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSyste
         {
             if (info.Id is { Length: > 0 } id)
             {
-                items.Add(ToItem(info, id, folderId));
+                // Held (could not be read): shown, but with no name, size or time to show.
+                items.Add(info.IsHeld
+                    ? new DriveItem(id, folderId, "Unreadable item", info.Attributes.HasFlag(FileAttributes.Directory), null, null, Held: true)
+                    : ToItem(info, id, folderId));
             }
         }
 

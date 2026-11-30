@@ -223,6 +223,90 @@ public sealed class HostileServerTests : IDisposable
         Assert.NotEmpty(await keys.GetPublicKeysForEmailAddressAsync(FakeProton.Email.ToUpperInvariant(), Ct));
     }
 
+    [Fact]
+    [Trait("Attack", "R1")]
+    public async Task R1_one_item_that_cannot_be_read_does_not_stop_the_rest_of_its_folder()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var names = new[] { "a.txt", "b.txt", "c.txt", "d.txt", "e.txt" };
+        foreach (var name in names)
+        {
+            await UploadAsync(service, remote, name, blocks: 1);
+        }
+
+        // The middle one, as the server can make it: its key's passphrase no longer opens with the folder's key.
+        using var serverKey = ServerCrypto.NewKey("server@proton.invalid");
+        var spoiled = Server.ChildrenOf(remote).ElementAt(2);
+        spoiled.NodePassphrase = ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("not the right passphrase"));
+
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+
+        await _drive.WaitUntilAsync(() => Directory.GetFiles(local).Length == 4, "the four good files");
+        Assert.Equal(["a.txt", "b.txt", "d.txt", "e.txt"], Directory.GetFiles(local).Select(Path.GetFileName).Order());
+
+        // Reported, and shown on the Drive page for what it is.
+        Assert.Equal(spoiled.Id, Assert.Single(service.GetState().HeldDriveItems!).Id);
+        var shown = Assert.Single(await service.ListDriveAsync(remote, Ct), i => i.Held);
+        Assert.Equal((spoiled.Id, "Unreadable item"), (shown.Id, shown.Name));
+    }
+
+    [Fact]
+    [Trait("Attack", "R1")]
+    public async Task R1_one_change_that_cannot_be_read_does_not_stop_the_change_feed()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var (_, original) = await UploadAsync(service, remote, "kept.txt", blocks: 1);
+
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "kept.txt")), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // The server spoils the file and announces it as changed, then a new file is added.
+        using var serverKey = ServerCrypto.NewKey("server@proton.invalid");
+        var spoiled = Server.ChildrenOf(remote).Single();
+        spoiled.NodePassphrase = ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("not the right passphrase"));
+        Server.Changed(spoiled, FakeDrive.EventType.UpdateMetadata);
+        await UploadAsync(service, remote, "later.txt", blocks: 1);
+
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "later.txt")), "the later file, through the change feed");
+        Assert.Equal(original, await File.ReadAllBytesAsync(Path.Combine(local, "kept.txt"), Ct));
+        Assert.Equal(spoiled.Id, Assert.Single(service.GetState().HeldDriveItems!).Id);
+    }
+
+    [Fact]
+    [Trait("Attack", "R1")]
+    public async Task R1_a_synced_file_that_becomes_unreadable_is_kept_here_through_a_full_rescan()
+    {
+        // The dangerous case: an item left out of a listing counts as deleted, so a known file that became unreadable
+        // would have been moved to the Trash here when the server asked the client to look at everything again.
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var (_, original) = await UploadAsync(service, remote, "kept.txt", blocks: 1);
+        await UploadAsync(service, remote, "other.txt", blocks: 1);
+
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var kept = Path.Combine(local, "kept.txt");
+        await _drive.WaitUntilAsync(() => File.Exists(kept) && File.Exists(Path.Combine(local, "other.txt")), "both files synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        using var serverKey = ServerCrypto.NewKey("server@proton.invalid");
+        var spoiled = Server.ChildrenOf(remote).First();
+        spoiled.NodePassphrase = ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("not the right passphrase"));
+        _drive.Proton.RefreshOnce = true;
+
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Count == 1, "the item held after the rescan");
+        await Task.Delay(TimeSpan.FromSeconds(4), Ct);
+        Assert.Equal(original, await File.ReadAllBytesAsync(kept, Ct));
+        Assert.True(File.Exists(Path.Combine(local, "other.txt")));
+        Assert.Empty(Directory.Exists(Path.Combine(_drive.TrashPath, "files")) ? Directory.GetFiles(Path.Combine(_drive.TrashPath, "files")) : []);
+        Assert.Equal(FakeDrive.LinkState.Active, Server.Find(spoiled.Id)!.State);
+    }
+
     private static void SwapFirstTwoBlocks(FakeDrive.Revision revision) =>
         (revision.Blocks[1].BlobId, revision.Blocks[2].BlobId) = (revision.Blocks[2].BlobId, revision.Blocks[1].BlobId);
 

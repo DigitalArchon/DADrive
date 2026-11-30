@@ -118,9 +118,14 @@ public sealed record ServiceState(
     IReadOnlyList<TransferInfo> Transfers,
     SettingsInfo Settings,
     string? Problem,
-    IReadOnlyList<DamagedFileInfo>? DamagedFiles = null);
+    IReadOnlyList<DamagedFileInfo>? DamagedFiles = null,
+    IReadOnlyList<HeldDriveItemInfo>? HeldDriveItems = null);
 
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc);
+/// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
+
+/// <summary>An item on the Drive that could not be read and is held: kept as it was here, not synced.</summary>
+public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc);
 
 /// <summary>What the app learns before adding a sync folder, so it can say what will happen.</summary>
 /// <param name="Problem">Why the folder cannot be added, if it cannot.</param>

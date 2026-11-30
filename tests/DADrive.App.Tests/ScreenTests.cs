@@ -80,10 +80,10 @@ public sealed class ScreenTests
         Assert.Equal("Something needs your attention", model.Overview.Headline);
         Headless.Screenshot(window, "04-held-removals");
 
-        await model.Banners[1].Action.ExecuteAsync(null);
+        await model.Banners[1].Action!.ExecuteAsync(null);
         Assert.Equal((Methods.ConfirmMassRemoval, (object?)new DirectionRequest("ToDrive")), service.Calls[^1]);
 
-        await model.Banners[0].Action.ExecuteAsync(null);
+        await model.Banners[0].Action!.ExecuteAsync(null);
         Assert.Equal((Methods.ConfirmFolderRemoval, (object?)new RemoteIdRequest("taxes")), service.Calls[^1]);
     });
 
@@ -104,7 +104,7 @@ public sealed class ScreenTests
         Assert.Equal("A file is damaged on this computer; see above.", model.Overview.Detail);
         Headless.Screenshot(window, "04b-damaged-file");
 
-        await banner.Action.ExecuteAsync(null);
+        await banner.Action!.ExecuteAsync(null);
         Assert.Equal((Methods.RestoreDamagedFile, (object?)new DamagedFileRequest(1, damaged.Path)), service.Calls[^1]);
 
         await banner.OtherAction!.ExecuteAsync(null);

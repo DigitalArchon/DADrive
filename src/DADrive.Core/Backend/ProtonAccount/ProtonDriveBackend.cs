@@ -89,6 +89,14 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public string? ConnectionProblem { get; private set; }
 
+    public IReadOnlyList<HeldDriveItem> HeldItems => _api.HeldItems.Items;
+
+    public event EventHandler? HeldItemsChanged
+    {
+        add => _api.HeldItems.Changed += value;
+        remove => _api.HeldItems.Changed -= value;
+    }
+
     internal ProtonApi Api => _api;
 
     /// <summary>Marks the session as started (just signed in).</summary>

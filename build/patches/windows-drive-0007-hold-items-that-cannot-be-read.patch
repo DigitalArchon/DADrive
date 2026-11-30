@@ -1,0 +1,263 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+index 15cf584..f62ce71 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+@@ -32,6 +32,20 @@ internal class ChildrenEnumerationSuccessStep<TId, TAltId> : SuccessStep<TId, TA
+         NodeInfo<TAltId> nodeInfo,
+         IDictionary<TId, AdapterTreeNode<TId, TAltId>> unprocessedChildren)
+     {
++        if (nodeInfo.IsHeld)
++        {
++            // DA Drive: an item that could not be read is held. One already known is kept exactly as it was: not counted
++            // as gone, and not looked at again (its marks, including those on what is inside a folder, are cleared).
++            // One never seen is not added.
++            if (ExistingNode(nodeInfo.GetCompoundId()) is { } held && held.Model.ParentId.Equals(parentNode.Id))
++            {
++                unprocessedChildren.Remove(held.Id);
++                SetDirtyStatus(held, AdapterNodeStatus.None);
++            }
++
++            return;
++        }
++
+         Ensure.NotNullOrEmpty(nodeInfo.Name, nameof(nodeInfo), nameof(nodeInfo.Name));
+ 
+         if (parentNode.IsRoot && !nodeInfo.IsDirectory())
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
+index 8a13d92..a1b0294 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
+@@ -247,6 +247,7 @@ public static class ApiClientConfigurator
+         services.AddSingleton(provider => new Func<IAddressKeyProvider>(provider.GetRequiredService<IAddressKeyProvider>));
+         services.AddSingleton<ICryptographyService, CryptographyService>();
+         services.AddSingleton<IRemoteNodeService, RemoteNodeService>();
++        services.AddSingleton<IHeldItems, NoHeldItems>();
+         services.AddSingleton<IAlbumNodeService, AlbumNodeService>();
+         services.AddSingleton<IRemoteFileMetadataProvider, RemoteFileMetadataProvider>();
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
+new file mode 100644
+index 0000000..6c6e109
+--- /dev/null
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
+@@ -0,0 +1,19 @@
++namespace Proton.Drive.Sdk.Sync.Client;
++
++/// <summary>
++/// DA Drive: told of every item that could not be read (decrypted, or verified). Such an item is held: the engine keeps
++/// it as it was and does not sync it, and it no longer stops the listing of its folder or the change feed. The app
++/// shows what is held.
++/// </summary>
++public interface IHeldItems
++{
++    void Hold(string linkId, string? parentLinkId, string reason);
++}
++
++/// <summary>Nobody to tell.</summary>
++internal sealed class NoHeldItems : IHeldItems
++{
++    public void Hold(string linkId, string? parentLinkId, string reason)
++    {
++    }
++}
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+index 1ab3a69..ca8d3e7 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+@@ -24,6 +24,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+     private readonly IVolumeEventClient _volumeEventClient;
+     private readonly IShareEventClient _shareEventClient;
+     private readonly IRemoteNodeService _remoteNodeService;
++    private readonly IHeldItems _heldItems;
+     private readonly IClock _clock;
+     private readonly ILogger<RemoteEventLogClient> _logger;
+ 
+@@ -46,8 +47,10 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+         IRemoteNodeService remoteNodeService,
+         IScheduler scheduler,
+         IClock clock,
+-        ILogger<RemoteEventLogClient> logger)
++        ILogger<RemoteEventLogClient> logger,
++        IHeldItems? heldItems = null)
+     {
++        _heldItems = heldItems ?? new NoHeldItems();
+         _isVolumeBased = isVolumeBased;
+         _volumeOrShareId = volumeOrShareId;
+         _anchorIdRepository = anchorIdRepository;
+@@ -281,9 +284,9 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+                     _volumeOrShareId,
+                     ex.CombinedMessage());
+ 
+-                OnLogEntriesReceived(new EventLogEntry<string>(EventLogChangeType.Error), _resumeToken);
+-
+-                return false;
++                // DA Drive: one item that cannot be read is held, not allowed to stop the change feed. The engine keeps it
++                // as it was; the rest of the changes go on.
++                _heldItems.Hold(item.Link!.Id, item.Link.ParentId, ex.GetType().Name);
+             }
+         }
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClientFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClientFactory.cs
+index 6a202a4..7091853 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClientFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClientFactory.cs
+@@ -20,6 +20,8 @@ internal class RemoteEventLogClientFactory : IRemoteEventLogClientFactory
+     private readonly IClock _clock;
+     private readonly ILogger<RemoteEventLogClient> _logger;
+ 
++    private readonly IHeldItems _heldItems;
++
+     public RemoteEventLogClientFactory(
+         DriveApiConfig apiConfig,
+         IVolumeEventClient volumeEventClient,
+@@ -27,8 +29,10 @@ internal class RemoteEventLogClientFactory : IRemoteEventLogClientFactory
+         IRemoteNodeService remoteNodeService,
+         IScheduler scheduler,
+         IClock clock,
+-        ILogger<RemoteEventLogClient> logger)
++        ILogger<RemoteEventLogClient> logger,
++        IHeldItems heldItems)
+     {
++        _heldItems = heldItems;
+         _apiConfig = apiConfig;
+         _volumeEventClient = volumeEventClient;
+         _shareEventClient = shareEventClient;
+@@ -51,7 +55,8 @@ internal class RemoteEventLogClientFactory : IRemoteEventLogClientFactory
+             _remoteNodeService,
+             _scheduler,
+             _clock,
+-            _logger);
++            _logger,
++            _heldItems);
+     }
+ 
+     public IEventLogClient<string> CreateClientForVolume(string volumeId, IRepository<string> anchorIdRepository, TimeSpan pollInterval)
+@@ -67,6 +72,7 @@ internal class RemoteEventLogClientFactory : IRemoteEventLogClientFactory
+             _remoteNodeService,
+             _scheduler,
+             _clock,
+-            _logger);
++            _logger,
++            _heldItems);
+     }
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+index 65b0426..3be6af0 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+@@ -1,4 +1,5 @@
+ using System.Runtime.CompilerServices;
++using System.Security.Cryptography;
+ using Microsoft.Extensions.Logging;
+ using Proton.Cryptography.Pgp;
+ using Proton.Drive.Sdk.Sync.Client.Albums.Contracts;
+@@ -29,6 +30,7 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+     private readonly IPhotoApiClient _photoApiClient;
+     private readonly ICryptographyService _cryptographyService;
+     private readonly ILogger<RemoteFileSystemClient> _logger;
++    private readonly IHeldItems _heldItems;
+ 
+     internal RemoteFileSystemClient(
+         FileSystemClientParameters fileSystemClientParameters,
+@@ -39,9 +41,11 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+         IFileApiClient fileApiClient,
+         IPhotoApiClient photoApiClient,
+         ICryptographyService cryptographyService,
+-        ILoggerFactory loggerFactory)
++        ILoggerFactory loggerFactory,
++        IHeldItems? heldItems = null)
+         : base(fileSystemClientParameters, linkApiClient, remoteNodeService, fileContentTypeProvider)
+     {
++        _heldItems = heldItems ?? new NoHeldItems();
+         _volumeId = fileSystemClientParameters.VolumeId;
+         _shareId = fileSystemClientParameters.ShareId;
+         _linkId = fileSystemClientParameters.LinkId;
+@@ -121,7 +125,25 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+                     continue;
+                 }
+ 
+-                var childNode = await DecryptLinkAsync(childLink, remoteFolder, cancellationToken).ConfigureAwait(false);
++                RemoteNode? childNode;
++                try
++                {
++                    childNode = await DecryptLinkAsync(childLink, remoteFolder, cancellationToken).ConfigureAwait(false);
++                }
++                catch (FileSystemClientException<string> ex) when (ex.InnerException is CryptographicException or KeyPassphraseUnavailableException)
++                {
++                    // DA Drive: one item that cannot be read is held, not allowed to end the listing of its folder.
++                    _logger.LogWarning("Holding item with ID={LinkId}: it could not be read ({Reason})", childLink.Id, ex.InnerException.GetType().Name);
++                    _heldItems.Hold(childLink.Id, childLink.ParentId, ex.InnerException.GetType().Name);
++                    childNode = null;
++                }
++
++                if (childNode is null)
++                {
++                    var held = childLink.Type == LinkType.Folder ? NodeInfo<string>.Directory() : NodeInfo<string>.File();
++                    yield return held.WithId(childLink.Id).WithParentId(info.Id).AsHeld();
++                    continue;
++                }
+ 
+                 yield return childNode.ToNodeInfo();
+             }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClientFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClientFactory.cs
+index 4ab4bce..fd6ba0d 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClientFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClientFactory.cs
+@@ -25,6 +25,7 @@ internal sealed class RemoteFileSystemClientFactory : IRemoteFileSystemClientFac
+     private readonly ILoggerFactory _loggerFactory;
+ 
+     private readonly Action<MetricEvent> _recordMetric;
++    private readonly IHeldItems _heldItems;
+ 
+     public RemoteFileSystemClientFactory(
+         DriveApiConfig driveApiConfig,
+@@ -38,8 +39,10 @@ internal sealed class RemoteFileSystemClientFactory : IRemoteFileSystemClientFac
+         ISdkClientFactory sdkClientFactory,
+         ICryptographyService cryptographyService,
+         IMetricsRecorder metricsRecorder,
+-        ILoggerFactory loggerFactory)
++        ILoggerFactory loggerFactory,
++        IHeldItems heldItems)
+     {
++        _heldItems = heldItems;
+         _driveApiConfig = driveApiConfig;
+         _featureFlagProvider = featureFlagProvider;
+         _fileContentTypeProvider = fileContentTypeProvider;
+@@ -80,7 +83,8 @@ internal sealed class RemoteFileSystemClientFactory : IRemoteFileSystemClientFac
+             _fileApiClient,
+             _photoApiClient,
+             _cryptographyService,
+-            _loggerFactory);
++            _loggerFactory,
++            _heldItems);
+     }
+ 
+     private SdkFileSystemClient CreateSdkClient(FileSystemClientParameters parameters)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+index cdf055b..5f1116e 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+@@ -20,6 +20,9 @@ public class NodeInfo<TId> : ICloneable
+     public string? Sha1Digest { get; private set; }
+     public string? MainPhotoLinkId { get; private set; }
+ 
++    /// <summary>DA Drive: an item that could not be read (decrypted, or verified). The engine keeps it as it was.</summary>
++    public bool IsHeld { get; private set; }
++
+     public bool IsEmpty => Root is null && (Id is null || Id.Equals(default)) && string.IsNullOrEmpty(Path) && string.IsNullOrEmpty(Name);
+ 
+     public static NodeInfo<TId> Empty() => new();
+@@ -31,6 +34,13 @@ public class NodeInfo<TId> : ICloneable
+         return ((NodeInfo<TId>)MemberwiseClone()).WithRoot(Root?.Copy());
+     }
+ 
++    /// <summary>DA Drive: marks the item as held (see <see cref="IsHeld"/>).</summary>
++    public NodeInfo<TId> AsHeld()
++    {
++        IsHeld = true;
++        return this;
++    }
++
+     public NodeInfo<TId> WithId(TId? value)
+     {
+         Id = value;

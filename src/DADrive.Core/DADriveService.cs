@@ -206,8 +206,10 @@ public sealed class DADriveService : IAsyncDisposable
                 .OrderBy(d => d.SinceUtc)
                 .ToList();
 
+            var heldItems = (_backend?.HeldItems ?? []).Select(h => new HeldDriveItemInfo(h.Id, h.Reason, h.SinceUtc)).ToList();
+
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count > 0, connectionProblem is not null, signedOutWithFolders),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count > 0, connectionProblem is not null, signedOutWithFolders),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -231,7 +233,8 @@ public sealed class DADriveService : IAsyncDisposable
                     _settings.DetailedLog,
                     _detailedLog?.Location),
                 problem,
-                damaged);
+                damaged,
+                heldItems);
         }
     }
 
@@ -586,7 +589,7 @@ public sealed class DADriveService : IAsyncDisposable
         return items
             .OrderByDescending(i => i.IsFolder)
             .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc))
+            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held))
             .ToList();
     }
 
@@ -954,6 +957,7 @@ public sealed class DADriveService : IAsyncDisposable
     private async Task UseBackendAsync(IDriveBackend backend, CancellationToken cancellationToken)
     {
         backend.ConnectionChanged += OnBackendConnectionChanged;
+        backend.HeldItemsChanged += OnBackendConnectionChanged;
         backend.Ended += OnBackendEnded;
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
@@ -1131,6 +1135,7 @@ public sealed class DADriveService : IAsyncDisposable
     private void Unsubscribe(IDriveBackend backend)
     {
         backend.ConnectionChanged -= OnBackendConnectionChanged;
+        backend.HeldItemsChanged -= OnBackendConnectionChanged;
         backend.Ended -= OnBackendEnded;
     }
 

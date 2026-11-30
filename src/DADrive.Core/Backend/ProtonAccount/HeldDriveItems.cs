@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Proton.Drive.Sdk.Sync.Client;
+
+namespace DADrive.Core.Backend.ProtonAccount;
+
+/// <summary>
+/// The items on the Drive that could not be read (decrypted, or verified) and are held: the sync engine keeps each
+/// as it was and does not sync it, and it no longer stops its folder's listing or the change feed. Proton's client
+/// code reports them here (a DA Drive addition to it); the app shows them.
+/// </summary>
+internal sealed class HeldDriveItems : IHeldItems
+{
+    private readonly Dictionary<string, HeldDriveItem> _items = [];
+    private readonly Lock _lock = new();
+
+    public event EventHandler? Changed;
+
+    public IReadOnlyList<HeldDriveItem> Items
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _items.Values.OrderBy(i => i.SinceUtc)];
+            }
+        }
+    }
+
+    public void Hold(string linkId, string? parentLinkId, string reason)
+    {
+        lock (_lock)
+        {
+            // Held again (found in a later listing): it stays as first found.
+            if (!_items.TryAdd(linkId, new HeldDriveItem(linkId, parentLinkId, reason, DateTime.UtcNow)))
+            {
+                return;
+            }
+        }
+
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+}

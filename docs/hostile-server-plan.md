@@ -291,7 +291,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | A | Quick fixes: HTTPS-and-Proton-only requests; no accepted manifest failures (done right after Phase 0's stand-in Drive, which its tests need) | S | Done |
 | 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
 | 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
-| H | A held state in the engine | M-L | Not started |
+| H | A held state in the engine | M-L | Done for items that cannot be decrypted (patch 0007; R1 passes); verification failures join in Phase 2 |
 | 2 | Let verification decide | M | Not started |
 | 3 | Names and metadata | M | Not started |
 | 5 | Guards for what already passes | S | Not started |
@@ -433,6 +433,16 @@ The engine must be able to keep an item it will not sync, without deleting it an
   held removals, with the reason; and, as a backstop, `RemovalGate` refuses local removals of items
   in the registry (this needs the local-to-remote mapping from the engine's synced tree).
 - Passing: R1, and the "held, not deleted" half of every B and A test.
+- **Done 2026-11-30 (patch 0007).** In the folder listing and the change feed, an item that cannot be decrypted is
+  held instead of ending the listing or dropping the batch. The listing returns it as a placeholder (`NodeInfo.IsHeld`,
+  no name); the engine's child step keeps a known node exactly as it was (ticked off, marks cleared, so not counted as
+  gone and not looked at again) and adds nothing for an item it never saw. Proton's client reports each held item
+  through `IHeldItems`, which DA Drive implements (`HeldDriveItems`): the app shows them, and the Drive page lists them
+  as unreadable items. Tests: R1 in a listing, in the change feed, and through a full rescan forced by the server (with
+  the held item left out instead of kept, that test sees the local copy moved to the Trash).
+- **Not done yet:** verification failures do not throw until Phase 2, so they are not held yet; the node cache
+  (finding 12) is not yet cleared for held items; and `RemovalGate` does not yet refuse local removals of held items
+  as a backstop (the engine itself no longer produces them).
 
 ### Phase 2: let verification decide (size M)
 
