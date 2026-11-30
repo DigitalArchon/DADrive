@@ -14,7 +14,6 @@ public sealed class RemovalGateTests : IDisposable
     {
         Threshold = 10,
         Window = TimeSpan.FromMinutes(10),
-        QuietPeriod = TimeSpan.FromMinutes(5),
     };
 
     private readonly TestFolder _folder = new();
@@ -163,45 +162,131 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
-    public async Task Once_the_user_lets_a_mass_removal_go_ahead_the_rest_of_the_burst_is_not_asked_about()
+    public async Task Going_ahead_lets_through_what_was_shown_and_counting_starts_afresh()
     {
         for (var i = 0; i < 12; i++)
         {
             await RemoteFile($"file-{i}");
         }
 
-        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        Assert.Equal(2, Confirm(RemovalDirection.ToDrive));
 
         Assert.Null(await RemoteFile("file-10"));
         Assert.Null(await RemoteFile("file-11"));
-        for (var i = 12; i < 200; i++)
+
+        // What comes after is not let through without end: ten more go, and the next is asked about again.
+        for (var i = 12; i < 22; i++)
         {
             _time.Advance(TimeSpan.FromSeconds(10));
             Assert.Null(await RemoteFile($"file-{i}"));
         }
 
-        Assert.Empty(_gate.HeldMassRemovals);
-        Assert.Single(_askedAboutMass);
+        Assert.NotNull(await RemoteFile("file-22"));
+        Assert.Equal(2, _askedAboutMass.Count);
     }
 
     [Fact]
-    public async Task After_a_quiet_spell_a_new_burst_is_counted_afresh()
+    public async Task Going_ahead_lets_through_no_more_than_was_shown()
     {
         for (var i = 0; i < 12; i++)
         {
             await RemoteFile($"file-{i}");
         }
 
-        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
-        _time.Advance(TimeSpan.FromMinutes(6));
+        var shown = Assert.Single(_gate.HeldMassRemovals);
 
-        for (var i = 100; i < 110; i++)
+        // More is held while the user reads.
+        _time.Advance(TimeSpan.FromSeconds(30));
+        for (var i = 12; i < 40; i++)
+        {
+            Assert.NotNull(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.Equal(2, _gate.ConfirmMassRemoval(RemovalDirection.ToDrive, shown.FolderId, shown.ItemsHeld));
+        Assert.Null(await RemoteFile("file-10"));
+        Assert.Null(await RemoteFile("file-11"));
+        Assert.NotNull(await RemoteFile("file-12"));
+        Assert.Equal(28, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+    }
+
+    [Fact]
+    public async Task A_go_ahead_with_nothing_held_does_nothing()
+    {
+        // A double click, or a window showing something already answered: nothing is approved in advance.
+        Assert.Equal(0, _gate.ConfirmMassRemoval(RemovalDirection.ToDrive, 1, 100));
+
+        for (var i = 0; i < 10; i++)
         {
             Assert.Null(await RemoteFile($"file-{i}"));
         }
 
-        Assert.NotNull(await RemoteFile("file-110"));
-        Assert.Equal(2, _askedAboutMass.Count);
+        Assert.NotNull(await RemoteFile("file-10"));
+    }
+
+    [Fact]
+    public async Task Every_removal_held_is_weighed_so_that_the_count_shown_is_what_would_go()
+    {
+        for (var i = 0; i < 11; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        // Held after the brake engaged: a folder of fifty, counted as itself and up to the threshold plus one inside.
+        _gate.RecordWitnessedRemoval("folder-1");
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 50));
+
+        var held = Assert.Single(_gate.HeldMassRemovals);
+        Assert.Equal((2, 1 + (1 + Brake.Threshold + 1)), (held.ItemsHeld, held.FilesHeld));
+    }
+
+    [Fact]
+    public async Task Held_removals_the_engine_stops_asking_for_are_no_longer_shown_and_are_forgotten_after_a_day()
+    {
+        for (var i = 0; i < 12; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        Assert.Single(_gate.HeldMassRemovals);
+
+        // The user put the files back, so the engine no longer asks.
+        _time.Advance(TimeSpan.FromMinutes(16));
+        Assert.Empty(_gate.HeldMassRemovals);
+
+        // Asked for again, it is still held, and shown again.
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.Equal(1, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+
+        // Not asked for in a day, it is forgotten: asked for later, it counts as any new removal.
+        _time.Advance(TimeSpan.FromHours(25));
+        Assert.Null(await RemoteFile("file-10"));
+        Assert.Empty(_gate.HeldMassRemovals);
+    }
+
+    [Fact]
+    public async Task Each_sync_folder_has_its_own_brake_and_its_own_answer()
+    {
+        for (var i = 0; i < 11; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        Assert.Equal(1, Assert.Single(_gate.HeldMassRemovals).FolderId);
+
+        // Another sync folder is counted on its own.
+        for (var i = 0; i < 11; i++)
+        {
+            var refusal = await _gate.GetRemoteRemovalRefusalAsync(2, $"other-{i}", "o", isFolder: false, (_, _) => Task.FromResult(0), Ct);
+            Assert.Equal(i < 10, refusal is null);
+        }
+
+        Assert.Equal([1, 2], _gate.HeldMassRemovals.Select(h => h.FolderId).Order());
+
+        // An answer for one folder lets nothing through in another.
+        Assert.Equal(0, _gate.ConfirmMassRemoval(RemovalDirection.ToDrive, 3, 100));
+        Assert.Equal(1, _gate.ConfirmMassRemoval(RemovalDirection.ToDrive, 1, 1));
+        Assert.Equal(2, Assert.Single(_gate.HeldMassRemovals).FolderId);
+        Assert.NotNull(await _gate.GetRemoteRemovalRefusalAsync(2, "other-10", "o", isFolder: false, (_, _) => Task.FromResult(0), Ct));
     }
 
     [Fact]
@@ -227,7 +312,7 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Equal(RemovalDirection.ToLocal, Assert.Single(_gate.HeldMassRemovals).Direction);
         Assert.Null(await RemoteFile("file-1"));
 
-        _gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
+        Confirm(RemovalDirection.ToLocal);
         Assert.Null(await LocalFile(10));
         Assert.Empty(_gate.HeldMassRemovals);
     }
@@ -237,7 +322,7 @@ public sealed class RemovalGateTests : IDisposable
     {
         _gate.RecordWitnessedRemoval("folder-1");
 
-        var refusal = await _gate.GetRemoteRemovalRefusalAsync("folder-1", "f", isFolder: true, (_, _) => throw new IOException("offline"), Ct);
+        var refusal = await _gate.GetRemoteRemovalRefusalAsync(1, "folder-1", "f", isFolder: true, (_, _) => throw new IOException("offline"), Ct);
 
         Assert.NotNull(refusal);
         Assert.Empty(_gate.HeldMassRemovals);
@@ -262,21 +347,21 @@ public sealed class RemovalGateTests : IDisposable
         var held = Assert.Single(restarted.HeldMassRemovals);
         Assert.Equal((RemovalDirection.ToDrive, 2, 2), (held.Direction, held.ItemsHeld, held.FilesHeld));
         Assert.Equal(["folder-1"], restarted.HeldFolderRemovals.Select(h => h.RemoteFolderId));
-        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync("file-10", "file-10", isFolder: false, (_, _) => Task.FromResult(0), Ct));
-        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync("file-99", "file-99", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-10", "file-10", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-99", "file-99", isFolder: false, (_, _) => Task.FromResult(0), Ct));
 
         // What went through before still counts: a new gate in the same window holds what is past the threshold.
         var fresh = NewGate();
         for (var i = 0; i < 8; i++)
         {
-            await fresh.GetRemoteRemovalRefusalAsync($"file-{i}", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct);
+            await fresh.GetRemoteRemovalRefusalAsync(1, $"file-{i}", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct);
         }
 
         var again = NewGate();
         again.Restore(RoundTrip(fresh.Export()));
-        Assert.Null(await again.GetRemoteRemovalRefusalAsync("file-8", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
-        Assert.Null(await again.GetRemoteRemovalRefusalAsync("file-9", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
-        Assert.NotNull(await again.GetRemoteRemovalRefusalAsync("file-10", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.Null(await again.GetRemoteRemovalRefusalAsync(1, "file-8", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.Null(await again.GetRemoteRemovalRefusalAsync(1, "file-9", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await again.GetRemoteRemovalRefusalAsync(1, "file-10", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
     }
 
     [Fact]
@@ -295,7 +380,7 @@ public sealed class RemovalGateTests : IDisposable
         Assert.NotNull(await RemoteFile("file-12"));
 
         // Once the user lets them go ahead, the new threshold applies.
-        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        Confirm(RemovalDirection.ToDrive);
         Assert.Null(await RemoteFile("file-10"));
         Assert.Empty(_gate.HeldMassRemovals);
     }
@@ -325,7 +410,7 @@ public sealed class RemovalGateTests : IDisposable
     [Fact]
     public async Task Holding_everything_holds_even_one_removal_until_the_user_answers()
     {
-        _gate.HoldAllRemovals();
+        _gate.HoldAllRemovals([1]);
 
         Assert.NotNull(await RemoteFile("file-1"));
         Assert.NotNull(await LocalFile(1));
@@ -335,9 +420,9 @@ public sealed class RemovalGateTests : IDisposable
         // Kept across a restart until answered.
         var restarted = NewGate();
         restarted.Restore(RoundTrip(_gate.Export()));
-        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync("file-2", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-2", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
 
-        _gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        Confirm(RemovalDirection.ToDrive);
         Assert.Null(await RemoteFile("file-1"));
         Assert.NotNull(await LocalFile(1));
     }
@@ -375,6 +460,14 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Equal(3, LocalTreeCounter.Count(tree, 3, Ct));
     }
 
+    /// <summary>The user's "go ahead" for what is held in one direction, as the app sends it: as many as it shows.</summary>
+    private int Confirm(RemovalDirection direction)
+    {
+        var held = _gate.HeldMassRemovals.Single(h => h.Direction == direction);
+
+        return _gate.ConfirmMassRemoval(direction, held.FolderId, held.ItemsHeld);
+    }
+
     /// <summary>Through JSON and back, as the service keeps it.</summary>
     private static RemovalGateState RoundTrip(RemovalGateState state) =>
         System.Text.Json.JsonSerializer.Deserialize<RemovalGateState>(System.Text.Json.JsonSerializer.Serialize(state))!;
@@ -383,13 +476,13 @@ public sealed class RemovalGateTests : IDisposable
         new(() => [new SyncRootIdentity(_root, TestFolder.IdOf(_root))], new LinuxRootInspector(), NullLogger<RemovalGate>.Instance, Brake, _time);
 
     private Task<string?> RemoteFile(string id) =>
-        _gate.GetRemoteRemovalRefusalAsync(id, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+        _gate.GetRemoteRemovalRefusalAsync(1, id, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
 
     private Task<string?> RemoteFolder(string id, int contents, string? name = null) =>
-        _gate.GetRemoteRemovalRefusalAsync(id, name ?? id, isFolder: true, (cap, _) => Task.FromResult(Math.Min(contents, cap)), Ct);
+        _gate.GetRemoteRemovalRefusalAsync(1, id, name ?? id, isFolder: true, (cap, _) => Task.FromResult(Math.Min(contents, cap)), Ct);
 
     private Task<string?> LocalFile(long id) =>
-        _gate.GetLocalRemovalRefusalAsync(id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+        _gate.GetLocalRemovalRefusalAsync(1, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
 
     private sealed class ManualTime : TimeProvider
     {

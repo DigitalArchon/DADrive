@@ -60,7 +60,7 @@ public sealed class SafetyStateTests : IDisposable
             // Raising the threshold does not let them through either; the user's answer does.
             await service.UpdateSettingsAsync(service.GetState().Settings with { MassRemovalThreshold = 1000 }, Ct);
             Assert.NotNull(await LocalRemoval(service.Gate, 4));
-            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal));
+            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal), Folder, 3);
             Assert.Null(await LocalRemoval(service.Gate, 4));
         }
 
@@ -96,29 +96,35 @@ public sealed class SafetyStateTests : IDisposable
     [Fact]
     public async Task A_record_that_cannot_be_read_is_set_aside_and_every_removal_waits_for_the_user()
     {
-        Directory.CreateDirectory(_drive.Paths.DataDirectory);
+        int folder;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            folder = (await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName, remote, "Sync", Ct)).Id;
+            await service.SetFolderPausedAsync(folder, true, Ct);
+        }
+
         await File.WriteAllTextAsync(_drive.Paths.SafetyFile, "{ \"Removals\": { cut short", Ct);
 
-        await using (var service = await _drive.StartServiceAsync())
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
         {
             // Kept for looking at, not overwritten.
             var aside = Assert.Single(Directory.GetFiles(_drive.Paths.DataDirectory, "safety.json.damaged-*"));
             Assert.Equal("{ \"Removals\": { cut short", await File.ReadAllTextAsync(aside, Ct));
 
-            // What was held before is not known, so even a single removal waits, in either direction.
-            Assert.NotNull(await LocalRemoval(service.Gate, 1));
-            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "file-1", "f", isFolder: false));
+            // What was held before is not known, so even a single removal in the sync folder waits, in either direction.
+            Assert.NotNull(await LocalRemoval(service.Gate, 1, folder));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "file-1", "f", isFolder: false, folder));
             Assert.Equal(2, service.GetState().HeldMassRemovals.Count);
-            Assert.Equal(OverallStatus.NotSyncing, service.GetState().Status);
         }
 
         // Until the user answers, a restart changes nothing.
         await using (var service = await _drive.StartServiceAsync(signIn: false))
         {
-            Assert.NotNull(await LocalRemoval(service.Gate, 2));
-            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal));
-            Assert.Null(await LocalRemoval(service.Gate, 2));
-            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "file-1", "f", isFolder: false));
+            Assert.NotNull(await LocalRemoval(service.Gate, 2, folder));
+            service.ConfirmMassRemoval(nameof(RemovalDirection.ToLocal), folder, 2);
+            Assert.Null(await LocalRemoval(service.Gate, 2, folder));
+            Assert.NotNull(await RemoteFolderRemoval(service.Gate, "file-1", "f", isFolder: false, folder));
         }
     }
 
@@ -157,9 +163,12 @@ public sealed class SafetyStateTests : IDisposable
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_drive.Paths.SafetyFile));
     }
 
-    private static Task<string?> LocalRemoval(RemovalGate gate, long id) =>
-        gate.GetLocalRemovalRefusalAsync(id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+    /// <summary>The sync folder the removals are asked about for, where it does not matter which.</summary>
+    private const int Folder = 7;
 
-    private static Task<string?> RemoteFolderRemoval(RemovalGate gate, string id, string name, bool isFolder = true) =>
-        gate.GetRemoteRemovalRefusalAsync(id, name, isFolder, (_, _) => Task.FromResult(0), Ct);
+    private static Task<string?> LocalRemoval(RemovalGate gate, long id, int folder = Folder) =>
+        gate.GetLocalRemovalRefusalAsync(folder, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+
+    private static Task<string?> RemoteFolderRemoval(RemovalGate gate, string id, string name, bool isFolder = true, int folder = Folder) =>
+        gate.GetRemoteRemovalRefusalAsync(folder, id, name, isFolder, (_, _) => Task.FromResult(0), Ct);
 }

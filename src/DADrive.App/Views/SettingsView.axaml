@@ -54,17 +54,14 @@
           <StackPanel Spacing="12">
             <TextBlock Classes="h2" Text="Many removals or replacements at once" />
             <TextBlock Classes="wrap muted"
-                       Text="When many files are removed or replaced in a short time, on either side, DA Drive holds the rest back and asks before passing them on. Files inside a removed folder count." />
-            <Grid ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                       Text="When many files are removed or replaced in a short time, on either side of a sync folder, DA Drive holds the rest back and asks before passing them on. Files inside a removed folder count. Going ahead lets through what you were shown; counting then starts again." />
+            <Grid ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
               <TextBlock Text="Ask when more than" VerticalAlignment="Center" />
               <NumericUpDown Grid.Column="1" Value="{Binding Threshold}" Minimum="1" Maximum="1000000" Increment="10" FormatString="0" Width="150" />
               <TextBlock Grid.Column="2" Text="files" VerticalAlignment="Center" />
               <TextBlock Grid.Row="1" Text="go within" VerticalAlignment="Center" />
               <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding WindowMinutes}" Minimum="1" Maximum="1440" Increment="1" FormatString="0" Width="150" />
               <TextBlock Grid.Row="1" Grid.Column="2" Text="minutes" VerticalAlignment="Center" />
-              <TextBlock Grid.Row="2" Text="After you say go ahead, ask again once it has been quiet for" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="260" />
-              <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding QuietMinutes}" Minimum="1" Maximum="1440" Increment="1" FormatString="0" Width="150" />
-              <TextBlock Grid.Row="2" Grid.Column="2" Text="minutes" VerticalAlignment="Center" />
             </Grid>
             <TextBlock Classes="wrap small muted"
                        Text="Separately, a folder that is found missing, rather than seen being deleted, is never removed from your Drive without asking, however small." />

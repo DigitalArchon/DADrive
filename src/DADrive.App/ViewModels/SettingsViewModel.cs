@@ -33,10 +33,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]
-    public partial decimal QuietMinutes { get; set; } = 5;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsChanged))]
     public partial bool DetailedLog { get; set; }
 
     /// <summary>Where the detailed log is written while it is on, as the service says.</summary>
@@ -62,7 +58,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             JournalRetentionDays = state.Settings.JournalRetentionDays;
             Threshold = state.Settings.MassRemovalThreshold;
             WindowMinutes = state.Settings.MassRemovalWindowMinutes;
-            QuietMinutes = state.Settings.MassRemovalQuietMinutes;
             DetailedLog = state.Settings.DetailedLog;
         }
 
@@ -81,7 +76,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             JournalRetentionDays = saved.JournalRetentionDays;
             Threshold = saved.MassRemovalThreshold;
             WindowMinutes = saved.MassRemovalWindowMinutes;
-            QuietMinutes = saved.MassRemovalQuietMinutes;
             DetailedLog = saved.DetailedLog;
         }
     }
@@ -107,7 +101,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         (int)JournalRetentionDays,
         (int)Threshold,
         (int)WindowMinutes,
-        (int)QuietMinutes,
         DetailedLog,
         _saved?.DetailedLogPath);
 }

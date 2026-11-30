@@ -85,7 +85,10 @@ public sealed record ActivityInfo(
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc);
 
 /// <param name="Direction">"ToDrive" or "ToLocal".</param>
-public sealed record HeldMassRemovalInfo(string Direction, int Items, int Files, DateTime SinceUtc, int Replaced = 0);
+/// <param name="FolderId">The sync folder the removals are in.</param>
+/// <param name="Items">How many removals are held: the number to send back when the user says go ahead.</param>
+/// <param name="Replaced">How many of them are files that would be replaced by another version rather than removed.</param>
+public sealed record HeldMassRemovalInfo(string Direction, int FolderId, int Items, int Files, DateTime SinceUtc, int Replaced = 0);
 
 /// <param name="DetailedLog">Whether everything is logged in full, file names included, for troubleshooting.</param>
 /// <param name="DetailedLogPath">Where the detailed log is written while it is on (from the service; not a setting).</param>
@@ -94,7 +97,6 @@ public sealed record SettingsInfo(
     int JournalRetentionDays,
     int MassRemovalThreshold,
     int MassRemovalWindowMinutes,
-    int MassRemovalQuietMinutes,
     bool DetailedLog = false,
     string? DetailedLogPath = null);
 
@@ -194,7 +196,8 @@ public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
 
-public sealed record DirectionRequest(string Direction);
+/// <summary>The user's "go ahead" for the mass removal they were shown: its direction, its sync folder, and how many items it held.</summary>
+public sealed record MassRemovalRequest(string Direction, int FolderId, int Items);
 
 public sealed record CreateFolderRequest(string ParentId, string Name);
 

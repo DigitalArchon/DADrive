@@ -233,26 +233,27 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         foreach (var held in state.HeldMassRemovals)
         {
             var toDrive = held.Direction == "ToDrive";
+            var folder = state.Folders.FirstOrDefault(f => f.Id == held.FolderId) is { } f ? $" in \"{Path.GetFileName(f.LocalPath)}\"" : string.Empty;
             var (summary, details) = (toDrive, held.Replaced) switch
             {
                 (true, 0) => (
-                    $"Many files are being removed from your Drive at once ({held.Files}+ so far).",
+                    $"Many files are being removed from your Drive at once{folder} ({held.Files}+ so far).",
                     "They are kept on your Drive until you let the removal go ahead. If they were deleted here by mistake, restore them from the Trash first."),
                 (true, _) => (
-                    $"Many files are being {(held.Replaced < held.Items ? "removed or replaced" : "replaced")} on your Drive at once ({held.Files}+ so far).",
+                    $"Many files are being {(held.Replaced < held.Items ? "removed or replaced" : "replaced")} on your Drive at once{folder} ({held.Files}+ so far).",
                     "Your Drive keeps them as they are until you let this go ahead. If they were changed or deleted here by mistake, or by a program you did not mean to run, put them right here first."),
                 (false, 0) => (
-                    $"Many files are being removed from this computer at once ({held.Files}+ so far).",
+                    $"Many files are being removed from this computer at once{folder} ({held.Files}+ so far).",
                     "They are kept on this computer until you let the removal go ahead. Whatever goes is moved to the Trash."),
                 (false, _) => (
-                    $"Many files are being {(held.Replaced < held.Items ? "removed or replaced" : "replaced")} on this computer at once ({held.Files}+ so far).",
+                    $"Many files are being {(held.Replaced < held.Items ? "removed or replaced" : "replaced")} on this computer at once{folder} ({held.Files}+ so far).",
                     "They are kept on this computer as they are until you let this go ahead. Whatever is replaced or removed is moved to the Trash."),
             };
 
             Banners.Add(new BannerViewModel(
                 summary,
                 "Go ahead",
-                new AsyncRelayCommand(() => ConfirmAsync(Methods.ConfirmMassRemoval, new DirectionRequest(held.Direction))),
+                new AsyncRelayCommand(() => ConfirmAsync(Methods.ConfirmMassRemoval, new MassRemovalRequest(held.Direction, held.FolderId, held.Items))),
                 details));
         }
 

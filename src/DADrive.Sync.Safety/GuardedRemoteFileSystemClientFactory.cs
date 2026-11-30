@@ -13,26 +13,31 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
 {
     private readonly IRemoteFileSystemClientFactory _inner;
     private readonly RemovalGate _gate;
+    private readonly int _folderId;
 
-    public GuardedRemoteFileSystemClientFactory(IRemoteFileSystemClientFactory inner, RemovalGate gate)
+    /// <param name="folderId">The sync folder whose engine these clients serve.</param>
+    public GuardedRemoteFileSystemClientFactory(IRemoteFileSystemClientFactory inner, RemovalGate gate, int folderId)
     {
         _inner = inner;
         _gate = gate;
+        _folderId = folderId;
     }
 
     public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters)
     {
-        return new GuardedClient(_inner.CreateClient(parameters), _gate);
+        return new GuardedClient(_inner.CreateClient(parameters), _gate, _folderId);
     }
 
     private sealed class GuardedClient : FileSystemClientDecoratorBase<string>
     {
         private readonly RemovalGate _gate;
+        private readonly int _folderId;
 
-        public GuardedClient(IFileSystemClient<string> inner, RemovalGate gate)
+        public GuardedClient(IFileSystemClient<string> inner, RemovalGate gate, int folderId)
             : base(inner)
         {
             _gate = gate;
+            _folderId = folderId;
         }
 
         public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken)
@@ -60,7 +65,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             CancellationToken cancellationToken)
         {
             if (!string.IsNullOrEmpty(info.Id)
-                && await _gate.GetRemoteReplacementRefusalAsync(info.Id, cancellationToken).ConfigureAwait(false) is { } refusal)
+                && await _gate.GetRemoteReplacementRefusalAsync(_folderId, info.Id, cancellationToken).ConfigureAwait(false) is { } refusal)
             {
                 throw new FileSystemClientException<string>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
@@ -85,6 +90,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             }
 
             var refusal = await _gate.GetRemoteRemovalRefusalAsync(
+                    _folderId,
                     info.Id,
                     info.Name,
                     info.Attributes.HasFlag(FileAttributes.Directory),

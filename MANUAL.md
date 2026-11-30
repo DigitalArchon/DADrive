@@ -109,9 +109,9 @@ kept: one under its own name and one renamed. Nothing is overwritten.
 
 ### Settings
 
-- **Many removals at once**: how many files may be removed or replaced, and within how many
-  minutes, before DA Drive holds the rest back and asks (default: more than 100 files within
-  10 minutes), and how long it must be quiet before it asks again after you said go ahead.
+- **Many removals at once**: how many files may be removed or replaced in one sync folder, and
+  within how many minutes, before DA Drive holds the rest back and asks (default: more than
+  100 files within 10 minutes).
 - **Change journal** (off by default): see [the change journal](#the-change-journal).
 - **Detailed log** (off by default): see [Logs](#logs).
 
@@ -130,7 +130,10 @@ DA Drive's first rule is not to lose your files.
   than the limit in Settings, in either direction, the rest are held, and the app asks you
   before passing them on. Files inside a removed folder count. This is what stops a server
   replaying old versions of everything, or a program here scrambling your files, from going
-  through unasked.
+  through unasked. Each sync folder is counted, and answered, on its own. **Go ahead** lets
+  through what the app showed you, no more; counting then starts again, so whatever follows is
+  asked about again once it passes the limit. If you put the files back instead (from the
+  Trash, say), the question goes away by itself within about a quarter of an hour.
 - **A missing folder is not a delete.** A sync folder that is found missing, rather than seen
   being deleted, is never removed from your Drive without asking, however small.
 - **Conflicts keep both versions.**

@@ -105,6 +105,13 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public string Local(params string[] parts) => Path.Combine([LocalRoot, .. parts]);
 
+    /// <summary>The user's "go ahead" for what is held in one direction, as the app sends it: as many as it shows.</summary>
+    public void ConfirmHeld(RemovalDirection direction)
+    {
+        var held = Gate.HeldMassRemovals.Single(h => h.Direction == direction);
+        Gate.ConfirmMassRemoval(direction, held.FolderId, held.ItemsHeld);
+    }
+
     /// <summary>
     /// Writes a local file as if it had been saved half a minute ago. The engine does not upload a file
     /// written in the last few seconds (it may still be changing) and, when a sync pass meets one, retries

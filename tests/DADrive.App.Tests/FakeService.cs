@@ -45,7 +45,7 @@ internal sealed class FakeService : IServiceClient
         [],
         [],
         [],
-        new SettingsInfo(false, 90, 100, 10, 5, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
+        new SettingsInfo(false, 90, 100, 10, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
         null);
 
     public static ServiceState Busy() => new(
@@ -68,14 +68,14 @@ internal sealed class FakeService : IServiceClient
         [],
         [],
         [],
-        new SettingsInfo(false, 90, 100, 10, 5, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
+        new SettingsInfo(false, 90, 100, 10, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
         null);
 
     public static ServiceState NeedsAttention() => Busy() with
     {
         Status = OverallStatus.NeedsAttention,
         HeldFolderRemovals = [new HeldFolderRemovalInfo("taxes", "Taxes", Now.AddMinutes(-1))],
-        HeldMassRemovals = [new HeldMassRemovalInfo("ToDrive", 37, 412, Now.AddMinutes(-2))],
+        HeldMassRemovals = [new HeldMassRemovalInfo("ToDrive", 1, 37, 412, Now.AddMinutes(-2))],
     };
 
     public void Set(ServiceState state)

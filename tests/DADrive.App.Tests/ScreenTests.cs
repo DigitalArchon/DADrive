@@ -77,11 +77,12 @@ public sealed class ScreenTests
         Assert.Equal(2, model.Banners.Count);
         Assert.Contains("\"Taxes\" is missing here", model.Banners[0].Message);
         Assert.Contains("412+", model.Banners[1].Message);
+        Assert.Contains("in \"Documents\"", model.Banners[1].Message);
         Assert.Equal("Something needs your attention", model.Overview.Headline);
         Headless.Screenshot(window, "04-held-removals");
 
         await model.Banners[1].Action!.ExecuteAsync(null);
-        Assert.Equal((Methods.ConfirmMassRemoval, (object?)new DirectionRequest("ToDrive")), service.Calls[^1]);
+        Assert.Equal((Methods.ConfirmMassRemoval, (object?)new MassRemovalRequest("ToDrive", 1, 37)), service.Calls[^1]);
 
         await model.Banners[0].Action!.ExecuteAsync(null);
         Assert.Equal((Methods.ConfirmFolderRemoval, (object?)new RemoteIdRequest("taxes")), service.Calls[^1]);
@@ -204,7 +205,7 @@ public sealed class ScreenTests
         Headless.Screenshot(window, "12b-settings-detailed-log");
 
         await model.Settings.SaveCommand.ExecuteAsync(null);
-        var saved = new SettingsInfo(true, 90, 250, 10, 5, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log");
+        var saved = new SettingsInfo(true, 90, 250, 10, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log");
         Assert.Equal((Methods.UpdateSettings, (object?)saved), service.Calls[^1]);
 
         service.Set(FakeService.Busy() with { Settings = saved });

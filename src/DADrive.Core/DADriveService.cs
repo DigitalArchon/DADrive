@@ -203,7 +203,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (damaged)
         {
-            Gate.HoldAllRemovals();
+            Gate.HoldAllRemovals(_folders.Folders.Select(f => f.Id));
         }
     }
 
@@ -277,7 +277,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 .ToList();
 
             var heldFolders = Gate.HeldFolderRemovals.Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
-            var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
+            var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
 
             var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
 
@@ -315,7 +315,6 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _settings.JournalRetentionDays,
                     _settings.MassRemovalThreshold,
                     _settings.MassRemovalWindowMinutes,
-                    _settings.MassRemovalQuietMinutes,
                     _settings.DetailedLog,
                     _detailedLog?.Location),
                 problem,
@@ -578,6 +577,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             await StopEngineAsync(folderId).ConfigureAwait(false);
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
             DeleteEngineState(folderId);
+            Gate.ForgetFolder(folderId);
         }
         finally
         {
@@ -638,15 +638,22 @@ public sealed partial class DADriveService : IAsyncDisposable
         OnChanged();
     }
 
-    public void ConfirmMassRemoval(string direction)
+    /// <summary>
+    /// The user's "go ahead" for the mass removal they were shown: at most that many held items in that sync folder go
+    /// ahead. Anything held since waits for its own answer.
+    /// </summary>
+    public void ConfirmMassRemoval(string direction, int folderId, int items)
     {
         if (!Enum.TryParse<RemovalDirection>(direction, out var parsed))
         {
             throw new ServiceException("Unknown direction");
         }
 
-        Gate.ConfirmMassRemoval(parsed);
-        SyncNow();
+        if (Gate.ConfirmMassRemoval(parsed, folderId, items) > 0)
+        {
+            SyncNow();
+        }
+
         OnChanged();
     }
 
@@ -663,7 +670,6 @@ public sealed partial class DADriveService : IAsyncDisposable
                 JournalRetentionDays = requested.JournalRetentionDays,
                 MassRemovalThreshold = requested.MassRemovalThreshold,
                 MassRemovalWindowMinutes = requested.MassRemovalWindowMinutes,
-                MassRemovalQuietMinutes = requested.MassRemovalQuietMinutes,
                 DetailedLog = requested.DetailedLog,
             }.Validated();
 
@@ -786,7 +792,6 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         Threshold = settings.MassRemovalThreshold,
         Window = TimeSpan.FromMinutes(settings.MassRemovalWindowMinutes),
-        QuietPeriod = TimeSpan.FromMinutes(settings.MassRemovalQuietMinutes),
     };
 
     private static void ThrowIfBadName(string name)

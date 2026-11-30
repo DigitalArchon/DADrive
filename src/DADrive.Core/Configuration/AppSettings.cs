@@ -10,12 +10,11 @@ public sealed record AppSettings
 
     public int JournalRetentionDays { get; init; } = 90;
 
-    /// <summary>The most files that may be removed in one direction within <see cref="MassRemovalWindowMinutes"/> without asking.</summary>
+    /// <summary>The most files that may be removed or replaced in one direction and sync folder within <see cref="MassRemovalWindowMinutes"/> without asking.</summary>
     public int MassRemovalThreshold { get; init; } = 100;
 
     public int MassRemovalWindowMinutes { get; init; } = 10;
 
-    public int MassRemovalQuietMinutes { get; init; } = 5;
 
     /// <summary>Whether everything is logged in full, for troubleshooting. Off unless the user turns it on: it names files and the account.</summary>
     public bool DetailedLog { get; init; }
@@ -25,7 +24,6 @@ public sealed record AppSettings
         JournalRetentionDays = Math.Clamp(JournalRetentionDays, 1, 3650),
         MassRemovalThreshold = Math.Clamp(MassRemovalThreshold, 1, 1_000_000),
         MassRemovalWindowMinutes = Math.Clamp(MassRemovalWindowMinutes, 1, 24 * 60),
-        MassRemovalQuietMinutes = Math.Clamp(MassRemovalQuietMinutes, 1, 24 * 60),
     };
 }
 

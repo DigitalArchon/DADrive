@@ -115,7 +115,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         var journalingFiles = new JournalingRemoteFileSystemClientFactory(_backend.FileSystemClients, _journal);
         var journalingEvents = new JournalingRemoteEventLogClientFactory(_backend.EventLogClients, _journal);
-        var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingFiles, _gate);
+        var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingFiles, _gate, _folder.Id);
 
         var userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
@@ -139,6 +139,7 @@ public sealed class FolderSync : IAsyncDisposable
             new GuardedLocalFileSystemClientFactory(
                 new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness),
                 _gate,
+                _folder.Id,
                 LocalTreeCounter.Count,
                 _uploadRefusal),
             new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this)),

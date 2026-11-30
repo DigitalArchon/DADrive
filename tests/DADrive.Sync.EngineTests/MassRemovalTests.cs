@@ -18,7 +18,6 @@ internal static class MassRemoval
     {
         Threshold = 10,
         Window = TimeSpan.FromMinutes(10),
-        QuietPeriod = TimeSpan.FromMinutes(2),
     };
 
     public static void Photos(EngineHarness x, int count)
@@ -53,7 +52,7 @@ public sealed class MassRemovalToDriveTests
         var held = Assert.Single(h.Gate.HeldMassRemovals);
         Assert.Equal(RemovalDirection.ToDrive, held.Direction);
 
-        h.Gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        h.ConfirmHeld(RemovalDirection.ToDrive);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(25, h.Drive.TrashSnapshot().Count);
@@ -75,7 +74,7 @@ public sealed class MassRemovalToDriveTests
         Assert.Empty(h.Gate.HeldFolderRemovals);
         Assert.Equal(RemovalDirection.ToDrive, Assert.Single(h.Gate.HeldMassRemovals).Direction);
 
-        h.Gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        h.ConfirmHeld(RemovalDirection.ToDrive);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(["photos"], h.Drive.TrashSnapshot().Keys);
@@ -102,7 +101,7 @@ public sealed class MassRemovalToDriveTests
         Assert.Equal(RemovalDirection.ToDrive, held.Direction);
         Assert.Equal(held.ItemsHeld, held.Replaced);
 
-        h.Gate.ConfirmMassRemoval(RemovalDirection.ToDrive);
+        h.ConfirmHeld(RemovalDirection.ToDrive);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(25, NewVersions());
@@ -157,7 +156,7 @@ public sealed class MassRemovalToLocalTests
         // Nothing held locally was sent back up to the Drive in the meantime.
         Assert.DoesNotContain(h.Drive.EngineActions, a => a.StartsWith("upload", StringComparison.Ordinal));
 
-        h.Gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
+        h.ConfirmHeld(RemovalDirection.ToLocal);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(25, Directory.GetFiles(Path.Combine(h.TrashPath, "files")).Length);
@@ -189,7 +188,7 @@ public sealed class MassRemovalToLocalTests
         Assert.Equal(10, trashed.Length);
         Assert.All(trashed, f => Assert.StartsWith("image ", File.ReadAllText(f), StringComparison.Ordinal));
 
-        h.Gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
+        h.ConfirmHeld(RemovalDirection.ToLocal);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(25, Replaced());
@@ -209,7 +208,7 @@ public sealed class MassRemovalToLocalTests
         Assert.Equal(31, h.LocalSnapshot().Count);
         Assert.Equal(RemovalDirection.ToLocal, Assert.Single(h.Gate.HeldMassRemovals).Direction);
 
-        h.Gate.ConfirmMassRemoval(RemovalDirection.ToLocal);
+        h.ConfirmHeld(RemovalDirection.ToLocal);
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(30, Directory.GetFiles(Path.Combine(h.TrashPath, "files", "photos")).Length);

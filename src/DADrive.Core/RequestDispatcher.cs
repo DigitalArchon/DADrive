@@ -68,7 +68,8 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
 
             case Methods.ConfirmMassRemoval:
-                service.ConfirmMassRemoval(Params<DirectionRequest>().Direction);
+                var release = Params<MassRemovalRequest>();
+                service.ConfirmMassRemoval(release.Direction, release.FolderId, release.Items);
                 return null;
 
             case Methods.UpdateSettings:
