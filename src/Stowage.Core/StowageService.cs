@@ -182,11 +182,15 @@ public sealed class StowageService : IAsyncDisposable
             var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc)).ToList();
 
             var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
-            string?[] problems = [_problem, _accountNotice, connectionProblem];
+
+            // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
+            // the user signs in again, and the reason is the problem to show.
+            var signedOutWithFolders = _backend is null && folders.Count > 0;
+            string?[] problems = [_problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count > 0, connectionProblem is not null),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count > 0, connectionProblem is not null, signedOutWithFolders),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -650,11 +654,16 @@ public sealed class StowageService : IAsyncDisposable
         _ => ActivityStatus.Cancelled,
     };
 
-    private static OverallStatus OverallStatusOf(IReadOnlyList<FolderInfo> folders, bool removalsHeld, bool unreachable)
+    private static OverallStatus OverallStatusOf(IReadOnlyList<FolderInfo> folders, bool removalsHeld, bool unreachable, bool signedOut)
     {
         if (folders.Count == 0)
         {
             return OverallStatus.NotSyncing;
+        }
+
+        if (signedOut)
+        {
+            return OverallStatus.NeedsAttention;
         }
 
         if (unreachable && !removalsHeld)

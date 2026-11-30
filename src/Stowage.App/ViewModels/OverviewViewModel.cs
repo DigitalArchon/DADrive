@@ -108,7 +108,8 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
         {
             OverallStatus.NotSyncing => "Add a folder to keep it in sync with your Drive.",
             OverallStatus.NeedsAttention when failed > 0 => "A sync folder is missing or has been replaced. See Folders.",
-            OverallStatus.NeedsAttention => "Sync is holding back removals until you say so; see above.",
+            OverallStatus.NeedsAttention when state.HeldFolderRemovals.Count + state.HeldMassRemovals.Count > 0 => "Sync is holding back removals until you say so; see above.",
+            OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
             _ => $"{state.Folders.Count} folder{(state.Folders.Count == 1 ? string.Empty : "s")} synced",
         };
 

@@ -17,6 +17,7 @@ using Proton.Drive.Shared.Reporting;
 using Proton.Drive.Shared.Repository;
 using Stowage.Core.Backend.ProtonAccount;
 using Stowage.Core.Configuration;
+using Stowage.Ipc;
 using Stowage.Secrets;
 using Stowage.Sync.Linux.Tests;
 
@@ -387,6 +388,10 @@ public sealed class ProtonAccountTests : IDisposable
             var state = service.GetState();
             Assert.False(state.Account.SignedIn);
             Assert.Equal("folder-1", Assert.Single(state.Folders).RemoteFolderId);
+
+            // Found against the real Drive: with the session gone, the service said it was up to date.
+            Assert.Equal(OverallStatus.NeedsAttention, state.Status);
+            Assert.Equal(error, state.Problem);
         }
 
         Assert.Contains("folder-1", await File.ReadAllTextAsync(paths.FoldersFile, TestContext.Current.CancellationToken), StringComparison.Ordinal);
