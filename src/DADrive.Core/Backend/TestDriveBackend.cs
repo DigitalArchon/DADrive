@@ -77,6 +77,9 @@ public sealed class TestDriveBackend : IDriveBackend
         public Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken) =>
             Task.FromResult(drive.CreateFolderIn(parentId, name));
 
+        public Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken) =>
+            Task.FromResult(drive.AncestryOf(id));
+
         public Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
         {
             drive.RenameItem(id, newName);

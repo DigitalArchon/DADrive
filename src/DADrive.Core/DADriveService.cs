@@ -380,7 +380,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     public async Task<FolderPreview> PreviewFolderAsync(string localPath, string remoteFolderId, CancellationToken cancellationToken)
     {
-        var problem = CheckNewFolder(localPath, remoteFolderId, out _);
+        var problem = CheckNewFolder(localPath, remoteFolderId, out _)
+            ?? await CheckDriveFolderOverlapAsync(remoteFolderId, cancellationToken).ConfigureAwait(false);
         if (problem is not null)
         {
             return new FolderPreview(problem, 0, false, 0);
@@ -406,7 +407,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var problem = CheckNewFolder(localPath, remoteFolderId, out var localFolderId);
+            var problem = CheckNewFolder(localPath, remoteFolderId, out var localFolderId)
+                ?? await CheckDriveFolderOverlapAsync(remoteFolderId, cancellationToken).ConfigureAwait(false);
             if (problem is not null)
             {
                 throw new ServiceException(problem);
@@ -433,6 +435,47 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _changes.Release();
         }
+    }
+
+    /// <summary>
+    /// Why the Drive folder cannot be synced alongside those that are, if it cannot: it is inside one of them, or one of
+    /// them is inside it. Two engines would then sync the same items to two places on this computer, and a removal
+    /// seen by one would come back to the other as a removal on the Drive.
+    /// </summary>
+    private async Task<string?> CheckDriveFolderOverlapAsync(string remoteFolderId, CancellationToken cancellationToken)
+    {
+        var others = _folders.Folders;
+        if (others.Count == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var browser = Browser();
+            var above = await browser.AncestryAsync(remoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+            foreach (var other in others)
+            {
+                if (above.Contains(other.RemoteFolderId))
+                {
+                    return $"That Drive folder is inside one that is already synced, with {other.LocalPath}.";
+                }
+
+                var otherAbove = await browser.AncestryAsync(other.RemoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+                if (otherAbove.Contains(remoteFolderId))
+                {
+                    return $"That Drive folder holds one that is already synced, with {other.LocalPath}.";
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Whether the Drive folder overlaps a synced one could not be checked: {ExceptionType}", ex.GetType().Name);
+
+            return "Whether that Drive folder overlaps one that is already synced could not be checked. Try again.";
+        }
+
+        return null;
     }
 
     /// <summary>Stops syncing a folder and forgets it. Its files stay where they are, here and on the Drive.</summary>

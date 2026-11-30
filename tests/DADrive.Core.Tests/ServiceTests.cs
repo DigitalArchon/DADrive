@@ -144,6 +144,12 @@ public sealed class ServiceTests
         Assert.Contains("overlaps", await Refusal(f.Home, photos.Id));
         Assert.Contains("already synced", await Refusal(linkTarget, documents.Id));
 
+        // Nor on the Drive: a folder inside the synced one, or one that holds it (two engines would sync the same items).
+        var inside = (await f.Client.CallAsync<string>(Methods.CreateDriveFolder, new CreateFolderRequest(documents.Id, "Inside"), cancellationToken: Ct))!;
+        var root = (await f.Client.CallAsync<string>(Methods.DriveRoot, cancellationToken: Ct))!;
+        Assert.Contains("inside one that is already synced", await Refusal(linkTarget, inside));
+        Assert.Contains("holds one that is already synced", await Refusal(linkTarget, root));
+
         var preview = await f.Client.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest("/", documents.Id, "x"), cancellationToken: Ct);
         Assert.NotNull(preview!.Problem);
     }

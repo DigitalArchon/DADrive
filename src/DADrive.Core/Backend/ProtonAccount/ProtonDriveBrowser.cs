@@ -42,6 +42,23 @@ internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSyste
         }
     }
 
+    public async Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken)
+    {
+        // Deeper than any real Drive; the server could otherwise describe a loop.
+        const int MaxDepth = 256;
+
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var chain = new List<string>();
+        for (var current = id; current is { Length: > 0 } && chain.Count < MaxDepth;)
+        {
+            chain.Add(current);
+            var info = await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false);
+            current = info.ParentId;
+        }
+
+        return chain;
+    }
+
     public async Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);

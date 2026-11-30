@@ -70,4 +70,25 @@ public sealed class ProtonDriveTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         Assert.Empty(_drive.Proton.Unexpected);
     }
+
+    [Fact]
+    public async Task A_drive_folder_inside_or_around_a_synced_one_is_refused()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        var docs = await service.CreateDriveFolderAsync(root, "Docs", TestContext.Current.CancellationToken);
+        var inside = await service.CreateDriveFolderAsync(docs, "Inside", TestContext.Current.CancellationToken);
+        var beside = await service.CreateDriveFolderAsync(root, "Beside", TestContext.Current.CancellationToken);
+        await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("docs here")).FullName, docs, "Docs", TestContext.Current.CancellationToken);
+
+        async Task<string> Refusal(string remote) => (await Assert.ThrowsAsync<ServiceException>(() =>
+            service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("another")).FullName, remote, "x", TestContext.Current.CancellationToken))).Message;
+
+        Assert.Contains("inside one that is already synced", await Refusal(inside));
+        Assert.Contains("holds one that is already synced", await Refusal(root));
+
+        // A folder beside it is fine.
+        await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("beside here")).FullName, beside, "Beside", TestContext.Current.CancellationToken);
+        Assert.Equal(2, service.GetState().Folders.Count);
+    }
 }

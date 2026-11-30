@@ -30,6 +30,9 @@ public interface IDriveBrowser
 
     Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken);
 
+    /// <summary>The item's ID and those of the folders above it, up to "My files": the item first.</summary>
+    Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken);
+
     Task RenameAsync(string id, string newName, CancellationToken cancellationToken);
 
     Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken);

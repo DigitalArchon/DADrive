@@ -193,6 +193,23 @@ public sealed class FakeDrive
 
     // What follows is what the app's Drive browser calls: everything by ID, as with the real Drive.
 
+    /// <summary>The item's ID and those of the folders above it, up to the root: the item first.</summary>
+    public IReadOnlyList<string> AncestryOf(string id)
+    {
+        lock (_lock)
+        {
+            var chain = new List<string>();
+            for (var node = GetActive(id); ; node = GetActive(node.ParentId!))
+            {
+                chain.Add(node.Id);
+                if (node.ParentId is null || chain.Count > _nodes.Count)
+                {
+                    return chain;
+                }
+            }
+        }
+    }
+
     /// <summary>The items in a folder, without those in the trash.</summary>
     public IReadOnlyList<(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime Modified)> ListFolder(string folderId)
     {
