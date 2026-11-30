@@ -57,7 +57,7 @@ internal static class ServerCrypto
     /// A folder of the server's making, put into <paramref name="parentId"/> with a key the server holds, its passphrase
     /// and name signed by <paramref name="signer"/> under <paramref name="signatureEmail"/>.
     /// </summary>
-    public static FakeDrive.Node PlantFolder(FakeDrive drive, string parentId, string name, PgpPrivateKey signer, string signatureEmail, out PgpPrivateKey folderKey)
+    public static FakeDrive.Node PlantFolder(FakeDrive drive, string parentId, string name, PgpPrivateKey signer, string? signatureEmail, out PgpPrivateKey folderKey)
     {
         var parent = drive.Find(parentId)!;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

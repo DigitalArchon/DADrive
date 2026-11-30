@@ -498,6 +498,32 @@ public sealed class HostileServerTests : IDisposable
         }
     }
 
+    [Fact]
+    [Trait("Attack", "B4")]
+    public async Task B4_an_anonymous_item_that_does_not_check_out_is_never_moved_or_signed_as_yours()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        var inbox = await service.CreateDriveFolderAsync(root, "Inbox", Ct);
+        var archive = await service.CreateDriveFolderAsync(root, "Archive", Ct);
+
+        // "Uploaded anonymously" (no emails), but signed with a key of the server's, not the folder's. Moving an anonymous
+        // item signs its passphrase with your key; done to this one, it would turn the server's item into "yours".
+        using var serverKey = ServerCrypto.NewKey("anonymous@proton.invalid");
+        var planted = ServerCrypto.PlantFolder(Server, inbox, "Upload", serverKey, signatureEmail: null, out var plantedKey);
+        using var _ = plantedKey;
+        var signature = planted.NodePassphraseSignature;
+
+        var moved = await Assert.ThrowsAsync<ServiceException>(() => service.MoveDriveItemAsync(planted.Id, archive, Ct));
+        var renamed = await Assert.ThrowsAsync<ServiceException>(() => service.RenameDriveItemAsync(planted.Id, "Mine", Ct));
+        Assert.All([moved, renamed], refused => Assert.StartsWith("This item could not be read or verified", refused.Message, StringComparison.Ordinal));
+
+        Assert.Equal(inbox, planted.ParentId);
+        Assert.Equal(signature, planted.NodePassphraseSignature);
+        Assert.Null(planted.SignatureEmail);
+        Assert.Null(planted.NameSignatureEmail);
+    }
+
     private async Task<(DADriveService Service, string Local, string Remote)> SyncedEmptyFolderAsync()
     {
         var service = await _drive.StartServiceAsync();

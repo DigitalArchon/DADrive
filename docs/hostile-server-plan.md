@@ -292,7 +292,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
 | 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
 | H | A held state in the engine | M-L | Done for items that cannot be decrypted (patch 0007; R1 passes); verification failures join in Phase 2 |
-| 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path done (patch sdk-0001; A1, A2 and A3 on the SDK's reads pass); root share pin, moves, dry run and the accept step to do |
+| 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path done (patch sdk-0001; A1, A2 and A3 on the SDK's reads pass); "Check my Drive" done; B4 passes; root share pin not needed (see below); the accept step to do |
 | 3 | Names and metadata | M | Not started |
 | 5 | Guards for what already passes | S | Not started |
 | 4 | Other people's keys and links | M | Before any sharing ships |
@@ -499,9 +499,19 @@ The engine must be able to keep an item it will not sync, without deleting it an
 - **Dry run done 2026-11-30.** "Check my Drive" (Account page) lists every held item, with the folder it is in and a
   plain reason, by listing every folder through the checked path without syncing anything. It does not check
   manifests (that needs each version's block list); downloads still do.
-- **Still to do in Phase 2:** the root share check (A1b: the SDK still follows the share the server names, though now
-  only one signed by the user), a test for moves (B4: the legacy move reads the item through the checked path first,
-  so an item that fails cannot be moved or re-signed; to be proved), and the accept step for held items.
+- **Moves (B4) done 2026-11-30.** DA Drive moves and renames through the legacy client, which reads the item through
+  the checked path first, so an item that fails (an "anonymous" one signed with a key of the server's, in the test)
+  is refused before anything is sent: it is neither moved nor signed with the user's key. The browser now says so in
+  words; Proton's client said only "Unknown". (The SDK's move, which DA Drive does not use, would also refuse it, since
+  `sdk-0001` refuses the item when it is read.)
+- **Root share pin (A1b): not built, on purpose.** With the share signature check, the SDK accepts as the root of its
+  keys only a share whose key the user signed. A server could still name another of the user's genuine shares (a
+  shared folder's, say), but every key below it is then the user's, and the server cannot make items that check out
+  under it without those keys: a planted item fails its signature, and a real item re-parented under it fails to
+  decrypt. Pinning the share recorded at sign-in would add nothing that a test could show, so it is left out unless
+  something changes that reasoning.
+- **Still to do in Phase 2:** the accept step for held items. Its shape should follow what "Check my Drive" finds on an
+  older account (how many items, and why): one by one, or by folder, and for which reasons.
 
 ### Phase 3: names and metadata (size M)
 

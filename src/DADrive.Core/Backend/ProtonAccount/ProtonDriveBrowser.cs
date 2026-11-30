@@ -169,8 +169,22 @@ internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSyste
 #pragma warning restore CA5350
     }
 
-    private static Task<NodeInfo<string>> CurrentAsync(IFileSystemClient<string> client, string id, CancellationToken cancellationToken) =>
-        client.GetInfoAsync(NodeInfo<string>.Empty().WithId(id), cancellationToken);
+    /// <summary>
+    /// The item as it is now, read through the checked path: an item that cannot be decrypted or verified is refused,
+    /// so nothing is moved, renamed, trashed or downloaded unless it checks out.
+    /// </summary>
+    private static async Task<NodeInfo<string>> CurrentAsync(IFileSystemClient<string> client, string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await client.GetInfoAsync(NodeInfo<string>.Empty().WithId(id), cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileSystemClientException<string> ex) when (ex.InnerException is CryptographicException)
+        {
+            // Proton's client says only "Unknown" here.
+            throw new HeldItemException(ex.InnerException);
+        }
+    }
 
     /// <summary>A local file as the upload sees it: its times, and nothing extra (no thumbnail, no photo metadata).</summary>
     private sealed class PlainFile(FileInfo file) : IThumbnailProvider, IFileMetadataProvider
@@ -241,4 +255,30 @@ internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSyste
             }
         }
     }
+}
+
+/// <summary>An item on the Drive that could not be read or verified: DA Drive leaves it as it is.</summary>
+internal sealed class HeldItemException : Exception
+{
+    public HeldItemException()
+        : base(Text)
+    {
+    }
+
+    public HeldItemException(Exception innerException)
+        : base(Text, innerException)
+    {
+    }
+
+    public HeldItemException(string message)
+        : base(message)
+    {
+    }
+
+    public HeldItemException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+
+    private static string Text => "This item could not be read or verified, so DA Drive leaves it as it is. It is listed on the Account page.";
 }
