@@ -1,6 +1,6 @@
 # DA Drive manual
 
-This manual describes DA Drive as of 2026-11-30. DA Drive is in early development: the
+This manual describes DA Drive as of 2026-12-01. DA Drive is in early development: the
 features below work in the tests and were tried on two different Proton accounts, but there
 is no long track record yet. Do not point it at an account that holds data you care about.
 
@@ -107,7 +107,8 @@ are synced to the other. Some details:
     folders called `.tmp.driveupload` or `.tmp.drivedownload`. Renaming a synced file to such a
     name counts as removing it.
   - at the top of a sync folder only: `.Trash` and `.Trash-` followed by anything, where the
-    desktop Trash of a disk lives. Anywhere below, these are ordinary names.
+    desktop Trash of a disk lives; and `$Temp` and `$Backup` in any case, which Proton's own
+    app keeps for itself there. Anywhere below, these are ordinary names.
   - symbolic links, special files, and other disks or btrfs subvolumes mounted inside a sync
     folder (FUSE mounts such as Cryptomator or sshfs, and network shares, included).
   - folders you cannot read, such as `lost+found` at the top of a disk, or another user's
@@ -159,9 +160,10 @@ any time. It checks each item's keys, name, content key and signed details; a fi
 blocks is checked only when the file is downloaded.
 
 Held items are listed without their names: a name that does not check out cannot be trusted,
-and showing it would let a server put words in front of you. For the same reason no text the
-server sends is ever shown, not with an error, nor at sign-in: DA Drive words every message
-itself, and shows at most Proton's numeric code.
+and showing it would let a server put words in front of you. For the same reason no message
+the server sends is ever shown, not with an error, nor at sign-in: DA Drive words every message
+itself, and shows at most Proton's numeric code. Of what the server sends, only names that
+passed every check are shown, and your account's address, if it looks like one.
 
 ### Conflicts
 
