@@ -208,9 +208,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private Task ClearTransfersAsync() => TryAsync(() => Service.CallAsync(Methods.ClearTransfers));
 
-    /// <summary>Uploads a file chosen in the file dialog into the folder shown.</summary>
-    public Task UploadAsync(string localPath) =>
-        TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, CurrentId)));
+    /// <summary>Uploads a file chosen in the file dialog into the folder that was shown when the dialog opened.</summary>
+    public Task UploadAsync(string localPath, string folderId) =>
+        TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, folderId)));
 
     /// <summary>Downloads the selected file into a folder chosen in the folder dialog.</summary>
     public Task DownloadAsync(string localFolder) => Selected is { IsFolder: false } item

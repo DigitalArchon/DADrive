@@ -40,12 +40,14 @@ public sealed partial class DriveView : UserControl
             return;
         }
 
+        // Into the folder shown when the dialog opened: the page may have moved on by the time it closes.
+        var folderId = model.CurrentId;
         var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Choose files to upload", AllowMultiple = true });
         foreach (var file in files)
         {
             if (file.TryGetLocalPath() is { } path)
             {
-                await model.UploadAsync(path);
+                await model.UploadAsync(path, folderId);
             }
         }
     }

@@ -148,7 +148,10 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         return full.StartsWith(top, StringComparison.Ordinal);
     }
 
-    public async Task ConnectAsync()
+    /// <summary>Connects to the service, starting it if need be; never on the window's thread (it starts a process).</summary>
+    public Task ConnectAsync() => Task.Run(ConnectCoreAsync);
+
+    private async Task ConnectCoreAsync()
     {
         await _connecting.WaitAsync().ConfigureAwait(false);
 
@@ -173,8 +176,10 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
                     return;
                 }
 
-                state = await client.CallAsync<ServiceState>(Methods.GetState).ConfigureAwait(false);
-                if (state?.ServiceVersion == BuildInfo.Version || _replacedForVersion || _daemon is null)
+                // No state, nothing to show: said, with Try again, rather than waiting on a spinner for good.
+                state = await client.CallAsync<ServiceState>(Methods.GetState).ConfigureAwait(false)
+                    ?? throw new ServiceUnavailableException("The sync service did not say how things stand. Try again.");
+                if (state.ServiceVersion == BuildInfo.Version || _replacedForVersion || _daemon is null)
                 {
                     break;
                 }

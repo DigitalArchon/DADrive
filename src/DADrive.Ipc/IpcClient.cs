@@ -149,8 +149,9 @@ public sealed class IpcClient : IAsyncDisposable
             {
                 throw new ServiceUnavailableException("The sync service did not answer in time");
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
             {
+                // Lost on the way, or closed meanwhile by a disconnect.
                 Close();
 
                 throw new ServiceUnavailableException("The connection to the sync service is gone");
