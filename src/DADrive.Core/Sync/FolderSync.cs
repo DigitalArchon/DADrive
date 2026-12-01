@@ -63,7 +63,7 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly ILoggerFactory _loggerFactory;
     private readonly FolderSyncOptions _options;
     private readonly IContentWitness? _contentWitness;
-    private readonly Func<long, string?>? _uploadRefusal;
+    private readonly Func<long, string, string?>? _uploadRefusal;
     private readonly ILogger _logger;
     private SyncAgent? _agent;
 
@@ -76,7 +76,7 @@ public sealed class FolderSync : IAsyncDisposable
         ILoggerFactory loggerFactory,
         FolderSyncOptions? options = null,
         IContentWitness? contentWitness = null,
-        Func<long, string?>? uploadRefusal = null)
+        Func<long, string, string?>? uploadRefusal = null)
     {
         _contentWitness = contentWitness;
         _uploadRefusal = uploadRefusal;

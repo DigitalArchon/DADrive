@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 namespace DADrive.Core.Configuration;
 
 /// <summary>A file found damaged in a sync folder, waiting for the user to choose Restore or Keep.</summary>
-public sealed record DamagedFileRecord(int FolderId, long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc);
+public sealed record DamagedFileRecord(int FolderId, long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc, long? SavedOverBy = null);
 
 /// <summary>An item on the Drive that could not be read or verified and is held, with where it is when that is known.</summary>
 public sealed record HeldItemRecord(string Id, string? ParentId, string Reason, DateTime SinceUtc, string? Location = null, bool? IsFolder = null);

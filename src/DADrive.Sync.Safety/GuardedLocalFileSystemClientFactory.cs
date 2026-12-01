@@ -16,18 +16,18 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
     private readonly ILocalFileSystemClientFactory _inner;
     private readonly RemovalGate _gate;
     private readonly Func<string, int, CancellationToken, int> _countContents;
-    private readonly Func<long, string?>? _uploadRefusal;
+    private readonly Func<long, string, string?>? _uploadRefusal;
     private readonly int _folderId;
 
     /// <param name="folderId">The sync folder whose engine these clients serve.</param>
     /// <param name="countContents">Counts the files and folders inside the local folder at a path, stopping at the number given.</param>
-    /// <param name="uploadRefusal">Why a file (by ID) must not be uploaded now, or null if it may be.</param>
+    /// <param name="uploadRefusal">Why a file (by ID and path) must not be uploaded now, or null if it may be.</param>
     public GuardedLocalFileSystemClientFactory(
         ILocalFileSystemClientFactory inner,
         RemovalGate gate,
         int folderId,
         Func<string, int, CancellationToken, int> countContents,
-        Func<long, string?>? uploadRefusal = null)
+        Func<long, string, string?>? uploadRefusal = null)
     {
         _inner = inner;
         _gate = gate;
@@ -47,9 +47,9 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
         private readonly RemovalGate _gate;
         private readonly int _folderId;
         private readonly Func<string, int, CancellationToken, int> _countContents;
-        private readonly Func<long, string?>? _uploadRefusal;
+        private readonly Func<long, string, string?>? _uploadRefusal;
 
-        public GuardedClient(IFileSystemClient<long> inner, RemovalGate gate, int folderId, Func<string, int, CancellationToken, int> countContents, Func<long, string?>? uploadRefusal)
+        public GuardedClient(IFileSystemClient<long> inner, RemovalGate gate, int folderId, Func<string, int, CancellationToken, int> countContents, Func<long, string, string?>? uploadRefusal)
             : base(inner)
         {
             _gate = gate;
@@ -60,7 +60,7 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
 
         public override Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)
         {
-            if (_uploadRefusal?.Invoke(info.Id) is { } refusal)
+            if (_uploadRefusal?.Invoke(info.Id, info.Path) is { } refusal)
             {
                 // As for a held removal: the engine leaves its records alone and tries again later.
                 throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);

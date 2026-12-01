@@ -34,8 +34,11 @@ public enum IntegrityProblem
     Unreadable,
 }
 
-/// <summary>A file found damaged: its ID, where it is, what is wrong, and when that was found.</summary>
-public sealed record IntegrityFinding(long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc);
+/// <summary>
+/// A file found damaged: its ID, where it is, what is wrong, and when that was found. <see cref="SavedOverBy"/>: the
+/// ID of a file that has since taken its place (most editors save that way), which may carry the damage on.
+/// </summary>
+public sealed record IntegrityFinding(long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc, long? SavedOverBy = null);
 
 /// <summary>
 /// The background check of one sync folder for silent corruption: every file is read again now and then and
@@ -61,7 +64,7 @@ internal sealed class IntegrityCheck(
     Func<bool> folderBusy,
     Action<IntegrityFinding> found,
     ILogger logger,
-    Action<IReadOnlySet<long>>? passEnded = null) : IAsyncDisposable
+    Func<IReadOnlySet<long>, IReadOnlySet<long>>? passEnded = null) : IAsyncDisposable
 {
     private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(5);
 
@@ -150,11 +153,14 @@ internal sealed class IntegrityCheck(
             Check(path, cancellationToken);
         }
 
-        records.EndPass(seen);
-        if (!_stopping.IsCancellationRequested)
+        if (_stopping.IsCancellationRequested)
         {
-            passEnded?.Invoke(seen);
+            return;
         }
+
+        // A file still held as damaged keeps its record though it is gone from its place (saved over): Restore needs it.
+        var keep = passEnded?.Invoke(seen);
+        records.EndPass(keep is { Count: > 0 } ? [.. seen, .. keep] : seen);
     }
 
     private void Check(string path, CancellationToken cancellationToken)

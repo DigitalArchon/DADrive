@@ -250,6 +250,81 @@ public sealed class IntegrityTests : IDisposable
         Assert.Empty(restarted.GetState().DamagedFiles ?? []);
     }
 
+    /// <summary>
+    /// Most editors save by writing a new file and renaming it over the old one, so the file in that place gets a new
+    /// ID. Opened and saved after the damage, it may carry the damage on: it stays held, and is shown as saved over.
+    /// </summary>
+    [Fact]
+    public async Task A_damaged_file_saved_over_by_an_editor_stays_held_and_Keep_uploads_it()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        await using var _ = service;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        var file = DriveFile(remote, "Thesis.odt");
+        await DamageAsync(service, thesis);
+
+        var saved = await SaveByRenameAsync(thesis);
+        Assert.NotEqual(saved.OldId, TestFolder.IdOf(thesis));
+
+        // Not uploaded over the Drive's good copy, through more than one pass of the check; shown as saved over.
+        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        Assert.Single(_drive.Proton.Drive.Find(file.Id)!.Revisions);
+        var damaged = Assert.Single(service.GetState().DamagedFiles!);
+        Assert.Equal(thesis, damaged.Path);
+        Assert.Contains("saved over", damaged.Problem, StringComparison.Ordinal);
+
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+        await service.KeepDamagedFileAsync(folderId, thesis, Ct);
+
+        await _drive.WaitUntilAsync(() => _drive.Proton.Drive.Find(file.Id)!.Revisions.Count == 2, "the kept file uploaded as the next version");
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+        Assert.Equal(saved.Content, await File.ReadAllBytesAsync(thesis, Ct));
+    }
+
+    [Fact]
+    public async Task Restore_puts_the_Drives_copy_back_over_a_file_saved_over_and_keeps_that_in_the_Trash()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, remote) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        await using var _ = service;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        await DamageAsync(service, thesis);
+        var saved = await SaveByRenameAsync(thesis);
+        await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Problem.Contains("saved over", StringComparison.Ordinal)) == true, "the save seen");
+
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+        await service.RestoreDamagedFileAsync(folderId, thesis, Ct);
+
+        Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+        var trashed = Assert.Single(Directory.GetFiles(Path.Combine(_drive.TrashPath, "files")));
+        Assert.Equal(saved.Content, await File.ReadAllBytesAsync(trashed, Ct));
+
+        // The file in that place is new to the engine, so the Drive's content may go up again as a version of its own;
+        // what the Drive holds is the good content either way, and the copy here stays as restored.
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        var revisions = _drive.Proton.Drive.Find(DriveFile(remote, "Thesis.odt").Id)!.Revisions;
+        Assert.InRange(revisions.Count, 1, 2);
+        Assert.All(revisions, r => Assert.Equal(revisions[0].EncryptedSize, r.EncryptedSize));
+        Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+    }
+
+    /// <summary>Saves a file as most editors do: a new file beside it, renamed over it. Returns the old ID and what was saved.</summary>
+    private async Task<(long OldId, byte[] Content)> SaveByRenameAsync(string path)
+    {
+        var oldId = TestFolder.IdOf(path);
+        byte[] content = [.. await File.ReadAllBytesAsync(path, Ct), .. "saved in an editor"u8.ToArray()];
+        var beside = Path.Combine(Path.GetDirectoryName(path)!, ".~lock-save-" + Path.GetFileName(path));
+        await File.WriteAllBytesAsync(beside, content, Ct);
+        File.SetLastWriteTimeUtc(beside, DateTime.UtcNow.AddSeconds(-30));
+        File.Move(beside, path, overwrite: true);
+
+        return (oldId, content);
+    }
+
     /// <summary>Damages a synced file the way rot does, waits until it is reported, and returns its content now.</summary>
     private async Task<byte[]> DamageAsync(DADriveService service, string path)
     {

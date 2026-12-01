@@ -11,6 +11,7 @@ using System.Security.Cryptography;
 using DADrive.Core.Integrity;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
 using DADrive.Core.Logging;
 using DADrive.Core.Sync;
 using DADrive.Ipc;
@@ -209,7 +210,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var folderIds = _folders.Folders.Select(f => f.Id).ToHashSet();
             foreach (var found in (record.DamagedFiles ?? []).Where(d => folderIds.Contains(d.FolderId)))
             {
-                _damaged[(found.FolderId, found.FileId)] = new IntegrityFinding(found.FileId, found.Path, found.Problem, found.FoundUtc);
+                _damaged[(found.FolderId, found.FileId)] = new IntegrityFinding(found.FileId, found.Path, found.Problem, found.FoundUtc, found.SavedOverBy);
             }
 
             if (record.HeldItemsAccountId is { } account)
@@ -296,7 +297,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             return new SafetyRecord
             {
                 Removals = removals,
-                DamagedFiles = [.. _damaged.Select(d => new DamagedFileRecord(d.Key.FolderId, d.Value.FileId, d.Value.Path, d.Value.Problem, d.Value.FoundUtc))],
+                DamagedFiles = [.. _damaged.Select(d => new DamagedFileRecord(d.Key.FolderId, d.Value.FileId, d.Value.Path, d.Value.Problem, d.Value.FoundUtc, d.Value.SavedOverBy))],
                 HeldItemsAccountId = _heldItems?.AccountId,
                 HeldDriveItems = _heldItems is { } held
                     ? [.. held.Items.Select(h => _heldPlaces.TryGetValue(h.Id, out var place)
@@ -366,7 +367,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var damaged = _damaged
                 .OrderBy(d => d.Value.FoundUtc)
                 .Take(ServiceState.ListedAtMost)
-                .Select(d => new DamagedFileInfo(d.Key.FolderId, d.Value.Path, Describe(d.Value.Problem), d.Value.FoundUtc))
+                .Select(d => new DamagedFileInfo(d.Key.FolderId, d.Value.Path, Describe(d.Value), d.Value.FoundUtc))
                 .ToList();
 
             var allHeldItems = _backend?.HeldItems ?? _heldItems?.Items ?? [];
@@ -418,12 +419,13 @@ public sealed partial class DADriveService : IAsyncDisposable
         return $"This computer's clock is about {minutes} minutes {how} Proton's. Signatures are dated within ten minutes of this computer's time, so files synced elsewhere may be held as not checking out. Set the clock to the right time (\"set automatically\" in your desktop's settings).";
     }
 
-    private static string Describe(IntegrityProblem problem) => problem switch
+    private static string Describe(IntegrityFinding finding) => (finding.Problem switch
     {
         IntegrityProblem.ContentChanged =>
             "Its content changed on the disk without the file being edited, which a failing disk can do. The copy on your Drive is not affected.",
         _ => "The disk could not read it, which a failing disk can do. The copy on your Drive is not affected.",
-    };
+    }) + (finding.SavedOverBy is null ? string.Empty
+        : " It has since been saved over, perhaps with the damage in it: Keep uploads it as it is now; Restore puts the Drive's copy back and moves this one to the Trash.");
 
     // --- Account
 
@@ -1507,7 +1509,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _loggerFactory,
             _folderOptions,
             content,
-            fileId => UploadRefusal(folder.Id, fileId));
+            (fileId, path) => UploadRefusal(folder.Id, fileId, path));
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
@@ -1612,15 +1614,50 @@ public sealed partial class DADriveService : IAsyncDisposable
         OnChanged();
     }
 
-    /// <summary>A file found damaged is no longer in the folder (replaced by a download, or removed): nothing to ask about.</summary>
-    private void ForgetDamagedFilesGone(int folderId, IReadOnlySet<long> seen)
+    /// <summary>
+    /// At the end of a check pass, for each file found damaged that the pass did not see: if another file is now in its
+    /// place (most editors save by renaming a new file over the old one), the finding stays, marked as saved over, since
+    /// the new file may carry the damage on; if nothing is, it was removed or replaced by a download, and there is
+    /// nothing to ask about. Returns the IDs of the files still held, whose records Restore needs.
+    /// </summary>
+    private IReadOnlySet<long> ForgetDamagedFilesGone(int folderId, IReadOnlySet<long> seen)
     {
-        bool changed;
+        List<IntegrityFinding> gone;
         lock (_lock)
         {
-            var gone = _damaged.Keys.Where(k => k.FolderId == folderId && !seen.Contains(k.FileId)).ToList();
-            gone.ForEach(k => _damaged.Remove(k));
-            changed = gone.Count > 0;
+            gone = [.. _damaged.Where(d => d.Key.FolderId == folderId && !seen.Contains(d.Key.FileId)).Select(d => d.Value)];
+        }
+
+        var changed = false;
+        foreach (var finding in gone)
+        {
+            // Unknown (the disk did not say): the finding stays as it is.
+            if (!TryGetFileIdAt(finding.Path, out var inItsPlace))
+            {
+                continue;
+            }
+
+            lock (_lock)
+            {
+                if (!_damaged.ContainsKey((folderId, finding.FileId)))
+                {
+                    continue;
+                }
+
+                if (inItsPlace is { } id)
+                {
+                    if (finding.SavedOverBy != id)
+                    {
+                        _damaged[(folderId, finding.FileId)] = finding with { SavedOverBy = id };
+                        changed = true;
+                    }
+                }
+                else
+                {
+                    _damaged.Remove((folderId, finding.FileId));
+                    changed = true;
+                }
+            }
         }
 
         if (changed)
@@ -1628,16 +1665,44 @@ public sealed partial class DADriveService : IAsyncDisposable
             _safety?.Changed();
             OnChanged();
         }
+
+        lock (_lock)
+        {
+            return _damaged.Keys.Where(k => k.FolderId == folderId).Select(k => k.FileId).ToHashSet();
+        }
+
+        // The ID of the file at a path, or null if there is none; false if that could not be told.
+        static bool TryGetFileIdAt(string path, out long? id)
+        {
+            id = null;
+            try
+            {
+                if (LinuxFs.TryDescribeAt(Libc.AT_FDCWD, path, out var stat) && stat.Kind == NodeKind.File)
+                {
+                    id = stat.Id;
+                }
+
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
     }
 
-    /// <summary>A file found damaged is held: its content is not uploaded until the user has chosen what to do.</summary>
-    private string? UploadRefusal(int folderId, long fileId)
+    /// <summary>
+    /// A file found damaged is held: its content is not uploaded until the user has chosen what to do. So is a file
+    /// saved over it, and any file in its place, as most editors save by renaming a new file over the old one.
+    /// </summary>
+    private string? UploadRefusal(int folderId, long fileId, string path)
     {
         lock (_lock)
         {
-            return _damaged.ContainsKey((folderId, fileId))
-                ? "Held: this file changed on the disk without being edited. Choose Restore or Keep in DA Drive."
-                : null;
+            var held = _damaged.Any(d => d.Key.FolderId == folderId
+                && (d.Key.FileId == fileId || d.Value.SavedOverBy == fileId || string.Equals(d.Value.Path, path, StringComparison.Ordinal)));
+
+            return held ? "Held: this file changed on the disk without being edited. Choose Restore or Keep in DA Drive." : null;
         }
     }
 
@@ -1678,7 +1743,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 try
                 {
                     await Task.Run(
-                        () => ContentRestorer.Restore(path, finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
+                        () => ContentRestorer.Restore(path, finding.SavedOverBy ?? finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
                         CancellationToken.None).ConfigureAwait(false);
 
                     lock (_lock)

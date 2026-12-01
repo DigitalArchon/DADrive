@@ -204,7 +204,11 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   - **Keep this version**: for the rare case where the change was yours (some tools put back
     a file's old time after changing it). The file is then synced as an ordinary edit.
 - **Until you choose, the file is held.** If you edit it in the meantime, the edit is not
-  uploaded over the Drive's good copy. The hold survives a restart.
+  uploaded over the Drive's good copy. That includes a save by an editor that writes a new
+  file and renames it over the old one, as most do: the file saved in its place may carry the
+  damage on, so it is held too, and the banner says it was saved over. Keep then uploads it as
+  it is; Restore puts the Drive's copy back and moves it to the Trash. The hold survives a
+  restart.
 
 ### Limits
 
