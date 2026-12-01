@@ -1,0 +1,88 @@
+diff --git a/src/dotnet/Pgp/PgpSignatureDetails.cs b/src/dotnet/Pgp/PgpSignatureDetails.cs
+index 2e4415e..83dee30 100644
+--- a/src/dotnet/Pgp/PgpSignatureDetails.cs
++++ b/src/dotnet/Pgp/PgpSignatureDetails.cs
+@@ -2,10 +2,14 @@
+ 
+ public readonly struct PgpSignatureDetails
+ {
+-    internal PgpSignatureDetails(ulong keyId)
++    internal PgpSignatureDetails(ulong keyId, DateTimeOffset creationTime)
+     {
+         KeyId = keyId;
++        CreationTime = creationTime;
+     }
+ 
+     public ulong KeyId { get; }
++
++    /// <summary>When the signature says it was made, from its signed part.</summary>
++    public DateTimeOffset CreationTime { get; }
+ }
+diff --git a/src/dotnet/Pgp/PgpVerificationResult.cs b/src/dotnet/Pgp/PgpVerificationResult.cs
+index dfd6be5..456309b 100644
+--- a/src/dotnet/Pgp/PgpVerificationResult.cs
++++ b/src/dotnet/Pgp/PgpVerificationResult.cs
+@@ -29,9 +29,35 @@ public readonly partial struct PgpVerificationResult : IDisposable
+ 
+     private ForeignVerificationResultSafeHandle ForeignHandle => field ?? throw new InvalidOperationException("Invalid handle");
+ 
+-    public PgpSignatureDetails GetSignatureDetails()
++    /// <summary>
++    /// The details of the signature the verification selected: when it says it was made, and the ID of the key that made
++    /// it. (A DA Drive addition: the native library already gives them.) Only to be relied on when <see cref="Status"/> is
++    /// <see cref="PgpVerificationStatus.Ok"/>: otherwise they are filled in all the same, unauthenticated.
++    /// </summary>
++    /// <exception cref="PgpException">There is no signature.</exception>
++    public unsafe PgpSignatureDetails GetSignatureDetails()
+     {
+-        throw new NotImplementedException();
++        var info = default(ForeignSignatureInfo);
++        try
++        {
++            using var error = ForeignFunctions.GetSignatureInfo(ForeignHandle, &info);
++            error.ThrowPgpOrStreamExceptionIfAny();
++
++            return new PgpSignatureDetails(info.KeyId, DateTimeOffset.FromUnixTimeSeconds(checked((long)info.CreationTime)));
++        }
++        finally
++        {
++            // The buffers are the library's: given back whatever happens.
++            if (info.KeyFingerprint != null)
++            {
++                InteropMemory.Free(info.KeyFingerprint);
++            }
++
++            if (info.SelectedSignature != null)
++            {
++                InteropMemory.Free(info.SelectedSignature);
++            }
++        }
+     }
+ 
+     public string[] GetAllSignatures()
+@@ -55,6 +81,25 @@ public readonly partial struct PgpVerificationResult : IDisposable
+         [LibraryImport(Constants.ForeignLibraryName, EntryPoint = "pgp_verification_result_destroy")]
+         [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+         public static partial void ReleaseHandle(nint handle);
++
++        [LibraryImport(Constants.ForeignLibraryName, EntryPoint = "pgp_verification_result_signature_info")]
++        [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
++        public static unsafe partial InteropError GetSignatureInfo(
++            ForeignVerificationResultSafeHandle verificationResultHandle,
++            ForeignSignatureInfo* signatureInfo);
++    }
++
++    /// <summary>The native library's <c>SignatureInfo</c>.</summary>
++    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
++    private unsafe struct ForeignSignatureInfo
++    {
++        public byte SignatureType;
++        public ulong CreationTime;
++        public ulong KeyId;
++        public void* KeyFingerprint;
++        public nuint KeyFingerprintLength;
++        public void* SelectedSignature;
++        public nuint SelectedSignatureLength;
+     }
+ 
+     private sealed class ForeignVerificationResultSafeHandle : SafeHandleZeroOrMinusOneIsInvalid

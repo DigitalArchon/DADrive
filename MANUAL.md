@@ -325,7 +325,7 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | 4 | Leaks through shared links | Not applicable | Not applicable: DA Drive makes no links |
 | 5 | Encryption without integrity | Passes | Passes: the encryption library refuses it |
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
-| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders, but names within a folder can be swapped or rolled back, and a file rolled back to an older version (the local version it replaces goes to the Trash, and many at once are held). Planned: detect it |
+| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders. A name or a version older than one DA Drive has seen for the item is held (an hour's allowance for clocks). Swapping two names for newer ones, or rolling back before DA Drive first saw an item, cannot be told apart from a real change; a local version replaced goes to the Trash all the same, and many at once are held |
 | 8 | Metadata the server can change | Partly fails | Partly: a changed author is refused. Still to do: the file type, the server's fallback size and time, its "checksum verified" flag |
 | 9 | Files planted by the server | Fails | **Fixed**: held, not synced, and never moved or signed as yours |
 | 10 | Folders planted by the server | Fails | **Fixed**: held, and nothing is uploaded into a planted folder |
@@ -347,10 +347,12 @@ do, in order:
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
   are, so a later swap by the server is held again.
-- **Names and metadata (column 7 and 8).** Detecting swapped and rolled-back names and files
-  by remembering when each signature was made; never using the server's file type for local
-  names or decisions; using only signed sizes and times; ignoring the server's "checksum
-  verified" flag; checking thumbnails or not showing them.
+- **Metadata (column 8), the rest.** Using only signed sizes and times everywhere, and checking
+  thumbnails or not showing them. (Names and versions put back, the server's file type and its
+  "checksum verified" flag are done.)
+- **Keeping a version you restored yourself.** Restoring an old version of a file in Proton's
+  web app looks to DA Drive like a rollback, and the file is held. Until accepting is built,
+  restore by downloading the old version and saving it over the file instead.
 - **Guards** for what already passes, so it stays that way.
 - **Other people's keys,** before any sharing is built: pinned the first time they are seen,
   with a change treated as a warning.

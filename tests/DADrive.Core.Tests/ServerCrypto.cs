@@ -40,14 +40,22 @@ internal static class ServerCrypto
     /// key are stored in the clear. Proton's C# wrapper keeps the handle for them internal, so it is taken by
     /// reflection here.
     /// </summary>
-    public static string EncryptToLocked(string armoredLockedKey, byte[] data, PgpPrivateKey? signer = null)
+    /// <param name="signedAt">When the signature says it was made; now if not given.</param>
+    public static string EncryptToLocked(string armoredLockedKey, byte[] data, PgpPrivateKey? signer = null, DateTimeOffset? signedAt = null)
     {
         using var locked = PgpSecretKey.Import(Encoding.ASCII.GetBytes(armoredLockedKey), PgpEncoding.AsciiArmor);
         var publicPart = (PgpKey)typeof(PgpSecretKey).GetProperty("Base", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(locked)!;
+        TimeProvider time = signedAt is { } at ? new FixedTime(at) : TimeProvider.System;
 
         return Encoding.ASCII.GetString(signer is { } key
-            ? PgpEncrypter.EncryptAndSign(data, publicPart, new PgpPrivateKeyRing([key]), PgpEncoding.AsciiArmor, timeProviderOverride: TimeProvider.System)
-            : PgpEncrypter.Encrypt(data, publicPart, PgpEncoding.AsciiArmor, timeProviderOverride: TimeProvider.System));
+            ? PgpEncrypter.EncryptAndSign(data, publicPart, new PgpPrivateKeyRing([key]), PgpEncoding.AsciiArmor, timeProviderOverride: time)
+            : PgpEncrypter.Encrypt(data, publicPart, PgpEncoding.AsciiArmor, timeProviderOverride: time));
+    }
+
+    /// <summary>A clock stopped at one time, to sign as if then.</summary>
+    private sealed class FixedTime(DateTimeOffset at) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => at;
     }
 
     public static string EncryptAndSign(PgpPublicKey to, byte[] data, PgpPrivateKey signer) =>

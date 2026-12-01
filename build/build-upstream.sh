@@ -63,6 +63,9 @@ packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
 rm -rf -- "$packages/proton.cryptography/0.40.1" "$packages/proton.sdk/0.32.1-rust" \
     "$packages/proton.drive.sdk/0.32.1-rust" "$packages/proton.drive.sdk.account/0.32.1-rust"
 
+# The compiler server keeps what it read of an assembly by its path, so it would go on compiling against the old one.
+"$dotnet" build-server shutdown >/dev/null
+
 echo "== 4/4 Sync engine and app logic"
 "$dotnet" build "$up/windows-drive/src/Proton.Drive.App/Proton.Drive.App.csproj" -c Debug -v q
 

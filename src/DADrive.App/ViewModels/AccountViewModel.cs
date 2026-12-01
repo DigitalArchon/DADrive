@@ -160,9 +160,12 @@ public sealed record HeldItemRow(string Title, string Problem, string Detail)
         };
 
         var title = item.Location is { } location ? $"{what} in {location}" : $"{what} on your Drive";
-        var problem = item.Problem ?? (item.Reason == "unverified"
-            ? "It is not signed by any of your keys."
-            : "It could not be decrypted.");
+        var problem = item.Problem ?? item.Reason switch
+        {
+            "unverified" => "It is not signed by any of your keys.",
+            "rolled-back" => "An earlier name or version of it has been put back.",
+            _ => "It could not be decrypted.",
+        };
 
         return new HeldItemRow(title, problem, $"Held since {item.SinceUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.");
     }

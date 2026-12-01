@@ -72,11 +72,13 @@ internal sealed class ProtonApi : IAsyncDisposable
     private static readonly CryptographyTimeProvider ServerTime = new();
 
     private readonly ServiceProvider _services;
+    private readonly SignatureTimes _signatureTimes;
 
-    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems)
+    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes)
     {
         _services = services;
         HeldItems = heldItems;
+        _signatureTimes = signatureTimes;
     }
 
     public IServiceProvider Services => _services;
@@ -142,6 +144,10 @@ internal sealed class ProtonApi : IAsyncDisposable
         var heldItems = new HeldDriveItems();
         services.AddSingleton<IHeldItems>(heldItems);
 
+        // A name or version signed before one seen earlier for the same item is an old one offered again: held.
+        var signatureTimes = new SignatureTimes(vault, loggerFactory.CreateLogger<SignatureTimes>());
+        services.AddSingleton<ISignatureTimes>(signatureTimes);
+
         // Every signature check in both of Proton's clients gets its keys here: only keys DA Drive can trust.
         services.AddSingleton<IAddressKeyProvider>(provider => new TrustedAddressKeys(
             ActivatorUtilities.CreateInstance<AddressKeyProvider>(provider),
@@ -188,12 +194,15 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems);
+        return new ProtonApi(provider, heldItems, signatureTimes);
     }
 
     public async ValueTask DisposeAsync()
     {
         await _services.DisposeAsync().ConfigureAwait(false);
+
+        // Given to the container made, so not disposed by it.
+        await _signatureTimes.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>

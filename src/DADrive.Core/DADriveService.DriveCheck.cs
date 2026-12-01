@@ -61,10 +61,21 @@ public sealed partial class DADriveService
         }
     }
 
+    /// <summary>Why an item is held, as a code for the app, from the reason Proton's code gave.</summary>
+    private static string HeldCode(string reason) =>
+        reason.Contains("older than one seen before", StringComparison.Ordinal) ? "rolled-back"
+        : reason.Contains("could not be verified", StringComparison.Ordinal) ? "unverified"
+        : "unreadable";
+
     /// <summary>What is wrong with a held item, in words for the user, from the reason Proton's code gave.</summary>
-    private static string DescribeHeld(string reason) => reason.Contains("could not be verified", StringComparison.Ordinal)
-        ? "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything."
-        : "It could not be decrypted.";
+    private static string DescribeHeld(string reason) => HeldCode(reason) switch
+    {
+        "rolled-back" => reason.Contains("its name", StringComparison.Ordinal)
+            ? "Its name on the Drive is older than one DA Drive has seen for it: an earlier name has been put back. Only the server can do that without a new signature."
+            : "Its version on the Drive is older than one DA Drive has seen for it: an earlier version has been put back as the current one. If you did that yourself (restoring an old version), this is expected.",
+        "unverified" => "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything.",
+        _ => "It could not be decrypted.",
+    };
 
     /// <summary>Forgets the check and what it learnt (signing out). Called under the lock.</summary>
     private void ForgetDriveCheck()
@@ -82,9 +93,7 @@ public sealed partial class DADriveService
     private HeldDriveItemInfo DescribeHeldItem(HeldDriveItem item)
     {
         var place = _heldPlaces.TryGetValue(item.Id, out var known) ? known : ((string Location, bool IsFolder)?)null;
-        var code = item.Reason.Contains("could not be verified", StringComparison.Ordinal) ? "unverified" : "unreadable";
-
-        return new HeldDriveItemInfo(item.Id, code, item.SinceUtc, DescribeHeld(item.Reason), place?.Location, place?.IsFolder);
+        return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, DescribeHeld(item.Reason), place?.Location, place?.IsFolder);
     }
 
     private async Task RunDriveCheckAsync(IDriveBrowser browser, string root, CancellationTokenSource check)

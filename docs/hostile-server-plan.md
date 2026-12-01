@@ -591,6 +591,12 @@ All the hardening comes before any trial run on a real account. In order:
    and its `AddressKeyFlags` enum gives the third flag the value 3, overlapping the first two.)
 2. Overlapping Drive folders refused, as overlapping local ones are.
 3. Phase 3: signature times, name swaps and rollbacks, file version rollbacks, name hashes, metadata, bidi controls.
+   3b and 3c done (2026-12-01): the times of name signatures and of each file's signed details are remembered per item
+   (`SignatureTimes`, in the vault: IDs and times only), and one older than seen, beyond an hour, holds the item
+   (patch 0011, with a dotnet-crypto patch binding the signature details the native library already gave). The
+   stateless check (a name much older than the item's own key) is left out on purpose: Proton re-signed item keys in
+   past migrations without re-signing names, so on an older account it would hold genuine items. A version restored
+   on purpose in the web app is held too, until the accept step lets the user keep it.
    The clock is settled first (review H1, done 2026-12-01): OpenPGP dates and checks at Proton's servers' time, as
    Proton's apps expect (they allow no difference at all), but never more than ten minutes from this computer's clock
    (`ProtonClock`); a greater difference is shown to the user. So a server can move signature times by ten minutes at

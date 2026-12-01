@@ -140,7 +140,7 @@ public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was here, not synced.</summary>
 /// <param name="Problem">What is wrong, in words for the user.</param>
-/// <param name="Reason">Why, as a code: "unverified" or "unreadable". Never text from the server.</param>
+/// <param name="Reason">Why, as a code: "unverified", "unreadable" or "rolled-back". Never text from the server.</param>
 /// <param name="Location">The folder it is in, as a path from "My files", when known.</param>
 /// <param name="IsFolder">Whether it is a folder, when known.</param>
 public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc, string? Problem = null, string? Location = null, bool? IsFolder = null);

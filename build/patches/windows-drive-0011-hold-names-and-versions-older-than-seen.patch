@@ -1,0 +1,281 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
+index a1b0294..7624fa6 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
+@@ -248,6 +248,7 @@ public static class ApiClientConfigurator
+         services.AddSingleton<ICryptographyService, CryptographyService>();
+         services.AddSingleton<IRemoteNodeService, RemoteNodeService>();
+         services.AddSingleton<IHeldItems, NoHeldItems>();
++        services.AddSingleton<ISignatureTimes, NoSignatureTimes>();
+         services.AddSingleton<IAlbumNodeService, AlbumNodeService>();
+         services.AddSingleton<IRemoteFileMetadataProvider, RemoteFileMetadataProvider>();
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/DecryptingAndVerifyingStreamWithSessionKeyProvisionResult.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/DecryptingAndVerifyingStreamWithSessionKeyProvisionResult.cs
+index 1b5e115..d643c91 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/DecryptingAndVerifyingStreamWithSessionKeyProvisionResult.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/DecryptingAndVerifyingStreamWithSessionKeyProvisionResult.cs
+@@ -2,7 +2,9 @@ using Proton.Cryptography.Pgp;
+ 
+ namespace Proton.Drive.Sdk.Sync.Client.Cryptography.Pgp;
+ 
++/// <param name="GetSignatureTime">DA Drive: when the signature was made, once read, if it verified.</param>
+ public record DecryptingAndVerifyingStreamWithSessionKeyProvisionResult(
+     Stream DecryptionStream,
+     PgpSessionKey SessionKey,
+-    Func<PgpVerificationStatus> GetVerificationStatus);
++    Func<PgpVerificationStatus> GetVerificationStatus,
++    Func<DateTimeOffset?>? GetSignatureTime = null);
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/IVerificationCapablePgpDecrypter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/IVerificationCapablePgpDecrypter.cs
+index fa4a0b2..9fc5edf 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/IVerificationCapablePgpDecrypter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/IVerificationCapablePgpDecrypter.cs
+@@ -6,6 +6,10 @@ internal interface IVerificationCapablePgpDecrypter : IPgpDecrypter
+ {
+     (Stream DecryptingStream, Func<PgpVerificationStatus> GetVerificationStatus) GetDecryptingAndVerifyingStream(ReadOnlyMemory<byte> armoredMessage);
+ 
++    /// <summary>DA Drive: as <see cref="GetDecryptingAndVerifyingStream"/>, and when the signature was made, if it verified.</summary>
++    (Stream DecryptingStream, Func<PgpVerificationStatus> GetVerificationStatus, Func<DateTimeOffset?> GetSignatureTime) GetDecryptingAndVerifyingStreamWithTime(
++        ReadOnlyMemory<byte> armoredMessage);
++
+     DecryptingAndVerifyingStreamWithSessionKeyProvisionResult GetDecryptingAndVerifyingStreamWithSessionKey(ReadOnlyMemory<byte> armoredMessage);
+ 
+     DecryptingAndVerifyingStreamWithSessionKeyProvisionResult GetDecryptingAndVerifyingStreamWithSessionKey(
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/PgpDecrypterExtensions.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/PgpDecrypterExtensions.cs
+index 970dee9..24041e5 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/PgpDecrypterExtensions.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/Pgp/PgpDecrypterExtensions.cs
+@@ -44,6 +44,37 @@ internal static class PgpDecrypterExtensions
+         return result.PlainData;
+     }
+ 
++    /// <summary>DA Drive: as the other, and when the signature was made, if it verified.</summary>
++    public static string DecryptAndVerifyText(
++        this IVerificationCapablePgpDecrypter decrypter,
++        string armoredSignedMessage,
++        out PgpVerificationStatus verificationStatus,
++        out PgpSessionKey sessionKey,
++        out DateTimeOffset? signedAt)
++    {
++        var armoredSignedMessageBytes = Encoding.ASCII.GetBytes(armoredSignedMessage);
++        var streamResult = decrypter.GetDecryptingAndVerifyingStreamWithSessionKey(armoredSignedMessageBytes);
++        var result = DecryptText(
++            streamResult,
++            streamProvisionResult => streamProvisionResult.DecryptionStream,
++            (plainData, result) =>
++            {
++                // Both read while the decrypting stream is still open.
++                var status = result.GetVerificationStatus.Invoke();
++
++                return (
++                    PlainText: plainData,
++                    StreamProvisionResult: result,
++                    VerificationStatus: status,
++                    SignedAt: status == PgpVerificationStatus.Ok ? result.GetSignatureTime?.Invoke() : null);
++            });
++
++        verificationStatus = result.VerificationStatus;
++        sessionKey = result.StreamProvisionResult.SessionKey;
++        signedAt = result.SignedAt;
++        return result.PlainText;
++    }
++
+     public static string DecryptAndVerifyText(
+         this IVerificationCapablePgpDecrypter decrypter,
+         string armoredSignedMessage,
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/VerificationCapablePgpDecrypter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/VerificationCapablePgpDecrypter.cs
+index 34f985f..3b5dda6 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/VerificationCapablePgpDecrypter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/VerificationCapablePgpDecrypter.cs
+@@ -23,12 +23,44 @@ internal sealed class VerificationCapablePgpDecrypter(IReadOnlyList<PgpPrivateKe
+         return (stream, () => stream.GetVerificationResult().Status);
+     }
+ 
++    public (Stream DecryptingStream, Func<PgpVerificationStatus> GetVerificationStatus, Func<DateTimeOffset?> GetSignatureTime) GetDecryptingAndVerifyingStreamWithTime(
++        ReadOnlyMemory<byte> armoredMessage)
++    {
++        var stream = PgpPrivateKeyRing.OpenDecryptingAndVerifyingStream(armoredMessage.AsStream(), _verificationPublicKeyRing, PgpEncoding.AsciiArmor);
++        var verification = VerificationOf(stream);
++        return (stream, verification.Status, verification.SignedAt);
++    }
++
++    /// <summary>
++    /// DA Drive: the verification's status, and when a verified signature was made (null if it did not verify), both from
++    /// the one result the stream gives (it gives it once only), read when first asked for.
++    /// </summary>
++    private static (Func<PgpVerificationStatus> Status, Func<DateTimeOffset?> SignedAt) VerificationOf(PgpDecryptingStream stream)
++    {
++        (PgpVerificationStatus Status, DateTimeOffset? SignedAt)? read = null;
++
++        (PgpVerificationStatus Status, DateTimeOffset? SignedAt) Read()
++        {
++            if (read is null)
++            {
++                using var result = stream.GetVerificationResult();
++                var status = result.Status;
++                read = (status, status == PgpVerificationStatus.Ok ? result.GetSignatureDetails().CreationTime : null);
++            }
++
++            return read.Value;
++        }
++
++        return (() => Read().Status, () => Read().SignedAt);
++    }
++
+     public DecryptingAndVerifyingStreamWithSessionKeyProvisionResult GetDecryptingAndVerifyingStreamWithSessionKey(ReadOnlyMemory<byte> armoredMessage)
+     {
+         var message = PgpArmorDecoder.Decode(armoredMessage.Span);
+         var sessionKey = PgpPrivateKeyRing.DecryptSessionKey(message);
+         var stream = sessionKey.OpenDecryptingAndVerifyingStream(armoredMessage.AsStream(), _verificationPublicKeyRing, PgpEncoding.AsciiArmor);
+-        return new DecryptingAndVerifyingStreamWithSessionKeyProvisionResult(stream, sessionKey, () => stream.GetVerificationResult().Status);
++        var verification = VerificationOf(stream);
++        return new DecryptingAndVerifyingStreamWithSessionKeyProvisionResult(stream, sessionKey, verification.Status, verification.SignedAt);
+     }
+ 
+     public DecryptingAndVerifyingStreamWithSessionKeyProvisionResult GetDecryptingAndVerifyingStreamWithSessionKey(
+@@ -44,7 +76,8 @@ internal sealed class VerificationCapablePgpDecrypter(IReadOnlyList<PgpPrivateKe
+             PgpEncoding.AsciiArmor,
+             signatureEncoding: PgpEncoding.AsciiArmor);
+ 
+-        return new DecryptingAndVerifyingStreamWithSessionKeyProvisionResult(stream, sessionKey, () => stream.GetVerificationResult().Status);
++        var verification = VerificationOf(stream);
++        return new DecryptingAndVerifyingStreamWithSessionKeyProvisionResult(stream, sessionKey, verification.Status, verification.SignedAt);
+     }
+ 
+     public PgpVerificationStatus Verify(ReadOnlySpan<byte> plainData, ReadOnlySpan<byte> armoredSignature)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs
+new file mode 100644
+index 0000000..63ebae1
+--- /dev/null
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs
+@@ -0,0 +1,28 @@
++namespace Proton.Drive.Sdk.Sync.Client;
++
++/// <summary>DA Drive: the parts of an item whose signatures are remembered by when they were made.</summary>
++public enum SignedPart
++{
++    /// <summary>The item's name: a rename always signs it anew.</summary>
++    Name,
++
++    /// <summary>A file's current version, by the signature on its details (made with each new version).</summary>
++    Version,
++}
++
++/// <summary>
++/// DA Drive: remembers, for each item, when the signature on its name and on its current version were made, and says
++/// when one is older than one seen before for the same item. Signatures cannot be forged, but old ones can be offered
++/// again: a server can put back a name or a version the item had before. Such an item is treated as unverified, and held.
++/// </summary>
++public interface ISignatureTimes
++{
++    /// <summary>Notes a verified signature's time; true if it is older than one seen before for the same item and part.</summary>
++    bool IsOlderThanSeen(string linkId, SignedPart part, DateTimeOffset signedAt);
++}
++
++/// <summary>Nothing remembered.</summary>
++internal sealed class NoSignatureTimes : ISignatureTimes
++{
++    public bool IsOlderThanSeen(string linkId, SignedPart part, DateTimeOffset signedAt) => false;
++}
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
+index 6cc506f..7ee4daa 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
+@@ -13,17 +13,20 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+ {
+     private readonly ICryptographyService _cryptographyService;
+     private readonly ILogger<ExtendedAttributesReader> _logger;
++    private readonly ISignatureTimes _signatureTimes;
+ 
+-    public ExtendedAttributesReader(ICryptographyService cryptographyService, ILogger<ExtendedAttributesReader> logger)
++    public ExtendedAttributesReader(ICryptographyService cryptographyService, ILogger<ExtendedAttributesReader> logger, ISignatureTimes? signatureTimes = null)
+     {
+         _cryptographyService = cryptographyService;
+         _logger = logger;
++        _signatureTimes = signatureTimes ?? new NoSignatureTimes();
+     }
+ 
+     public async Task<ExtendedAttributes?> ReadAsync(Link link, PgpPrivateKey nodeKey, CancellationToken cancellationToken)
+     {
+         ExtendedAttributes? extendedAttributes;
+         PgpVerificationStatus verificationStatus;
++        DateTimeOffset? signedAt;
+         try
+         {
+             if (link.ExtendedAttributes is null)
+@@ -36,10 +39,11 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+             var decrypter = await _cryptographyService.CreateNodeNameAndKeyPassphraseDecrypterAsync(nodeKey, signatureEmailAddress, cancellationToken)
+                 .ConfigureAwait(false);
+ 
+-            var result = decrypter.GetDecryptingAndVerifyingStream(Encoding.ASCII.GetBytes(link.ExtendedAttributes));
++            var result = decrypter.GetDecryptingAndVerifyingStreamWithTime(Encoding.ASCII.GetBytes(link.ExtendedAttributes));
+             extendedAttributes = JsonSerializer.Deserialize<ExtendedAttributes>(result.DecryptingStream);
+ 
+             verificationStatus = result.GetVerificationStatus.Invoke();
++            signedAt = verificationStatus == PgpVerificationStatus.Ok ? result.GetSignatureTime.Invoke() : null;
+             LogIfSignatureIsInvalid(verificationStatus, link);
+ 
+             ValidateSize(extendedAttributes);
+@@ -70,6 +74,13 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+             throw new UnverifiedNodeException("link", link.Id, "extended attributes", verificationStatus);
+         }
+ 
++        // DA Drive: a file's details are signed with each new version. Details signed before those seen last for this file
++        // are an old version offered again as the current one: the server can do that, as old signatures stay valid.
++        if (link.Type == LinkType.File && signedAt is { } time && _signatureTimes.IsOlderThanSeen(link.Id, SignedPart.Version, time))
++        {
++            throw new UnverifiedNodeException("link", link.Id, "its version is older than one seen before for it");
++        }
++
+         return extendedAttributes;
+     }
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
+index ecc1e3f..a98a7ac 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
+@@ -20,6 +20,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+     private readonly IExtendedAttributesReader _extendedAttributesReader;
+     private readonly ILogger<RemoteNodeService> _logger;
+ 
++    private readonly ISignatureTimes _signatureTimes;
+     private readonly AsyncCache<RemoteNodeCacheKey, RemoteNode> _remoteNodeCache;
+     private readonly AsyncCache<ShareCacheKey, Share> _shareCache;
+ 
+@@ -29,8 +30,10 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         ICryptographyService cryptographyService,
+         IExtendedAttributesReader extendedAttributesReader,
+         IMemoryCache cache,
+-        ILogger<RemoteNodeService> logger)
++        ILogger<RemoteNodeService> logger,
++        ISignatureTimes? signatureTimes = null)
+     {
++        _signatureTimes = signatureTimes ?? new NoSignatureTimes();
+         _shareApiClient = shareApiClient;
+         _linkApiClient = linkApiClient;
+         _cryptographyService = cryptographyService;
+@@ -259,9 +262,10 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         string name;
+         PgpVerificationStatus verificationVerdict;
+         PgpSessionKey sessionKey;
++        DateTimeOffset? signedAt;
+         try
+         {
+-            name = decrypter.DecryptAndVerifyText(nameMessage, out verificationVerdict, out sessionKey);
++            name = decrypter.DecryptAndVerifyText(nameMessage, out verificationVerdict, out sessionKey, out signedAt);
+         }
+         catch (CryptographicException ex)
+         {
+@@ -270,6 +274,13 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+ 
+         RequireVerified(verificationVerdict, "link", linkId, "name");
+ 
++        // DA Drive: a rename always signs the name anew. One signed before the name seen last for this item is an old
++        // name offered again: the server can do that, as old signatures stay valid.
++        if (signedAt is { } time && _signatureTimes.IsOlderThanSeen(linkId, SignedPart.Name, time))
++        {
++            throw new UnverifiedNodeException("link", linkId, "its name is older than one seen before for it");
++        }
++
+         return (name, sessionKey);
+     }
+ 

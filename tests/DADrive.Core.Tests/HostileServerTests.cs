@@ -344,6 +344,64 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "D4")]
+    public async Task D4_an_earlier_version_put_back_as_the_current_one_is_held_and_the_newer_one_kept_here()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, content) = await UploadAsync(service, remote, "Ledger.ods", blocks: 1);
+        var copy = Path.Combine(local, "Ledger.ods");
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        var file = Server.Find(fileId)!;
+
+        // An earlier version made current again, as the server can: its details genuinely signed by the user, hours ago.
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+        Server.ReplayAsNewRevision(file, earlier => earlier.XAttr = ServerCrypto.EncryptToLocked(
+            file.NodeKey,
+            Encoding.UTF8.GetBytes("""{"Common":{"Size":1000}}"""),
+            addressKey,
+            DateTimeOffset.UtcNow.AddHours(-3)));
+
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the earlier version held");
+        var held = service.GetState().HeldDriveItems!.Single(i => i.Id == fileId);
+        Assert.Equal("rolled-back", held.Reason);
+        Assert.Contains("earlier version", held.Problem, StringComparison.Ordinal);
+
+        // The newer one here is kept, and nothing went up over the Drive's.
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "C7")]
+    public async Task An_earlier_name_put_back_is_held_and_the_newer_one_kept_here()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, _) = await UploadAsync(service, remote, "Q1.ods", blocks: 1);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Q1.ods")), "the file synced");
+        var file = Server.Find(fileId)!;
+        var folder = Server.Find(remote)!;
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+
+        // Renamed elsewhere, as another of the user's devices does: a new name, signed now.
+        file.Name = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("Q1 final.ods"), addressKey);
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Q1 final.ods")), "the rename synced");
+
+        // Then the name before put back, as the server can: genuinely signed by the user, hours earlier.
+        file.Name = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("Q1.ods"), addressKey, DateTimeOffset.UtcNow.AddHours(-3));
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the earlier name held");
+        Assert.Contains("earlier name", service.GetState().HeldDriveItems!.Single(i => i.Id == fileId).Problem, StringComparison.Ordinal);
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.True(File.Exists(Path.Combine(local, "Q1 final.ods")));
+        Assert.False(File.Exists(Path.Combine(local, "Q1.ods")));
+    }
+
+    [Fact]
     public async Task Words_the_server_sends_with_an_error_are_never_shown()
     {
         await using var service = await _drive.StartServiceAsync();

@@ -195,10 +195,17 @@ internal sealed class FakeProton : HttpMessageHandler
 
     private static (string Locked, string Public) LockedKeyAndPublicKey(string name)
     {
-        using var key = PgpPrivateKey.Generate(name, Email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
+        // Made a day ago, as an account's keys are older than what is signed with them: a test can then sign something
+        // as if made hours ago (an earlier name or version, as a server can offer again).
+        using var key = PgpPrivateKey.Generate(name, Email, KeyGenerationAlgorithm.Default, timeProviderOverride: new DayAgo());
         using var locked = key.Lock(Encoding.UTF8.GetBytes(KeyPassword));
 
         return (Encoding.ASCII.GetString(locked.ToBytes(PgpEncoding.AsciiArmor)), Encoding.ASCII.GetString(key.ToPublic().ToBytes(PgpEncoding.AsciiArmor)));
+    }
+
+    private sealed class DayAgo : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.AddDays(-1);
     }
 
     private static string? Header(HttpRequestMessage request, string name) =>

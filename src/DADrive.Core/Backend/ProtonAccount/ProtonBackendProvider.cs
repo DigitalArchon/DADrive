@@ -105,6 +105,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
         }
 
         vault.Delete(ProtonAccountRecord.ItemName);
+        SignatureTimes.Delete(vault);
     }
 
     private async Task<IDriveBackend> CompleteSignInAsync(ProtonApi api, HttpClient auth, ForkSignIn.Pending pending, SecretVault? vault, CancellationToken cancellationToken)
