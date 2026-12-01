@@ -445,6 +445,45 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task Change_records_are_turned_on_or_joined_and_a_change_no_DA_Drive_made_is_listed_to_accept() => Headless.RunAsync(async () =>
+    {
+        var off = new RecordsInfo(true, false, false, null, [], null, null, [], 0);
+        var service = new FakeService { State = FakeService.Busy() with { Records = off } };
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Account;
+
+        Assert.Equal("Off.", model.Account.RecordsStatus);
+        model.Account.StartJoiningRecordsCommand.Execute(null);
+        model.Account.JoinCode = "7KQM-XR2P-0000-1111-2222-3333-4444-5555";
+        await model.Account.JoinRecordsCommand.ExecuteAsync(null);
+        var (method, parameters) = service.Calls[^1];
+        Assert.Equal(Methods.JoinRecords, method);
+        Assert.Equal("7KQM-XR2P-0000-1111-2222-3333-4444-5555", ((RecordsCodeRequest)parameters!).Code);
+        Assert.DoesNotContain("7KQM", parameters.ToString(), StringComparison.Ordinal);
+        Assert.False(model.Account.IsJoiningRecords);
+        Assert.Empty(model.Account.JoinCode);
+
+        var change = new HeldChangeInfo("link-7", 1, "/home/me/Documents", "Invoice.pdf", "new", DateTime.UtcNow.AddMinutes(-5));
+        var removal = new HeldChangeInfo("link-8", 1, "/home/me/Documents", "Budget.ods", "removed", DateTime.UtcNow.AddMinutes(-3));
+        service.Set(FakeService.Busy() with
+        {
+            Status = OverallStatus.NeedsAttention,
+            Records = new RecordsInfo(true, true, false, "laptop", [new RecordsComputerInfo("desktop", DateTime.UtcNow)], null, null, [change, removal], 2),
+        });
+
+        Assert.StartsWith("On. This computer is laptop. Your other computers: desktop (read ", model.Account.RecordsStatus, StringComparison.Ordinal);
+        Assert.Equal(["Invoice.pdf", "Budget.ods"], model.Account.HeldChanges.Select(r => r.Title));
+        Assert.Contains("Your copy here is kept", model.Account.HeldChanges[1].What, StringComparison.Ordinal);
+        Assert.Equal("2 changes on your Drive that no DA Drive of yours made are held.", Assert.Single(model.Banners, b => b.Key == "held-changes").Message);
+        Headless.Screenshot(window, "13c-account-change-records");
+
+        await model.Account.AcceptChangeCommand.ExecuteAsync(model.Account.HeldChanges[0]);
+        Assert.Equal((Methods.AcceptHeldChange, "link-7"), (service.Calls[^1].Method, ((RemoteIdRequest)service.Calls[^1].Parameters!).Id));
+        await model.Account.AcceptAllChangesCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AcceptHeldChanges, 1), (service.Calls[^1].Method, ((FolderIdRequest)service.Calls[^1].Parameters!).FolderId));
+    });
+
+    [Fact]
     public Task Quitting_asks_first_then_stops_the_service_and_the_app() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

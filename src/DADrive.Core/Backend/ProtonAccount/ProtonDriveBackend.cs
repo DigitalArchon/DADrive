@@ -54,6 +54,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     private readonly SharedPollingEventLogClientFactory _sharedEvents;
     private readonly Lock _browserLock = new();
     private IFileSystemClient<string>? _browserClient;
+    private Func<IFileSystemClient<string>, IFileSystemClient<string>> _browserLayer = client => client;
     private int _ended;
 
     public ProtonDriveBackend(ProtonApi api, ProtonAccountRecord account, ILogger logger)
@@ -212,13 +213,68 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// where the backend exists before the stored session is started again) fails on every upload and download.
     /// The sync engines take theirs once the backend is ready, for the same reason.
     /// </summary>
+    public void UseBrowserLayer(Func<IFileSystemClient<string>, IFileSystemClient<string>> layer)
+    {
+        lock (_browserLock)
+        {
+            _browserLayer = layer;
+            _browserClient = null;
+        }
+    }
+
+    /// <summary>
+    /// Puts each item, as it is now (or as gone), in the change feed's next answer, as the held items' recheck does: the
+    /// engines then take it up like any change, through every check.
+    /// </summary>
+    public async Task ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
+    {
+        if (items.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
+        {
+            return;
+        }
+
+        var links = _api.Services.GetRequiredService<ILinkApiClient>();
+        var now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var events = new List<EventListItem>();
+        foreach (var (id, removed) in items)
+        {
+            Link? link = null;
+            if (!removed)
+            {
+                try
+                {
+                    var response = await links.GetLinkAsync(ShareId, id, cancellationToken).ConfigureAwait(false);
+                    link = response.Code == ResponseCode.DoesNotExist ? null : response.Link;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Taken up when the item next changes, or at the next listing of its folder.
+                    _logger.LogInformation("An item could not be fetched to be passed on: {ExceptionType}", ex.GetType().Name);
+
+                    continue;
+                }
+            }
+
+            events.Add(new EventListItem
+            {
+                Id = "dadrive-release-" + id,
+                Type = link is null ? EventType.Delete : EventType.UpdateMetadata,
+                CreateTime = now,
+                Link = link ?? new Link { Id = id },
+                ContextShareId = ShareId,
+            });
+        }
+
+        feed.Recheck(VolumeId, events);
+    }
+
     private async Task<IFileSystemClient<string>> BrowserClientAsync(CancellationToken cancellationToken)
     {
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
 
         lock (_browserLock)
         {
-            return _browserClient ??= FileSystemClients.CreateClient(new FileSystemClientParameters(_account.VolumeId, _account.ShareId));
+            return _browserClient ??= _browserLayer(FileSystemClients.CreateClient(new FileSystemClientParameters(_account.VolumeId, _account.ShareId)));
         }
     }
 

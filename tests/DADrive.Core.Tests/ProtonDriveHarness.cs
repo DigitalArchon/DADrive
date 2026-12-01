@@ -27,6 +27,13 @@ internal sealed class ProtonDriveHarness : IDisposable
         ForkSignIn.PollInterval = TimeSpan.FromMilliseconds(20);
     }
 
+    /// <summary>Another computer of the same user: a setup of its own, signed in to the same stand-in Proton.</summary>
+    public ProtonDriveHarness(FakeProton proton)
+        : this()
+    {
+        Proton = proton;
+    }
+
     public TestFolder Folder { get; } = new();
 
     public FakeProton Proton { get; } = new() { HasVolume = false };

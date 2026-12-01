@@ -407,6 +407,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 null));
         }
 
+        var heldChanges = Math.Max(state.Records?.HeldChangeCount ?? 0, state.Records?.HeldChanges.Count ?? 0);
+        if (heldChanges > 0)
+        {
+            wanted.Add((
+                "held-changes",
+                heldChanges == 1 ? "A change on your Drive that no DA Drive of yours made is held." : $"{heldChanges} changes on your Drive that no DA Drive of yours made are held.",
+                "Made on the web, on your phone, in another app, or by the server itself: change records cannot tell which. Nothing on this computer was changed because of them. Look at them on the Account page, and accept the ones you made.",
+                null,
+                null));
+        }
+
         // Updated in place: a banner stays where it is, with its question open, while what it says changes.
         for (var i = Banners.Count - 1; i >= 0; i--)
         {

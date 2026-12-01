@@ -296,6 +296,7 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | 3 | Names and metadata | M | Done (2026-12-01): media type (E1), SHA-1 (E5), text direction, signature times (D1, D2, D4), signed size and time only (E2, E3, patch 0012) |
 | 5 | Guards for what already passes | S | Done (2026-12-01): B1, B2, C4, D3, F1 tests; both audits; write-backs listed |
 | 4 | Other people's keys and links | M | Before any sharing ships |
+| R | Change records: a second key the server never sees, so a change no DA Drive of the user's made is held even if the server has the password (see [change-records.md](change-records.md)) | M-L | Done (2026-12-01) |
 
 ### Phase A: quick fixes (size S, do first)
 

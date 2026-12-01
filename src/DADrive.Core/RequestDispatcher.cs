@@ -114,6 +114,32 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.RecheckHeldItems();
                 return null;
 
+            case Methods.StartRecords:
+                return Protocol.ToNode(new RecordsCodeAnswer(await service.StartRecordsAsync(ct)));
+
+            case Methods.JoinRecords:
+                await service.JoinRecordsAsync(Params<RecordsCodeRequest>().Code, ct);
+                return null;
+
+            case Methods.StopRecords:
+                await service.StopRecordsAsync(ct);
+                return null;
+
+            case Methods.ShowRecordsCode:
+                return Protocol.ToNode(new RecordsCodeAnswer(service.ShowRecordsCode()));
+
+            case Methods.AcceptHeldChange:
+                await service.AcceptHeldChangeAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
+            case Methods.AcceptHeldChanges:
+                await service.AcceptHeldChangesAsync(Params<FolderIdRequest>().FolderId, ct);
+                return null;
+
+            case Methods.ReadRecordsNow:
+                service.ReadRecordsNow();
+                return null;
+
             case Methods.UpdateSettings:
                 await service.UpdateSettingsAsync(Params<SettingsInfo>(), ct);
                 return null;

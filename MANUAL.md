@@ -445,6 +445,71 @@ address, strips signatures. Each attack below is a test that fails without DA Dr
 and passes with it. Before the fixes, those tests showed the server reading a file put into a
 folder whose key it had swapped; now nothing goes into that folder.
 
+### Change records
+
+Every check above rests on one thing the server must not have: your password, which unlocks
+your keys. A server that captures it (at a sign-in on the web, in a phone app, in any Proton
+app whose code it changes) can sign anything as you, and every signature check then passes.
+Change records add a second key the server never sees.
+
+**What they are.** Each of your computers running DA Drive records the changes it makes on
+your Drive: a file or folder made, a new version of a file (with the SHA-256 of the content it
+uploaded), a rename or move, a removal. The records are locked with a code that only your
+computers know, and kept on your Drive, where your other computers read them. A change in a
+sync folder that none of your DA Drives recorded (made on the web, on your phone, in another
+app, or by the server itself) is **held**: the copy on this computer stays as it was, nothing
+is downloaded or removed because of it, and it is listed on the Account page for you to look
+at. A file a DA Drive recorded must also download with the content that DA Drive recorded for
+that version, or it is refused. Proton's apps ignore the records: nothing changes for them.
+
+**Turning them on.** On the Account page, **Change records**, **Turn on**. DA Drive makes a
+code of 32 letters and digits (160 random bits; you never choose it, so it cannot be guessed
+from the records the server holds) and shows it once. On each of your other computers, choose
+**Join with a code** and type it. Keep a copy somewhere safe, such as a password manager:
+**Show the code** shows it again on any computer that has it. The code is kept in the
+keyring-protected vault and is never sent anywhere.
+
+When records are turned on, joined, or a sync folder is added, DA Drive reads everything in
+that sync folder on the Drive and takes it as found: from then on, changes are checked. Until
+it has read it all, the Account page says so and changes there are not checked.
+
+**What is held, and accepting.** The Account page lists each held change: the item's name,
+the sync folder, and what changed (new, a new or earlier version, renamed or moved, removed,
+or content that differs from what was recorded). The window shows a notice while any are
+held. A change is shown after two minutes: one of your other computers may simply not have
+written its records yet, and a change it recorded meanwhile goes through without being shown.
+**Accept** syncs the change here and records it, so your other computers take it without
+asking; a new version is recorded with the content this computer downloads. Look at a change
+before you accept it, on the Drive page or on the web: the name shown is the one on the Drive,
+which a server that has your password can choose too.
+
+**Where they are kept.** In a folder called `DA Drive records` at the top of your Drive, two
+files per computer: all of its records, and the changes since. Each is compressed and locked
+with AES-256-GCM, under a key derived from the code (HKDF-SHA-256); the computer, its place in
+its sequence and the code's group are bound into the lock. So a record file cannot be altered,
+put under another computer's name, or replaced by an older one of its own without DA Drive
+noticing: such a file is not used, the Account page says so, and the changes it would have
+covered stay held. The server sees only that the files change when your computers make
+changes. Do not delete the folder; if it goes, your computers hold each other's changes until
+they write their records again.
+
+**Turning them off** on a computer forgets the code there and passes on what that computer
+holds, as it is. What it recorded stays on the Drive for the others. To start over with a new
+code (if a computer with the code is lost, say), turn records off on every computer, then on
+again on one and join on the rest.
+
+**What they cannot do.**
+- **Changes from your phone or the web need accepting.** Every one, on one computer.
+- **Withholding.** The server can stop passing on a computer's records or changes. Nothing
+  false gets through, but a computer may not learn of newer changes.
+- **A computer that is itself compromised** holds the code and can vouch for anything.
+- **The starting point is trusted as found.** What is on the Drive when you turn records on,
+  join, or add a sync folder is not checked; only what changes after.
+- **They add no privacy.** They are about changes, not secrecy.
+- **Only sync folders.** The Drive page shows and downloads items as they are.
+- They need a Proton account and the desktop keyring; they are not available with the Test
+  Drive.
+
 ## How far it goes
 
 The yardstick is the study *End-to-End Encrypted Cloud Storage in the Wild: A Broken
@@ -472,6 +537,12 @@ about what the server stores and no client can change; DA Drive aims to pass the
 "Proton's Windows client" means the sync client DA Drive is built on, as DA Drive found it at
 Proton's version 3.1.0. The study scored Proton's clients as they were in 2024; this column
 is from reading the current code, not from the study.
+
+The table assumes the server does not have your password. A server that has it can sign as
+you, and rows 1, 7, 9 and 10 then fall back to what DA Drive enforces on its own side. With
+[change records](#change-records) on, a file or folder planted, swapped, renamed, moved,
+rolled back or removed in a sync folder is held all the same, unless one of your DA Drives
+recorded that change.
 
 ## What is not done yet
 
@@ -559,12 +630,19 @@ Only the requests the work needs, to Proton, over HTTPS:
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the only regular request is the Drive's change feed: every 90
   seconds or so, one request for all the sync folders on the Drive, as in Proton's own app.
+- With [change records](#change-records) on: this computer's record files, in the
+  `DA Drive records` folder on your Drive. Besides Proton's own encryption they are locked
+  with the code, which never leaves your computers; inside are this computer's name (as your
+  other computers show it) and, for each change it made, the item's name and short hashes of
+  its Drive IDs and content. They are read when the change feed shows another computer wrote
+  its own; nothing is polled for them.
 
 ### What DA Drive keeps on your computer
 
 - **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the account
   (its ID, name and Drive), the client ID Proton sees on uploads, when each Drive item was last
-  seen signed, the record of your sync folders' content, and the change journal's key, each in
+  seen signed, the record of your sync folders' content, the change journal's key, and the
+  change records (the code, what each of your computers recorded, and the changes held), each in
   a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to
   anything readable: without the keyring, DA Drive cannot keep you signed in, and says so.
 - **A restore under way** (`~/.local/share/dadrive/restore`): the Drive's copy of a file being

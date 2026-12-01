@@ -36,6 +36,81 @@
     </Border>
     <Border Classes="card">
       <StackPanel Spacing="10">
+        <TextBlock Classes="h2" Text="Change records" />
+        <TextBlock Classes="wrap muted"
+                   Text="Each of your computers running DA Drive records the changes it makes on your Drive, locked with a code only your computers know. A change in a sync folder that none of them made (on the web, on your phone, in another app, or by the server itself) is then held here until you look at it, and your copy stays as it was. Proton never sees the code, so even a server that has your password cannot make a change look like one of yours." />
+        <TextBlock Classes="wrap" Text="{Binding RecordsStatus}" />
+        <TextBlock Classes="wrap small error" Text="{Binding RecordsProblem}" IsVisible="{Binding RecordsProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !RecordsOn}">
+          <Button Content="Turn on" Command="{Binding TurnOnRecordsCommand}" IsEnabled="{Binding RecordsAvailable}" IsVisible="{Binding !IsJoiningRecords}" />
+          <Button Content="Join with a code…" Command="{Binding StartJoiningRecordsCommand}" IsEnabled="{Binding RecordsAvailable}" IsVisible="{Binding !IsJoiningRecords}" />
+        </StackPanel>
+        <Border Classes="notice" IsVisible="{Binding IsJoiningRecords}">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="wrap" Text="Type the code shown on your other computer (Account, Change records, Show the code)." />
+            <TextBox Text="{Binding JoinCode}" Watermark="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" FontFamily="monospace" IsUndoEnabled="False" />
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="Cancel" Command="{Binding CancelJoiningRecordsCommand}" />
+              <Button Classes="accent" Content="Join" Command="{Binding JoinRecordsCommand}" IsEnabled="{Binding !IsSettingUpRecords}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsSettingUpRecords}" Height="4" />
+        <Border Classes="notice" IsVisible="{Binding IsShowingRecordsCode}">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="wrap" Text="Your code. Type it on each of your other computers that runs DA Drive (Account, Change records, Join with a code). It is never sent anywhere; keep a copy somewhere safe, such as a password manager." />
+            <SelectableTextBlock Text="{Binding RecordsCode}" FontFamily="monospace" FontSize="16" />
+            <Button Content="Hide it" Command="{Binding HideRecordsCodeCommand}" HorizontalAlignment="Right" />
+          </StackPanel>
+        </Border>
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding RecordsOn}">
+          <Button Content="Show the code" Command="{Binding ShowRecordsCodeCommand}" IsVisible="{Binding !IsShowingRecordsCode}" />
+          <Button Content="Turn off…" Command="{Binding AskToTurnOffRecordsCommand}" IsVisible="{Binding !IsConfirmingRecordsOff}" />
+        </StackPanel>
+        <Border Classes="notice" IsVisible="{Binding IsConfirmingRecordsOff}">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="wrap"
+                       Text="Turn change records off on this computer? It forgets the code, and changes it holds now are passed on as they are. What it recorded so far stays on the Drive for your other computers." />
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="Cancel" Command="{Binding CancelTurnOffRecordsCommand}" />
+              <Button Classes="accent" Content="Turn off" Command="{Binding TurnOffRecordsCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+        <TextBlock FontWeight="SemiBold" Text="Changes no DA Drive of yours made" IsVisible="{Binding HasHeldChanges}" />
+        <TextBlock Classes="wrap small muted" IsVisible="{Binding HasHeldChanges}"
+                   Text="Nothing on this computer was changed because of these. Look at each on the Drive page or on the web before you accept it: accepting syncs it here, and your other computers then take it without asking." />
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasHeldChanges}">
+          <Button Content="Accept all" Command="{Binding AcceptAllChangesCommand}" />
+          <Button Content="Read the other computers' records now" Command="{Binding ReadRecordsNowCommand}" />
+        </StackPanel>
+        <ItemsControl ItemsSource="{Binding HeldChanges}" IsVisible="{Binding HasHeldChanges}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Spacing="8" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:HeldChangeRow">
+              <Border Classes="notice">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="4">
+                    <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding Title, Converter={x:Static services:DisplayText.Converter}}" />
+                    <TextBlock Classes="wrap small" Text="{Binding What}" />
+                    <TextBlock Classes="wrap small muted" Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Content="Accept" VerticalAlignment="Top" Margin="12,0,0,0"
+                          Command="{Binding $parent[ItemsControl].((vm:AccountViewModel)DataContext).AcceptChangeCommand}" CommandParameter="{Binding}" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Classes="wrap small muted" Text="{Binding MoreHeldChangesText}" IsVisible="{Binding MoreHeldChangesText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+      </StackPanel>
+    </Border>
+    <Border Classes="card">
+      <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="Check your Drive" />
         <TextBlock Classes="wrap muted"
                    Text="Reads every file and folder on your Drive the way syncing does, and lists any that DA Drive would hold, without syncing or changing anything. Worth doing before you sync an account that has been in use for a while." />

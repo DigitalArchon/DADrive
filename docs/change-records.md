@@ -1,0 +1,107 @@
+# Change records: design
+
+Written 2026-12-01. How DA Drive's change records work, for anyone reviewing them. The user's
+side is in the manual, [Change records](../MANUAL.md#change-records).
+
+## Why
+
+Every signature check DA Drive makes (see [the hostile-server plan](hostile-server-plan.md))
+assumes the server does not have the user's password. Proton serves the code that takes the
+password everywhere except DA Drive's own sign-in, so a server set on it can capture it, unlock
+the keys, and sign anything as the user. Change records give the user's computers a second key
+the server never sees, so they can tell their own changes from anyone else's.
+
+## Threat model
+
+- The server (Proton, or whoever controls it) holds the user's Proton keys and can make any
+  change on the Drive, correctly signed. It can serve any file, any version, any listing, and
+  can withhold, delay, reorder, replay or delete anything it stores, the record files included.
+- It does not have the code, and cannot run code on the user's computers.
+- Goal: no change in a sync folder reaches a computer's disk unless one of the user's DA Drives
+  recorded it, or the user accepted it there. Detection, not prevention: the server can still
+  change the Drive; it cannot make a computer take the change unnoticed.
+- Not a goal: confidentiality, availability, or the Drive page (which shows the Drive as it is).
+
+## Keys and format
+
+- **Code**: 20 random bytes, made by DA Drive, shown in Crockford base 32 as eight groups of
+  four (`RecordsCode`). Typed once on each computer, kept in the vault.
+- **Keys**: HKDF-SHA-256 (salt `DA Drive change records`, info `v1 key and group`) gives 48
+  bytes: a 32-byte AES-256-GCM key and a 16-byte group ID.
+- **Files** (`RecordsFormat`): `DADRC` | format 1 | kind (1 base, 2 recent) | group ID (16) |
+  computer GUID (16, big-endian) | sequence (8) | base sequence (8) | nonce (12) | ciphertext |
+  tag (16). The header is the AES-GCM associated data; the plaintext is Brotli-compressed:
+  the computer's name, then entries.
+- **Entry** (`RecordEntry`): item, parent and version as 128-bit truncated SHA-256 of their
+  Drive IDs (only equality is asked of them); name; folder or file; removed; SHA-256 of the
+  content (when known); change count; time recorded (informational only).
+- **Per computer**, in the `DA Drive records` folder at the top of "My files":
+  `<guid>.base` (all its entries) and `<guid>.recent` (its changes since that base). A new base
+  is written when the changes since outgrow a quarter of it (at least 2,000); removals older
+  than 90 days are dropped then. Every file takes the next sequence number, reserved and saved
+  locally before upload, so no number is ever reused.
+- **Reading**: a base is taken only if its sequence is higher than the last base read from
+  that computer; a recent only if higher than the last recent and on top of the base read. A
+  file whose name and header disagree, or that does not decrypt, is never used, and the app
+  says a record file was changed by something other than DA Drive.
+
+## The decision
+
+For an item, the candidates are this computer's own entry, each other computer's latest
+entry, and, only if none of those exists, the **starting point**: the item as found when this
+computer started checking its sync folder. Of the candidates, those with the highest change
+count are current. A change records one more than the highest count its computer knew of, so
+the order of changes does not depend on any clock; two computers changing an item at once give
+two current entries, and either state passes.
+
+An item as the Drive shows it (parent, name, kind, version; or gone) passes if a current entry
+says exactly that, or if the user accepted exactly that here. An item no DA Drive knows of
+passes only as gone. A download of a version must hash to the SHA-256 a current entry recorded
+for it; a version no current entry names is not downloaded.
+
+## Where it sits
+
+- **Writing** (`RecordingFileSystemClient`): on every Drive client DA Drive changes the Drive
+  with (each engine's, and the Drive page's), below the engine's own layers. Each change is
+  recorded once the Drive has taken it; an upload's SHA-256 is taken from the stream the SDK
+  reads (which seeks back to check each block; each byte is hashed once, in order, and a gap
+  gives no hash).
+- **Reading** (`RecordsGate`), per sync engine, above the change journal:
+  - a listing's child that does not pass is replaced by a *held* placeholder (patch 0007's
+    mechanism: the engine keeps the item as it was, and never adds a new one);
+  - after a complete listing, an item recorded as in that folder but not listed is added as a
+    held placeholder, so a removal or move no DA Drive recorded is not taken as one;
+  - a change-feed entry for an item inside the sync folder (by the records) that does not pass
+    is dropped; the feed's position still moves on;
+  - a download is hashed as the engine writes it; one that differs fails at its end, before the
+    engine names the file (the engine treats `IntegrityFailure` as "try again later").
+- **Releasing**: a held change that is later recorded (another computer's records arrive) or
+  accepted is put into the change feed again as the item is now (`ReleaseAsync`, the same way
+  held items are rechecked), and the engine takes it up through every check.
+- **Starting point**: read by walking each sync folder on the Drive when records are turned
+  on, joined, or a sync folder is added; until it has been read, that folder's engine is not
+  held to the records (what it does is still recorded). Which folders were read is kept.
+
+## Known limits
+
+- Changes made on the web or a phone are held until accepted on one computer.
+- Withholding cannot be detected: a computer that never receives newer records or changes
+  keeps the older, consistent state.
+- What is on the Drive at the starting point is trusted as found, including for a computer that
+  joins later with empty folders.
+- A computer with the code can vouch for anything; changing the code means turning records off
+  everywhere and on again.
+- A crash between a change and the next local save of the records (5 seconds or more) loses
+  that change's entry: the other computers then hold it, and the user accepts it.
+- The held placeholders and dropped feed entries rely on the engine behaviour patch 0007 added;
+  an upstream change there must be checked against this.
+
+## Tests
+
+`ChangeRecordsTests` (the code, the file format and its tampering, the decision, sequences,
+held changes, accepting, the files a computer writes, what is kept locally) and
+`ChangeRecordsSyncTests` (two computers on one stand-in account: each other's changes taken
+unasked; a file planted with the user's own key held on both until accepted on one, then taken
+by the other; a server-made new version and a removal held with the copy kept, and accepted; a
+wrong code refused; a record file altered on the Drive refused, reported, and vouching for
+nothing).

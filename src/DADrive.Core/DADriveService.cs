@@ -272,6 +272,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = PruneJournalDailyAsync();
         _ = CountRunningTimeAsync();
         _ = RecheckHeldItemsRegularlyAsync();
+        _ = ReadRecordsWhileHeldAsync();
 
         if (_provider.Kind != "test")
         {
@@ -463,6 +464,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         await StopEnginesAsync().ConfigureAwait(false);
 
+        // What was recorded since the last save is kept (within a limit); it goes to the Drive at the next start.
+        SaveRecords();
+
         if (_safety is not null)
         {
             await _safety.DisposeAsync().ConfigureAwait(false);
@@ -523,9 +527,10 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             var allHeldItems = _backend?.HeldItems ?? _heldItems?.Items ?? [];
             var heldItems = allHeldItems.Take(ServiceState.ListedAtMost).Select(DescribeHeldItem).ToList();
+            var records = DescribeRecords();
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count > 0, connectionProblem is not null, signedOutWithFolders),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount > 0, connectionProblem is not null, signedOutWithFolders),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -561,7 +566,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _damaged.Count,
                 allHeldItems.Count,
                 BuildInfo.Version,
-                allHeldFolders.Count);
+                allHeldFolders.Count,
+                records);
         }
     }
 
@@ -824,6 +830,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             ForgetLeftovers();
+            ForgetRecords();
 
             if (_foldersUnreadable)
             {
@@ -844,6 +851,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             lock (_lock)
             {
+                _records = null;
+                _recordsLearning.Clear();
+                _recordsProblem = null;
+                _recordsProgress = null;
+                _recordsRead.Clear();
                 _backend = null;
                 _backendReady = false;
                 _storage = null;
@@ -1014,6 +1026,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
             _foldersNotice = null;
+            StartRecordsForNewFolder(folder);
 
             // Saved: it starts, whether the app that asked is still waiting or not.
             await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
@@ -1104,9 +1117,19 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException("Syncing this folder has not stopped yet. Try removing it again in a moment.");
             }
 
+            var removed = _folders.Folders.SingleOrDefault(f => f.Id == folderId);
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
             DeleteEngineState(folderId);
             Gate.ForgetFolder(folderId);
+            if (_records is { } records && removed is not null)
+            {
+                records.ForgetFolder(folderId);
+                records.ForgetStarted(removed.RemoteFolderId);
+                lock (_lock)
+                {
+                    _recordsLearning.Remove(folderId);
+                }
+            }
         }
         finally
         {
@@ -1822,6 +1845,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             KeepFoldersToTheirAccount(backend);
             TakeUpHeldItems(backend);
+            TakeUpRecords(backend);
 
             lock (_lock)
             {
@@ -2227,6 +2251,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
         }
 
+        var recordsLayers = RecordsLayers(folder);
         var engine = new FolderSync(
             folder,
             backend,
@@ -2236,7 +2261,9 @@ public sealed partial class DADriveService : IAsyncDisposable
             _loggerFactory,
             _folderOptions,
             content,
-            (fileId, path) => UploadRefusal(folder.Id, fileId, path));
+            (fileId, path) => UploadRefusal(folder.Id, fileId, path),
+            recordsLayers.Files,
+            recordsLayers.Events);
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.SkippedChanged += (_, _) => OnChanged();

@@ -64,6 +64,8 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly FolderSyncOptions _options;
     private readonly IContentWitness? _contentWitness;
     private readonly Func<long, string, string?>? _uploadRefusal;
+    private readonly Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory>? _filesLayer;
+    private readonly Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory>? _eventsLayer;
     private readonly ILogger _logger;
     private SyncAgent? _agent;
     private SkippedEntries? _skipped;
@@ -77,8 +79,12 @@ public sealed class FolderSync : IAsyncDisposable
         ILoggerFactory loggerFactory,
         FolderSyncOptions? options = null,
         IContentWitness? contentWitness = null,
-        Func<long, string, string?>? uploadRefusal = null)
+        Func<long, string, string?>? uploadRefusal = null,
+        Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory>? filesLayer = null,
+        Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory>? eventsLayer = null)
     {
+        _filesLayer = filesLayer;
+        _eventsLayer = eventsLayer;
         _contentWitness = contentWitness;
         _uploadRefusal = uploadRefusal;
         _folder = folder;
@@ -126,9 +132,13 @@ public sealed class FolderSync : IAsyncDisposable
 
         var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload, _options.EventsPollingInterval);
 
-        var journalingFiles = new JournalingRemoteFileSystemClientFactory(_backend.FileSystemClients, _journal);
-        var journalingEvents = new JournalingRemoteEventLogClientFactory(_backend.EventLogClients, _journal);
-        var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingFiles, _gate, _folder.Id);
+        // The journal reads what the Drive says as it says it; the change records' layer (when given) sits above it, so
+        // the engine sees only what a DA Drive recorded, and what the engine changes is recorded.
+        IRemoteFileSystemClientFactory remoteFiles = new JournalingRemoteFileSystemClientFactory(_backend.FileSystemClients, _journal);
+        IRemoteEventLogClientFactory remoteEvents = new JournalingRemoteEventLogClientFactory(_backend.EventLogClients, _journal);
+        remoteFiles = _filesLayer?.Invoke(remoteFiles) ?? remoteFiles;
+        remoteEvents = _eventsLayer?.Invoke(remoteEvents) ?? remoteEvents;
+        var guardedRemote = new GuardedRemoteFileSystemClientFactory(remoteFiles, _gate, _folder.Id);
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
@@ -146,7 +156,7 @@ public sealed class FolderSync : IAsyncDisposable
             new RemoteDecoratedFileSystemClientFactory(guardedRemote, userService, volumeEvents, _loggerFactory),
             new RemoteDecoratedEventLogClientFactory(
                 driveApiConfig,
-                journalingEvents,
+                remoteEvents,
                 new RemoteRootMapForDeletionDetectionFactory(),
                 volumeEvents,
                 rootDeletion,

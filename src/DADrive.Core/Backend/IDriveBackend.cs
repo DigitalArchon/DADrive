@@ -111,4 +111,15 @@ public interface IDriveBackend : IAsyncDisposable
     void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items)
     {
     }
+
+    /// <summary>Puts a layer over the client the Drive page changes the Drive with (change records note what it does).</summary>
+    void UseBrowserLayer(Func<IFileSystemClient<string>, IFileSystemClient<string>> layer)
+    {
+    }
+
+    /// <summary>
+    /// Has the sync engines take these items up again, each as it is on the Drive now (or as gone, for one removed): for
+    /// changes that were held and have since been recorded by a DA Drive, or accepted by the user.
+    /// </summary>
+    Task ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken) => Task.CompletedTask;
 }

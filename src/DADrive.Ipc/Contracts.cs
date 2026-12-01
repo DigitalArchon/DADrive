@@ -144,7 +144,8 @@ public sealed record ServiceState(
     int DamagedFileCount = 0,
     int HeldDriveItemCount = 0,
     string? ServiceVersion = null,
-    int HeldFolderRemovalCount = 0)
+    int HeldFolderRemovalCount = 0,
+    RecordsInfo? Records = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -152,6 +153,38 @@ public sealed record ServiceState(
     /// </summary>
     public const int ListedAtMost = 100;
 }
+
+/// <summary>
+/// Change records: each of the user's computers running DA Drive records the changes it makes on the Drive, locked with
+/// a code only they know, and a change in a sync folder that none of them recorded is held for the user to look at.
+/// </summary>
+/// <param name="Available">Whether they can be used here (a Proton account, and the desktop keyring).</param>
+/// <param name="On">Whether this computer keeps them.</param>
+/// <param name="Busy">Whether the sync folders' starting point is still being read (until then they are not checked).</param>
+/// <param name="ComputerName">This computer's name, as the other computers show it.</param>
+/// <param name="OtherComputers">The user's other computers whose records were read.</param>
+/// <param name="Problem">What is wrong, in words for the user, or null.</param>
+/// <param name="Progress">How far reading the starting point has got, in words, or null.</param>
+/// <param name="HeldChanges">The first of the held changes shown (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="HeldChangeCount"/> says how many.</param>
+public sealed record RecordsInfo(
+    bool Available,
+    bool On,
+    bool Busy,
+    string? ComputerName,
+    IReadOnlyList<RecordsComputerInfo> OtherComputers,
+    string? Problem,
+    string? Progress,
+    IReadOnlyList<HeldChangeInfo> HeldChanges,
+    int HeldChangeCount);
+
+/// <param name="LastReadUtc">When its records were last read here.</param>
+public sealed record RecordsComputerInfo(string Name, DateTime LastReadUtc);
+
+/// <summary>A change in a sync folder that no DA Drive of the user's recorded, held until the user accepts it.</summary>
+/// <param name="Folder">The local path of the sync folder it is in.</param>
+/// <param name="Name">The item's name (for a removal, the last one known).</param>
+/// <param name="Change">"new", "changed", "moved" (renamed or moved), "removed", or "content" (a recorded version whose content on the Drive is not what was recorded).</param>
+public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, string Name, string Change, DateTime SinceUtc);
 
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
@@ -221,6 +254,23 @@ public static class Methods
 
     /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
     public const string RecheckHeldItems = "recheckHeldItems";
+
+    /// <summary>Turns change records on with a new code; answers with the code (<see cref="RecordsCodeAnswer"/>).</summary>
+    public const string StartRecords = "startRecords";
+
+    /// <summary>Joins the change records another computer keeps (<see cref="RecordsCodeRequest"/>).</summary>
+    public const string JoinRecords = "joinRecords";
+    public const string StopRecords = "stopRecords";
+
+    /// <summary>Answers with the code, to type on another computer (<see cref="RecordsCodeAnswer"/>).</summary>
+    public const string ShowRecordsCode = "showRecordsCode";
+
+    /// <summary>Accepts one held change (<see cref="RemoteIdRequest"/>).</summary>
+    public const string AcceptHeldChange = "acceptHeldChange";
+
+    /// <summary>Accepts every held change shown for a sync folder (<see cref="FolderIdRequest"/>).</summary>
+    public const string AcceptHeldChanges = "acceptHeldChanges";
+    public const string ReadRecordsNow = "readRecordsNow";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
@@ -263,6 +313,18 @@ public sealed record SignInAnswerRequest(string Answer)
 }
 
 public sealed record TransferIdRequest(int Id);
+
+/// <summary>The code of change records, as typed.</summary>
+public sealed record RecordsCodeRequest(string Code)
+{
+    public override string ToString() => $"{nameof(RecordsCodeRequest)} {{ Code = (hidden) }}";
+}
+
+/// <summary>The code of change records, to show the user.</summary>
+public sealed record RecordsCodeAnswer(string Code)
+{
+    public override string ToString() => $"{nameof(RecordsCodeAnswer)} {{ Code = (hidden) }}";
+}
 
 /// <summary>A damaged file, as listed in <see cref="ServiceState.DamagedFiles"/>.</summary>
 public sealed record DamagedFileRequest(int FolderId, string Path);
