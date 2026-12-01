@@ -73,8 +73,11 @@ edited it holds the file and offers to restore the good copy from your Drive.
 **It keeps to itself**
 - No telemetry, no crash reports, no analytics. It talks to Proton only, and only for the
   work itself.
-- Signing in happens on Proton's own web page in your browser. DA Drive never sees your
-  password.
+- You sign in in DA Drive's own window, and your password is never sent: DA Drive proves it
+  to Proton (SRP) and works out the password of your keys itself, as Proton's desktop apps do.
+  No page the server sends ever has it, so a compromised server cannot take it from one and
+  decrypt your Drive with it. That protection is narrow: it covers only sign-ins made in
+  DA Drive, not Proton's web apps or any other place you type the same password.
 - The session, your keys and what DA Drive has learnt about your files are encrypted on disk,
   with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text
   fallback. The rest (the sync engine's records, with file names, as the files themselves are

@@ -5,18 +5,23 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Agent.Volumes;
+using Proton.Drive.Sdk.Sync.Client;
 using Proton.Drive.Sdk.Sync.Client.Authentication;
 using Proton.Drive.Sdk.Sync.Client.Authentication.Contracts;
 using Proton.Drive.Sdk.Sync.Client.Configuration;
 using Proton.Drive.Sdk.Sync.Client.Cryptography;
 using Proton.Drive.Sdk.Sync.Client.Volumes;
 using Proton.Drive.Sdk.Sync.Client.Volumes.Contracts;
+using Proton.Drive.Shared.Client;
 using Proton.Drive.Shared.Repository;
 using DADrive.Secrets;
 
 namespace DADrive.Core.Backend.ProtonAccount;
 
-/// <summary>Signs in to Proton through the browser, resumes the session at startup, and signs out.</summary>
+/// <summary>
+/// Signs in to Proton (with the password typed into DA Drive, or through the browser), resumes the session at startup,
+/// and signs out.
+/// </summary>
 public sealed class ProtonBackendProvider : IBackendProvider
 {
     private static readonly TimeSpan SignOutLimit = TimeSpan.FromSeconds(10);
@@ -78,6 +83,41 @@ public sealed class ProtonBackendProvider : IBackendProvider
         catch
         {
             await api.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Signs in with the password typed into DA Drive, with Proton's own sign-in code (as its desktop apps sign in): the
+    /// password is proved to Proton by SRP, never sent, and the key password is worked out from it here. So no page the
+    /// server sends ever has the password, which would otherwise be enough to work out the account's keys.
+    /// </summary>
+    public async Task<PasswordSignInStep> SignInWithPasswordAsync(SecretVault? vault, string username, string password, CancellationToken cancellationToken)
+    {
+        ForgetSession(vault);
+
+        var api = ProtonApi.Create(vault, _loggerFactory, _settings);
+        var signIn = new PasswordSignIn(this, api, vault);
+        try
+        {
+            var authentication = api.Services.GetRequiredService<IAuthenticationService>();
+            StartSessionResult result;
+            try
+            {
+                result = await authentication.AuthenticateWithPasswordAsync(new System.Net.NetworkCredential(username, password), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Proton.Cryptography.Srp.SrpException)
+            {
+                // The SRP parameters the server sent did not check out (the modulus is not one Proton signed): no proof
+                // of the password was made from them.
+                throw new SignInException(PasswordSignIn.Refusal(ResponseCode.SrpError));
+            }
+
+            return await signIn.StepAsync(result, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await signIn.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -212,6 +252,17 @@ public sealed class ProtonBackendProvider : IBackendProvider
             passphrases.Set(new KeyPassphrases(user.Keys.ToDictionary(key => key.Id, _ => (ReadOnlyMemory<byte>)keyPassword)));
         }
 
+        return await AccountOfAsync(api, "The account's keys could not be unlocked with what the browser handed over. Sign in again.", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The signed-in account, once its keys are unlocked: checks that they open, and finds "My files" (made if the
+    /// account has never used Drive).
+    /// </summary>
+    private static async Task<ProtonAccountRecord> AccountOfAsync(ProtonApi api, string notUnlocked, CancellationToken cancellationToken)
+    {
+        var user = await api.Services.GetRequiredService<IUserClient>().GetUserAsync(cancellationToken).ConfigureAwait(false);
+
         bool unlocked;
         try
         {
@@ -225,7 +276,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
 
         if (!unlocked)
         {
-            throw new SignInException("The account's keys could not be unlocked with what the browser handed over. Sign in again.");
+            throw new SignInException(notUnlocked);
         }
 
         var volume = await MainVolumeAsync(api, cancellationToken).ConfigureAwait(false);
@@ -266,5 +317,184 @@ public sealed class ProtonBackendProvider : IBackendProvider
             && !address.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c > '\u007E' && !char.IsLetterOrDigit(c));
 
         return plausible ? address! : "Your Proton account";
+    }
+
+    /// <summary>A sign-in with the password, step by step, over Proton's own sign-in code.</summary>
+    private sealed class PasswordSignIn(ProtonBackendProvider provider, ProtonApi api, SecretVault? vault) : IPasswordSignInContinuation
+    {
+        private PasswordSignInNext _next;
+        private bool _finished;
+
+        public async Task<PasswordSignInStep> ContinueAsync(string answer, CancellationToken cancellationToken)
+        {
+            var authentication = api.Services.GetRequiredService<IAuthenticationService>();
+
+            switch (_next)
+            {
+                case PasswordSignInNext.Code:
+                    return await StepAfterAsync(authentication.AuthenticateWithTotpAsync(answer.Trim(), cancellationToken), cancellationToken).ConfigureAwait(false);
+
+                case PasswordSignInNext.MailboxPassword:
+                    // Checked here first: given to Proton's code, a wrong one would end the sign-in rather than be asked again.
+                    if (!await OpensTheKeysAsync(answer, cancellationToken).ConfigureAwait(false))
+                    {
+                        return new PasswordSignInStep(_next, null, this, "That is not the account's second password. Try again.");
+                    }
+
+                    return await StepAfterAsync(authentication.UnlockDataAsync(Secure(answer), cancellationToken), cancellationToken).ConfigureAwait(false);
+
+                default:
+                    throw new InvalidOperationException("Nothing is asked for");
+            }
+        }
+
+        /// <summary>Whether a second password opens the account's primary key, worked out here as Proton's apps work it out.</summary>
+        private async Task<bool> OpensTheKeysAsync(string password, CancellationToken cancellationToken)
+        {
+            var user = await api.Services.GetRequiredService<IUserClient>().GetUserAsync(cancellationToken).ConfigureAwait(false);
+            var salts = await api.Services.GetRequiredService<IKeyApiClient>().GetKeySaltsAsync(cancellationToken).ThrowOnFailure().ConfigureAwait(false);
+            if (user.Keys.FirstOrDefault(k => k.IsPrimary) is not { } key || salts.KeySalts.FirstOrDefault(s => s.KeyId == key.Id)?.Value is not { } salt)
+            {
+                // Nothing to check against here: Proton's code checks it.
+                return true;
+            }
+
+            var passphrase = Proton.Cryptography.Srp.SrpClient.HashPassword(Encoding.UTF8.GetBytes(password), Convert.FromBase64String(salt))[29..];
+            try
+            {
+                using var unlocked = Proton.Cryptography.Pgp.PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(key.PrivateKey), passphrase, Proton.Cryptography.Pgp.PgpEncoding.AsciiArmor);
+
+                return true;
+            }
+            catch (System.Security.Cryptography.CryptographicException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>What Proton's answer means for the user: signed in, the next thing to ask, or why not.</summary>
+        public async Task<PasswordSignInStep> StepAsync(StartSessionResult result, CancellationToken cancellationToken)
+        {
+            switch (result.Code)
+            {
+                case StartSessionResultCode.Success:
+                    return new PasswordSignInStep(PasswordSignInNext.Done, await FinishAsync(cancellationToken).ConfigureAwait(false), null);
+
+                case StartSessionResultCode.SecondFactorRequired:
+                    if (result.MultiFactor is { } methods && !methods.Methods.HasFlag(MultiFactorAuthenticationMethods.Totp))
+                    {
+                        // A security key alone: DA Drive cannot use one yet.
+                        throw new SignInException("Your account's second step is a security key, which DA Drive cannot use yet. Sign in with your browser instead.");
+                    }
+
+                    _next = PasswordSignInNext.Code;
+
+                    return new PasswordSignInStep(_next, null, this, result.Response.Code == ResponseCode.IncorrectLoginCredentials ? "That code is not right. Try again." : null);
+
+                case StartSessionResultCode.DataPasswordRequired:
+                    _next = PasswordSignInNext.MailboxPassword;
+
+                    return new PasswordSignInStep(_next, null, this, result.Response.Code == ResponseCode.IncorrectLoginCredentials ? "That is not the account's second password. Try again." : null);
+
+                default:
+                    throw new SignInException(Refusal(result.Response.Code));
+            }
+        }
+
+        /// <summary>Gives the sign-in up, ending the half-made session at Proton (briefly: the user is waiting).</summary>
+        public async ValueTask DisposeAsync()
+        {
+            if (_finished)
+            {
+                return;
+            }
+
+            _finished = true;
+            try
+            {
+                // A session waiting for its second step is one Proton's code only drops here; it is ended at Proton too.
+                var authentication = api.Services.GetRequiredService<IAuthenticationService>();
+                if (await api.Services.GetRequiredService<ISessionProvider>().GetSessionAsync(CancellationToken.None).ConfigureAwait(false) is { Session: { } session })
+                {
+                    var auth = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.AuthHttpClientName);
+                    using var logout = new HttpRequestMessage(HttpMethod.Delete, "v4");
+                    logout.Headers.Add("x-pm-uid", session.Id);
+                    logout.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", session.AccessToken);
+                    using var answered = await auth.SendAsync(logout, CancellationToken.None).WaitAsync(AbandonLimit).ConfigureAwait(false);
+                }
+
+                await authentication.EndSessionAsync().WaitAsync(AbandonLimit, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Giving up never fails: the half-made session lapses at Proton on its own.
+                provider._logger.LogWarning("The unfinished session could not be ended at Proton: {ExceptionType}", ex.GetType().Name);
+            }
+
+            ForgetSession(vault);
+            await api.DisposeAsync().ConfigureAwait(false);
+        }
+
+        public static string Refusal(ResponseCode code) => code switch
+        {
+            ResponseCode.IncorrectLoginCredentials => "The email or password is not right.",
+            ResponseCode.HumanVerificationRequired => "Proton asks for a CAPTCHA for this sign-in, which DA Drive does not show. Sign in with your browser instead; after that, signing in here usually works again.",
+            ResponseCode.SrpError => "Proton's answer to the password check did not check out, so the sign-in was stopped.",
+            ResponseCode.AccountDeleted or ResponseCode.AccountDisabled => "The Proton account is disabled or deleted.",
+
+            // Proton's own words are not shown; its code is, as a number.
+            _ => $"Proton refused the sign-in (its answer: {(int)code}).",
+        };
+
+        private static System.Security.SecureString Secure(string text)
+        {
+            var secure = new System.Security.SecureString();
+            foreach (var c in text)
+            {
+                secure.AppendChar(c);
+            }
+
+            secure.MakeReadOnly();
+
+            return secure;
+        }
+
+        private async Task<PasswordSignInStep> StepAfterAsync(Task<StartSessionResult> answer, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await StepAsync(await answer.ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        /// <summary>Signed in, keys unlocked: the account is set up as after the browser sign-in.</summary>
+        private async Task<IDriveBackend> FinishAsync(CancellationToken cancellationToken)
+        {
+            using var setUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            setUp.CancelAfter(SetUpLimit);
+            ProtonAccountRecord account;
+            try
+            {
+                account = await AccountOfAsync(api, "The account's keys could not be unlocked. Sign in again.", setUp.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new SignInException("Proton took too long to answer while setting up the account");
+            }
+
+            account.Save(vault);
+            provider._logger.LogInformation("Signed in to Proton with the password; main volume {VolumeId}", account.VolumeId);
+
+            var backend = new ProtonDriveBackend(api, account, provider._loggerFactory.CreateLogger<ProtonDriveBackend>());
+            backend.SetReady();
+            _finished = true;
+
+            return backend;
+        }
     }
 }

@@ -60,7 +60,18 @@ public sealed record AccountInfo(
     string? SignInError,
     long? UsedBytes,
     long? TotalBytes,
-    bool Starting = false);
+    bool Starting = false,
+    SignInQuestion? SignInAsks = null);
+
+/// <summary>What a sign-in with the password waits for the user to type next.</summary>
+public enum SignInQuestion
+{
+    /// <summary>The code from an authenticator app (the account's second step).</summary>
+    Code,
+
+    /// <summary>The account's second password, which unlocks its keys.</summary>
+    MailboxPassword,
+}
 
 public sealed record FolderInfo(
     int Id,
@@ -202,6 +213,12 @@ public static class Methods
     public const string DeclineMassRemoval = "declineMassRemoval";
     public const string AskAgain = "askAgain";
 
+    /// <summary>Signs in with the account name and password typed into the app (<see cref="PasswordSignInRequest"/>).</summary>
+    public const string SignInWithPassword = "signInWithPassword";
+
+    /// <summary>Answers what the sign-in asks for (<see cref="SignInAnswerRequest"/>).</summary>
+    public const string ContinueSignIn = "continueSignIn";
+
     /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
     public const string RecheckHeldItems = "recheckHeldItems";
     public const string UpdateSettings = "updateSettings";
@@ -232,6 +249,18 @@ public static class Methods
 public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName);
 
 public sealed record FolderIdRequest(int FolderId);
+
+/// <summary>The account name (email or user name) and password, as typed into the app. Never logged.</summary>
+public sealed record PasswordSignInRequest(string Username, string Password)
+{
+    public override string ToString() => $"{nameof(PasswordSignInRequest)} {{ Username = {Username}, Password = (hidden) }}";
+}
+
+/// <summary>The answer to what the sign-in asks (a code, or the second password). Never logged.</summary>
+public sealed record SignInAnswerRequest(string Answer)
+{
+    public override string ToString() => $"{nameof(SignInAnswerRequest)} {{ Answer = (hidden) }}";
+}
 
 public sealed record TransferIdRequest(int Id);
 

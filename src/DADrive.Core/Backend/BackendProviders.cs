@@ -11,6 +11,32 @@ namespace DADrive.Core.Backend;
 /// <param name="Completion">Completes with the signed-in account, or fails or is cancelled.</param>
 public sealed record SignInStart(string? Url, Task<IDriveBackend> Completion);
 
+/// <summary>What a sign-in with the password asked in DA Drive needs next.</summary>
+public enum PasswordSignInNext
+{
+    /// <summary>Signed in: <see cref="PasswordSignInStep.Backend"/> is the account.</summary>
+    Done,
+
+    /// <summary>The code of the account's second step (from an authenticator app).</summary>
+    Code,
+
+    /// <summary>The account's second password, which unlocks its keys (Proton's "mailbox password").</summary>
+    MailboxPassword,
+}
+
+/// <summary>Where a sign-in with the password stands.</summary>
+/// <param name="Backend">The account, once signed in.</param>
+/// <param name="Continuation">Goes on with what is asked next; disposed, the sign-in is given up.</param>
+/// <param name="Problem">Why the last answer was not taken (a code that is not right, say), in words for the user.</param>
+public sealed record PasswordSignInStep(PasswordSignInNext Next, IDriveBackend? Backend, IPasswordSignInContinuation? Continuation, string? Problem = null);
+
+/// <summary>A sign-in with the password that waits for the user's next answer.</summary>
+public interface IPasswordSignInContinuation : IAsyncDisposable
+{
+    /// <param name="answer">The code, or the mailbox password, as <see cref="PasswordSignInStep.Next"/> asked.</param>
+    Task<PasswordSignInStep> ContinueAsync(string answer, CancellationToken cancellationToken);
+}
+
 /// <summary>Signs in to, restores and signs out of a kind of Drive account.</summary>
 public interface IBackendProvider
 {
@@ -21,6 +47,12 @@ public interface IBackendProvider
 
     /// <param name="cancellationToken">Cancels the whole sign-in, including the wait for the user.</param>
     Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Signs in with the account name and password typed into DA Drive, not into a page the server sends; what is asked
+    /// next, if anything, comes back with the step.
+    /// </summary>
+    Task<PasswordSignInStep> SignInWithPasswordAsync(SecretVault? vault, string username, string password, CancellationToken cancellationToken);
 
     /// <summary>The user signs out: everything stored for the account goes.</summary>
     /// <returns>Whether the session was ended at the Drive's end too (it answered in time).</returns>
@@ -86,6 +118,14 @@ public sealed class TestBackendProvider : IBackendProvider
         }
 
         return Task.FromResult(new SignInStart(null, CompleteAsync()));
+    }
+
+    /// <summary>Any name and password make the sample Drive, as the browser sign-in does.</summary>
+    public async Task<PasswordSignInStep> SignInWithPasswordAsync(SecretVault? vault, string username, string password, CancellationToken cancellationToken)
+    {
+        var start = await BeginSignInAsync(vault, cancellationToken).ConfigureAwait(false);
+
+        return new PasswordSignInStep(PasswordSignInNext.Done, await start.Completion.ConfigureAwait(false), null);
     }
 
     public Task<bool> SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)

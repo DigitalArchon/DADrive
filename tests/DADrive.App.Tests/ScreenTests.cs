@@ -66,6 +66,47 @@ public sealed class ScreenTests
         Headless.Screenshot(window, $"02-signing-in-{theme}");
     });
 
+    [Fact]
+    public Task The_password_is_handed_to_the_service_and_forgotten_here_and_what_comes_next_is_asked() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        var (window, model) = Headless.Open(service);
+        var welcome = model.Welcome;
+
+        welcome.Username = " someone@proton.me ";
+        welcome.Password = "correct horse";
+        Headless.Settle();
+        Headless.Screenshot(window, "02b-sign-in-form");
+        await welcome.SignInWithPasswordCommand.ExecuteAsync(null);
+
+        Assert.Equal((Methods.SignInWithPassword, (object?)new PasswordSignInRequest("someone@proton.me", "correct horse")), service.Calls[^1]);
+        Assert.Equal(string.Empty, welcome.Password);
+        Assert.Equal(" someone@proton.me ", welcome.Username);
+        Assert.DoesNotContain("correct horse", service.Calls[^1].Parameters!.ToString(), StringComparison.Ordinal);
+
+        // With Proton: nothing to type until it answers.
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true } });
+        Assert.True(welcome.IsWorking);
+        Assert.False(welcome.CanSignIn);
+
+        // It asks for the code of the second step, then for the second password.
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.Code } });
+        Assert.True(welcome.AsksForCode);
+        Assert.False(welcome.IsWorking);
+        Headless.Settle();
+        Headless.Screenshot(window, "02c-sign-in-code");
+        welcome.Answer = "123456";
+        await welcome.ContinueCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.ContinueSignIn, (object?)new SignInAnswerRequest("123456")), service.Calls[^1]);
+        Assert.Equal(string.Empty, welcome.Answer);
+
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.MailboxPassword, SignInError = "That code is not right. Try again." } });
+        Assert.True(welcome.AsksForMailboxPassword);
+
+        await welcome.CancelCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.CancelSignIn, service.Calls[^1].Method);
+    });
+
     [Theory]
     [InlineData("light")]
     [InlineData("dark")]

@@ -28,14 +28,50 @@
       </Grid>
 
       <StackPanel Spacing="10" IsVisible="{Binding CanSignIn}">
-        <Button Classes="accent" Padding="18,10" Command="{Binding SignInCommand}">
-          <TextBlock Text="Sign in with your browser" FontWeight="SemiBold" />
+        <TextBlock FontWeight="SemiBold" Text="Sign in to your Proton account" />
+        <TextBox Text="{Binding Username}" Watermark="Email or user name" />
+        <TextBox Text="{Binding Password}" Watermark="Password" PasswordChar="•" RevealPassword="False" IsUndoEnabled="False">
+          <TextBox.KeyBindings>
+            <KeyBinding Gesture="Enter" Command="{Binding SignInWithPasswordCommand}" />
+          </TextBox.KeyBindings>
+        </TextBox>
+        <Button Classes="accent" Padding="18,10" Command="{Binding SignInWithPasswordCommand}">
+          <TextBlock Text="Sign in" FontWeight="SemiBold" />
         </Button>
         <TextBlock Classes="wrap small muted"
-                   Text="Your browser opens Proton's own sign-in page. Your password is never given to DA Drive." />
+                   Text="Your password stays on this computer. DA Drive proves to Proton that you know it, without sending it, and works out the password of your keys here. No web page from Proton's servers ever has it, so a server cannot take it from one." />
+        <Button Classes="link" Content="Sign in with your browser instead" Command="{Binding SignInCommand}" HorizontalAlignment="Left" />
+        <TextBlock Classes="wrap small muted"
+                   Text="For an account whose second step is a security key, or when Proton asks for a CAPTCHA. Your password is then typed into a page Proton's servers send." />
       </StackPanel>
 
-      <StackPanel Spacing="12" IsVisible="{Binding SignInInProgress}">
+      <StackPanel Orientation="Horizontal" Spacing="10" IsVisible="{Binding IsWorking}">
+        <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
+        <TextBlock Text="Signing in…" VerticalAlignment="Center" />
+        <Button Content="Cancel" Command="{Binding CancelCommand}" />
+      </StackPanel>
+
+      <StackPanel Spacing="10" IsVisible="{Binding IsAsking}">
+        <TextBlock Classes="wrap" IsVisible="{Binding AsksForCode}" Text="Type the code from your authenticator app." />
+        <TextBox Text="{Binding Answer}" Watermark="Code" IsVisible="{Binding AsksForCode}">
+          <TextBox.KeyBindings>
+            <KeyBinding Gesture="Enter" Command="{Binding ContinueCommand}" />
+          </TextBox.KeyBindings>
+        </TextBox>
+        <TextBlock Classes="wrap" IsVisible="{Binding AsksForMailboxPassword}"
+                   Text="Your account has a second password, which unlocks its keys (Proton calls it the mailbox password). Type it here: it stays on this computer too." />
+        <TextBox Text="{Binding Answer}" Watermark="Second password" PasswordChar="•" IsUndoEnabled="False" IsVisible="{Binding AsksForMailboxPassword}">
+          <TextBox.KeyBindings>
+            <KeyBinding Gesture="Enter" Command="{Binding ContinueCommand}" />
+          </TextBox.KeyBindings>
+        </TextBox>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Classes="accent" Content="Continue" Command="{Binding ContinueCommand}" />
+          <Button Content="Cancel" Command="{Binding CancelCommand}" />
+        </StackPanel>
+      </StackPanel>
+
+      <StackPanel Spacing="12" IsVisible="{Binding IsWaitingForBrowser}">
         <StackPanel Orientation="Horizontal" Spacing="10">
           <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
           <TextBlock Text="Waiting for you to sign in in your browser…" VerticalAlignment="Center" />
