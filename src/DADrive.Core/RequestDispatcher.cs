@@ -129,11 +129,12 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(new RecordsCodeAnswer(service.ShowRecordsCode()));
 
             case Methods.AcceptHeldChange:
-                await service.AcceptHeldChangeAsync(Params<RemoteIdRequest>().Id, ct);
+                var change = Params<HeldChangeRequest>();
+                await service.AcceptHeldChangeAsync(change.Id, change.Token, ct);
                 return null;
 
             case Methods.AcceptHeldChanges:
-                await service.AcceptHeldChangesAsync(Params<FolderIdRequest>().FolderId, ct);
+                await service.AcceptHeldChangesAsync([.. Params<HeldChangesRequest>().Changes.Select(c => (c.Id, c.Token))], ct);
                 return null;
 
             case Methods.ReadRecordsNow:

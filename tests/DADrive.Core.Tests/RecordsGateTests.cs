@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Reflection;
+using DADrive.Core.Records;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.Repository;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// What a sync engine is shown through the change records' gate, for each way the engine learns of an item: a folder's
+/// listing, one item read again on its own, an answer that an item does not exist, and the change feed. The Drive's
+/// answers are scripted here; <see cref="ChangeRecordsSyncTests"/> has the same attacks against the whole service.
+/// </summary>
+public sealed class RecordsGateTests
+{
+    private const string Root = "sync-root";
+    private const string DriveTop = "drive-top";
+
+    private readonly ChangeRecords _records = new(RecordsCode.New(), Guid.NewGuid(), "this computer");
+    private readonly Scripted _drive = new();
+    private ChangeRecords? _inUse;
+
+    public RecordsGateTests()
+    {
+        _inUse = _records;
+        _records.AddStarting("papers", Root, "Papers", true, null);
+        _records.AddStarting("other", Root, "Other", true, null);
+        _records.AddStarting("will", "papers", "will.txt", false, "v1");
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_listed_item_is_judged_as_in_the_folder_listed_whatever_folder_it_names()
+    {
+        // The server lists the file in another folder, while the item still says it is in the folder it was recorded in.
+        _drive.Children["other"] = [File("will", parent: "papers", "will.txt", "v1")];
+
+        var shown = Assert.Single(await ListAsync("other"));
+
+        Assert.True(shown.IsHeld, "passed on as if it had not moved");
+        Assert.Equal(("will", "other"), (shown.Id, shown.ParentId));
+        var held = Assert.Single(_records.Held);
+        Assert.Equal(("will", HeldChangeKind.Moved), (held.Id, held.Kind));
+
+        // Where it was recorded, it passes as it is.
+        _drive.Children["papers"] = [File("will", parent: "papers", "will.txt", "v1")];
+        Assert.False(Assert.Single(await ListAsync("papers")).IsHeld);
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task An_item_read_again_on_its_own_passes_only_as_recorded()
+    {
+        var client = Client();
+        var asked = File("will", parent: "papers", "will.txt", "v1");
+
+        _drive.Info["will"] = File("will", parent: "papers", "will.txt", "v1");
+        Assert.Equal("will.txt", (await client.GetInfoAsync(asked, Ct)).Name);
+        Assert.Empty(_records.Held);
+
+        // A new name, and a new version: the engine would take either from this answer.
+        _drive.Info["will"] = File("will", parent: "papers", "testament.txt", "v1");
+        var renamed = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.GetInfoAsync(asked, Ct));
+        Assert.Equal(FileSystemErrorCode.IntegrityFailure, renamed.ErrorCode);
+        Assert.Equal(("will", HeldChangeKind.Moved), Assert.Single(_records.Held) is var move ? (move.Id, move.Kind) : default);
+
+        _drive.Info["will"] = File("will", parent: "papers", "will.txt", "v2");
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.GetInfoAsync(asked, Ct));
+        Assert.Equal(HeldChangeKind.Changed, Assert.Single(_records.Held).Kind);
+
+        // The item is judged where the engine has it: an answer naming the recorded folder does not vouch for the
+        // item's name and version in another.
+        _drive.Info["will"] = File("will", parent: "papers", "will.txt", "v1");
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.GetInfoAsync(File("will", parent: "other", "will.txt", "v1"), Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task An_answer_that_an_item_does_not_exist_is_held_unless_a_DA_Drive_removed_it()
+    {
+        var client = Client();
+        _drive.Gone.Add("papers");
+        _drive.Gone.Add("will");
+
+        // The engine takes "does not exist" as the item removed, with all in it: it is told to try again later instead.
+        var listing = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => ListAsync("papers"));
+        Assert.Equal(FileSystemErrorCode.IntegrityFailure, listing.ErrorCode);
+        var single = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.GetInfoAsync(File("will", parent: "papers", "will.txt", "v1"), Ct));
+        Assert.Equal(FileSystemErrorCode.IntegrityFailure, single.ErrorCode);
+        Assert.Equal(
+            [("papers", HeldChangeKind.Removed, "Papers"), ("will", HeldChangeKind.Removed, "will.txt")],
+            _records.Held.Select(h => (h.Id, h.Kind, h.Name)).Order());
+
+        // Removed by a DA Drive: the answer goes through as it is, and nothing is held for it.
+        _records.RecordRemoved("will");
+        var removed = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.GetInfoAsync(File("will", parent: "papers", "will.txt", "v1"), Ct));
+        Assert.Equal(FileSystemErrorCode.ObjectNotFound, removed.ErrorCode);
+        Assert.Equal("papers", Assert.Single(_records.Held).Id);
+
+        // An item no DA Drive knows of, and the sync folder's own Drive folder: the engine's business as before.
+        _drive.Gone.Add("unknown");
+        _drive.Gone.Add(Root);
+        Assert.Equal(FileSystemErrorCode.ObjectNotFound, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() => ListAsync("unknown"))).ErrorCode);
+        Assert.Equal(FileSystemErrorCode.ObjectNotFound, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() => ListAsync(Root))).ErrorCode);
+    }
+
+    [Fact]
+    public async Task The_folder_of_record_files_is_never_an_engines_business_with_change_records_on_or_off()
+    {
+        // A sync folder that is the top of the Drive, on a computer that keeps no change records.
+        _inUse = null;
+        var recordsWritten = 0;
+        var gate = new RecordsGate(() => _inUse, 1, DriveTop, () => recordsWritten++, DriveTop);
+        var client = gate.Wrap(new Factory(_drive)).CreateClient(default);
+        _drive.Children[DriveTop] =
+        [
+            Folder("records", parent: DriveTop, DADriveService.RecordsFolderName),
+            Folder("mine", parent: DriveTop, "Documents"),
+            File("note", parent: DriveTop, DADriveService.RecordsFolderName, "v1"),
+        ];
+
+        var listed = new List<NodeInfo<string>>();
+        await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(DriveTop), Ct))
+        {
+            listed.Add(child);
+        }
+
+        Assert.Equal(["mine", "note"], listed.Select(c => c.Id).Order());
+
+        // Nor from the change feed: the folder itself, and the record files written in it.
+        var feed = new Feed();
+        var gated = gate.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
+        var passed = new List<string?>();
+        gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+        feed.Raise(
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "records", ParentId = DriveTop, Name = DADriveService.RecordsFolderName, Attributes = FileAttributes.Directory },
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "a-record-file", ParentId = "records", Name = "0123.base" },
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "mine", ParentId = DriveTop, Name = "Documents", Attributes = FileAttributes.Directory });
+
+        Assert.Equal(["mine"], passed);
+
+        // A record file written is still noticed, so that it is read once change records are on here.
+        Assert.Equal(1, recordsWritten);
+    }
+
+    private static NodeInfo<string> File(string id, string parent, string name, string revision) =>
+        NodeInfo<string>.File().WithId(id).WithParentId(parent).WithName(name).WithRevisionId(revision);
+
+    private static NodeInfo<string> Folder(string id, string parent, string name) =>
+        NodeInfo<string>.Directory().WithId(id).WithParentId(parent).WithName(name);
+
+    private IFileSystemClient<string> Client() =>
+        new RecordsGate(() => _inUse, 1, Root, () => { }, DriveTop).Wrap(new Factory(_drive)).CreateClient(default);
+
+    private async Task<List<NodeInfo<string>>> ListAsync(string folder)
+    {
+        var listed = new List<NodeInfo<string>>();
+        await foreach (var child in Client().EnumerateAsync(NodeInfo<string>.Directory().WithId(folder), Ct))
+        {
+            listed.Add(child);
+        }
+
+        return listed;
+    }
+
+    /// <summary>The Drive's answers, as the test sets them.</summary>
+    private sealed class Scripted() : FileSystemClientDecoratorBase<string>(DispatchProxy.Create<IFileSystemClient<string>, NotScripted>())
+    {
+        public Dictionary<string, List<NodeInfo<string>>> Children { get; } = [];
+
+        public Dictionary<string, NodeInfo<string>> Info { get; } = [];
+
+        /// <summary>Items answered as not existing.</summary>
+        public HashSet<string> Gone { get; } = [];
+
+        public override Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+            Gone.Contains(info.Id!)
+                ? throw new FileSystemClientException<string>("Not found", FileSystemErrorCode.ObjectNotFound, info.Id)
+                : Task.FromResult(Info[info.Id!]);
+
+        public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            if (Gone.Contains(info.Id!))
+            {
+                throw new FileSystemClientException<string>("Not found", FileSystemErrorCode.ObjectNotFound, info.Id);
+            }
+
+            foreach (var child in Children.GetValueOrDefault(info.Id!) ?? [])
+            {
+                yield return child;
+            }
+        }
+    }
+
+    private sealed class Factory(IFileSystemClient<string> client) : IRemoteFileSystemClientFactory
+    {
+        public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => client;
+    }
+
+    private sealed class Feed : IRemoteEventLogClientFactory, IEventLogClient<string>
+    {
+        public event EventHandler<EventLogEntriesReceivedEventArgs<string>>? LogEntriesReceived;
+
+        public IEventLogClient<string> CreateClientForShare(string shareId, IRepository<string> anchorIdRepository, TimeSpan pollInterval) => this;
+
+        public IEventLogClient<string> CreateClientForVolume(string volumeId, IRepository<string> anchorIdRepository, TimeSpan pollInterval) => this;
+
+        public void Enable()
+        {
+        }
+
+        public void Disable()
+        {
+        }
+
+        public Task GetEventsAsync() => Task.CompletedTask;
+
+        public void Raise(params EventLogEntry<string>[] entries) =>
+            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(entries));
+    }
+
+    /// <summary>Anything the tests do not script is not expected to be asked.</summary>
+    private class NotScripted : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            throw new NotSupportedException(targetMethod?.Name);
+    }
+}

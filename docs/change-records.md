@@ -38,12 +38,17 @@ the server never sees, so they can tell their own changes from anyone else's.
 - **Per computer**, in the `DA Drive records` folder at the top of "My files":
   `<guid>.base` (all its entries) and `<guid>.recent` (its changes since that base). A new base
   is written when the changes since outgrow a quarter of it (at least 2,000); removals older
-  than 90 days are dropped then. Every file takes the next sequence number, reserved and saved
-  locally before upload, so no number is ever reused.
+  than 90 days are dropped then (see "Removals" below). Every file takes the next sequence
+  number, reserved and saved locally before upload, so no number is ever reused; if the save
+  fails, nothing is uploaded.
 - **Reading**: a base is taken only if its sequence is higher than the last base read from
   that computer; a recent only if higher than the last recent and on top of the base read. A
   file whose name and header disagree, or that does not decrypt, is never used, and the app
-  says a record file was changed by something other than DA Drive.
+  says a record file was changed by something other than DA Drive. A rightly locked file with a
+  lower sequence than one already read of its kind is an older file put back: not used, and
+  said too. Both are kept per file name and stay said until that file reads right again;
+  another file reading right says nothing about it. (The same file read again, and a recent
+  on top of a base not read, are neither: a computer is between writing its two files.)
 
 ## The decision
 
@@ -59,6 +64,21 @@ says exactly that, or if the user accepted exactly that here. An item no DA Driv
 passes only as gone. A download of a version must hash to the SHA-256 a current entry recorded
 for it; a version no current entry names is not downloaded.
 
+### Removals
+
+A removal's entry cannot be kept for ever, and dropping it must not bring an older state back:
+
+- Once any DA Drive has recorded an item, the starting point no longer speaks for it, on any
+  computer that reads that record. When the removal is later dropped, the item is one no DA
+  Drive knows of, not one "as found".
+- A computer that reads a removal newer than its own entry for the item makes that removal its
+  own entry (it goes out in its next recent file). So every computer that catches up stops
+  saying "it is there".
+- A computer drops its removal entry only when it is 90 days old **and** no other computer's
+  records, as last read, still show the item as present from before the removal. A computer
+  that has not caught up, or is no longer used (its files stay on the Drive), keeps the removal
+  alive on the others.
+
 ## Where it sits
 
 - **Writing** (`RecordingFileSystemClient`): on every Drive client DA Drive changes the Drive
@@ -68,7 +88,16 @@ for it; a version no current entry names is not downloaded.
   gives no hash).
 - **Reading** (`RecordsGate`), per sync engine, above the change journal:
   - a listing's child that does not pass is replaced by a *held* placeholder (patch 0007's
-    mechanism: the engine keeps the item as it was, and never adds a new one);
+    mechanism: the engine keeps the item as it was, and never adds a new one). A child is
+    judged as being in the folder that was listed, which is where the engine puts it, never by
+    the parent the Drive names for it;
+  - one item read again on its own (`GetInfoAsync`, which the engine uses for an item it is
+    unsure of, and takes the name and version from) is judged where the engine has it; an
+    answer that does not pass is held and the engine is told `IntegrityFailure`, which leaves
+    the item as it was;
+  - an answer that an item does not exist (`ObjectNotFound`, which the engine takes as the
+    item removed with all inside it), to a listing or a single read, is held the same way
+    unless a DA Drive recorded the removal;
   - after a complete listing, an item recorded as in that folder but not listed is added as a
     held placeholder, so a removal or move no DA Drive recorded is not taken as one;
   - a change-feed entry for an item inside the sync folder (by the records) that does not pass
@@ -77,10 +106,22 @@ for it; a version no current entry names is not downloaded.
     engine names the file (the engine treats `IntegrityFailure` as "try again later").
 - **Releasing**: a held change that is later recorded (another computer's records arrive) or
   accepted is put into the change feed again as the item is now (`ReleaseAsync`, the same way
-  held items are rechecked), and the engine takes it up through every check.
+  held items are rechecked), and the engine takes it up through every check. It stays on a
+  saved list until the gate has seen the item pass (or held it again), and is passed on again
+  every five minutes and at start until then, for an hour at most: a fetch that fails, or a
+  stop before the next poll, does not lose it.
+- **Accepting** names the change by a token of the state shown (place, name, version, kind).
+  A held item whose state changes is a new change with a new token and a new waiting time; an
+  answer for the old one is refused.
+- **The records folder** is never shown to an engine, by ID when records are on and by its
+  name at the top of the Drive otherwise (a sync folder may be the Drive's top). If the folder
+  is gone, the next failed write looks for it by name, makes it again if need be, and writes a
+  base to it; a computer whose own base is missing from the folder writes one again.
 - **Starting point**: read by walking each sync folder on the Drive when records are turned
   on, joined, or a sync folder is added; until it has been read, that folder's engine is not
-  held to the records (what it does is still recorded). Which folders were read is kept.
+  held to the records (what it does is still recorded). Which folders were read is kept. A
+  walk that fails is tried again after 30 seconds, then later each time up to 15 minutes, and
+  the app says the folder is not checked yet.
 
 ## Known limits
 
@@ -88,20 +129,31 @@ for it; a version no current entry names is not downloaded.
 - Withholding cannot be detected: a computer that never receives newer records or changes
   keeps the older, consistent state.
 - What is on the Drive at the starting point is trusted as found, including for a computer that
-  joins later with empty folders.
+  joins later with empty folders. A server that keeps the starting walk from finishing keeps a
+  folder unchecked for as long; the app says so throughout.
+- An item a computer knows only from its starting point, removed by another computer while
+  this one was away for more than 90 days, shows up on its return as a held removal.
 - A computer with the code can vouch for anything; changing the code means turning records off
   everywhere and on again.
 - A crash between a change and the next local save of the records (5 seconds or more) loses
-  that change's entry: the other computers then hold it, and the user accepts it.
+  that change's entry: every computer then holds it, this one included, and the user accepts it.
+- The warning for a record file that did not check out stays until that file reads right
+  again; for a computer no longer used, that means until records are turned off and on.
 - The held placeholders and dropped feed entries rely on the engine behaviour patch 0007 added;
   an upstream change there must be checked against this.
 
 ## Tests
 
 `ChangeRecordsTests` (the code, the file format and its tampering, the decision, sequences,
-held changes, accepting, the files a computer writes, what is kept locally) and
+older files put back, removals dropped and kept, held changes, accepting by token, changes
+waiting to be passed on, the files a computer writes, what is kept locally, the first state
+format), `RecordsGateTests` (a child listed under another folder than it names, an item read
+on its own, "does not exist" answers, the records folder kept from engines) and
 `ChangeRecordsSyncTests` (two computers on one stand-in account: each other's changes taken
 unasked; a file planted with the user's own key held on both until accepted on one, then taken
 by the other; a server-made new version and a removal held with the copy kept, and accepted; a
 wrong code refused; a record file altered on the Drive refused, reported, and vouching for
-nothing).
+nothing; a file shown in another folder held where it was; a folder answered as not existing
+kept with all in it; an altered file still reported after a good one, and an older one put
+back reported; the records folder removed and made again; a starting walk that fails tried
+again).

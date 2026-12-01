@@ -184,7 +184,8 @@ public sealed record RecordsComputerInfo(string Name, DateTime LastReadUtc);
 /// <param name="Folder">The local path of the sync folder it is in.</param>
 /// <param name="Name">The item's name (for a removal, the last one known).</param>
 /// <param name="Change">"new", "changed", "moved" (renamed or moved), "removed", or "content" (a recorded version whose content on the Drive is not what was recorded).</param>
-public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, string Name, string Change, DateTime SinceUtc);
+/// <param name="Token">Stands for the change as shown here: sent back with the answer, which counts only if the item is still held in this very state.</param>
+public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, string Name, string Change, DateTime SinceUtc, string Token = "");
 
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
@@ -265,10 +266,10 @@ public static class Methods
     /// <summary>Answers with the code, to type on another computer (<see cref="RecordsCodeAnswer"/>).</summary>
     public const string ShowRecordsCode = "showRecordsCode";
 
-    /// <summary>Accepts one held change (<see cref="RemoteIdRequest"/>).</summary>
+    /// <summary>Accepts one held change, as it was shown (<see cref="HeldChangeRequest"/>).</summary>
     public const string AcceptHeldChange = "acceptHeldChange";
 
-    /// <summary>Accepts every held change shown for a sync folder (<see cref="FolderIdRequest"/>).</summary>
+    /// <summary>Accepts the held changes that were shown, each as it was shown (<see cref="HeldChangesRequest"/>).</summary>
     public const string AcceptHeldChanges = "acceptHeldChanges";
     public const string ReadRecordsNow = "readRecordsNow";
     public const string UpdateSettings = "updateSettings";
@@ -332,6 +333,12 @@ public sealed record DamagedFileRequest(int FolderId, string Path);
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
+
+/// <summary>A held change, as the app showed it (<see cref="HeldChangeInfo.Token"/>).</summary>
+public sealed record HeldChangeRequest(string Id, string Token);
+
+/// <summary>The held changes the app showed, to accept together.</summary>
+public sealed record HeldChangesRequest(IReadOnlyList<HeldChangeRequest> Changes);
 
 public sealed record ListingPageRequest(int ListingId, int From);
 

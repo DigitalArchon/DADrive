@@ -463,8 +463,8 @@ public sealed class ScreenTests
         Assert.False(model.Account.IsJoiningRecords);
         Assert.Empty(model.Account.JoinCode);
 
-        var change = new HeldChangeInfo("link-7", 1, "/home/me/Documents", "Invoice.pdf", "new", DateTime.UtcNow.AddMinutes(-5));
-        var removal = new HeldChangeInfo("link-8", 1, "/home/me/Documents", "Budget.ods", "removed", DateTime.UtcNow.AddMinutes(-3));
+        var change = new HeldChangeInfo("link-7", 1, "/home/me/Documents", "Invoice.pdf", "new", DateTime.UtcNow.AddMinutes(-5), "as-shown-7");
+        var removal = new HeldChangeInfo("link-8", 1, "/home/me/Documents", "Budget.ods", "removed", DateTime.UtcNow.AddMinutes(-3), "as-shown-8");
         service.Set(FakeService.Busy() with
         {
             Status = OverallStatus.NeedsAttention,
@@ -478,9 +478,13 @@ public sealed class ScreenTests
         Headless.Screenshot(window, "13c-account-change-records");
 
         await model.Account.AcceptChangeCommand.ExecuteAsync(model.Account.HeldChanges[0]);
-        Assert.Equal((Methods.AcceptHeldChange, "link-7"), (service.Calls[^1].Method, ((RemoteIdRequest)service.Calls[^1].Parameters!).Id));
+        // An answer names the change as it was shown, so it cannot count for another the item has become since.
+        Assert.Equal((Methods.AcceptHeldChange, new HeldChangeRequest("link-7", "as-shown-7")), (service.Calls[^1].Method, (HeldChangeRequest)service.Calls[^1].Parameters!));
         await model.Account.AcceptAllChangesCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.AcceptHeldChanges, 1), (service.Calls[^1].Method, ((FolderIdRequest)service.Calls[^1].Parameters!).FolderId));
+        Assert.Equal(Methods.AcceptHeldChanges, service.Calls[^1].Method);
+        Assert.Equal(
+            [new HeldChangeRequest("link-7", "as-shown-7"), new HeldChangeRequest("link-8", "as-shown-8")],
+            ((HeldChangesRequest)service.Calls[^1].Parameters!).Changes);
     });
 
     [Fact]

@@ -96,14 +96,30 @@ internal static class ServerCrypto
     /// user's own key as the signer, it is a file like any other.
     /// </summary>
     /// <param name="modificationTime">The file's time in its signed details, written as the uploading app wrote it; none if null.</param>
-    public static FakeDrive.Node PlantFile(FakeDrive drive, string parentId, string name, byte[] content, PgpPrivateKey signer, string? signatureEmail, string? modificationTime = null)
+    public static FakeDrive.Node PlantFile(FakeDrive drive, string parentId, string name, byte[] content, PgpPrivateKey signer, string? signatureEmail, string? modificationTime = null) =>
+        drive.Plant(MakeFile(drive, parentId, name, content, signer, signatureEmail, modificationTime));
+
+    /// <summary>
+    /// A file as <see cref="PlantFile"/> makes it, not yet put anywhere: readable in the folder <paramref name="parentId"/>
+    /// (its name and key are locked to that folder's key), under an ID and version ID of the server's choosing.
+    /// </summary>
+    public static FakeDrive.Node MakeFile(
+        FakeDrive drive,
+        string parentId,
+        string name,
+        byte[] content,
+        PgpPrivateKey signer,
+        string? signatureEmail,
+        string? modificationTime = null,
+        string? id = null,
+        string? revisionId = null)
     {
         var parent = drive.Find(parentId)!;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         using var fileKey = NewKey("Drive key <no-reply@proton.me>");
         var file = new FakeDrive.Node
         {
-            Id = drive.NewLinkId(),
+            Id = id ?? drive.NewLinkId(),
             ParentId = parentId,
             Type = FakeDrive.LinkType.File,
             State = FakeDrive.LinkState.Active,
@@ -122,7 +138,7 @@ internal static class ServerCrypto
         drive.ReplaceBlob(blobId, LegacyPackets.WithIntegrityCheck(contentKey, content));
         var revision = new FakeDrive.Revision
         {
-            Id = "planted-revision-" + Guid.NewGuid().ToString("N"),
+            Id = revisionId ?? "planted-revision-" + Guid.NewGuid().ToString("N"),
             State = FakeDrive.RevisionState.Active,
             CreateTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             VerificationCode = RandomNumberGenerator.GetBytes(32),
@@ -138,7 +154,7 @@ internal static class ServerCrypto
         file.Revisions.Add(revision);
         file.ActiveRevisionId = revision.Id;
 
-        return drive.Plant(file);
+        return file;
     }
 
     /// <summary>

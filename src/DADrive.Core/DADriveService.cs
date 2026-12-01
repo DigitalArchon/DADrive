@@ -852,10 +852,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             lock (_lock)
             {
                 _records = null;
-                _recordsLearning.Clear();
-                _recordsProblem = null;
-                _recordsProgress = null;
-                _recordsRead.Clear();
+                ClearRecordsRunState();
                 _backend = null;
                 _backendReady = false;
                 _storage = null;

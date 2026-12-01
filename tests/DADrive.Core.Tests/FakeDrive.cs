@@ -134,6 +134,15 @@ internal sealed class FakeDrive
         return copy;
     }
 
+    /// <summary>As a server can: items a folder's listing shows besides its own, each exactly as given (its parent as it claims).</summary>
+    public Dictionary<string, List<Node>> AlsoListed { get; } = [];
+
+    /// <summary>As a server can: items left out of their folder's listing, though they are there.</summary>
+    public HashSet<string> NotListed { get; } = [];
+
+    /// <summary>As a server can: items (and folders' listings) answered as not existing, though they do.</summary>
+    public HashSet<string> SaidGone { get; } = [];
+
     /// <summary>As a server can: puts an item of its own making into the Drive, and announces it.</summary>
     public Node Plant(Node node)
     {
@@ -256,7 +265,7 @@ internal sealed class FakeDrive
     private string NewId(string kind) => $"{kind}-{_next++}";
 
     private HttpResponseMessage Get(string id, Func<Node, HttpResponseMessage> answer) =>
-        _nodes.TryGetValue(id, out var node) ? answer(node) : Refuse(2501, "File or folder not found");
+        _nodes.TryGetValue(id, out var node) && !SaidGone.Contains(id) ? answer(node) : Refuse(2501, "File or folder not found");
 
     private Node Add(Node node)
     {
@@ -428,7 +437,7 @@ internal sealed class FakeDrive
 
     private HttpResponseMessage LegacyChildren(string id, Dictionary<string, string> query)
     {
-        if (!_nodes.TryGetValue(id, out var folder) || folder.Type != LinkType.Folder)
+        if (!_nodes.TryGetValue(id, out var folder) || folder.Type != LinkType.Folder || SaidGone.Contains(id))
         {
             return Refuse(2501, "Folder not found");
         }
@@ -437,7 +446,8 @@ internal sealed class FakeDrive
         var size = int.Parse(query.GetValueOrDefault("PageSize", "150"), CultureInfo.InvariantCulture);
         var drafts = query.GetValueOrDefault("ShowAll") is "1" or "true";
         var children = _order
-            .Where(n => n.ParentId == id && (n.State == LinkState.Active || (drafts && n.State == LinkState.Draft)))
+            .Where(n => n.ParentId == id && !NotListed.Contains(n.Id) && (n.State == LinkState.Active || (drafts && n.State == LinkState.Draft)))
+            .Concat(AlsoListed.GetValueOrDefault(id) ?? [])
             .Skip(page * size)
             .Take(size);
 

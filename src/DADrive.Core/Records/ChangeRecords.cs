@@ -11,7 +11,42 @@ namespace DADrive.Core.Records;
 /// <param name="Seen">The item as the Drive showed it.</param>
 /// <param name="Kind">What changed: <see cref="HeldChangeKind"/>.</param>
 /// <param name="Name">Its name as the Drive gave it (for a removal, the last one known), for showing.</param>
-internal sealed record HeldChange(string Id, int FolderId, ObservedItem Seen, HeldChangeKind Kind, string Name, DateTime SinceUtc);
+internal sealed record HeldChange(string Id, int FolderId, ObservedItem Seen, HeldChangeKind Kind, string Name, DateTime SinceUtc)
+{
+    /// <summary>
+    /// Stands for exactly this state of the item (place, name, version, or gone): what the app shows carries it, and an
+    /// answer counts only for the state it was given for.
+    /// </summary>
+    public string Token
+    {
+        get
+        {
+            Span<byte> data = stackalloc byte[49];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(data, Seen.Item);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(data[16..], Seen.Parent);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(data[32..], Seen.Revision);
+            data[48] = (byte)((Seen.IsFolder ? 1 : 0) | (Seen.Removed ? 2 : 0) | ((int)Kind << 2));
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            hash.AppendData(data);
+            hash.AppendData(Encoding.UTF8.GetBytes(Seen.Name));
+
+            return Convert.ToHexStringLower(hash.GetHashAndReset().AsSpan(0, 8));
+        }
+    }
+}
+
+/// <summary>What became of a record file read from another computer.</summary>
+internal enum ReceivedFile
+{
+    /// <summary>Newer than what was read before: taken in.</summary>
+    Taken,
+
+    /// <summary>What was already read, or a file of changes on top of a file of all entries not read (the computer was writing): nothing to take.</summary>
+    Nothing,
+
+    /// <summary>Older than one already read from that computer: an earlier file put back. Never used.</summary>
+    Older,
+}
 
 internal enum HeldChangeKind
 {
@@ -48,6 +83,9 @@ internal sealed class OtherComputer(Guid id)
 
     public long RecentSequence { get; set; } = -1;
 
+    /// <summary>The newest file of changes actually read from it (<see cref="RecentSequence"/> also moves with a file of all entries).</summary>
+    public long RecentFileSequence { get; set; } = -1;
+
     public DateTime LastReadUtc { get; set; }
 
     public Dictionary<UInt128, RecordEntry> BaseEntries { get; set; } = [];
@@ -79,7 +117,7 @@ internal sealed class ChangeRecords
     /// <summary>How long a removal stays in this computer's records, for computers that were away to catch up with.</summary>
     internal static TimeSpan RemovalKeptFor { get; set; } = TimeSpan.FromDays(90);
 
-    private const byte StateFormat = 1;
+    private const byte StateFormat = 2;
     private const int MaxDepth = 256;
 
     private readonly Lock _lock = new();
@@ -91,6 +129,7 @@ internal sealed class ChangeRecords
     private readonly Dictionary<UInt128, ObservedItem> _accepted = [];
     private readonly HashSet<(UInt128 Item, UInt128 Revision)> _badContent = [];
     private readonly Dictionary<UInt128, HeldChange> _held = [];
+    private readonly Dictionary<UInt128, (string Id, bool Removed)> _releasing = [];
     private readonly HashSet<string> _startedRoots = new(StringComparer.Ordinal);
     private readonly Func<DateTime> _now;
     private long _sequence;
@@ -130,6 +169,18 @@ internal sealed class ChangeRecords
             lock (_lock)
             {
                 return _changeCount != _sentChangeCount || _baseSequence < 0;
+            }
+        }
+    }
+
+    /// <summary>Whether this computer has a file of all its entries on the Drive, as far as it knows.</summary>
+    public bool HasWrittenAll
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _baseSequence >= 0;
             }
         }
     }
@@ -207,6 +258,22 @@ internal sealed class ChangeRecords
         lock (_lock)
         {
             _startedRoots.Remove(syncRootId);
+
+            // What was found in it at the start goes with it: nothing here asks about it any more.
+            var byParent = _starting.Values.ToLookup(e => e.Parent);
+            var pending = new Stack<UInt128>([IdKey.Of(syncRootId)]);
+            while (pending.TryPop(out var folder))
+            {
+                foreach (var entry in byParent[folder])
+                {
+                    if (_starting.Remove(entry.Item) && entry.IsFolder)
+                    {
+                        pending.Push(entry.Item);
+                    }
+                }
+            }
+
+            _childrenIndex = null;
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
@@ -309,6 +376,10 @@ internal sealed class ChangeRecords
             _changeCount++;
             _childrenIndex = null;
             _accepted.Remove(seen.Item);
+
+            // Once a DA Drive has recorded an item, how it was found at the start says nothing more about it: when the
+            // record of its removal is later dropped, the item is one no DA Drive knows of, not one "as found".
+            _starting.Remove(seen.Item);
             Release(seen.Item);
         }
 
@@ -357,6 +428,15 @@ internal sealed class ChangeRecords
         lock (_lock)
         {
             return Current(item).Count > 0;
+        }
+    }
+
+    /// <summary>Whether the item, as last recorded, is a folder; null if no DA Drive knows of it.</summary>
+    public bool? IsFolder(UInt128 item)
+    {
+        lock (_lock)
+        {
+            return Current(item).FirstOrDefault()?.IsFolder;
         }
     }
 
@@ -506,7 +586,12 @@ internal sealed class ChangeRecords
                 : seen.Removed ? HeldChangeKind.Removed
                 : current.Any(e => !e.Removed && e.Parent == seen.Parent && e.Name == seen.Name) ? HeldChangeKind.Changed
                 : HeldChangeKind.Moved);
-            _held[seen.Item] = new HeldChange(id, folderId, seen, what, shownName, already?.SinceUtc ?? _now());
+
+            // Another state of the item than the one held is another change: it waits its own time before it is shown,
+            // and an answer given for the earlier one does not count for it.
+            var since = already is not null && already.Seen == seen ? already.SinceUtc : _now();
+            _held[seen.Item] = new HeldChange(id, folderId, seen, what, shownName, since);
+            _releasing.Remove(seen.Item);
         }
 
         HeldChanged?.Invoke(this, EventArgs.Empty);
@@ -517,16 +602,20 @@ internal sealed class ChangeRecords
     /// The user looked at a held change and accepts it as it was shown. It is recorded, so the other computers take it
     /// without asking; a new version of a file is recorded once it is downloaded here, with the content it turns out to have.
     /// </summary>
-    /// <returns>The change, to be passed on to the sync engine; null if it is no longer held.</returns>
-    public HeldChange? Accept(UInt128 item)
+    /// <param name="token">The <see cref="HeldChange.Token"/> of the change as it was shown; null accepts whatever is held (tests).</param>
+    /// <returns>The change, to be passed on to the sync engine; null if it is no longer held, or is no longer what was shown.</returns>
+    public HeldChange? Accept(UInt128 item, string? token = null)
     {
         HeldChange? held;
         lock (_lock)
         {
-            if (!_held.Remove(item, out held))
+            if (!_held.TryGetValue(item, out held) || (token is not null && !string.Equals(held.Token, token, StringComparison.Ordinal)))
             {
                 return null;
             }
+
+            _held.Remove(item);
+            _releasing[item] = (held.Id, held.Seen.Removed);
 
             _badContent.Remove((item, held.Seen.Revision));
             var seen = held.Seen;
@@ -544,6 +633,7 @@ internal sealed class ChangeRecords
                 _ownSinceBase.Add(item);
                 _changeCount++;
                 _childrenIndex = null;
+                _starting.Remove(item);
             }
         }
 
@@ -551,6 +641,31 @@ internal sealed class ChangeRecords
         Changed?.Invoke(this, EventArgs.Empty);
 
         return held;
+    }
+
+    /// <summary>
+    /// Changes that were accepted, or recorded by another computer since they were held, and still have to reach the sync
+    /// engine: kept (and saved) until the engine has been shown the item again, so that one that could not be passed on
+    /// at once (the Drive did not answer, DA Drive stopped) is passed on later.
+    /// </summary>
+    public IReadOnlyList<(string Id, bool Removed)> PendingReleases
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _releasing.Values];
+            }
+        }
+    }
+
+    /// <summary>Gives up passing on a change (it could not be, for long): the item is taken up when it next changes or its folder is next listed.</summary>
+    public void ForgetRelease(string id)
+    {
+        lock (_lock)
+        {
+            _releasing.Remove(IdKey.Of(id));
+        }
     }
 
     /// <summary>The held changes that some DA Drive has since recorded: taken off the list, to be passed on to the sync engine.</summary>
@@ -563,6 +678,7 @@ internal sealed class ChangeRecords
             foreach (var change in vouched)
             {
                 _held.Remove(change.Seen.Item);
+                _releasing[change.Seen.Item] = (change.Id, change.Seen.Removed);
             }
         }
 
@@ -578,15 +694,22 @@ internal sealed class ChangeRecords
     /// <summary>Takes off the list held changes of an item the Drive now shows as a DA Drive left it.</summary>
     public void Passed(ObservedItem seen)
     {
-        bool removed;
+        bool removed, released;
         lock (_lock)
         {
+            // The engine has now been shown the item as recorded: nothing more to pass on for it.
+            released = _releasing.Remove(seen.Item);
             removed = _held.TryGetValue(seen.Item, out var held) && held.Kind != HeldChangeKind.ContentDiffers && Release(seen.Item);
         }
 
         if (removed)
         {
             HeldChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        if (released)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -598,6 +721,7 @@ internal sealed class ChangeRecords
         {
             var items = _held.Values.Where(h => h.FolderId == folderId).Select(h => h.Seen.Item).ToList();
             items.ForEach(i => _held.Remove(i));
+            items.ForEach(i => _releasing.Remove(i));
             any = items.Count > 0;
         }
 
@@ -624,7 +748,7 @@ internal sealed class ChangeRecords
             var sequence = _sequence;
             if (_baseSequence < 0 || _ownSinceBase.Count > Math.Max(2000, (_own.Count - _ownSinceBase.Count) / 4))
             {
-                var kept = _own.Values.Where(e => !e.Removed || now - e.RecordedUtc < RemovalKeptFor).ToList();
+                var kept = _own.Values.Where(e => !IsSpentRemoval(e, now)).ToList();
                 var baseFile = new RecordsFile(RecordsFileKind.Base, Computer, ComputerName, sequence + 1, sequence + 1, kept);
                 var empty = new RecordsFile(RecordsFileKind.Recent, Computer, ComputerName, sequence + 2, sequence + 1, []);
 
@@ -636,6 +760,16 @@ internal sealed class ChangeRecords
             return [new RecordsFile(RecordsFileKind.Recent, Computer, ComputerName, sequence + 1, _baseSequence, recent)];
         }
     }
+
+    /// <summary>
+    /// Whether a removal's record can be dropped: it is past its time, and no other computer's records, as last read,
+    /// still show the item as there from before it (a computer that has not caught up, or one no longer used, whose
+    /// files stay on the Drive). While one does, dropping the removal would bring that older record back to life.
+    /// </summary>
+    private bool IsSpentRemoval(RecordEntry entry, DateTime now) =>
+        entry.Removed
+        && now - entry.RecordedUtc >= RemovalKeptFor
+        && !_others.Values.Any(o => o.Get(entry.Item) is { Removed: false } theirs && theirs.Version < entry.Version);
 
     /// <summary>
     /// The sequence numbers of files about to be written are taken, before they are: kept with the records, a number is
@@ -687,7 +821,7 @@ internal sealed class ChangeRecords
                     {
                         _ownSinceBase.Remove(item);
                     }
-                    else if (entry.Removed && now - entry.RecordedUtc >= RemovalKeptFor)
+                    else if (IsSpentRemoval(entry, now))
                     {
                         _own.Remove(item);
                         _ownSinceBase.Remove(item);
@@ -704,14 +838,13 @@ internal sealed class ChangeRecords
 
     /// <summary>
     /// Takes in another computer's record file. One older than one already read from that computer (a server offering
-    /// an earlier file again) is not used.
+    /// an earlier file again) is not used, and is reported as such.
     /// </summary>
-    /// <returns>Whether it was taken in.</returns>
-    public bool Received(RecordsFile file)
+    public ReceivedFile Received(RecordsFile file)
     {
         if (file.Computer == Computer)
         {
-            return false;
+            return ReceivedFile.Nothing;
         }
 
         lock (_lock)
@@ -726,7 +859,7 @@ internal sealed class ChangeRecords
             {
                 if (file.Sequence <= other.BaseSequence)
                 {
-                    return false;
+                    return file.Sequence < other.BaseSequence ? ReceivedFile.Older : ReceivedFile.Nothing;
                 }
 
                 other.BaseSequence = file.Sequence;
@@ -736,14 +869,37 @@ internal sealed class ChangeRecords
             }
             else
             {
-                // A file of changes counts only on top of the file of all entries it follows.
+                if (file.Sequence < other.RecentFileSequence)
+                {
+                    return ReceivedFile.Older;
+                }
+
+                // A file of changes counts only on top of the file of all entries it follows. One on top of another (the
+                // computer was between writing the two, or its file of all entries was not read) is left for next time.
                 if (file.Sequence <= other.RecentSequence || file.BaseSequence != other.BaseSequence)
                 {
-                    return false;
+                    return ReceivedFile.Nothing;
                 }
 
                 other.RecentSequence = file.Sequence;
+                other.RecentFileSequence = file.Sequence;
                 other.RecentEntries = file.Entries.ToDictionary(e => e.Item);
+            }
+
+            foreach (var entry in file.Entries)
+            {
+                // Recorded by a DA Drive: how the item was found here at the start says nothing more about it.
+                _starting.Remove(entry.Item);
+
+                // A removal newer than this computer's own record of the item: this computer's record becomes that
+                // removal too (and goes out with its next file). Otherwise its older "it is there" would outlive the
+                // removal's record, which is dropped after its time, and the item would count as there again.
+                if (entry.Removed && _own.TryGetValue(entry.Item, out var own) && own.Version < entry.Version)
+                {
+                    _own[entry.Item] = entry;
+                    _ownSinceBase.Add(entry.Item);
+                    _changeCount++;
+                }
             }
 
             other.Name = file.ComputerName;
@@ -753,7 +909,34 @@ internal sealed class ChangeRecords
 
         Changed?.Invoke(this, EventArgs.Empty);
 
-        return true;
+        return ReceivedFile.Taken;
+    }
+
+    /// <summary>
+    /// This computer's record files are gone from the Drive (their folder was removed, or they were): the next write
+    /// puts all of this computer's entries there again.
+    /// </summary>
+    public void WriteAllAgain()
+    {
+        lock (_lock)
+        {
+            _baseSequence = -1;
+        }
+
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Drops what is kept only to find items by: the Drive IDs of items nothing here speaks of any more.</summary>
+    public void Compact()
+    {
+        lock (_lock)
+        {
+            var spokenOf = AllItems().Concat(_held.Keys).Concat(_accepted.Keys).Concat(_releasing.Keys).ToHashSet();
+            foreach (var item in _ids.Keys.Where(i => !spokenOf.Contains(i)).ToList())
+            {
+                _ids.Remove(item);
+            }
+        }
     }
 
     /// <summary>The newest of another computer's record files read so far, by kind, so as never to take an older one.</summary>
@@ -827,6 +1010,7 @@ internal sealed class ChangeRecords
                     writer.Write(other.Name);
                     writer.Write(other.BaseSequence);
                     writer.Write(other.RecentSequence);
+                    writer.Write(other.RecentFileSequence);
                     writer.Write(other.LastReadUtc.ToBinary());
                     WriteEntries(writer, other.BaseEntries.Values);
                     WriteEntries(writer, other.RecentEntries.Values);
@@ -868,6 +1052,13 @@ internal sealed class ChangeRecords
                 {
                     writer.Write(root);
                 }
+
+                writer.Write7BitEncodedInt(_releasing.Count);
+                foreach (var (id, removed) in _releasing.Values)
+                {
+                    writer.Write(id);
+                    writer.Write(removed);
+                }
             }
 
             return stream.ToArray();
@@ -880,7 +1071,8 @@ internal sealed class ChangeRecords
         try
         {
             using var reader = new BinaryReader(new MemoryStream(data), Encoding.UTF8);
-            if (reader.ReadByte() != StateFormat)
+            var format = reader.ReadByte();
+            if (format is not (1 or StateFormat))
             {
                 throw new InvalidDataException("Records of a format this version does not know");
             }
@@ -916,6 +1108,7 @@ internal sealed class ChangeRecords
                         Name = reader.ReadString(),
                         BaseSequence = reader.ReadInt64(),
                         RecentSequence = reader.ReadInt64(),
+                        RecentFileSequence = format >= 2 ? reader.ReadInt64() : -1,
                         LastReadUtc = DateTime.FromBinary(reader.ReadInt64()),
                     };
                     other.BaseEntries = ReadEntries(reader).ToDictionary(e => e.Item);
@@ -954,6 +1147,19 @@ internal sealed class ChangeRecords
                 for (var i = reader.Read7BitEncodedInt(); i > 0; i--)
                 {
                     _startedRoots.Add(reader.ReadString());
+                }
+
+                for (var i = format >= 2 ? reader.Read7BitEncodedInt() : 0; i > 0; i--)
+                {
+                    var id = reader.ReadString();
+                    _releasing[IdKey.Of(id)] = (id, reader.ReadBoolean());
+                }
+
+                // Kept by an earlier version: an item some DA Drive has recorded is no longer spoken for by how it was
+                // found at the start (see RecordOwn).
+                foreach (var item in _own.Keys.Concat(_others.Values.SelectMany(o => o.Items)).ToList())
+                {
+                    _starting.Remove(item);
                 }
             }
         }

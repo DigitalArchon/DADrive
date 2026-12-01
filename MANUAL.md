@@ -471,7 +471,8 @@ keyring-protected vault and is never sent anywhere.
 
 When records are turned on, joined, or a sync folder is added, DA Drive reads everything in
 that sync folder on the Drive and takes it as found: from then on, changes are checked. Until
-it has read it all, the Account page says so and changes there are not checked.
+it has read it all, the Account page says so and changes there are not checked. If the Drive
+cannot be read through, DA Drive keeps trying, a little later each time, and says that too.
 
 **What is held, and accepting.** The Account page lists each held change: the item's name,
 the sync folder, and what changed (new, a new or earlier version, renamed or moved, removed,
@@ -479,7 +480,10 @@ or content that differs from what was recorded). The window shows a notice while
 held. A change is shown after two minutes: one of your other computers may simply not have
 written its records yet, and a change it recorded meanwhile goes through without being shown.
 **Accept** syncs the change here and records it, so your other computers take it without
-asking; a new version is recorded with the content this computer downloads. Look at a change
+asking; a new version is recorded with the content this computer downloads. An answer counts
+only for the change as it is listed: if the item changes again before you answer, your answer
+is refused and the new change is listed in its place. **Accept all** accepts the changes
+listed, no others. Look at a change
 before you accept it, on the Drive page or on the web: the name shown is the one on the Drive,
 which a server that has your password can choose too.
 
@@ -488,10 +492,12 @@ files per computer: all of its records, and the changes since. Each is compresse
 with AES-256-GCM, under a key derived from the code (HKDF-SHA-256); the computer, its place in
 its sequence and the code's group are bound into the lock. So a record file cannot be altered,
 put under another computer's name, or replaced by an older one of its own without DA Drive
-noticing: such a file is not used, the Account page says so, and the changes it would have
-covered stay held. The server sees only that the files change when your computers make
-changes. Do not delete the folder; if it goes, your computers hold each other's changes until
-they write their records again.
+noticing: such a file is not used, the Account page says so (and goes on saying so until that
+very file reads right again), and the changes it would have covered stay held. The server sees
+only that the files change when your computers make changes. Do not delete the folder. If it
+goes, each computer makes it again, or finds the one another made, and writes all its records
+to it; the Account page says the folder was removed, and until every computer has written
+again, the others hold its changes.
 
 **Turning them off** on a computer forgets the code there and passes on what that computer
 holds, as it is. What it recorded stays on the Drive for the others. To start over with a new
@@ -505,6 +511,9 @@ again on one and join on the rest.
 - **A computer that is itself compromised** holds the code and can vouch for anything.
 - **The starting point is trusted as found.** What is on the Drive when you turn records on,
   join, or add a sync folder is not checked; only what changes after.
+- **A removal is remembered for 90 days,** and for as long after that as any other computer's
+  records still show the item. Once it is forgotten, the item is one no DA Drive knows of: put
+  back on the Drive, it is held as new.
 - **They add no privacy.** They are about changes, not secrecy.
 - **Only sync folders.** The Drive page shows and downloads items as they are.
 - They need a Proton account and the desktop keyring; they are not available with the Test

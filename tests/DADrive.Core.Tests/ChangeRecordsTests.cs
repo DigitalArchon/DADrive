@@ -114,7 +114,7 @@ public sealed class ChangeRecordsTests
 
         // The other computer's clock is a day behind, but its change came after this one's (it counted one more).
         var there = new RecordEntry(IdKey.Of("file"), IdKey.Of("root"), "Report.odt", false, IdKey.Of("v3"), ContentB, 2, false, _now.AddDays(-1));
-        Assert.True(here.Received(new RecordsFile(RecordsFileKind.Base, Guid.NewGuid(), "desktop", 1, 1, [there])));
+        Assert.Equal(ReceivedFile.Taken, here.Received(new RecordsFile(RecordsFileKind.Base, Guid.NewGuid(), "desktop", 1, 1, [there])));
 
         Assert.True(here.Vouches(Seen("file", "root", "Report.odt", "v3")));
         Assert.False(here.Vouches(Seen("file", "root", "Report.odt", "v2")));
@@ -129,11 +129,22 @@ public sealed class ChangeRecordsTests
         var v1 = new RecordEntry(IdKey.Of("file"), IdKey.Of("root"), "a", false, IdKey.Of("v1"), ContentA, 1, false, _now);
         var v2 = v1 with { Revision = IdKey.Of("v2"), Sha256 = ContentB, Version = 2 };
 
-        Assert.True(records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 1, 1, [])));
-        Assert.True(records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 3, 1, [v2])));
-        Assert.False(records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 2, 1, [v1])), "an earlier file of changes");
-        Assert.False(records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 1, 1, [v1])), "the same file of all entries again");
-        Assert.False(records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 9, 4, [v1])), "changes on top of a file not read");
+        Assert.Equal(ReceivedFile.Taken, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 5, 5, [])));
+        Assert.Equal(ReceivedFile.Taken, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 7, 5, [v2])));
+
+        // Put back by the server: said to be older, so that the user can be told. Never used.
+        Assert.Equal(ReceivedFile.Older, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 6, 5, [v1])));
+        Assert.Equal(ReceivedFile.Older, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 4, 4, [v1])));
+
+        // Nothing to take, and nothing wrong: the same files again (read at every start), and a file of changes on top
+        // of a file of all entries not read (the computer was between writing its two files).
+        Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 7, 5, [v2])));
+        Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 5, 5, [v1])));
+        Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 9, 8, [v1])));
+
+        // A new file of all entries, read while that computer's file of changes is still the one from before it.
+        Assert.Equal(ReceivedFile.Taken, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 10, 10, [v2])));
+        Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 7, 5, [v2])));
 
         Assert.True(records.Vouches(Seen("file", "root", "a", "v2")));
         Assert.False(records.Vouches(Seen("file", "root", "a", "v1")));
@@ -240,6 +251,220 @@ public sealed class ChangeRecordsTests
         Assert.Equal(RecordsFileKind.Base, third[0].Kind);
         Assert.DoesNotContain(third[0].Entries, e => e.Item == IdKey.Of("a"));
         Assert.Contains(third[0].Entries, e => e.Item == IdKey.Of("b"));
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public void An_item_whose_removal_is_no_longer_kept_is_one_no_DA_Drive_knows_of_not_one_as_found()
+    {
+        // Found at the start on both computers; then this one removes it.
+        var here = New();
+        var there = New();
+        here.AddStarting("file", "root", "Report.odt", false, "v1");
+        there.AddStarting("file", "root", "Report.odt", false, "v1");
+        here.Remember("file");
+        there.Remember("file");
+        here.RecordRemoved("file");
+        var first = here.NextFiles();
+        here.Written(first, here.ChangeCount);
+        Assert.All(first, f => Assert.Equal(ReceivedFile.Taken, there.Received(f)));
+        Assert.True(there.Vouches(ObservedItem.Gone(IdKey.Of("file"))));
+
+        // Past the time removals are kept, this computer writes all its entries anew, without the removal.
+        _now += ChangeRecords.RemovalKeptFor + TimeSpan.FromDays(1);
+        for (var i = 0; i < 2001; i++)
+        {
+            here.RecordPresent($"n{i}", "root", $"n{i}", false, "v1", null);
+        }
+
+        var later = here.NextFiles();
+        Assert.DoesNotContain(later[0].Entries, e => e.Item == IdKey.Of("file"));
+        here.Written(later, here.ChangeCount);
+        Assert.All(later, f => Assert.Equal(ReceivedFile.Taken, there.Received(f)));
+
+        // The server puts the file back, under its old version ID: on neither computer is it "as found" again.
+        foreach (var records in new[] { here, there })
+        {
+            Assert.False(records.Vouches(Seen("file", "root", "Report.odt", "v1")), "back as it was found at the start");
+            Assert.False(records.ExpectedContent(IdKey.Of("file"), IdKey.Of("v1")).Allowed, "downloaded with whatever content");
+            Assert.DoesNotContain(records.RecordedChildren(IdKey.Of("root")), c => c.Id == "file");
+            Assert.True(records.Vouches(ObservedItem.Gone(IdKey.Of("file"))));
+        }
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public void A_removal_is_kept_while_another_computers_older_record_would_bring_the_item_back()
+    {
+        // The other computer made the file; this one removes it.
+        var here = New();
+        var there = New();
+        there.RecordPresent("file", "root", "Report.odt", false, "v1", ContentA);
+        var theirs = there.NextFiles();
+        there.Written(theirs, there.ChangeCount);
+        Assert.All(theirs, f => here.Received(f));
+        here.RecordRemoved("file");
+        var mine = here.NextFiles();
+        here.Written(mine, here.ChangeCount);
+
+        // The other computer has not read the removal (it is away, or no longer used: its files stay on the Drive).
+        // However long ago the removal was, it is kept, or the other computer's "it is there" would count again.
+        _now += ChangeRecords.RemovalKeptFor + TimeSpan.FromDays(1);
+        for (var i = 0; i < 2001; i++)
+        {
+            here.RecordPresent($"n{i}", "root", $"n{i}", false, "v1", null);
+        }
+
+        var later = here.NextFiles();
+        Assert.Contains(later[0].Entries, e => e.Item == IdKey.Of("file") && e.Removed);
+        here.Written(later, here.ChangeCount);
+        Assert.False(here.Vouches(Seen("file", "root", "Report.odt", "v1")), "put back by the server");
+
+        // The other computer catches up: its own record of the file becomes the removal, and goes out in its next file.
+        Assert.All(later, f => Assert.Equal(ReceivedFile.Taken, there.Received(f)));
+        Assert.True(there.HasUnsentChanges);
+        var caughtUp = Assert.Single(there.NextFiles());
+        Assert.Contains(caughtUp.Entries, e => e.Item == IdKey.Of("file") && e.Removed);
+        there.Written([caughtUp], there.ChangeCount);
+        Assert.Equal(ReceivedFile.Taken, here.Received(caughtUp));
+
+        // Now nothing says the file is there, and the removal is dropped with this computer's next file of all entries.
+        for (var i = 0; i < 2001; i++)
+        {
+            here.RecordPresent($"m{i}", "root", $"m{i}", false, "v1", null);
+        }
+
+        Assert.DoesNotContain(here.NextFiles()[0].Entries, e => e.Item == IdKey.Of("file"));
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public void An_answer_counts_only_for_the_change_it_was_given_for()
+    {
+        var records = New();
+        records.AddStarting("file", "root", "a.txt", false, "v1");
+        records.Hold("file", 1, Seen("file", "root", "b.txt", "v1"), "b.txt");
+        var shown = Assert.Single(records.Held);
+
+        // Before the user answers, the server changes the item again: another change, held from now, with another token.
+        _now += TimeSpan.FromMinutes(10);
+        records.Hold("file", 1, Seen("file", "elsewhere", "b.txt", "v1"), "b.txt");
+        var now = Assert.Single(records.Held);
+        Assert.NotEqual(shown.Token, now.Token);
+        Assert.Equal(_now, now.SinceUtc);
+
+        Assert.Null(records.Accept(IdKey.Of("file"), shown.Token));
+        Assert.Single(records.Held);
+        Assert.False(records.Vouches(Seen("file", "elsewhere", "b.txt", "v1")));
+
+        // The same state seen again keeps its time and its token.
+        records.Hold("file", 1, Seen("file", "elsewhere", "b.txt", "v1"), "b.txt");
+        Assert.Equal(now.Token, Assert.Single(records.Held).Token);
+        Assert.NotNull(records.Accept(IdKey.Of("file"), now.Token));
+        Assert.True(records.Vouches(Seen("file", "elsewhere", "b.txt", "v1")));
+    }
+
+    [Fact]
+    public void An_accepted_change_waits_to_be_passed_on_until_the_engine_has_been_shown_the_item()
+    {
+        var records = New();
+        records.AddStarting("file", "root", "a.txt", false, "v1");
+        records.AddStarting("gone", "root", "gone.txt", false, "v1");
+        records.Hold("file", 1, Seen("file", "root", "b.txt", "v1"), "b.txt");
+        records.Hold("gone", 1, ObservedItem.Gone(IdKey.Of("gone")), string.Empty);
+
+        records.Accept(IdKey.Of("file"));
+        records.Accept(IdKey.Of("gone"));
+        Assert.Equal([("file", false), ("gone", true)], records.PendingReleases.Order());
+
+        // Kept across a restart: a change that could not be passed on before DA Drive stopped is passed on after.
+        var restored = New();
+        restored.Restore(records.Serialize());
+        Assert.Equal([("file", false), ("gone", true)], restored.PendingReleases.Order());
+
+        // The engine is shown the item as accepted: done. An item that has changed again is held, not passed on.
+        restored.Passed(Seen("file", "root", "b.txt", "v1"));
+        Assert.Equal([("gone", true)], restored.PendingReleases);
+        restored.Hold("gone", 1, Seen("gone", "root", "back.txt", "v9"), "back.txt");
+        Assert.Empty(restored.PendingReleases);
+    }
+
+    [Fact]
+    public void Records_kept_by_the_first_version_still_read()
+    {
+        // The first format: no newest-file-of-changes number per computer, and no changes waiting to be passed on.
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write((byte)1);
+            writer.Write(7L);
+            writer.Write(5L);
+            writer.Write(3L);
+            writer.Write(3L);
+            writer.Write("records-folder");
+            writer.Write7BitEncodedInt(0); // own
+            writer.Write7BitEncodedInt(0); // own since the last file of all
+            writer.Write7BitEncodedInt(1); // found at the start
+            Key(writer, "file");
+            Key(writer, "root");
+            Key(writer, "v1");
+            writer.Write((byte)0);
+            writer.Write7BitEncodedInt64(0);
+            writer.Write(_now.ToBinary());
+            writer.Write("a.txt");
+            writer.Write7BitEncodedInt(1); // other computers
+            writer.Write(Guid.NewGuid().ToByteArray(bigEndian: true));
+            writer.Write("desktop");
+            writer.Write(4L);
+            writer.Write(6L);
+            writer.Write(_now.ToBinary());
+            writer.Write7BitEncodedInt(0);
+            writer.Write7BitEncodedInt(0);
+            writer.Write7BitEncodedInt(0); // ids
+            writer.Write7BitEncodedInt(0); // accepted
+            writer.Write7BitEncodedInt(0); // bad content
+            writer.Write7BitEncodedInt(0); // held
+            writer.Write7BitEncodedInt(1); // started roots
+            writer.Write("root");
+        }
+
+        var records = New();
+        records.Restore(stream.ToArray());
+
+        Assert.True(records.Vouches(Seen("file", "root", "a.txt", "v1")));
+        Assert.True(records.HasStarted("root"));
+        Assert.Equal("desktop", Assert.Single(records.OtherComputers).Name);
+        Assert.Empty(records.PendingReleases);
+        Assert.True(records.HasWrittenAll);
+
+        static void Key(BinaryWriter writer, string id)
+        {
+            Span<byte> buffer = stackalloc byte[16];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(buffer, IdKey.Of(id));
+            writer.Write(buffer);
+        }
+    }
+
+    [Fact]
+    public void What_is_kept_only_to_find_items_by_goes_with_them()
+    {
+        var records = New();
+        records.AddStarting("folder", "root", "Work", true, null);
+        records.AddStarting("inside", "folder", "a.txt", false, "v1");
+        records.AddStarting("elsewhere", "other-root", "b.txt", false, "v1");
+        records.Remember("seen once");
+        records.MarkStarted("root");
+
+        // The sync folder is no longer synced: what was found in it goes, and what is in another sync folder stays.
+        records.ForgetStarted("root");
+        Assert.Equal(1, records.StartingCount);
+        Assert.True(records.Vouches(Seen("elsewhere", "other-root", "b.txt", "v1")));
+
+        // The Drive IDs of items nothing speaks of any more are not kept for ever.
+        records.Compact();
+        Assert.Null(records.IdOf(IdKey.Of("seen once")));
+        Assert.Null(records.IdOf(IdKey.Of("inside")));
+        Assert.Equal("elsewhere", records.IdOf(IdKey.Of("elsewhere")));
     }
 
     [Fact]

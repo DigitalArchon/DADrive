@@ -17,12 +17,15 @@ namespace DADrive.Core.Records;
 /// <param name="folderId">The sync folder, for the list of held changes.</param>
 /// <param name="syncRootId">The sync folder's Drive folder: only what is inside it is the engine's concern.</param>
 /// <param name="recordsChanged">Told when the change feed shows a change in the records folder: another computer wrote.</param>
-internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, string syncRootId, Action recordsChanged)
+/// <param name="driveRootId">The top folder of the Drive, where the folder of record files is; null if not known.</param>
+internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, string syncRootId, Action recordsChanged, string? driveRootId = null)
 {
     private readonly Func<ChangeRecords?> _records = records;
     private readonly int _folderId = folderId;
     private readonly Action _recordsChanged = recordsChanged;
     private readonly UInt128 _root = IdKey.Of(syncRootId);
+    private readonly string? _driveRootId = driveRootId;
+    private volatile string? _recordsFolderSeen;
 
     public IRemoteFileSystemClientFactory Wrap(IRemoteFileSystemClientFactory inner) => new GatedFiles(inner, this);
 
@@ -33,54 +36,87 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     private static NodeInfo<string> Placeholder(bool isFolder, string id, string parentId) =>
         (isFolder ? NodeInfo<string>.Directory() : NodeInfo<string>.File()).WithId(id).WithParentId(parentId).AsHeld();
 
-    /// <summary>A folder's listing, with what no DA Drive recorded held, and what was recorded here but is missing held too.</summary>
+    /// <summary>
+    /// A folder's listing, with what no DA Drive recorded held, and what was recorded here but is missing held too. Each
+    /// child is judged as being in the folder that was listed, which is where the engine puts it, whatever parent the
+    /// Drive names for it: an item shown in one folder while it says it is in another has been moved, as far as this
+    /// computer goes.
+    /// </summary>
     private async IAsyncEnumerable<NodeInfo<string>> GateListing(NodeInfo<string> folder, IAsyncEnumerable<NodeInfo<string>> listing, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var target = _records();
-        if (target is null || folder.Id is not { Length: > 0 } folderDriveId)
+        var folderDriveId = folder.Id is { Length: > 0 } ? folder.Id : null;
+        var listed = new HashSet<UInt128>();
+        var enumerator = listing.GetAsyncEnumerator(cancellationToken);
+        await using (enumerator.ConfigureAwait(false))
         {
-            await foreach (var child in listing.WithCancellation(cancellationToken).ConfigureAwait(false))
+            while (true)
             {
-                yield return child;
-            }
+                NodeInfo<string> child;
+                try
+                {
+                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        break;
+                    }
 
-            yield break;
+                    child = enumerator.Current;
+                }
+                catch (FileSystemClientException<string> ex) when (target is not null && HoldsMissing(target, ex))
+                {
+                    throw Unrecorded(ex.ObjectId);
+                }
+
+                if (child.Id is not { Length: > 0 } id)
+                {
+                    yield return child;
+                    continue;
+                }
+
+                // The record files are DA Drive's own business, never a sync folder's (a sync folder may be the Drive's
+                // top): left out whether change records are on here or not, so they are never synced as files.
+                if (id == target?.RecordsFolderId)
+                {
+                    continue;
+                }
+
+                if (IsRecordsFolder(folderDriveId, child))
+                {
+                    _recordsFolderSeen = id;
+                    continue;
+                }
+
+                if (target is null || folderDriveId is null)
+                {
+                    yield return child;
+                    continue;
+                }
+
+                listed.Add(IdKey.Of(id));
+                if (child.IsHeld)
+                {
+                    yield return child;
+                    continue;
+                }
+
+                var seen = Observe(id, folderDriveId, child.Name, IsFolder(child.Attributes), child.RevisionId);
+                target.Remember(id);
+                if (target.Vouches(seen))
+                {
+                    target.Passed(seen);
+                    yield return child;
+                }
+                else
+                {
+                    target.Hold(id, _folderId, seen, child.Name);
+                    yield return Placeholder(seen.IsFolder, id, folderDriveId);
+                }
+            }
         }
 
-        var listed = new HashSet<UInt128>();
-        await foreach (var child in listing.WithCancellation(cancellationToken).ConfigureAwait(false))
+        if (target is null || folderDriveId is null)
         {
-            if (child.Id is not { Length: > 0 } id)
-            {
-                yield return child;
-                continue;
-            }
-
-            // The record files are DA Drive's own business, never a sync folder's (a sync folder may be the Drive's top).
-            if (id == target.RecordsFolderId)
-            {
-                continue;
-            }
-
-            listed.Add(IdKey.Of(id));
-            if (child.IsHeld)
-            {
-                yield return child;
-                continue;
-            }
-
-            var seen = Observe(id, child.ParentId ?? folderDriveId, child.Name, IsFolder(child.Attributes), child.RevisionId);
-            target.Remember(id);
-            if (target.Vouches(seen))
-            {
-                target.Passed(seen);
-                yield return child;
-            }
-            else
-            {
-                target.Hold(id, _folderId, seen, child.Name);
-                yield return Placeholder(seen.IsFolder, id, folderDriveId);
-            }
+            yield break;
         }
 
         // Only a listing read to the end says what is missing. An item recorded as here that the Drive no longer shows
@@ -103,6 +139,118 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             yield return Placeholder(isFolder, id, folderDriveId);
         }
     }
+
+    /// <summary>
+    /// One item read again on its own (the engine does this for an item it is unsure of): the engine keeps the item
+    /// where it has it and takes its name and version from the answer, so that is what is judged. An answer no DA Drive
+    /// recorded is held, and the engine is told to try again later, which leaves the item as it was.
+    /// </summary>
+    private NodeInfo<string> GateInfo(ChangeRecords target, NodeInfo<string> asked, NodeInfo<string> fresh)
+    {
+        var id = fresh.Id is { Length: > 0 } ? fresh.Id : asked.Id;
+        if (id is not { Length: > 0 } || fresh.IsHeld)
+        {
+            return fresh;
+        }
+
+        var item = IdKey.Of(id);
+        if (item == _root)
+        {
+            // The sync folder's own Drive folder: the engine takes no change to it from here.
+            return fresh;
+        }
+
+        var parent = asked.ParentId is { Length: > 0 } ? asked.ParentId : fresh.ParentId;
+        if (parent is not { Length: > 0 } || !(target.IsInside(IdKey.Of(parent), _root) || target.IsRecordedInside(item, _root)))
+        {
+            return fresh;
+        }
+
+        var seen = Observe(id, parent, fresh.Name, IsFolder(fresh.Attributes), fresh.RevisionId);
+        target.Remember(id);
+        if (target.Vouches(seen))
+        {
+            target.Passed(seen);
+
+            return fresh;
+        }
+
+        target.Hold(id, _folderId, seen, fresh.Name);
+
+        throw Unrecorded(id);
+    }
+
+    /// <summary>
+    /// Whether an answer that an item does not exist (which the engine takes as the item removed, with all inside it) is
+    /// held: it is, for an item recorded as inside this sync folder that no DA Drive recorded as removed.
+    /// </summary>
+    private bool HoldsMissing(ChangeRecords target, FileSystemClientException<string> ex)
+    {
+        if (ex.ErrorCode != FileSystemErrorCode.ObjectNotFound || ex.ObjectId is not { Length: > 0 } id)
+        {
+            return false;
+        }
+
+        var item = IdKey.Of(id);
+        if (item == _root || !target.IsRecordedInside(item, _root))
+        {
+            return false;
+        }
+
+        var gone = ObservedItem.Gone(item, target.IsFolder(item) ?? false);
+        if (target.Vouches(gone))
+        {
+            target.Passed(gone);
+
+            return false;
+        }
+
+        target.Hold(id, _folderId, gone, string.Empty);
+
+        return true;
+    }
+
+    /// <summary>The folder DA Drive keeps its record files in: a folder of that name at the top of the Drive.</summary>
+    private bool IsRecordsFolder(string? listedFolderId, NodeInfo<string> child) =>
+        _driveRootId is not null && listedFolderId == _driveRootId && IsFolder(child.Attributes)
+        && string.Equals(child.Name, DADriveService.RecordsFolderName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether a change in the feed is the folder of record files itself, or something in it, as known by its name at
+    /// the top of the Drive: never the engine's business, with change records on here or off.
+    /// </summary>
+    private bool IsOfRecordsFolder(EventLogEntry<string> entry)
+    {
+        if (_driveRootId is null)
+        {
+            return false;
+        }
+
+        if (entry.ParentId == _driveRootId && IsFolder(entry.Attributes) && string.Equals(entry.Name, DADriveService.RecordsFolderName, StringComparison.Ordinal)
+            && entry.Id is { Length: > 0 } id)
+        {
+            _recordsFolderSeen = id;
+
+            return true;
+        }
+
+        if (_recordsFolderSeen is not { } seen)
+        {
+            return false;
+        }
+
+        if (entry.ParentId == seen)
+        {
+            // A record file written: read, if change records are on here.
+            _recordsChanged();
+        }
+
+        return entry.Id == seen || entry.ParentId == seen;
+    }
+
+    /// <summary>What the engine is told in place of an answer no DA Drive recorded: it leaves its own records as they are and tries again later.</summary>
+    private static FileSystemClientException<string> Unrecorded(string? id) =>
+        new("The Drive's answer is not what a DA Drive recorded for this item", FileSystemErrorCode.IntegrityFailure, id);
 
     /// <summary>Whether a change from the feed goes on to the engine; one that does not is held.</summary>
     private bool Passes(ChangeRecords target, EventLogEntry<string> entry)
@@ -186,6 +334,26 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     {
         public override IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
             gate.GateListing(info, base.EnumerateAsync(info, cancellationToken), cancellationToken);
+
+        public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+        {
+            if (gate._records() is not { } target)
+            {
+                return await base.GetInfoAsync(info, cancellationToken).ConfigureAwait(false);
+            }
+
+            NodeInfo<string> fresh;
+            try
+            {
+                fresh = await base.GetInfoAsync(info, cancellationToken).ConfigureAwait(false);
+            }
+            catch (FileSystemClientException<string> ex) when (gate.HoldsMissing(target, ex))
+            {
+                throw Unrecorded(ex.ObjectId);
+            }
+
+            return gate.GateInfo(target, info, fresh);
+        }
 
         public override async Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
@@ -382,14 +550,9 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
 
         private void OnEntries(object? sender, EventLogEntriesReceivedEventArgs<string> args)
         {
-            if (_gate._records() is not { } target)
-            {
-                LogEntriesReceived?.Invoke(this, args);
-
-                return;
-            }
-
-            var kept = args.Entries.Where(entry => _gate.Passes(target, entry)).ToList();
+            var target = _gate._records();
+            // The records' own check comes first: it is what notices another computer writing its record files.
+            var kept = args.Entries.Where(entry => (target is null || _gate.Passes(target, entry)) && !_gate.IsOfRecordsFolder(entry)).ToList();
             if (kept.Count == args.Entries.Count)
             {
                 LogEntriesReceived?.Invoke(this, args);

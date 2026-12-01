@@ -191,23 +191,20 @@ public sealed partial class AccountViewModel
     }
 
     [RelayCommand]
-    private Task AcceptChangeAsync(HeldChangeRow row) => TryAsync(() => Service.CallAsync(Methods.AcceptHeldChange, new RemoteIdRequest(row.Id)));
+    private Task AcceptChangeAsync(HeldChangeRow row) => TryAsync(() => Service.CallAsync(Methods.AcceptHeldChange, new HeldChangeRequest(row.Id, row.Token)));
 
+    // Exactly the changes listed here, each as it is listed: one that has changed since, or is not listed, stays held.
     [RelayCommand]
-    private Task AcceptAllChangesAsync() => TryAsync(async () =>
-    {
-        foreach (var folder in HeldChanges.Select(c => c.FolderId).Distinct().ToList())
-        {
-            await Service.CallAsync(Methods.AcceptHeldChanges, new FolderIdRequest(folder));
-        }
-    });
+    private Task AcceptAllChangesAsync() => TryAsync(() => Service.CallAsync(
+        Methods.AcceptHeldChanges,
+        new HeldChangesRequest([.. HeldChanges.Select(c => new HeldChangeRequest(c.Id, c.Token))])));
 
     [RelayCommand]
     private Task ReadRecordsNowAsync() => TryAsync(() => Service.CallAsync(Methods.ReadRecordsNow));
 }
 
 /// <summary>A held change as the Account page lists it.</summary>
-public sealed record HeldChangeRow(string Id, int FolderId, string Title, string What, string Detail)
+public sealed record HeldChangeRow(string Id, int FolderId, string Title, string What, string Detail, string Token)
 {
     public static HeldChangeRow From(HeldChangeInfo change)
     {
@@ -222,6 +219,6 @@ public sealed record HeldChangeRow(string Id, int FolderId, string Title, string
 
         var since = change.SinceUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
 
-        return new HeldChangeRow(change.Id, change.FolderId, change.Name, what, $"In {change.Folder}. Held since {since}.");
+        return new HeldChangeRow(change.Id, change.FolderId, change.Name, what, $"In {change.Folder}. Held since {since}.", change.Token);
     }
 }

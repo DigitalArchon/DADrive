@@ -29,6 +29,15 @@ public sealed partial class DADriveService
     private static readonly TimeSpan RecordsTransferLimit = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan RecordsSaveLimit = TimeSpan.FromSeconds(10);
 
+    /// <summary>How long turning change records off waits for this computer's last record file to go up: the app is waiting.</summary>
+    private static readonly TimeSpan RecordsLastWriteLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>Which problem is shown when there are several: tampering first.</summary>
+    private static readonly string[] RecordsProblemOrder = ["altered", "replayed", "kept", "folder", "written", "starting"];
+
+    /// <summary>How many times a change is passed on to the engines before DA Drive stops trying (the item's next change, or its folder's next listing, takes it up).</summary>
+    private const int ReleaseAttemptsAtMost = 12;
+
     /// <summary>The change records in use; null while they are off. Every layer looks it up at each use.</summary>
     private ChangeRecords? _records;
 
@@ -37,7 +46,16 @@ public sealed partial class DADriveService
 
     private readonly SemaphoreSlim _recordsTransfer = new(1, 1);
     private readonly Dictionary<string, string> _recordsRead = new(StringComparer.Ordinal);
-    private (string Kind, string Text)? _recordsProblem;
+    private readonly Dictionary<string, string> _recordsProblems = new(StringComparer.Ordinal);
+
+    /// <summary>Other computers' record files that did not check out, and those put back older, by name, until each reads right again.</summary>
+    private readonly HashSet<string> _recordsAltered = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _recordsReplayed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _releaseAttempts = new(StringComparer.Ordinal);
+    private readonly Lock _recordsSaveOrder = new();
+    private long _recordsSaveAsked;
+    private long _recordsSaveDone;
+    private int _recordsWriteFailures;
     private string? _recordsProgress;
     private bool _recordsWriteScheduled;
     private bool _recordsReadScheduled;
@@ -48,6 +66,9 @@ public sealed partial class DADriveService
 
     /// <summary>How long after the change feed shows another computer's write its records are read. Shorter in tests.</summary>
     internal static TimeSpan RecordsReadDelay { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long after the sync folders could not all be read on the Drive DA Drive first tries again (then longer each time). Shorter in tests.</summary>
+    internal static TimeSpan RecordsStartingRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>How long a held change waits for a DA Drive's record before it is shown to the user. Shorter in tests.</summary>
     internal static TimeSpan HeldChangeGrace { get; set; } = TimeSpan.FromMinutes(2);
@@ -89,49 +110,78 @@ public sealed partial class DADriveService
             return;
         }
 
-        // What this computer did and has not yet written goes up first, as far as it can in time.
-        await WriteRecordsAsync(cancellationToken).ConfigureAwait(false);
+        // What this computer did and has not yet written goes up first, as far as it can in a short time: the app is
+        // waiting for the answer.
+        using (var brief = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            brief.CancelAfter(RecordsLastWriteLimit);
+            try
+            {
+                await WriteRecordsAsync(brief.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("Change records turned off before this computer's last record file was written");
+            }
+        }
+
         var held = records.Held;
+        var waiting = records.PendingReleases;
         lock (_lock)
         {
             _records = null;
-            _recordsLearning.Clear();
-            _recordsProblem = null;
-            _recordsProgress = null;
-            _recordsRead.Clear();
+            ClearRecordsRunState();
         }
 
         records.Changed -= OnRecordsChanged;
         records.HeldChanged -= OnRecordsHeldChanged;
         ForgetRecords();
+        OnChanged();
 
-        // What was held only by the records goes on to the engines as it is.
-        await ReleaseAsync([.. held.Select(h => (h.Id, h.Seen.Removed))], cancellationToken).ConfigureAwait(false);
+        // What was held only by the records goes on to the engines as it is. Not waited for: it asks the Drive.
+        _ = ReleaseAsync([.. held.Select(h => (h.Id, h.Seen.Removed)), .. waiting], _stopping.Token);
+    }
+
+    /// <summary>What is kept while change records run, forgotten when they stop. Called under the lock.</summary>
+    private void ClearRecordsRunState()
+    {
+        _recordsLearning.Clear();
+        _recordsProblems.Clear();
+        _recordsAltered.Clear();
+        _recordsReplayed.Clear();
+        _releaseAttempts.Clear();
+        _recordsProgress = null;
+        _recordsRead.Clear();
+        _recordsWriteFailures = 0;
+    }
+
+    /// <summary>
+    /// The user looked at a held change and accepts it: it syncs here, and is recorded for the other computers. The
+    /// answer counts only for the change as it was shown: if the item has changed again since, it is refused.
+    /// </summary>
+    /// <param name="token">What the state gave for the change shown (<see cref="HeldChangeInfo.Token"/>).</param>
+    public async Task AcceptHeldChangeAsync(string id, string token, CancellationToken cancellationToken)
+    {
+        var records = _records ?? throw new ServiceException("Change records are off");
+        if (records.Accept(IdKey.Of(id), token) is null)
+        {
+            throw new ServiceException("That change is no longer held as it was shown. Look at the list again.");
+        }
+
+        await ReleasePendingAsync(records, cancellationToken).ConfigureAwait(false);
         OnChanged();
     }
 
-    /// <summary>The user looked at a held change and accepts it: it syncs here, and is recorded for the other computers.</summary>
-    public async Task AcceptHeldChangeAsync(string id, CancellationToken cancellationToken)
+    /// <summary>Accepts the held changes the app has shown, each as it was shown; one that has changed since stays held.</summary>
+    /// <returns>How many were accepted.</returns>
+    public async Task<int> AcceptHeldChangesAsync(IReadOnlyList<(string Id, string Token)> shown, CancellationToken cancellationToken)
     {
         var records = _records ?? throw new ServiceException("Change records are off");
-        var accepted = records.Accept(IdKey.Of(id)) ?? throw new ServiceException("That change is no longer held");
-        await ReleaseAsync([(accepted.Id, accepted.Seen.Removed)], cancellationToken).ConfigureAwait(false);
+        var accepted = shown.Count(change => records.Accept(IdKey.Of(change.Id), change.Token) is not null);
+        await ReleasePendingAsync(records, cancellationToken).ConfigureAwait(false);
         OnChanged();
-    }
 
-    /// <summary>Accepts every held change of a sync folder that the app has shown.</summary>
-    public async Task AcceptHeldChangesAsync(int folderId, CancellationToken cancellationToken)
-    {
-        var records = _records ?? throw new ServiceException("Change records are off");
-        var shownBefore = DateTime.UtcNow - HeldChangeGrace;
-        var accepted = records.Held
-            .Where(h => h.FolderId == folderId && h.SinceUtc <= shownBefore)
-            .Select(h => records.Accept(h.Seen.Item))
-            .OfType<HeldChange>()
-            .Select(h => (h.Id, h.Seen.Removed))
-            .ToList();
-        await ReleaseAsync(accepted, cancellationToken).ConfigureAwait(false);
-        OnChanged();
+        return accepted;
     }
 
     /// <summary>Reads the other computers' record files now (also done whenever the change feed shows one written).</summary>
@@ -158,6 +208,12 @@ public sealed partial class DADriveService
             if (_records is not null)
             {
                 throw new ServiceException("Change records are already on");
+            }
+
+            // Nothing from an earlier try that did not finish: a file it read would not be read again for these records.
+            lock (_lock)
+            {
+                ClearRecordsRunState();
             }
 
             var computer = Guid.NewGuid();
@@ -202,7 +258,7 @@ public sealed partial class DADriveService
             lock (_lock)
             {
                 _records = records;
-                _recordsProblem = null;
+                _recordsProblems.Clear();
                 foreach (var folder in _folders.Folders)
                 {
                     _recordsLearning.Add(folder.Id);
@@ -225,7 +281,7 @@ public sealed partial class DADriveService
     /// Reads every item in the given sync folders on the Drive and takes it as found, then holds the folders' engines to
     /// the records. Runs in the background; until it is done the engines take what they see as found too.
     /// </summary>
-    private async Task ReadStartingPointAsync(ChangeRecords records, IDriveBackend backend, IReadOnlyList<SyncFolder> folders, bool turningOn)
+    private async Task ReadStartingPointAsync(ChangeRecords records, IDriveBackend backend, IReadOnlyList<SyncFolder> folders, bool turningOn, int attempt = 0)
     {
         var count = 0;
         try
@@ -248,7 +304,8 @@ public sealed partial class DADriveService
                         }
 
                         var isFolder = child.Attributes.HasFlag(FileAttributes.Directory);
-                        records.AddStarting(id, child.ParentId ?? current, child.Name, isFolder, child.RevisionId);
+                        // As in the folder it was listed in, which is where the engine has it, whatever parent the Drive names for it.
+                        records.AddStarting(id, current, child.Name, isFolder, child.RevisionId);
                         if (isFolder)
                         {
                             pending.Push(id);
@@ -279,10 +336,40 @@ public sealed partial class DADriveService
             lock (_lock)
             {
                 _recordsProgress = null;
-                _recordsProblem = ("starting", "Not all of the sync folders could be read on the Drive, so change records are not checked in them yet. DA Drive tries again when it next starts.");
+                if (_records == records)
+                {
+                    _recordsProblems["starting"] = "Not all of the sync folders could be read on the Drive, so changes in them are not checked against the change records yet. DA Drive keeps trying.";
+                }
             }
 
             OnChanged();
+
+            // Tried again, later each time: until a folder has been read through, its engine is not held to the records.
+            var delay = TimeSpan.FromTicks(Math.Min(RecordsStartingRetryDelay.Ticks << Math.Min(attempt, 5), TimeSpan.FromMinutes(15).Ticks));
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(delay, _stopping.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                List<SyncFolder> left;
+                lock (_lock)
+                {
+                    left = _records == records && _backend == backend
+                        ? [.. _folders.Folders.Where(f => _recordsLearning.Contains(f.Id) && !records.HasStarted(f.RemoteFolderId))]
+                        : [];
+                }
+
+                if (left.Count > 0)
+                {
+                    await ReadStartingPointAsync(records, backend, left, turningOn, attempt + 1).ConfigureAwait(false);
+                }
+            });
 
             return;
         }
@@ -369,6 +456,9 @@ public sealed partial class DADriveService
                     await backend.WaitUntilReadyAsync(_stopping.Token).ConfigureAwait(false);
                     await ReadRecordsAsync(_stopping.Token).ConfigureAwait(false);
                     await WriteRecordsAsync(_stopping.Token).ConfigureAwait(false);
+
+                    // What was accepted or recorded before DA Drive last stopped, and had not reached the engines.
+                    await ReleasePendingAsync(records, _stopping.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
                 {
@@ -383,7 +473,7 @@ public sealed partial class DADriveService
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or Secrets.VaultItemUnreadableException)
         {
             _logger.LogWarning("The change records kept here could not be read: {ExceptionType}", ex.GetType().Name);
-            _recordsProblem = ("kept", "The change records kept on this computer could not be read. Turn change records off and join again with the code.");
+            SetRecordsProblem("kept", "The change records kept on this computer could not be read, so nothing is checked against them. Turn change records off and join again with the code.");
         }
     }
 
@@ -406,7 +496,7 @@ public sealed partial class DADriveService
     /// <summary>The engine's view of the Drive for a sync folder, with change records (when on) in between.</summary>
     private (Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory> Files, Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory> Events) RecordsLayers(SyncFolder folder)
     {
-        var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead);
+        var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId);
 
         return (
             files => gate.Wrap(new RecordingFileSystemClientFactory(files, () => _records)),
@@ -438,6 +528,12 @@ public sealed partial class DADriveService
                 if (_records is { } records && records.Held.Count > 0)
                 {
                     await ReadRecordsAsync(_stopping.Token).ConfigureAwait(false);
+                }
+
+                // A change accepted or since recorded that the engines have not been shown yet (the Drive did not answer).
+                if (_records is { } waiting)
+                {
+                    await ReleasePendingAsync(waiting, _stopping.Token).ConfigureAwait(false);
                 }
             }
         }
@@ -496,33 +592,64 @@ public sealed partial class DADriveService
         });
     }
 
-    /// <summary>Writes the records kept here to the vault, within a limit; one that does not finish in time is let go of.</summary>
-    private void SaveRecords()
+    /// <summary>
+    /// Writes the records kept here to the vault, within a limit; one that does not finish in time is let go of. Saves
+    /// happen one after another and each writes the records as they are when its turn comes, so one that was let go of
+    /// and lands late never puts an older state over a newer one; nor is anything written once records are off.
+    /// </summary>
+    /// <returns>Whether the records were saved within the limit.</returns>
+    private bool SaveRecords()
     {
         if (_records is not { } records || _vault is not { } vault)
         {
-            return;
+            return false;
         }
 
+        var asked = Interlocked.Increment(ref _recordsSaveAsked);
         var saving = Task.Run(() =>
         {
-            try
+            lock (_recordsSaveOrder)
             {
-                vault.Write(RecordsStateItem, records.Serialize());
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
-            {
-                _logger.LogWarning("The change records could not be saved: {ExceptionType}", ex.GetType().Name);
+                if (!ReferenceEquals(_records, records))
+                {
+                    return false;
+                }
+
+                if (asked < _recordsSaveDone)
+                {
+                    // A save asked for later has already written what there was.
+                    return true;
+                }
+
+                try
+                {
+                    var latest = Interlocked.Read(ref _recordsSaveAsked);
+                    records.Compact();
+                    vault.Write(RecordsStateItem, records.Serialize());
+                    _recordsSaveDone = latest;
+
+                    return true;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+                {
+                    _logger.LogWarning("The change records could not be saved: {ExceptionType}", ex.GetType().Name);
+
+                    return false;
+                }
             }
         });
 
         if (!saving.Wait(RecordsSaveLimit))
         {
             _logger.LogWarning("Saving the change records did not finish in time");
+
+            return false;
         }
+
+        return saving.Result;
     }
 
-    private void ScheduleRecordsWrite()
+    private void ScheduleRecordsWrite(TimeSpan? after = null)
     {
         lock (_lock)
         {
@@ -538,7 +665,7 @@ public sealed partial class DADriveService
         {
             try
             {
-                await Task.Delay(RecordsWriteDelay, _stopping.Token).ConfigureAwait(false);
+                await Task.Delay(after ?? RecordsWriteDelay, _stopping.Token).ConfigureAwait(false);
                 lock (_lock)
                 {
                     _recordsWriteScheduled = false;
@@ -604,7 +731,13 @@ public sealed partial class DADriveService
             var changeCount = records.ChangeCount;
             var files = records.NextFiles();
             records.Reserve(files);
-            SaveRecords();
+            if (!SaveRecords())
+            {
+                // The numbers these files take must be kept here before the files go up: after a crash they would be
+                // given out again, and the other computers would refuse this computer's files as older ones put back.
+                throw new IOException("The change records could not be saved before writing them to the Drive");
+            }
+
             var client = RawClient(backend);
             var existing = new Dictionary<string, NodeInfo<string>>(StringComparer.Ordinal);
             await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), limit.Token).ConfigureAwait(false))
@@ -625,12 +758,27 @@ public sealed partial class DADriveService
             // Kept here before the next file is made from it: a crash now must not reuse a sequence number.
             records.Written(files, changeCount);
             SaveRecords();
+            Interlocked.Exchange(ref _recordsWriteFailures, 0);
             ClearRecordsProblem("written");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("The change records could not be written: {ExceptionType}", ex.GetType().Name);
-            ScheduleRecordsWrite();
+            var failures = Interlocked.Increment(ref _recordsWriteFailures);
+            if (failures >= 3 && ReferenceEquals(_records, records))
+            {
+                SetRecordsProblem("written", "This computer's change records could not be written to the Drive, so your other computers hold the changes made here until they can be. DA Drive keeps trying.");
+                OnChanged();
+            }
+
+            // The folder the files go in may be gone (removed on the web, or by the server): looked for now and then.
+            if (failures % 6 == 1)
+            {
+                await RestoreRecordsFolderAsync(records, backend, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Tried again, later each time while it keeps failing.
+            ScheduleRecordsWrite(TimeSpan.FromTicks(Math.Min(RecordsWriteDelay.Ticks << Math.Min(failures, 7), TimeSpan.FromMinutes(15).Ticks)));
         }
         finally
         {
@@ -660,6 +808,11 @@ public sealed partial class DADriveService
             limit.CancelAfter(RecordsTransferLimit);
             await ReadRecordFilesAsync(RawClient(backend), records, limit.Token).ConfigureAwait(false);
         }
+        catch (FileSystemClientException<string> ex) when (ex.ErrorCode == FileSystemErrorCode.ObjectNotFound)
+        {
+            _logger.LogInformation("The folder of record files was not found on the Drive");
+            await RestoreRecordsFolderAsync(records, backend, cancellationToken).ConfigureAwait(false);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("The change records could not be read: {ExceptionType}", ex.GetType().Name);
@@ -669,25 +822,74 @@ public sealed partial class DADriveService
             _recordsTransfer.Release();
         }
 
-        var vouched = records.TakeVouched();
-        if (vouched.Count > 0)
+        if (records.TakeVouched().Count > 0)
         {
-            await ReleaseAsync([.. vouched.Select(h => (h.Id, h.Seen.Removed))], cancellationToken).ConfigureAwait(false);
+            await ReleasePendingAsync(records, cancellationToken).ConfigureAwait(false);
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// Looks for the folder of record files at the top of the Drive again. If it is gone (or is another folder now), it
+    /// is made again (or the one found is used), and this computer writes all its records to it.
+    /// </summary>
+    private async Task RestoreRecordsFolderAsync(ChangeRecords records, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(DriveChecksLimit);
+            var found = await FindRecordsFolderAsync(RawClient(backend), backend, create: true, limit.Token).ConfigureAwait(false);
+            if (found is null || found == records.RecordsFolderId || !ReferenceEquals(_records, records))
+            {
+                return;
+            }
+
+            _logger.LogWarning("The folder of record files was not where it was on the Drive: this computer's records are written again");
+            records.RecordsFolderId = found;
+            records.WriteAllAgain();
+            lock (_lock)
+            {
+                _recordsRead.Clear();
+                _recordsProblems["folder"] = $"The \"{RecordsFolderName}\" folder on the Drive was removed, not by DA Drive. DA Drive has made it again and writes this computer's records to it; your other computers do the same.";
+            }
+
+            OnChanged();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("The folder of record files could not be looked for: {ExceptionType}", ex.GetType().Name);
+        }
     }
 
     /// <summary>Reads the record files in the records folder; returns how many were of this group, and how many of another.</summary>
     private async Task<(int Ours, int Others)> ReadRecordFilesAsync(IFileSystemClient<string> client, ChangeRecords records, CancellationToken cancellationToken)
     {
         var files = new List<NodeInfo<string>>();
+        var ownListed = false;
         await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(records.RecordsFolderId!), cancellationToken).ConfigureAwait(false))
         {
-            if (!child.IsHeld && !child.Attributes.HasFlag(FileAttributes.Directory) && ParseFileName(child.Name) is { } owner && owner.Computer != records.Computer)
+            if (child.IsHeld || child.Attributes.HasFlag(FileAttributes.Directory) || ParseFileName(child.Name) is not { } owner)
+            {
+                continue;
+            }
+
+            if (owner.Computer == records.Computer)
+            {
+                ownListed |= owner.Kind == RecordsFileKind.Base;
+            }
+            else
             {
                 files.Add(child);
             }
+        }
+
+        if (!ownListed && records.HasWrittenAll)
+        {
+            // This computer's own files are gone from the Drive (removed there, or their folder made anew): written again.
+            _logger.LogWarning("This computer's record files were not on the Drive: they are written again");
+            records.WriteAllAgain();
         }
 
         var (ours, others) = (0, 0);
@@ -719,38 +921,108 @@ public sealed partial class DADriveService
                     throw new RecordsFileException("A record file under another computer's name");
                 }
 
-                records.Received(parsed);
+                var result = records.Received(parsed);
                 lock (_lock)
                 {
                     _recordsRead[file.Name] = version;
+                    _recordsAltered.Remove(file.Name);
+                    if (result == ReceivedFile.Older)
+                    {
+                        _recordsReplayed.Add(file.Name);
+                    }
+                    else
+                    {
+                        _recordsReplayed.Remove(file.Name);
+                    }
                 }
 
-                ClearRecordsProblem("altered");
+                if (result == ReceivedFile.Older)
+                {
+                    _logger.LogWarning("A record file on the Drive is older than the one read from that computer before: not used");
+                }
             }
             catch (RecordsFileException ex)
             {
                 // Locked with this group's code, yet it does not check out: altered on the Drive, or put under another
-                // computer's name. Never used, and the user is told: this is what tampering looks like.
+                // computer's name. Never used, and the user is told: this is what tampering looks like. It stays told
+                // until this very file reads right again; another file reading right says nothing about this one.
                 _logger.LogWarning("A record file on the Drive does not check out: {Reason}", ex.Message);
                 lock (_lock)
                 {
-                    _recordsProblem = ("altered", "One of your other computers' record files on the Drive has been changed by something other than DA Drive, so it is not used. Changes that computer made are held for you to look at.");
+                    _recordsAltered.Add(file.Name);
+                    _recordsRead[file.Name] = version;
                 }
             }
         }
 
+        lock (_lock)
+        {
+            if (ReferenceEquals(_records, records) || _records is null)
+            {
+                SetOrClear("altered", _recordsAltered.Count > 0, "One of your other computers' record files on the Drive has been changed by something other than DA Drive, so it is not used. Changes that computer made are held for you to look at.");
+                SetOrClear("replayed", _recordsReplayed.Count > 0, "An older copy of one of your other computers' record files was put back on the Drive, by something other than DA Drive. It is not used: DA Drive keeps to the newer one it had read.");
+            }
+        }
+
         return (ours, others);
+
+        void SetOrClear(string kind, bool set, string text)
+        {
+            if (set)
+            {
+                _recordsProblems[kind] = text;
+            }
+            else
+            {
+                _recordsProblems.Remove(kind);
+            }
+        }
+    }
+
+    private void SetRecordsProblem(string kind, string text)
+    {
+        lock (_lock)
+        {
+            _recordsProblems[kind] = text;
+        }
     }
 
     private void ClearRecordsProblem(string kind)
     {
         lock (_lock)
         {
-            if (_recordsProblem?.Kind == kind)
+            _recordsProblems.Remove(kind);
+        }
+    }
+
+    /// <summary>
+    /// Passes on to the engines the changes that were accepted, or recorded by another computer since they were held.
+    /// Each stays waiting until an engine has been shown the item again; one that cannot be passed on for long is given
+    /// up (its next change, or the next listing of its folder, takes it up).
+    /// </summary>
+    private async Task ReleasePendingAsync(ChangeRecords records, CancellationToken cancellationToken)
+    {
+        var pending = records.PendingReleases;
+        lock (_lock)
+        {
+            foreach (var gone in _releaseAttempts.Keys.Except(pending.Select(p => p.Id)).ToList())
             {
-                _recordsProblem = null;
+                _releaseAttempts.Remove(gone);
+            }
+
+            foreach (var (id, _) in pending)
+            {
+                var attempts = _releaseAttempts.GetValueOrDefault(id) + 1;
+                _releaseAttempts[id] = attempts;
+                if (attempts > ReleaseAttemptsAtMost)
+                {
+                    records.ForgetRelease(id);
+                    _releaseAttempts.Remove(id);
+                }
             }
         }
+
+        await ReleaseAsync(records.PendingReleases, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
@@ -847,6 +1119,8 @@ public sealed partial class DADriveService
     /// <summary>Forgets the change records kept here (the code included).</summary>
     private void ForgetRecords()
     {
+        // After any save under way (it writes nothing once records are off), but not waited for without a limit.
+        var entered = _recordsSaveOrder.TryEnter(RecordsSaveLimit);
         try
         {
             _vault?.DeleteAll("records-");
@@ -855,6 +1129,13 @@ public sealed partial class DADriveService
         {
             _logger.LogWarning("The change records kept here could not be deleted ({ExceptionType})", ex.GetType().Name);
         }
+        finally
+        {
+            if (entered)
+            {
+                _recordsSaveOrder.Exit();
+            }
+        }
     }
 
     /// <summary>What the app shows of change records. Called under the lock.</summary>
@@ -862,7 +1143,7 @@ public sealed partial class DADriveService
     {
         var records = _records;
         var folders = _folders.Folders.ToDictionary(f => f.Id, f => f.LocalPath);
-        var problem = _recordsProblem?.Text;
+        var problem = RecordsProblemOrder.Select(kind => _recordsProblems.GetValueOrDefault(kind)).FirstOrDefault(text => text is not null);
         if (records is null)
         {
             return new RecordsInfo(RecordsAvailable, false, false, null, [], problem, null, [], 0);
@@ -879,7 +1160,7 @@ public sealed partial class DADriveService
             [.. records.OtherComputers.Select(o => new RecordsComputerInfo(o.Name, o.LastReadUtc))],
             problem,
             _recordsProgress,
-            [.. held.Take(ServiceState.ListedAtMost).Select(h => new HeldChangeInfo(h.Id, h.FolderId, folders[h.FolderId], h.Name, Describe(h.Kind), h.SinceUtc))],
+            [.. held.Take(ServiceState.ListedAtMost).Select(h => new HeldChangeInfo(h.Id, h.FolderId, folders[h.FolderId], h.Name, Describe(h.Kind), h.SinceUtc, h.Token))],
             held.Count);
 
         static string Describe(HeldChangeKind kind) => kind switch
