@@ -36,41 +36,77 @@
     </Border>
     <Border Classes="card">
       <StackPanel Spacing="10">
-        <TextBlock Classes="h2" Text="Change records" />
+        <TextBlock Classes="h2" Text="DA Drive code" />
         <TextBlock Classes="wrap muted"
-                   Text="Each of your computers running DA Drive records the changes it makes on your Drive, locked with a code only your computers know. A change in a sync folder that none of them made (on the web, on your phone, in another app, or by the server itself) is then held here until you look at it, and your copy stays as it was. Proton never sees the code, so even a server that has your password cannot make a change look like one of yours." />
-        <TextBlock Classes="wrap" Text="{Binding RecordsStatus}" />
-        <TextBlock Classes="wrap small error" Text="{Binding RecordsProblem}" IsVisible="{Binding RecordsProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !RecordsOn}">
-          <Button Content="Turn on" Command="{Binding TurnOnRecordsCommand}" IsEnabled="{Binding RecordsAvailable}" IsVisible="{Binding !IsJoiningRecords}" />
-          <Button Content="Join with a code…" Command="{Binding StartJoiningRecordsCommand}" IsEnabled="{Binding RecordsAvailable}" IsVisible="{Binding !IsJoiningRecords}" />
+                   Text="One code for all your computers that run DA Drive. It is made here, never chosen and never sent anywhere, so Proton cannot have it or guess it. Change records are locked with it. Make it on one computer, keep it in a password manager, and paste it on each of the others." />
+        <TextBlock Classes="wrap" Text="{Binding CodeStatus}" />
+        <TextBlock Classes="wrap small error" Text="{Binding CodeProblem}" IsVisible="{Binding CodeProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanSetUpCode}">
+          <Button Content="Create a code" Command="{Binding CreateCodeCommand}" IsEnabled="{Binding CodeAvailable}" />
+          <Button Content="Paste the code from another computer…" Command="{Binding StartEnteringCodeCommand}" IsEnabled="{Binding CodeAvailable}" />
         </StackPanel>
-        <Border Classes="notice" IsVisible="{Binding IsJoiningRecords}">
+        <Border Classes="notice" IsVisible="{Binding IsEnteringCode}">
           <StackPanel Spacing="8">
-            <TextBlock Classes="wrap" Text="Type the code shown on your other computer (Account, Change records, Show the code)." />
-            <TextBox Text="{Binding JoinCode}" Watermark="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" FontFamily="monospace" IsUndoEnabled="False" />
+            <TextBlock Classes="wrap" Text="Paste or type the code your other computer shows (Account, DA Drive code, Show the code), or the copy in your password manager." />
+            <TextBox Text="{Binding TypedCode}" Watermark="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" FontFamily="monospace" IsUndoEnabled="False" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-              <Button Content="Cancel" Command="{Binding CancelJoiningRecordsCommand}" />
-              <Button Classes="accent" Content="Join" Command="{Binding JoinRecordsCommand}" IsEnabled="{Binding !IsSettingUpRecords}" />
+              <Button Content="Cancel" Command="{Binding CancelEnteringCodeCommand}" />
+              <Button Classes="accent" Content="Use this code" Command="{Binding EnterCodeCommand}" />
             </StackPanel>
           </StackPanel>
         </Border>
-        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsSettingUpRecords}" Height="4" />
-        <Border Classes="notice" IsVisible="{Binding IsShowingRecordsCode}">
+        <Border Classes="notice" IsVisible="{Binding IsShowingCode}">
           <StackPanel Spacing="8">
-            <TextBlock Classes="wrap" Text="Your code. Type it on each of your other computers that runs DA Drive (Account, Change records, Join with a code). It is never sent anywhere; keep a copy somewhere safe, such as a password manager." />
-            <SelectableTextBlock Text="{Binding RecordsCode}" FontFamily="monospace" FontSize="16" />
-            <Button Content="Hide it" Command="{Binding HideRecordsCodeCommand}" HorizontalAlignment="Right" />
+            <TextBlock Classes="wrap" FontWeight="SemiBold" IsVisible="{Binding IsCodeNew}"
+                       Text="This is your code. Keep it now, somewhere safe such as a password manager: what is locked with it cannot be opened without it, by you or by anyone, and Proton cannot give it back." />
+            <TextBlock Classes="wrap" Text="Paste it on each of your other computers that runs DA Drive (Account, DA Drive code). Anyone who has it and your Proton account can do what your computers can." />
+            <SelectableTextBlock Text="{Binding ShownCode}" FontFamily="monospace" FontSize="16" />
+            <TextBlock Classes="wrap small muted" Text="{Binding CopyNote}" IsVisible="{Binding CopyNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="Copy" Command="{Binding CopyCodeCommand}" />
+              <Button Content="Hide it" Command="{Binding HideCodeCommand}" />
+            </StackPanel>
           </StackPanel>
         </Border>
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasCode}">
+          <Button Content="Show the code" Command="{Binding ShowCodeCommand}" IsVisible="{Binding !IsShowingCode}" />
+          <Button Content="Forget it on this computer…" Command="{Binding AskToForgetCodeCommand}" IsVisible="{Binding !IsConfirmingForgetCode}" />
+        </StackPanel>
+        <Border Classes="notice" IsVisible="{Binding IsConfirmingForgetCode}">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="wrap"
+                       Text="Forget the code on this computer? Nothing on your Drive or your other computers changes. To use it here again you paste it again, so make sure you have it somewhere else first." />
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="Cancel" Command="{Binding CancelForgetCodeCommand}" />
+              <Button Classes="accent" Content="Forget it" Command="{Binding ForgetCodeCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Border>
+    <Border Classes="card">
+      <StackPanel Spacing="10">
+        <TextBlock Classes="h2" Text="Change records" />
+        <TextBlock Classes="wrap muted"
+                   Text="Each of your computers running DA Drive records the changes it makes on your Drive, locked with your DA Drive code. A change in a sync folder that none of them made (on the web, on your phone, in another app, or by the server itself) is then held here until you look at it, and your copy stays as it was. Proton never sees the code, so even a server that has your password cannot make a change look like one of yours." />
+        <TextBlock Classes="wrap" Text="{Binding RecordsStatus}" />
+        <TextBlock Classes="wrap small error" Text="{Binding RecordsProblem}" IsVisible="{Binding RecordsProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <TextBlock Classes="wrap small muted" IsVisible="{Binding RecordsNeedCode}"
+                   Text="Change records need your DA Drive code on this computer first: create it above, or paste the one your other computers use." />
+        <TextBlock Classes="wrap small muted" IsVisible="{Binding CanTurnOnRecords}"
+                   Text="Turn them on if this is the first of your computers to keep change records. If another one already keeps them, join it instead: joining never starts afresh, so records the server hides cannot be passed over." />
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !RecordsOn}">
+          <Button Content="Turn on" Command="{Binding TurnOnRecordsCommand}" IsEnabled="{Binding CanTurnOnRecords}" />
+          <Button Content="Join another computer's records" Command="{Binding JoinRecordsCommand}" IsEnabled="{Binding CanTurnOnRecords}" />
+        </StackPanel>
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsSettingUpRecords}" Height="4" />
         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding RecordsOn}">
-          <Button Content="Show the code" Command="{Binding ShowRecordsCodeCommand}" IsVisible="{Binding !IsShowingRecordsCode}" />
           <Button Content="Turn off…" Command="{Binding AskToTurnOffRecordsCommand}" IsVisible="{Binding !IsConfirmingRecordsOff}" />
         </StackPanel>
         <Border Classes="notice" IsVisible="{Binding IsConfirmingRecordsOff}">
           <StackPanel Spacing="10">
             <TextBlock Classes="wrap"
-                       Text="Turn change records off on this computer? It forgets the code, and changes it holds now are passed on as they are. What it recorded so far stays on the Drive for your other computers." />
+                       Text="Turn change records off on this computer? Changes it holds now are passed on as they are. What it recorded so far stays on the Drive for your other computers, and the code stays on this computer." />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelTurnOffRecordsCommand}" />
               <Button Classes="accent" Content="Turn off" Command="{Binding TurnOffRecordsCommand}" />

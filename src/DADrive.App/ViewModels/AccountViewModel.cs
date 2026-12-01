@@ -81,7 +81,8 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         }
 
         HasHeldItems = HeldItems.Count > 0;
-        UpdateRecords(state.Records);
+        UpdateCode(state.Code);
+        UpdateRecords(state.Records, state.Code);
     }
 
     internal static string DescribeCheck(DriveCheckInfo? check, int held)

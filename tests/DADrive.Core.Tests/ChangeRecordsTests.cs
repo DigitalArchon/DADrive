@@ -8,7 +8,7 @@ namespace DADrive.Core.Tests;
 /// <summary>The change records' parts that need no Drive: the code, the record files, and what is taken as recorded.</summary>
 public sealed class ChangeRecordsTests
 {
-    private static readonly RecordsCode Code = RecordsCode.New();
+    private static readonly DADriveCode Code = DADriveCode.New();
     private static readonly byte[] ContentA = SHA256.HashData("a"u8);
     private static readonly byte[] ContentB = SHA256.HashData("b"u8);
 
@@ -20,17 +20,17 @@ public sealed class ChangeRecordsTests
         var shown = Code.ToString();
 
         Assert.Matches("^([0-9A-HJKMNP-TV-Z]{4}-){7}[0-9A-HJKMNP-TV-Z]{4}$", shown);
-        Assert.Equal(Code.Secret.ToArray(), RecordsCode.Parse(shown)!.Secret.ToArray());
+        Assert.Equal(Code.Secret.ToArray(), DADriveCode.Parse(shown)!.Secret.ToArray());
         var loose = shown.ToLowerInvariant().Replace('-', ' ').Replace('0', 'o').Replace('1', 'l');
-        Assert.Equal(Code.Secret.ToArray(), RecordsCode.Parse(loose)!.Secret.ToArray());
-        Assert.Null(RecordsCode.Parse(shown[..^1]));
-        Assert.Null(RecordsCode.Parse(shown + "A"));
-        Assert.Null(RecordsCode.Parse(shown.Replace(shown[0], 'U')));
-        Assert.Null(RecordsCode.Parse(""));
+        Assert.Equal(Code.Secret.ToArray(), DADriveCode.Parse(loose)!.Secret.ToArray());
+        Assert.Null(DADriveCode.Parse(shown[..^1]));
+        Assert.Null(DADriveCode.Parse(shown + "A"));
+        Assert.Null(DADriveCode.Parse(shown.Replace(shown[0], 'U')));
+        Assert.Null(DADriveCode.Parse(""));
 
-        var other = RecordsCode.New();
-        Assert.NotEqual(Code.Key, other.Key);
-        Assert.NotEqual(Code.Group, other.Group);
+        var other = DADriveCode.New();
+        Assert.NotEqual(Code.RecordsKey, other.RecordsKey);
+        Assert.NotEqual(Code.RecordsGroup, other.RecordsGroup);
     }
 
     [Fact]
@@ -64,8 +64,8 @@ public sealed class ChangeRecordsTests
         }
 
         Assert.Throws<RecordsFileException>(() => RecordsFormat.Read(Code, data[..^1]));
-        Assert.Throws<RecordsFileException>(() => RecordsFormat.Read(RecordsCode.New(), data));
-        Assert.False(RecordsFormat.IsOfGroup(RecordsCode.New(), data));
+        Assert.Throws<RecordsFileException>(() => RecordsFormat.Read(DADriveCode.New(), data));
+        Assert.False(RecordsFormat.IsOfGroup(DADriveCode.New(), data));
         Assert.True(RecordsFormat.IsOfGroup(Code, data));
     }
 

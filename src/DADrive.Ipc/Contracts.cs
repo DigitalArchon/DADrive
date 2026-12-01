@@ -145,7 +145,8 @@ public sealed record ServiceState(
     int HeldDriveItemCount = 0,
     string? ServiceVersion = null,
     int HeldFolderRemovalCount = 0,
-    RecordsInfo? Records = null)
+    RecordsInfo? Records = null,
+    CodeInfo? Code = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -153,6 +154,16 @@ public sealed record ServiceState(
     /// </summary>
     public const int ListedAtMost = 100;
 }
+
+/// <summary>
+/// The DA Drive code: made on one of the user's computers and pasted on the others, never sent anywhere. What needs a
+/// secret Proton does not have (change records, encrypted folders) is locked with keys taken from it.
+/// </summary>
+/// <param name="Available">Whether a code can be kept here (a Proton account, and the desktop keyring).</param>
+/// <param name="Held">Whether this computer has the code.</param>
+/// <param name="Check">Four letters and digits that are the same on every computer with the same code; they say nothing of the code.</param>
+/// <param name="Problem">What is wrong with the code kept here, in words for the user, or null.</param>
+public sealed record CodeInfo(bool Available, bool Held, string? Check, string? Problem);
 
 /// <summary>
 /// Change records: each of the user's computers running DA Drive records the changes it makes on the Drive, locked with
@@ -256,15 +267,24 @@ public static class Methods
     /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
     public const string RecheckHeldItems = "recheckHeldItems";
 
-    /// <summary>Turns change records on with a new code; answers with the code (<see cref="RecordsCodeAnswer"/>).</summary>
+    /// <summary>Makes the DA Drive code on this computer; answers with it (<see cref="CodeAnswer"/>).</summary>
+    public const string CreateCode = "createCode";
+
+    /// <summary>Takes the DA Drive code made on another computer (<see cref="CodeRequest"/>).</summary>
+    public const string EnterCode = "enterCode";
+
+    /// <summary>Answers with the DA Drive code (<see cref="CodeAnswer"/>).</summary>
+    public const string ShowCode = "showCode";
+
+    /// <summary>Forgets the DA Drive code on this computer; refused while something here is locked with it.</summary>
+    public const string ForgetCode = "forgetCode";
+
+    /// <summary>Turns change records on, as the first computer to keep them, with the code this computer has.</summary>
     public const string StartRecords = "startRecords";
 
-    /// <summary>Joins the change records another computer keeps (<see cref="RecordsCodeRequest"/>).</summary>
+    /// <summary>Joins the change records another computer keeps under the same code.</summary>
     public const string JoinRecords = "joinRecords";
     public const string StopRecords = "stopRecords";
-
-    /// <summary>Answers with the code, to type on another computer (<see cref="RecordsCodeAnswer"/>).</summary>
-    public const string ShowRecordsCode = "showRecordsCode";
 
     /// <summary>Accepts one held change, as it was shown (<see cref="HeldChangeRequest"/>).</summary>
     public const string AcceptHeldChange = "acceptHeldChange";
@@ -315,16 +335,16 @@ public sealed record SignInAnswerRequest(string Answer)
 
 public sealed record TransferIdRequest(int Id);
 
-/// <summary>The code of change records, as typed.</summary>
-public sealed record RecordsCodeRequest(string Code)
+/// <summary>The DA Drive code, as typed or pasted. Never logged.</summary>
+public sealed record CodeRequest(string Code)
 {
-    public override string ToString() => $"{nameof(RecordsCodeRequest)} {{ Code = (hidden) }}";
+    public override string ToString() => $"{nameof(CodeRequest)} {{ Code = (hidden) }}";
 }
 
-/// <summary>The code of change records, to show the user.</summary>
-public sealed record RecordsCodeAnswer(string Code)
+/// <summary>The DA Drive code, to show the user. Never logged.</summary>
+public sealed record CodeAnswer(string Code)
 {
-    public override string ToString() => $"{nameof(RecordsCodeAnswer)} {{ Code = (hidden) }}";
+    public override string ToString() => $"{nameof(CodeAnswer)} {{ Code = (hidden) }}";
 }
 
 /// <summary>A damaged file, as listed in <see cref="ServiceState.DamagedFiles"/>.</summary>

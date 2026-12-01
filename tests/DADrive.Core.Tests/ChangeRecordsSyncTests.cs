@@ -53,6 +53,7 @@ public abstract class ChangeRecordsSyncBase : IDisposable
         await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "before.txt"), "before.txt uploaded");
         await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
 
+        await a.CreateCodeAsync(Ct);
         await a.StartRecordsAsync(Ct);
         await A.WaitUntilAsync(() => a.GetState().Records is { On: true, Busy: false }, "A's starting point read");
         await A.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "A's record files on the Drive");
@@ -74,6 +75,7 @@ public abstract class ChangeRecordsSyncBase : IDisposable
     private protected async Task<(DADriveService Service, string Local)> SecondComputerAsync(DADriveService a, string remote)
     {
         var b = await B.StartServiceAsync();
+        await b.EnterCodeAsync(a.ShowCode(), Ct);
 
         // The other computer may be writing its record files this very moment: reading one as it is replaced fails, and
         // joining says to try again, as a person would.
@@ -81,7 +83,7 @@ public abstract class ChangeRecordsSyncBase : IDisposable
         {
             try
             {
-                await b.JoinRecordsAsync(a.ShowRecordsCode(), Ct);
+                await b.JoinRecordsAsync(Ct);
                 break;
             }
             catch (ServiceException ex) when (attempt < 5 && ex.Message.Contains("Try again", StringComparison.Ordinal))
@@ -196,14 +198,26 @@ public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
     {
         var (a, aLocal, remote) = await FirstComputerAsync();
         await using var _ = a;
-        var code = a.ShowRecordsCode();
+        var code = a.ShowCode();
         var aRecent = (await RecordFilesAsync(a)).Single(i => i.Name.EndsWith(".recent", StringComparison.Ordinal)).Name;
 
         var b = await B.StartServiceAsync();
         await using var __ = b;
-        var wrong = await Assert.ThrowsAsync<ServiceException>(() => b.JoinRecordsAsync(RecordsCode.New().ToString(), Ct));
+        var none = await Assert.ThrowsAsync<ServiceException>(() => b.JoinRecordsAsync(Ct));
+        Assert.Contains("Your DA Drive code comes first", none.Message, StringComparison.Ordinal);
+
+        // A code that is not the other computer's (mistyped, say): it joins nothing, and stays replaceable.
+        await b.EnterCodeAsync(DADriveCode.New().ToString(), Ct);
+        Assert.NotEqual(a.GetState().Code!.Check, b.GetState().Code!.Check);
+        var wrong = await Assert.ThrowsAsync<ServiceException>(() => b.JoinRecordsAsync(Ct));
         Assert.Contains("does not open the change records", wrong.Message, StringComparison.Ordinal);
-        await b.JoinRecordsAsync(code, Ct);
+        Assert.False(b.GetState().Records!.On);
+        var other = await Assert.ThrowsAsync<ServiceException>(() => b.EnterCodeAsync(code, Ct));
+        Assert.Contains("already has a DA Drive code", other.Message, StringComparison.Ordinal);
+        await b.ForgetCodeAsync(Ct);
+        await b.EnterCodeAsync(code, Ct);
+        Assert.Equal(a.GetState().Code!.Check, b.GetState().Code!.Check);
+        await b.JoinRecordsAsync(Ct);
         var bLocal = Directory.CreateDirectory(B.Folder.Combine("Sync on B")).FullName;
         await b.AddFolderAsync(bLocal, remote, "Sync", Ct);
         await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "before.txt")) && b.GetState().Records is { Busy: false }, "B set up");
@@ -215,7 +229,7 @@ public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
         var recentItem = (await RecordFilesAsync(a)).Single(i => i.Name == aRecent);
         var recent = Server.Find(recentItem.Id)!;
         var computer = Guid.ParseExact(recentItem.Name[..32], "N");
-        var forged = RecordsFormat.Write(RecordsCode.Parse(code)!, new RecordsFile(RecordsFileKind.Recent, computer, "A", 1_000, 1, [
+        var forged = RecordsFormat.Write(DADriveCode.Parse(code)!, new RecordsFile(RecordsFileKind.Recent, computer, "A", 1_000, 1, [
             new RecordEntry(IdKey.Of(planted.Id), IdKey.Of(remote), "Invoice.pdf", false, IdKey.Of(planted.ActiveRevisionId), SHA256.HashData("planted"u8), 1, false, DateTime.UtcNow)]));
         forged[^20] ^= 1;
         recent.State = FakeDrive.LinkState.Trashed;
@@ -235,7 +249,7 @@ public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
     {
         var (a, aLocal, remote) = await FirstComputerAsync();
         await using var _ = a;
-        var code = RecordsCode.Parse(a.ShowRecordsCode())!;
+        var code = DADriveCode.Parse(a.ShowCode())!;
         var aFiles = await RecordFilesAsync(a);
         var nameOfBase = aFiles.Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal)).Name;
         var computerA = Guid.ParseExact(nameOfBase[..32], "N");
@@ -386,7 +400,7 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
     {
         var (a, _, remote) = await FirstComputerAsync();
         await using var _a = a;
-        var code = RecordsCode.Parse(a.ShowRecordsCode())!;
+        var code = DADriveCode.Parse(a.ShowCode())!;
         var aBase = (await RecordFilesAsync(a)).Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal));
         var computerA = Guid.ParseExact(aBase.Name[..32], "N");
         var (b, bLocal) = await SecondComputerAsync(a, remote);
@@ -428,6 +442,7 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
         // The server fails one listing while the sync folder is read as found: until the folder has been read through,
         // nothing in it is checked, so one failure must not leave it that way.
         Server.SaidGone.Add(sub.Id);
+        await a.CreateCodeAsync(Ct);
         await a.StartRecordsAsync(Ct);
         await A.WaitUntilAsync(() => a.GetState().Records!.Problem?.Contains("keeps trying", StringComparison.Ordinal) == true, "the failure said");
         Assert.True(a.GetState().Records!.Busy);

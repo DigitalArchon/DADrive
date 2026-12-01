@@ -8,7 +8,7 @@ using DADrive.Ipc;
 
 namespace DADrive.App.ViewModels;
 
-/// <summary>Change records, on the Account page: turning them on or joining, the code, and the changes held.</summary>
+/// <summary>Change records, on the Account page: turning them on or joining, and the changes held.</summary>
 public sealed partial class AccountViewModel
 {
     /// <summary>How long turning on or joining may take: the records on the Drive are read first.</summary>
@@ -27,20 +27,6 @@ public sealed partial class AccountViewModel
     [ObservableProperty]
     public partial string RecordsProblem { get; set; } = string.Empty;
 
-    /// <summary>The code while it is shown; empty otherwise. It is never kept by the app longer than it is shown.</summary>
-    [ObservableProperty]
-    public partial string RecordsCode { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial bool IsShowingRecordsCode { get; set; }
-
-    [ObservableProperty]
-    public partial bool IsJoiningRecords { get; set; }
-
-    /// <summary>The code as the user types it to join.</summary>
-    [ObservableProperty]
-    public partial string JoinCode { get; set; } = string.Empty;
-
     [ObservableProperty]
     public partial bool IsConfirmingRecordsOff { get; set; }
 
@@ -56,9 +42,19 @@ public sealed partial class AccountViewModel
     /// <summary>Changes in the sync folders that no DA Drive of the user's made: held until accepted.</summary>
     public ObservableCollection<HeldChangeRow> HeldChanges { get; } = [];
 
-    private void UpdateRecords(RecordsInfo? records)
+    /// <summary>Change records can be turned on or joined: they are off, and this computer has the code they are locked with.</summary>
+    [ObservableProperty]
+    public partial bool CanTurnOnRecords { get; set; }
+
+    /// <summary>Change records could be used here, but the code has to be made or pasted first.</summary>
+    [ObservableProperty]
+    public partial bool RecordsNeedCode { get; set; }
+
+    private void UpdateRecords(RecordsInfo? records, CodeInfo? code)
     {
         RecordsAvailable = records?.Available == true;
+        CanTurnOnRecords = RecordsAvailable && records?.On != true && code?.Held == true;
+        RecordsNeedCode = RecordsAvailable && records?.On != true && code?.Held != true;
         RecordsOn = records?.On == true;
         RecordsProblem = records?.Problem ?? string.Empty;
         RecordsStatus = DescribeRecords(records);
@@ -113,65 +109,26 @@ public sealed partial class AccountViewModel
         IsSettingUpRecords = true;
         try
         {
-            await TryAsync(async () =>
-            {
-                var answer = await Service.CallAsync<RecordsCodeAnswer>(Methods.StartRecords, timeout: RecordsSetUpLimit);
-                RecordsCode = answer?.Code ?? string.Empty;
-                IsShowingRecordsCode = RecordsCode.Length > 0;
-            });
+            await TryAsync(() => Service.CallAsync(Methods.StartRecords, timeout: RecordsSetUpLimit));
         }
         finally
         {
             IsSettingUpRecords = false;
         }
-    }
-
-    [RelayCommand]
-    private void StartJoiningRecords()
-    {
-        JoinCode = string.Empty;
-        IsJoiningRecords = true;
-    }
-
-    [RelayCommand]
-    private void CancelJoiningRecords()
-    {
-        JoinCode = string.Empty;
-        IsJoiningRecords = false;
     }
 
     [RelayCommand]
     private async Task JoinRecordsAsync()
     {
-        var code = JoinCode;
         IsSettingUpRecords = true;
         try
         {
-            if (await TryAsync(() => Service.CallAsync(Methods.JoinRecords, new RecordsCodeRequest(code), RecordsSetUpLimit)))
-            {
-                JoinCode = string.Empty;
-                IsJoiningRecords = false;
-            }
+            await TryAsync(() => Service.CallAsync(Methods.JoinRecords, timeout: RecordsSetUpLimit));
         }
         finally
         {
             IsSettingUpRecords = false;
         }
-    }
-
-    [RelayCommand]
-    private Task ShowRecordsCodeAsync() => TryAsync(async () =>
-    {
-        var answer = await Service.CallAsync<RecordsCodeAnswer>(Methods.ShowRecordsCode);
-        RecordsCode = answer?.Code ?? string.Empty;
-        IsShowingRecordsCode = RecordsCode.Length > 0;
-    });
-
-    [RelayCommand]
-    private void HideRecordsCode()
-    {
-        RecordsCode = string.Empty;
-        IsShowingRecordsCode = false;
     }
 
     [RelayCommand]
@@ -186,7 +143,6 @@ public sealed partial class AccountViewModel
         if (await TryAsync(() => Service.CallAsync(Methods.StopRecords, timeout: RecordsSetUpLimit)))
         {
             IsConfirmingRecordsOff = false;
-            HideRecordsCode();
         }
     }
 

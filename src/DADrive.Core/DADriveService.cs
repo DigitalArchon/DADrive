@@ -583,7 +583,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 allHeldItems.Count,
                 BuildInfo.Version,
                 allHeldFolders.Count,
-                records);
+                records,
+                DescribeCode());
         }
     }
 
@@ -860,6 +861,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             ForgetLeftovers();
             ForgetRecords();
+            ForgetCodeKept();
 
             if (_foldersUnreadable)
             {
@@ -882,6 +884,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 _records = null;
                 ClearRecordsRunState();
+                _code = null;
+                _codeProblem = null;
                 _backend = null;
                 _backendReady = false;
                 _storage = null;
@@ -1926,6 +1930,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             KeepFoldersToTheirAccount(backend);
             TakeUpHeldItems(backend);
+            TakeUpCode(backend);
             TakeUpRecords(backend);
 
             lock (_lock)

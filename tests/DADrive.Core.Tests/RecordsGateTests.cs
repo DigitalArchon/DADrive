@@ -17,7 +17,7 @@ public sealed class RecordsGateTests
     private const string Root = "sync-root";
     private const string DriveTop = "drive-top";
 
-    private readonly ChangeRecords _records = new(RecordsCode.New(), Guid.NewGuid(), "this computer");
+    private readonly ChangeRecords _records = new(DADriveCode.New(), Guid.NewGuid(), "this computer");
     private readonly Scripted _drive = new();
     private ChangeRecords? _inUse;
 

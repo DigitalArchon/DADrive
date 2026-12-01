@@ -24,8 +24,12 @@ the server never sees, so they can tell their own changes from anyone else's.
 
 ## Keys and format
 
-- **Code**: 20 random bytes, made by DA Drive, shown in Crockford base 32 as eight groups of
-  four (`RecordsCode`). Typed once on each computer, kept in the vault.
+- **Code**: the DA Drive code (`DADriveCode`): 20 random bytes, made by DA Drive, shown in
+  Crockford base 32 as eight groups of four. Made on one computer, pasted on the others, kept
+  in the vault. It has its own card and its own life (`DADriveService.Code.cs`): change
+  records take their key from it, are turned on or joined with the code the computer has, and
+  turning them off leaves it. A four-character check derived from it (HKDF, its own info)
+  lets the user see that two computers have the same code.
 - **Keys**: HKDF-SHA-256 (salt `DA Drive change records`, info `v1 key and group`) gives 48
   bytes: a 32-byte AES-256-GCM key and a 16-byte group ID.
 - **Files** (`RecordsFormat`): `DADRC` | format 1 | kind (1 base, 2 recent) | group ID (16) |
@@ -138,7 +142,7 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
 - An item a computer knows only from its starting point, removed by another computer while
   this one was away for more than 90 days, shows up on its return as a held removal.
 - A computer with the code can vouch for anything; changing the code means turning records off
-  everywhere and on again.
+  everywhere, forgetting the code on each computer, and starting again with a new one.
 - A crash between a change and the next local save of the records (5 seconds or more) loses
   that change's entry: every computer then holds it, this one included, and the user accepts it.
 - The warning for a record file that did not check out stays until that file reads right

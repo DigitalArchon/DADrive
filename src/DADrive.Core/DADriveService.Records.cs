@@ -21,7 +21,8 @@ public sealed partial class DADriveService
     /// <summary>The Drive folder, at the top of "My files", the record files are kept in.</summary>
     internal const string RecordsFolderName = "DA Drive records";
 
-    private const string RecordsCodeItem = "records-code";
+    /// <summary>Where the code was kept before it became the DA Drive code, with a card of its own (<see cref="TakeUpCode"/>).</summary>
+    private const string RecordsCodeItemBefore = "records-code";
     private const string RecordsComputerItem = "records-computer";
     private const string RecordsStateItem = "records-state";
     private const string RecordsAccountItem = "records-account";
@@ -80,31 +81,19 @@ public sealed partial class DADriveService
     private bool RecordsAvailable => _backend is { Kind: "proton" } && _vault is not null;
 
     /// <summary>
-    /// Starts keeping change records with a new code, and returns the code to type on the user's other computers. What
-    /// is in the sync folders on the Drive now is taken as found; from here on, what no DA Drive recorded is held.
+    /// Starts keeping change records, as the first of the user's computers to do so, locked with the DA Drive code this
+    /// computer has. What is in the sync folders on the Drive now is taken as found; from here on, what no DA Drive
+    /// recorded is held.
     /// </summary>
-    public async Task<string> StartRecordsAsync(CancellationToken cancellationToken)
-    {
-        var code = RecordsCode.New();
-        await TurnOnRecordsAsync(code, joining: false, cancellationToken).ConfigureAwait(false);
+    public Task StartRecordsAsync(CancellationToken cancellationToken) => TurnOnRecordsAsync(joining: false, cancellationToken);
 
-        return code.ToString();
-    }
-
-    /// <summary>Joins the change records another computer keeps, with the code it showed.</summary>
-    public async Task JoinRecordsAsync(string typed, CancellationToken cancellationToken)
-    {
-        var code = RecordsCode.Parse(typed) ?? throw new ServiceException("That is not a code DA Drive made: it has eight groups of four letters and digits.");
-        await TurnOnRecordsAsync(code, joining: true, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>The code, to type on another computer.</summary>
-    public string ShowRecordsCode() =>
-        _records?.Code.ToString() ?? throw new ServiceException("Change records are off");
+    /// <summary>Joins the change records another computer keeps under the same DA Drive code.</summary>
+    public Task JoinRecordsAsync(CancellationToken cancellationToken) => TurnOnRecordsAsync(joining: true, cancellationToken);
 
     /// <summary>
-    /// Stops keeping change records on this computer: the code and what was recorded here are forgotten. This computer's
-    /// record files stay on the Drive, so the other computers still know what it did until now.
+    /// Stops keeping change records on this computer: what was recorded here is forgotten (the DA Drive code is not; it
+    /// has its own card). This computer's record files stay on the Drive, so the other computers still know what it did
+    /// until now.
     /// </summary>
     public async Task StopRecordsAsync(CancellationToken cancellationToken)
     {
@@ -191,7 +180,7 @@ public sealed partial class DADriveService
     /// <summary>Reads the other computers' record files now (also done whenever the change feed shows one written).</summary>
     public void ReadRecordsNow() => _ = ReadRecordsAsync(_stopping.Token);
 
-    private async Task TurnOnRecordsAsync(RecordsCode code, bool joining, CancellationToken cancellationToken)
+    private async Task TurnOnRecordsAsync(bool joining, CancellationToken cancellationToken)
     {
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -214,6 +203,8 @@ public sealed partial class DADriveService
                 throw new ServiceException("Change records are already on");
             }
 
+            var code = _code ?? throw new ServiceException(CodeComesFirst);
+
             // Nothing from an earlier try that did not finish: a file it read would not be read again for these records.
             lock (_lock)
             {
@@ -231,7 +222,7 @@ public sealed partial class DADriveService
                 var folder = await FindRecordsFolderAsync(client, backend, create: !joining, budget.Token).ConfigureAwait(false);
                 if (folder is null)
                 {
-                    throw new ServiceException("No computer has kept change records on this Drive yet. Turn them on there first, then type its code here.");
+                    throw new ServiceException("No computer has kept change records on this Drive yet. Turn them on there first, then join here.");
                 }
 
                 records.RecordsFolderId = folder;
@@ -239,8 +230,8 @@ public sealed partial class DADriveService
                 if (joining && ours == 0)
                 {
                     throw new ServiceException(others > 0
-                        ? "That code does not open the change records on this Drive. Check it against the one shown on your other computer."
-                        : "No computer has kept change records on this Drive yet. Turn them on there first, then type its code here.");
+                        ? "This computer's DA Drive code does not open the change records on this Drive. Check it against the one on your other computer (Account, DA Drive code): the four letters shown there are the same for the same code."
+                        : "No computer has kept change records on this Drive yet. Turn them on there first, then join here.");
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -253,8 +244,7 @@ public sealed partial class DADriveService
                 throw new ServiceException("The change records on the Drive could not be read. Try again.");
             }
 
-            _vault!.Write(RecordsCodeItem, code.Secret);
-            _vault.Write(RecordsComputerItem, computer.ToByteArray(bigEndian: true));
+            _vault!.Write(RecordsComputerItem, computer.ToByteArray(bigEndian: true));
             _vault.WriteString(RecordsAccountItem, backend.AccountId);
 
             // What this computer does is recorded from now; what is on the Drive now is read as found, and only then
@@ -415,7 +405,7 @@ public sealed partial class DADriveService
 
         try
         {
-            if (_vault.Read(RecordsCodeItem) is not { } secret || _vault.Read(RecordsComputerItem) is not { Length: 16 } computer)
+            if (_vault.Read(RecordsComputerItem) is not { Length: 16 } computer)
             {
                 return;
             }
@@ -428,7 +418,15 @@ public sealed partial class DADriveService
                 return;
             }
 
-            var records = new ChangeRecords(RecordsCode.FromSecret(secret), new Guid(computer, bigEndian: true), Environment.MachineName);
+            if (_code is not { } code)
+            {
+                // Kept on, but the code they are locked with is not here (it could not be read, or is gone).
+                SetRecordsProblem("kept", "Change records were on, but this computer no longer has the DA Drive code they are locked with, so nothing is checked against them. Paste the code again (Account, DA Drive code), then join.");
+
+                return;
+            }
+
+            var records = new ChangeRecords(code, new Guid(computer, bigEndian: true), Environment.MachineName);
             if (_vault.Read(RecordsStateItem) is { } state)
             {
                 records.Restore(state);
@@ -477,7 +475,7 @@ public sealed partial class DADriveService
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or Secrets.VaultItemUnreadableException)
         {
             _logger.LogWarning("The change records kept here could not be read: {ExceptionType}", ex.GetType().Name);
-            SetRecordsProblem("kept", "The change records kept on this computer could not be read, so nothing is checked against them. Turn change records off and join again with the code.");
+            SetRecordsProblem("kept", "The change records kept on this computer could not be read, so nothing is checked against them. Join them again.");
         }
     }
 
@@ -1161,7 +1159,7 @@ public sealed partial class DADriveService
         await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Forgets the change records kept here (the code included).</summary>
+    /// <summary>Forgets the change records kept here. The DA Drive code is kept: <see cref="ForgetCodeAsync"/> forgets that.</summary>
     private void ForgetRecords()
     {
         // After any save under way (it writes nothing once records are off), but not waited for without a limit.

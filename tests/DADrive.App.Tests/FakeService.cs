@@ -29,6 +29,9 @@ internal sealed class FakeService : IServiceClient
         ["taxes"] = [],
     };
 
+    /// <summary>The DA Drive code the service answers with.</summary>
+    public string Code { get; set; } = "7KQM-XR2P-0000-1111-2222-3333-4444-5555";
+
     public event EventHandler? Changed;
 
     public ConnectionStatus Status { get; set; } = ConnectionStatus.Connected;
@@ -104,6 +107,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListingPage => Page((ListingPageRequest)parameters!),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",
+            Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
             _ => null,
         };
 

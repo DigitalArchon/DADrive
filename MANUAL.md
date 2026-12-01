@@ -472,12 +472,27 @@ is downloaded or removed because of it, and it is listed on the Account page for
 at. A file a DA Drive recorded must also download with the content that DA Drive recorded for
 that version, or it is refused. Proton's apps ignore the records: nothing changes for them.
 
-**Turning them on.** On the Account page, **Change records**, **Turn on**. DA Drive makes a
-code of 32 letters and digits (160 random bits; you never choose it, so it cannot be guessed
-from the records the server holds) and shows it once. On each of your other computers, choose
-**Join with a code** and type it. Keep a copy somewhere safe, such as a password manager:
-**Show the code** shows it again on any computer that has it. The code is kept in the
-keyring-protected vault and is never sent anywhere.
+**Your DA Drive code comes first.** On the Account page, **DA Drive code**, **Create a code**
+on one computer. DA Drive makes a code of 32 letters and digits (160 random bits; you never
+choose it, so it cannot be guessed from anything the server holds) and shows it, with a
+**Copy** button. Keep it somewhere safe, such as a password manager. On each of your other
+computers, choose **Paste the code from another computer**. **Show the code** shows it again
+on any computer that has it. The code is kept in the keyring-protected vault and is never
+sent anywhere.
+- The card shows a **check** of four letters and digits. It is the same on every computer
+  that has the same code, and says nothing of the code itself: if two computers show
+  different checks, one of them has a mistyped code.
+- **Forget it on this computer** removes the code from that computer only, and is refused
+  while change records are on there. Signing out forgets it too.
+- A code that was made by turning change records on, in a version of DA Drive before the
+  code had its own card, is taken over as it is.
+
+**Turning them on.** On the Account page, **Change records**, **Turn on**, on the first of
+your computers to keep them. On each of the others, **Join another computer's records**.
+Joining never starts afresh: if the records on the Drive do not open with this computer's
+code, or there are none, it says so and changes nothing. That is why the two are separate
+buttons: a server that hid the records could otherwise get a computer to start over and take
+whatever is on the Drive as found.
 
 When records are turned on, joined, or a sync folder is added, DA Drive reads everything in
 that sync folder on the Drive and takes it as found: from then on, changes are checked. Until
@@ -509,10 +524,11 @@ goes, each computer makes it again, or finds the one another made, and writes al
 to it; the Account page says the folder was removed, and until every computer has written
 again, the others hold its changes.
 
-**Turning them off** on a computer forgets the code there and passes on what that computer
-holds, as it is. What it recorded stays on the Drive for the others. To start over with a new
-code (if a computer with the code is lost, say), turn records off on every computer, then on
-again on one and join on the rest.
+**Turning them off** on a computer passes on what that computer holds, as it is. What it
+recorded stays on the Drive for the others, and the code stays on the computer. To start over
+with a new code (if a computer with the code is lost, say), turn records off on every
+computer and forget the code on each, then create a new code on one, paste it on the rest,
+turn records on on the one and join on the rest.
 
 **What they cannot do.**
 - **Changes from your phone or the web need accepting.** Every one, on one computer.

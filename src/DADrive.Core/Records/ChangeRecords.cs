@@ -138,7 +138,7 @@ internal sealed class ChangeRecords
     private long _sentChangeCount;
     private Dictionary<UInt128, List<UInt128>>? _childrenIndex;
 
-    public ChangeRecords(RecordsCode code, Guid computer, string computerName, Func<DateTime>? now = null)
+    public ChangeRecords(DADriveCode code, Guid computer, string computerName, Func<DateTime>? now = null)
     {
         Code = code;
         Computer = computer;
@@ -152,7 +152,7 @@ internal sealed class ChangeRecords
     /// <summary>The held changes changed.</summary>
     public event EventHandler? HeldChanged;
 
-    public RecordsCode Code { get; }
+    public DADriveCode Code { get; }
 
     public Guid Computer { get; }
 

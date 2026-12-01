@@ -465,23 +465,103 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task The_DA_Drive_code_is_made_or_pasted_shown_only_while_asked_for_and_copied_within_a_limit() => Headless.RunAsync(async () =>
+    {
+        const string code = "7KQM-XR2P-0000-1111-2222-3333-4444-5555";
+        var none = new CodeInfo(true, false, null, null);
+        var held = new CodeInfo(true, true, "9XQ4", null);
+        var off = new RecordsInfo(true, false, false, null, [], null, null, [], 0);
+        var service = new FakeService { State = FakeService.Busy() with { Records = off, Code = none }, Code = code };
+        var (window, model) = Headless.Open(service);
+        var account = model.Account;
+        model.SelectedPage = account;
+
+        // Without the code, change records can neither be turned on nor joined, and the page says what comes first.
+        Assert.Equal("This computer has no code yet.", account.CodeStatus);
+        Assert.True(account.CanSetUpCode);
+        Assert.True(account.RecordsNeedCode);
+        Assert.False(account.CanTurnOnRecords);
+        Headless.Screenshot(window, "13d-account-no-code");
+
+        // Pasted from another computer: handed to the service, and not kept in the box.
+        account.StartEnteringCodeCommand.Execute(null);
+        account.TypedCode = code;
+        await account.EnterCodeCommand.ExecuteAsync(null);
+        var (method, parameters) = service.Calls[^1];
+        Assert.Equal(Methods.EnterCode, method);
+        Assert.Equal(code, ((CodeRequest)parameters!).Code);
+        Assert.DoesNotContain("7KQM", parameters.ToString(), StringComparison.Ordinal);
+        Assert.False(account.IsEnteringCode);
+        Assert.Empty(account.TypedCode);
+
+        service.Set(FakeService.Busy() with { Records = off, Code = held });
+        Assert.Contains("Check: 9XQ4", account.CodeStatus, StringComparison.Ordinal);
+        Assert.False(account.CanSetUpCode);
+        Assert.True(account.CanTurnOnRecords);
+        Assert.False(account.RecordsNeedCode);
+        Assert.Empty(account.ShownCode);
+
+        // Shown when asked, copied through the window's clipboard, and gone from the app once hidden.
+        await account.ShowCodeCommand.ExecuteAsync(null);
+        Assert.Equal((code, true, false), (account.ShownCode, account.IsShowingCode, account.IsCodeNew));
+        Headless.Screenshot(window, "13e-account-code-shown");
+        string? copied = null;
+        account.CopyText = text =>
+        {
+            copied = text;
+
+            return Task.CompletedTask;
+        };
+        await account.CopyCodeCommand.ExecuteAsync(null);
+        Assert.Equal(code, copied);
+        Assert.StartsWith("Copied.", account.CopyNote, StringComparison.Ordinal);
+
+        // A desktop that never answers for its clipboard does not hold the page: the user is told to copy by hand.
+        account.CopyText = _ => new TaskCompletionSource().Task;
+        var copying = account.CopyCodeCommand.ExecuteAsync(null);
+        for (var waited = System.Diagnostics.Stopwatch.StartNew(); !copying.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(15);)
+        {
+            // This is the UI thread: what the limit's timer hands back runs when the thread takes its jobs.
+            Thread.Sleep(50);
+            Headless.Settle();
+        }
+
+        Assert.True(copying.IsCompleted, "still waiting for the clipboard");
+        Assert.StartsWith("The desktop did not take it.", account.CopyNote, StringComparison.Ordinal);
+
+        account.HideCodeCommand.Execute(null);
+        Assert.Equal((string.Empty, false, string.Empty), (account.ShownCode, account.IsShowingCode, account.CopyNote));
+
+        // Forgetting asks first; once the service says the code is gone, nothing of it stays on the screen.
+        await account.ShowCodeCommand.ExecuteAsync(null);
+        account.AskToForgetCodeCommand.Execute(null);
+        Assert.True(account.IsConfirmingForgetCode);
+        await account.ForgetCodeCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.ForgetCode, service.Calls[^1].Method);
+        service.Set(FakeService.Busy() with { Records = off, Code = none });
+        Assert.Equal((string.Empty, false, false), (account.ShownCode, account.IsShowingCode, account.IsConfirmingForgetCode));
+
+        // Made here: shown at once, marked as new so that the page says to keep it now.
+        await account.CreateCodeCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.CreateCode, service.Calls[^1].Method);
+        Assert.Equal((code, true, true), (account.ShownCode, account.IsShowingCode, account.IsCodeNew));
+    });
+
+    [Fact]
     public Task Change_records_are_turned_on_or_joined_and_a_change_no_DA_Drive_made_is_listed_to_accept() => Headless.RunAsync(async () =>
     {
         var off = new RecordsInfo(true, false, false, null, [], null, null, [], 0);
-        var service = new FakeService { State = FakeService.Busy() with { Records = off } };
+        var service = new FakeService { State = FakeService.Busy() with { Records = off, Code = new CodeInfo(true, true, "9XQ4", null) } };
         var (window, model) = Headless.Open(service);
         model.SelectedPage = model.Account;
 
         Assert.Equal("Off.", model.Account.RecordsStatus);
-        model.Account.StartJoiningRecordsCommand.Execute(null);
-        model.Account.JoinCode = "7KQM-XR2P-0000-1111-2222-3333-4444-5555";
+        Assert.True(model.Account.CanTurnOnRecords);
         await model.Account.JoinRecordsCommand.ExecuteAsync(null);
-        var (method, parameters) = service.Calls[^1];
-        Assert.Equal(Methods.JoinRecords, method);
-        Assert.Equal("7KQM-XR2P-0000-1111-2222-3333-4444-5555", ((RecordsCodeRequest)parameters!).Code);
-        Assert.DoesNotContain("7KQM", parameters.ToString(), StringComparison.Ordinal);
-        Assert.False(model.Account.IsJoiningRecords);
-        Assert.Empty(model.Account.JoinCode);
+        Assert.Equal((Methods.JoinRecords, null), service.Calls[^1]);
+        await model.Account.TurnOnRecordsCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.StartRecords, null), service.Calls[^1]);
+        Assert.False(model.Account.IsSettingUpRecords);
 
         var change = new HeldChangeInfo("link-7", 1, "/home/me/Documents", "Invoice.pdf", "new", DateTime.UtcNow.AddMinutes(-5), "as-shown-7");
         var removal = new HeldChangeInfo("link-8", 1, "/home/me/Documents", "Budget.ods", "removed", DateTime.UtcNow.AddMinutes(-3), "as-shown-8");

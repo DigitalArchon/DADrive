@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Core.Backend;
+using DADrive.Ipc;
+using Microsoft.Extensions.Logging;
+
+namespace DADrive.Core;
+
+/// <summary>
+/// The DA Drive code (<see cref="DADriveCode"/>): made on one of the user's computers, pasted on the others, and kept
+/// in the vault. What needs a secret Proton never has takes its key from it: change records, and encrypted folders.
+/// It is made, entered, shown and forgotten on its own; turning one of its uses off does not forget it.
+/// </summary>
+public sealed partial class DADriveService
+{
+    private const string CodeSecretItem = "code-secret";
+    private const string CodeAccountItem = "code-account";
+
+    private const string CodeComesFirst = "Your DA Drive code comes first: create it, or paste the one your other computers use (Account, DA Drive code).";
+    private const string NotACode = "That is not a code DA Drive made: it has eight groups of four letters and digits.";
+
+    /// <summary>The code this computer has; null if none.</summary>
+    private DADriveCode? _code;
+
+    /// <summary>What is wrong with the code kept here, in words for the user, or null.</summary>
+    private string? _codeProblem;
+
+    private bool CodeAvailable => _backend is { Kind: "proton" } && _vault is not null;
+
+    /// <summary>Makes the user's DA Drive code on this computer, and returns it to be shown once and kept by the user.</summary>
+    public async Task<string> CreateCodeAsync(CancellationToken cancellationToken)
+    {
+        string shown;
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var backend = BackendForCode();
+            if (_code is not null)
+            {
+                throw new ServiceException("This computer already has your DA Drive code. Show it to copy it to another computer.");
+            }
+
+            var code = DADriveCode.New();
+            KeepCode(code, backend);
+            shown = code.ToString();
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+
+        return shown;
+    }
+
+    /// <summary>Takes the code made on another of the user's computers, as typed or pasted.</summary>
+    /// <remarks>
+    /// Nothing on the Drive is asked whether the code is the right one: what is locked with it says so where it is
+    /// used (joining change records, adding an encrypted folder), and <see cref="DADriveCode.Check"/> lets the user compare.
+    /// </remarks>
+    public async Task EnterCodeAsync(string typed, CancellationToken cancellationToken)
+    {
+        var code = DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var backend = BackendForCode();
+            if (_code is { } held)
+            {
+                if (held.Secret.SequenceEqual(code.Secret))
+                {
+                    return;
+                }
+
+                throw new ServiceException("This computer already has a DA Drive code, and it is not this one. If this is the one your other computers use, forget the one here first.");
+            }
+
+            KeepCode(code, backend);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>The code, to copy to another computer or to somewhere safe.</summary>
+    public string ShowCode() => _code?.ToString() ?? throw new ServiceException("This computer has no DA Drive code yet");
+
+    /// <summary>
+    /// Forgets the code on this computer. Refused while something here is locked with it: that would be left running
+    /// without its key, or silently stop.
+    /// </summary>
+    public async Task ForgetCodeAsync(CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_records is not null)
+            {
+                throw new ServiceException("Change records are locked with the code. Turn them off on this computer first.");
+            }
+
+            if (!ForgetCodeKept())
+            {
+                throw new ServiceException("The code kept on this computer could not be deleted. Try again.");
+            }
+
+            lock (_lock)
+            {
+                _code = null;
+                _codeProblem = null;
+            }
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>At start, with an account signed in: the code kept from before is taken up again.</summary>
+    private void TakeUpCode(IDriveBackend backend)
+    {
+        if (_vault is null || backend.Kind != "proton" || _code is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            // Before it had a card of its own, the code was kept as change records' own, and only while they were on.
+            if (_vault.Read(RecordsCodeItemBefore) is { } before)
+            {
+                if (_vault.Read(CodeSecretItem) is null && _vault.ReadString(RecordsAccountItem) is { } account)
+                {
+                    _vault.Write(CodeSecretItem, before);
+                    _vault.WriteString(CodeAccountItem, account);
+                }
+
+                _vault.Delete(RecordsCodeItemBefore);
+            }
+
+            if (_vault.Read(CodeSecretItem) is not { } secret)
+            {
+                return;
+            }
+
+            if (_vault.ReadString(CodeAccountItem) != backend.AccountId)
+            {
+                // Another account's: of no use here.
+                ForgetCodeKept();
+
+                return;
+            }
+
+            var code = DADriveCode.FromSecret(secret);
+            lock (_lock)
+            {
+                _code = code;
+                _codeProblem = null;
+            }
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or Secrets.VaultItemUnreadableException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The DA Drive code kept here could not be read: {ExceptionType}", ex.GetType().Name);
+            lock (_lock)
+            {
+                _codeProblem = "The DA Drive code kept on this computer could not be read. Forget it here, then paste it again.";
+            }
+        }
+    }
+
+    /// <summary>Deletes the code from the vault; false if it could not be.</summary>
+    private bool ForgetCodeKept()
+    {
+        try
+        {
+            _vault?.DeleteAll("code-");
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The DA Drive code kept here could not be deleted ({ExceptionType})", ex.GetType().Name);
+
+            return false;
+        }
+    }
+
+    /// <summary>The account the code is kept for. Called with the change lock held.</summary>
+    private IDriveBackend BackendForCode()
+    {
+        var backend = _backend;
+        if (backend is null || !_backendReady)
+        {
+            throw new ServiceException("Sign in first");
+        }
+
+        if (!CodeAvailable)
+        {
+            throw new ServiceException(_vault is null
+                ? "The DA Drive code is kept in the desktop keyring, which DA Drive could not use."
+                : "The DA Drive code is for a Proton Drive only.");
+        }
+
+        return backend;
+    }
+
+    private void KeepCode(DADriveCode code, IDriveBackend backend)
+    {
+        try
+        {
+            _vault!.Write(CodeSecretItem, code.Secret);
+            _vault.WriteString(CodeAccountItem, backend.AccountId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The DA Drive code could not be kept ({ExceptionType})", ex.GetType().Name);
+            throw new ServiceException("The code could not be saved on this computer, so it is not in use. Try again.");
+        }
+
+        lock (_lock)
+        {
+            _code = code;
+            _codeProblem = null;
+        }
+    }
+
+    /// <summary>What the app shows of the code. Called under the lock.</summary>
+    private CodeInfo DescribeCode() => new(CodeAvailable, _code is not null, _code?.Check, _codeProblem);
+}
