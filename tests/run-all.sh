@@ -52,6 +52,10 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 started=$(date +%s)
 
+# Proton's sources must be exactly the pinned commits with this project's patches: tests of anything else say nothing
+# about what is built from them.
+"$root/build/check-upstream.sh"
+
 # Built once, for everywhere.
 for suite in "${suites[@]}"; do
     DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1 "$root/.dotnet/dotnet" publish \

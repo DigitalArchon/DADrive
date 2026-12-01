@@ -115,7 +115,9 @@ edited it holds the file and offers to restore the good copy from your Drive.
 
 **You can check the app itself.** It is open source (GPLv3), built on Proton's own sync
 engine and SDK at pinned versions with small, documented patches, and the AppImage build is
-reproducible: the same source gives the same file, byte for byte.
+reproducible: the same source gives the same file, byte for byte, on the same release of the
+same distribution (see [The AppImage](#the-appimage) for the two parts that still come from
+the system that builds).
 
 ## Where it stands
 
@@ -155,9 +157,12 @@ Linux parts (the file layer, change watching, keyring storage, sign-in and the u
 interface) and the checks described above.
 
 Proton's sources are used at pinned commits with patches kept in `build/patches`. Each one
-says what it changes and why. Both build scripts first check that `./upstream` holds exactly
-the pinned commits with every patch applied, and nothing else (`build/check-upstream.sh`), so
-a build can never leave out a security fix unseen; the AppImage's About page shows a digest of
+says what it changes and why. Every script here that builds (`build/build-upstream.sh`,
+`build/build-appimage.sh`, `build/publish-dev.sh` and `tests/run-all.sh`) first checks that
+`./upstream` holds exactly the pinned commits with every patch applied, and nothing else
+(`build/check-upstream.sh`), so none of them can leave out a security fix unseen. A plain
+`dotnet build` or `dotnet test` does not check: after pulling, run `build/fetch-upstream.sh`
+(or the check) before either. The AppImage's About page shows a digest of
 the pins, the patches and the Rust crates' lock, which anyone can work out from the
 repository and compare.
 
@@ -205,7 +210,14 @@ Every tool is pinned: the .NET SDK and the runtime packs by checksum in `build/t
 NuGet packages by lock file, Proton's sources by commit, the Rust toolchain by version and
 Proton's crates by checksum, mksquashfs by version, and the AppImage runtime by version and
 SHA-256 in `build/appimage/runtime.lock`. The build refuses anything else. File times come
-from the commit, and the build folder leaves no trace in the output. Inside the AppImage, the background service is started through the
+from the commit, and the build folder leaves no trace in the output.
+
+Two parts are not pinned to the byte, and come from the system that builds: the C compiler
+and C library that link Proton's crypto library (the hash of its package in the lock files
+is the one a build on Linux Mint 22.3 gives), and the zstd library that mksquashfs compresses
+the image with. So the same commit gives the same file wherever it is built on that release;
+on another distribution the build may stop at the lock files, or give a different file. A
+pinned build container would close this, and is not done yet. Inside the AppImage, the background service is started through the
 AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after the window is
 closed.
 

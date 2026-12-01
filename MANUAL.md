@@ -728,7 +728,10 @@ to anyone.
 - **A reproducible AppImage:** every tool pinned (the Rust toolchain included), file times
   from the commit, packages restored only as the lock files pin them, no build paths in the
   output (the build fails if any file holds the builder's home or project folder), and only a
-  committed tree is built; building the same commit twice gives the same file, byte for byte.
+  committed tree is built; building the same commit twice gives the same file, byte for byte,
+  on the same release of the same distribution (the C toolchain that links the crypto library
+  and the zstd that compresses the image come from the system that builds; the README says
+  more).
   Proton's sources are checked first to be exactly the pinned commits with every patch, and
   the assemblies built from them say that DA Drive changed them.
 - **Third-party notices:** `usr/share/doc/dadrive/THIRD-PARTY-NOTICES.txt` in the AppImage lists
