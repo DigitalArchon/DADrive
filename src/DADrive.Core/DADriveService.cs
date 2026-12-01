@@ -190,6 +190,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long between those reads.</summary>
     internal static TimeSpan ReadRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>How often held Drive items are read again, while there are any.</summary>
+    internal static TimeSpan RecheckInterval { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>How long one round of reading held items again may take.</summary>
+    private static readonly TimeSpan RecheckLimit = TimeSpan.FromMinutes(5);
+
     /// <summary>How often Proton is asked for its time while syncing waits for the clocks to agree.</summary>
     internal static TimeSpan ClockProbeInterval { get; set; } = TimeSpan.FromMinutes(1);
 
@@ -247,6 +253,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         TakeUpSafetyRecord();
         _ = PruneJournalDailyAsync();
         _ = CountRunningTimeAsync();
+        _ = RecheckHeldItemsRegularlyAsync();
 
         if (_provider.Kind != "test")
         {
@@ -942,6 +949,47 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 engine.SyncNow();
             }
+        }
+    }
+
+    /// <summary>
+    /// Has the held Drive items read again, in the background: an item held for a cause that has passed (a key since
+    /// listed, a clock since set right) then syncs, and leaves the list.
+    /// </summary>
+    public void RecheckHeldItems() => _ = RecheckHeldItemsAsync(_stopping.Token);
+
+    private async Task RecheckHeldItemsAsync(CancellationToken cancellationToken)
+    {
+        var backend = _backend;
+        if (backend is null || !_backendReady || _clockHeld || backend.HeldItems.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await backend.RecheckHeldItemsAsync(cancellationToken).WaitAsync(RecheckLimit, cancellationToken).ConfigureAwait(false);
+            SyncNow();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("The held items could not be read again: {ExceptionType}", ex.GetType().Name);
+        }
+    }
+
+    private async Task RecheckHeldItemsRegularlyAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(RecheckInterval, _stopping.Token).ConfigureAwait(false);
+                await RecheckHeldItemsAsync(_stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
         }
     }
 

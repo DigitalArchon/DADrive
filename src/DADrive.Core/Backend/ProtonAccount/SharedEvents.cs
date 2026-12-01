@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.Security.Cryptography;
+using Proton.Drive.Sdk.Sync.Client.Contracts;
 using Proton.Drive.Sdk.Sync.Client.Events;
 using Proton.Drive.Sdk.Sync.Client.Volumes.Events;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
@@ -205,7 +206,45 @@ internal sealed class SharedPollingEventLogClientFactory(IRemoteEventLogClientFa
 internal sealed class SharedVolumeEventClient(IVolumeEventClient proton) : IVolumeEventClient
 {
     private readonly Dictionary<(string VolumeId, string? AnchorId), (Task<DriveEvents> Answer, long AskedAt)> _answers = [];
+    private readonly Dictionary<string, List<EventListItem>> _rechecks = [];
     private readonly Lock _lock = new();
+
+    /// <summary>
+    /// Puts these items, as they are now, in the volume's next answer, as changed: Proton's client then reads each again
+    /// with every check, as it reads any change, and an item that passes is taken up by the engine. For items held
+    /// for a cause that may have passed (a key since listed, a clock since set right).
+    /// </summary>
+    public void Recheck(string volumeId, IReadOnlyList<EventListItem> items)
+    {
+        lock (_lock)
+        {
+            if (!_rechecks.TryGetValue(volumeId, out var pending))
+            {
+                pending = [];
+                _rechecks[volumeId] = pending;
+            }
+
+            pending.AddRange(items.Where(i => pending.All(p => p.Link?.Id != i.Link?.Id)));
+        }
+    }
+
+    /// <summary>The answer, with the items to read again added once, to whoever shares it.</summary>
+    private async Task<DriveEvents> WithRechecksAsync(string volumeId, Task<DriveEvents> answer)
+    {
+        var events = await answer.ConfigureAwait(false);
+        if (events.ResumeToken.IsRefreshRequired)
+        {
+            return events;
+        }
+
+        List<EventListItem>? pending;
+        lock (_lock)
+        {
+            _rechecks.Remove(volumeId, out pending);
+        }
+
+        return pending is { Count: > 0 } ? new DriveEvents(events.ResumeToken, [.. events.Events, .. pending]) : events;
+    }
 
     /// <summary>
     /// How long after a request was made others asking the same are given its answer. The engines of a volume ask
@@ -231,7 +270,7 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton) : IVolu
             {
                 // Not tied to any one asker's cancellation, since others may be waiting for it. Proton's HTTP layer
                 // limits how long it can take; each asker stops waiting when it is cancelled.
-                shared = (proton.GetEventsAsync(volumeId, resumeToken, CancellationToken.None), now);
+                shared = (WithRechecksAsync(volumeId, proton.GetEventsAsync(volumeId, resumeToken, CancellationToken.None)), now);
                 _answers[key] = shared;
             }
 

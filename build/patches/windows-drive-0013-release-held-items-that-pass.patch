@@ -1,0 +1,55 @@
+# Tells DA Drive when an item is read and passes every check, in a folder's listing or from the change feed, or
+# is removed, so that an item held before (a passing cause: a wrong clock, a key not yet listed) leaves the held
+# list once it reads correctly, or is gone. (Patch 0007 added holding items.)
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
+index 6c6e109..dff00e2 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
+@@ -8,6 +8,11 @@ namespace Proton.Drive.Sdk.Sync.Client;
+ public interface IHeldItems
+ {
+     void Hold(string linkId, string? parentLinkId, string reason);
++
++    /// <summary>DA Drive: the item was read, and passed every check; if it was held, it is held no longer.</summary>
++    void Passed(string linkId)
++    {
++    }
+ }
+ 
+ /// <summary>Nobody to tell.</summary>
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+index 019d361..aee50df 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+@@ -233,6 +233,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+ 
+                 if (item.Type == EventType.Delete)
+                 {
++                    _heldItems.Passed(item.Link.Id);
+                     entries.Add(
+                         new EventLogEntry<string>(EventLogChangeType.Deleted)
+                         {
+@@ -256,6 +257,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+                 var shareId = (_isVolumeBased ? item.ContextShareId : _volumeOrShareId) ?? throw new InvalidOperationException();
+ 
+                 var remoteNode = await _remoteNodeService.GetRemoteNodeAsync(shareId, item.Link, cancellationToken).ConfigureAwait(false);
++                _heldItems.Passed(item.Link.Id);
+ 
+                 cancellationToken.ThrowIfCancellationRequested();
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+index 1e93e46..55c3d66 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+@@ -129,6 +129,10 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+                 try
+                 {
+                     childNode = await DecryptLinkAsync(childLink, remoteFolder, cancellationToken).ConfigureAwait(false);
++                    if (childNode is not null)
++                    {
++                        _heldItems.Passed(childLink.Id);
++                    }
+                 }
+                 catch (FileSystemClientException<string> ex) when (ex.InnerException is CryptographicException or KeyPassphraseUnavailableException)
+                 {

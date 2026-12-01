@@ -132,6 +132,9 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     private Task StopCheckAsync() => TryAsync(() => Service.CallAsync(Methods.StopDriveCheck));
 
     [RelayCommand]
+    private Task RecheckAsync() => TryAsync(() => Service.CallAsync(Methods.RecheckHeldItems));
+
+    [RelayCommand]
     private void AskToSignOut() => IsConfirmingSignOut = true;
 
     [RelayCommand]

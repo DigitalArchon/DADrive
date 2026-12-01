@@ -101,6 +101,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.AskAgain(Params<FolderIdRequest>().FolderId);
                 return null;
 
+            case Methods.RecheckHeldItems:
+                service.RecheckHeldItems();
+                return null;
+
             case Methods.UpdateSettings:
                 await service.UpdateSettingsAsync(Params<SettingsInfo>(), ct);
                 return null;

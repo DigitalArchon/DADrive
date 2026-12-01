@@ -450,6 +450,34 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "R1")]
+    public async Task A_held_item_that_reads_correctly_when_read_again_is_synced_and_leaves_the_list()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var (fileId, content) = await UploadAsync(service, remote, "Plan.ods", blocks: 1);
+        await UploadAsync(service, remote, "Other.ods", blocks: 1);
+
+        // Held for a cause that passes (here, a passphrase that does not open for a while).
+        using var serverKey = ServerCrypto.NewKey("server@proton.invalid");
+        var file = Server.Find(fileId)!;
+        var good = file.NodePassphrase;
+        file.NodePassphrase = ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("not the right passphrase"));
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Other.ods")), "the good file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the item held");
+
+        // The cause has passed; nothing about the item changes on the Drive, so only reading it again finds out.
+        file.NodePassphrase = good;
+        service.RecheckHeldItems();
+
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Plan.ods")), "the item synced once it reads correctly");
+        Assert.Equal(content, await File.ReadAllBytesAsync(Path.Combine(local, "Plan.ods"), Ct));
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems is null or { Count: 0 }, "the held list empty");
+    }
+
+    [Fact]
     [Trait("Attack", "D4")]
     public async Task D4_an_earlier_version_put_back_as_the_current_one_is_held_and_the_newer_one_kept_here()
     {

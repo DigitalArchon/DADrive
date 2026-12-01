@@ -199,6 +199,9 @@ public static class Methods
     public const string DeclineFolderRemoval = "declineFolderRemoval";
     public const string DeclineMassRemoval = "declineMassRemoval";
     public const string AskAgain = "askAgain";
+
+    /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
+    public const string RecheckHeldItems = "recheckHeldItems";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";

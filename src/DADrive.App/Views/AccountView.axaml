@@ -47,7 +47,8 @@
         </StackPanel>
         <TextBlock FontWeight="SemiBold" Text="Held items" IsVisible="{Binding HasHeldItems}" />
         <TextBlock Classes="wrap small muted" IsVisible="{Binding HasHeldItems}"
-                   Text="These are not synced, and nothing on this computer was changed because of them. Their names are not shown: a name that does not check out cannot be trusted." />
+                   Text="These are not synced, and nothing on this computer was changed because of them. Their names are not shown: a name that does not check out cannot be trusted. They are read again every hour; one that checks out then is synced as usual, and leaves this list." />
+        <Button Content="Read them again now" Command="{Binding RecheckCommand}" IsVisible="{Binding HasHeldItems}" />
         <ItemsControl ItemsSource="{Binding HeldItems}" IsVisible="{Binding HasHeldItems}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>

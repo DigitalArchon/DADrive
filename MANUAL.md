@@ -366,7 +366,11 @@ item missing from a listing as deleted, and one item it cannot read stops the li
 folder and the whole change feed. DA Drive changes Proton's engine so that such an item is
 **held**: it stays exactly as it was, is not synced in either direction, is never taken as
 deleted, and does not hold up anything else. The app tells you about it, and the Drive page
-shows it as an unreadable item. A local copy you already had stays untouched.
+shows it as an unreadable item. A local copy you already had stays untouched. Held items are
+read again every hour (and when you press **Read them again now** on the Account page), with
+the account's keys listed afresh first: one held for a cause that has passed (a key made on
+another device since, or a clock that was wrong) then passes every check, is synced as usual,
+and leaves the list. One removed from the Drive leaves it too.
 
 **Downloads are checked whole.** A file whose block list is unsigned, signed by a key that is
 not trusted, or does not match the blocks that arrived is refused, and nothing of it is left
@@ -536,6 +540,8 @@ to anyone.
   10. leaving out the desktop Trash at the top of a sync folder, on both sides;
   11. holding names and versions older than ones seen before;
   12. taking an item's time only from its signed attributes, never the server's own;
+  13. telling DA Drive when a held item reads correctly, or is removed, so that it leaves the
+      list;
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.

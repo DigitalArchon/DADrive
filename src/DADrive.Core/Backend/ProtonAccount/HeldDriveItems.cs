@@ -39,6 +39,20 @@ internal sealed class HeldDriveItems : IHeldItems
         }
     }
 
+    /// <summary>The item was read again and passed every check, or is gone: it is held no longer.</summary>
+    public void Passed(string linkId)
+    {
+        lock (_lock)
+        {
+            if (!_items.Remove(linkId))
+            {
+                return;
+            }
+        }
+
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
     public void Hold(string linkId, string? parentLinkId, string reason)
     {
         lock (_lock)

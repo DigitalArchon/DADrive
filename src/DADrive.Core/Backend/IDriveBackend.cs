@@ -104,6 +104,9 @@ public interface IDriveBackend : IAsyncDisposable
     /// </summary>
     TimeSpan? ClockSkew => null;
 
+    /// <summary>Has the held items read again, with every check, in case what held them has passed.</summary>
+    Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>Lists again the items held when the service last ran (they are still not synced). Raises no event.</summary>
     void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items)
     {

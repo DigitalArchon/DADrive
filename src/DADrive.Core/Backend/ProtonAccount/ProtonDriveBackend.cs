@@ -3,7 +3,11 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Client;
 using Proton.Drive.Sdk.Sync.Client.Authentication;
+using Proton.Drive.Sdk.Sync.Client.Contracts;
+using Proton.Drive.Sdk.Sync.Client.Cryptography;
+using Proton.Drive.Sdk.Sync.Client.Volumes.Events;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Shared.Client;
 using DADrive.Secrets;
@@ -36,6 +40,9 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan AttemptLimit = TimeSpan.FromMinutes(1);
+
+    /// <summary>The most held items read again in one round.</summary>
+    private const int RecheckedAtOnce = 100;
 
     private readonly ProtonApi _api;
     private readonly ProtonAccountRecord _account;
@@ -100,6 +107,54 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     }
 
     public void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items) => _api.HeldItems.Restore(items);
+
+    /// <summary>
+    /// Has the held items read again, with every check, in case what held them has passed: the account's addresses and
+    /// keys are listed afresh (a key made on another device since), then each item, as it is now, goes into the change
+    /// feed as changed. One that passes leaves the list, and the engine takes it up as any change; one that does not
+    /// stays held. One no longer on the Drive leaves the list.
+    /// </summary>
+    public async Task RecheckHeldItemsAsync(CancellationToken cancellationToken)
+    {
+        var held = HeldItems.Take(RecheckedAtOnce).ToList();
+        if (held.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
+        {
+            return;
+        }
+
+        _api.Services.GetRequiredService<IAddressKeyProvider>().ClearUserAddressesCache();
+        var links = _api.Services.GetRequiredService<ILinkApiClient>();
+        var items = new List<EventListItem>();
+        foreach (var item in held)
+        {
+            try
+            {
+                var response = await links.GetLinkAsync(ShareId, item.Id, cancellationToken).ConfigureAwait(false);
+                if (response.Link is null || response.Code == ResponseCode.DoesNotExist)
+                {
+                    _api.HeldItems.Passed(item.Id);
+
+                    continue;
+                }
+
+                items.Add(new EventListItem
+                {
+                    Id = "dadrive-recheck-" + item.Id,
+                    Type = EventType.UpdateMetadata,
+                    CreateTime = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    Link = response.Link,
+                    ContextShareId = ShareId,
+                });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Tried again at the next round.
+                _logger.LogInformation("A held item could not be fetched to be read again: {ExceptionType}", ex.GetType().Name);
+            }
+        }
+
+        feed.Recheck(VolumeId, items);
+    }
 
     public TimeSpan? ClockSkew => ProtonClock.Shared.IsSkewed ? ProtonClock.Shared.Skew : null;
 
