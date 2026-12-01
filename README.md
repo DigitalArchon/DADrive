@@ -181,11 +181,18 @@ build/build-upstream.sh    # build the crypto library, the SDK and the engine
 ./.dotnet/dotnet test --project tests/DADrive.Core.Tests/DADrive.Core.Tests.csproj   # the sync service, including the attack tests
 ./.dotnet/dotnet test --project tests/DADrive.App.Tests/DADrive.App.Tests.csproj   # the app's screens (drawn headless)
 tests/run-keyring-tests.sh [<ssh-host>]   # the keyring, on a private throwaway keyring
-tests/run-on-host.sh <ssh-host>    # all suites on another machine, e.g. one with btrfs
+tests/run-all.sh [here] [<ssh-host>...]   # all suites, built once, on every machine named at the same time
 ```
 
 The tests work on real files and must run on ext4 or btrfs. Set `DADRIVE_TEST_DIR` to
 choose where.
+
+`tests/run-all.sh` is the quick way to run everything: it builds the tests once (with the .NET
+runtime included, so the other machines need nothing installed), runs them on all the machines
+at once, the suites side by side on each, and lists the slowest test classes. The tests spend
+nearly all their time waiting on the sync engine's own timers, so a machine is barely loaded by
+all of them together; `--serial` runs one suite after another, to tell a real failure from one
+caused by load.
 
 ### The AppImage
 

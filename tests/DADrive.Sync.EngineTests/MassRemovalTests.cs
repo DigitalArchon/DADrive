@@ -60,6 +60,33 @@ public sealed class MassRemovalToDriveTests
     }
 
     [Fact]
+    public async Task A_few_removals_go_through_without_asking()
+    {
+        await using var h = await EngineHarness.StartAsync(
+            x =>
+            {
+                MassRemoval.Photos(x, 5);
+                Directory.CreateDirectory(x.Local("small"));
+                x.WriteLocal("small/a.txt", "a");
+                x.WriteLocal("small/b.txt", "b");
+            },
+            MassRemoval.Brake);
+        await h.ConvergeAsync();
+
+        File.Delete(h.Local("photos", "img00.jpg"));
+        File.Delete(h.Local("photos", "img01.jpg"));
+        Directory.Delete(h.Local("small"), recursive: true);
+        await h.ConvergeAsync();
+
+        Assert.Equal(["img00.jpg", "img01.jpg", "small"], h.Drive.TrashSnapshot().Keys);
+        Assert.Empty(h.Gate.HeldMassRemovals);
+    }
+}
+
+/// <summary>A whole folder removed locally: counted by what is in it.</summary>
+public sealed class LargeFolderRemovalToDriveTests
+{
+    [Fact]
     public async Task A_large_folder_removed_locally_is_held_even_though_the_removal_was_seen()
     {
         await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
@@ -79,7 +106,11 @@ public sealed class MassRemovalToDriveTests
 
         Assert.Equal(["photos"], h.Drive.TrashSnapshot().Keys);
     }
+}
 
+/// <summary>Files given new versions on the Drive, because they were changed locally.</summary>
+public sealed class MassReplacementToDriveTests
+{
     [Fact]
     public async Task Files_changed_locally_all_at_once_stop_at_the_threshold_until_the_user_says_go()
     {
@@ -105,29 +136,6 @@ public sealed class MassRemovalToDriveTests
         await h.ConvergeAsync(timeoutSeconds: 180);
 
         Assert.Equal(25, NewVersions());
-    }
-
-    [Fact]
-    public async Task A_few_removals_go_through_without_asking()
-    {
-        await using var h = await EngineHarness.StartAsync(
-            x =>
-            {
-                MassRemoval.Photos(x, 5);
-                Directory.CreateDirectory(x.Local("small"));
-                x.WriteLocal("small/a.txt", "a");
-                x.WriteLocal("small/b.txt", "b");
-            },
-            MassRemoval.Brake);
-        await h.ConvergeAsync();
-
-        File.Delete(h.Local("photos", "img00.jpg"));
-        File.Delete(h.Local("photos", "img01.jpg"));
-        Directory.Delete(h.Local("small"), recursive: true);
-        await h.ConvergeAsync();
-
-        Assert.Equal(["img00.jpg", "img01.jpg", "small"], h.Drive.TrashSnapshot().Keys);
-        Assert.Empty(h.Gate.HeldMassRemovals);
     }
 }
 
@@ -161,7 +169,11 @@ public sealed class MassRemovalToLocalTests
 
         Assert.Equal(25, Directory.GetFiles(Path.Combine(h.TrashPath, "files")).Length);
     }
+}
 
+/// <summary>Files replaced locally, because they were given new versions on the Drive.</summary>
+public sealed class MassReplacementToLocalTests
+{
     [Fact]
     public async Task Files_replaced_on_the_drive_stop_at_the_threshold_locally_and_the_old_versions_go_to_the_Trash()
     {
@@ -194,7 +206,11 @@ public sealed class MassRemovalToLocalTests
         Assert.Equal(25, Replaced());
         Assert.Equal(25, Directory.GetFiles(Path.Combine(h.TrashPath, "files")).Length);
     }
+}
 
+/// <summary>A whole folder removed on the Drive: counted by what is in it.</summary>
+public sealed class LargeFolderRemovalToLocalTests
+{
     [Fact]
     public async Task A_large_folder_removed_on_the_drive_is_held_locally()
     {

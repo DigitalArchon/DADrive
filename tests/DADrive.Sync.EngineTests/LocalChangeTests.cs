@@ -48,6 +48,64 @@ public sealed class LocalChangeTests
     }
 
     [Fact]
+    public async Task Saving_a_file_the_way_editors_do_becomes_a_new_version_of_the_same_remote_file()
+    {
+        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("notes.md", "version 1"));
+        await h.ConvergeAsync();
+        var remoteId = h.Drive.IdOf("notes.md");
+
+        // Write a new file beside the old one, then rename it over the old one.
+        h.WriteLocal("notes.md.tmp-save", "version 2");
+        File.Move(h.Local("notes.md.tmp-save"), h.Local("notes.md"), overwrite: true);
+        await h.ConvergeAsync();
+
+        Assert.Equal("version 2", h.Drive.Snapshot()["notes.md"]);
+        Assert.Equal(remoteId, h.Drive.IdOf("notes.md"));
+        Assert.Equal(2, h.Drive.RevisionCountOf("notes.md"));
+        Assert.Empty(h.Drive.TrashSnapshot());
+    }
+
+    [Fact]
+    public async Task Renaming_a_local_folder_moves_it_remotely_without_uploading_its_files_again()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("album", "2024"));
+            x.WriteLocal("album/2024/1.jpg", "one");
+            x.WriteLocal("album/2024/2.jpg", "two");
+        });
+        await h.ConvergeAsync();
+        h.Drive.EngineActions.Clear();
+
+        Directory.Move(h.Local("album"), h.Local("photos"));
+        await h.ConvergeAsync();
+
+        Assert.Equal(["move album to photos"], h.Drive.EngineActions);
+        Assert.Equal(["photos", "photos/2024", "photos/2024/1.jpg", "photos/2024/2.jpg"], h.Drive.Snapshot().Keys);
+    }
+
+    [Fact]
+    public async Task A_folder_tree_dropped_into_the_sync_folder_is_uploaded_whole()
+    {
+        await using var h = await EngineHarness.StartAsync();
+        await h.ConvergeAsync();
+
+        var outside = Path.Combine(Path.GetDirectoryName(h.LocalRoot)!, "elsewhere");
+        Directory.CreateDirectory(Path.Combine(outside, "a", "b"));
+        File.WriteAllText(Path.Combine(outside, "top.txt"), "top");
+        File.WriteAllText(Path.Combine(outside, "a", "b", "leaf.txt"), "leaf");
+
+        Directory.Move(outside, h.Local("dropped"));
+        await h.ConvergeAsync();
+
+        Assert.Equal(["dropped", "dropped/a", "dropped/a/b", "dropped/a/b/leaf.txt", "dropped/top.txt"], h.Drive.Snapshot().Keys);
+    }
+}
+
+/// <summary>Files with more than one name (hard links): synced under one of them, and never taken for a move.</summary>
+public sealed class SeveralNamesTests
+{
+    [Fact]
     public async Task A_second_name_for_a_synced_file_does_not_move_it_on_the_drive_even_after_a_restart()
     {
         await using var h = await EngineHarness.StartAsync(x =>
@@ -166,61 +224,11 @@ public sealed class LocalChangeTests
         Assert.Equal("x", h.Drive.Snapshot()["keep/x.txt"]);
         Assert.DoesNotContain("project/x.txt", h.Drive.TrashSnapshot().Keys);
     }
+}
 
-    [Fact]
-    public async Task Saving_a_file_the_way_editors_do_becomes_a_new_version_of_the_same_remote_file()
-    {
-        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("notes.md", "version 1"));
-        await h.ConvergeAsync();
-        var remoteId = h.Drive.IdOf("notes.md");
-
-        // Write a new file beside the old one, then rename it over the old one.
-        h.WriteLocal("notes.md.tmp-save", "version 2");
-        File.Move(h.Local("notes.md.tmp-save"), h.Local("notes.md"), overwrite: true);
-        await h.ConvergeAsync();
-
-        Assert.Equal("version 2", h.Drive.Snapshot()["notes.md"]);
-        Assert.Equal(remoteId, h.Drive.IdOf("notes.md"));
-        Assert.Equal(2, h.Drive.RevisionCountOf("notes.md"));
-        Assert.Empty(h.Drive.TrashSnapshot());
-    }
-
-    [Fact]
-    public async Task Renaming_a_local_folder_moves_it_remotely_without_uploading_its_files_again()
-    {
-        await using var h = await EngineHarness.StartAsync(x =>
-        {
-            Directory.CreateDirectory(x.Local("album", "2024"));
-            x.WriteLocal("album/2024/1.jpg", "one");
-            x.WriteLocal("album/2024/2.jpg", "two");
-        });
-        await h.ConvergeAsync();
-        h.Drive.EngineActions.Clear();
-
-        Directory.Move(h.Local("album"), h.Local("photos"));
-        await h.ConvergeAsync();
-
-        Assert.Equal(["move album to photos"], h.Drive.EngineActions);
-        Assert.Equal(["photos", "photos/2024", "photos/2024/1.jpg", "photos/2024/2.jpg"], h.Drive.Snapshot().Keys);
-    }
-
-    [Fact]
-    public async Task A_folder_tree_dropped_into_the_sync_folder_is_uploaded_whole()
-    {
-        await using var h = await EngineHarness.StartAsync();
-        await h.ConvergeAsync();
-
-        var outside = Path.Combine(Path.GetDirectoryName(h.LocalRoot)!, "elsewhere");
-        Directory.CreateDirectory(Path.Combine(outside, "a", "b"));
-        File.WriteAllText(Path.Combine(outside, "top.txt"), "top");
-        File.WriteAllText(Path.Combine(outside, "a", "b", "leaf.txt"), "leaf");
-
-        Directory.Move(outside, h.Local("dropped"));
-        await h.ConvergeAsync();
-
-        Assert.Equal(["dropped", "dropped/a", "dropped/a/b", "dropped/a/b/leaf.txt", "dropped/top.txt"], h.Drive.Snapshot().Keys);
-    }
-
+/// <summary>Names that differ only in case, and what is in a sync folder but never synced.</summary>
+public sealed class LocalNamesAndLeftOutTests
+{
     [Fact]
     public async Task Two_names_that_differ_only_in_case_are_two_files()
     {

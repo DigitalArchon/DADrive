@@ -95,7 +95,7 @@ public sealed class MissingFolderTests
     [Fact]
     public async Task Deleting_the_whole_sync_folder_does_not_empty_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(Fill);
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         var before = h.Drive.Snapshot();
 
@@ -110,7 +110,7 @@ public sealed class MissingFolderTests
     [Fact]
     public async Task Renaming_the_sync_folder_away_does_not_empty_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(Fill);
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         var before = h.Drive.Snapshot();
 
@@ -126,7 +126,7 @@ public sealed class MissingFolderTests
     [Fact]
     public async Task Starting_with_the_sync_folder_gone_does_not_empty_the_drive()
     {
-        await using var h = await EngineHarness.StartAsync(Fill);
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         var before = h.Drive.Snapshot();
@@ -152,7 +152,7 @@ public sealed class MissingFolderTests
     public async Task Starting_with_an_empty_folder_in_place_of_the_sync_folder_does_not_empty_the_drive()
     {
         // What an unmounted disk looks like: the path is there, but it is another, empty folder.
-        await using var h = await EngineHarness.StartAsync(Fill);
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         var before = h.Drive.Snapshot();
@@ -174,11 +174,15 @@ public sealed class MissingFolderTests
         Assert.Empty(h.Drive.TrashSnapshot());
         Assert.Empty(Directory.EnumerateFileSystemEntries(h.LocalRoot));
     }
+}
 
+/// <summary>A folder, or files, found missing when DA Drive starts, rather than seen being removed.</summary>
+public sealed class FolderMissingAtStartupTests
+{
     [Fact]
     public async Task A_folder_found_missing_at_startup_stays_on_the_drive_until_the_user_confirms()
     {
-        await using var h = await EngineHarness.StartAsync(Fill);
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
         await h.StopAgentAsync();
         var before = h.Drive.Snapshot();
@@ -205,9 +209,30 @@ public sealed class MissingFolderTests
     }
 
     [Fact]
+    public async Task Files_found_missing_at_startup_are_removed_from_the_drive_into_its_trash()
+    {
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await h.ConvergeAsync();
+        await h.StopAgentAsync();
+
+        File.Delete(h.Local("top.txt"));
+        File.Delete(h.Local("docs", "doc0.txt"));
+
+        await h.StartAgentAsync();
+        await h.ConvergeAsync();
+
+        Assert.Equal(["doc0.txt", "top.txt"], h.Drive.TrashSnapshot().Keys);
+        Assert.Empty(h.Gate.HeldFolderRemovals);
+    }
+}
+
+/// <summary>A folder seen being removed while DA Drive runs.</summary>
+public sealed class FolderRemovalSeenTests
+{
+    [Fact]
     public async Task A_folder_removed_while_the_app_is_watching_is_removed_from_the_drive_without_asking()
     {
-        await using var h = await EngineHarness.StartAsync(Fill);
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
         await h.ConvergeAsync();
 
         Directory.Delete(h.Local("photos"), recursive: true);
@@ -223,25 +248,12 @@ public sealed class MissingFolderTests
         Assert.Equal(["top.txt"], h.Drive.Snapshot().Keys);
         Assert.Empty(h.Gate.HeldFolderRemovals);
     }
+}
 
-    [Fact]
-    public async Task Files_found_missing_at_startup_are_removed_from_the_drive_into_its_trash()
-    {
-        await using var h = await EngineHarness.StartAsync(Fill);
-        await h.ConvergeAsync();
-        await h.StopAgentAsync();
-
-        File.Delete(h.Local("top.txt"));
-        File.Delete(h.Local("docs", "doc0.txt"));
-
-        await h.StartAgentAsync();
-        await h.ConvergeAsync();
-
-        Assert.Equal(["doc0.txt", "top.txt"], h.Drive.TrashSnapshot().Keys);
-        Assert.Empty(h.Gate.HeldFolderRemovals);
-    }
-
-    private static void Fill(EngineHarness x)
+/// <summary>A sync folder with something in it to lose.</summary>
+internal static class MissingFolders
+{
+    public static void Fill(EngineHarness x)
     {
         Directory.CreateDirectory(x.Local("photos", "2024"));
         Directory.CreateDirectory(x.Local("docs"));

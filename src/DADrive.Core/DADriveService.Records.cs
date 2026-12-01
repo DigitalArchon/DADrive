@@ -61,17 +61,20 @@ public sealed partial class DADriveService
     private bool _recordsReadScheduled;
     private bool _recordsSaveScheduled;
 
-    /// <summary>How long after a change this computer's record files are written. Shorter in tests.</summary>
-    internal static TimeSpan RecordsWriteDelay { get; set; } = TimeSpan.FromSeconds(10);
+    private static readonly Sync.RecordsTimings DefaultRecordsTimings = new();
 
-    /// <summary>How long after the change feed shows another computer's write its records are read. Shorter in tests.</summary>
-    internal static TimeSpan RecordsReadDelay { get; set; } = TimeSpan.FromSeconds(2);
+    /// <summary>This service's change-record timings (<see cref="Sync.FolderSyncOptions.Records"/>).</summary>
+    private Sync.RecordsTimings RecordsTiming => _folderOptions.Records ?? DefaultRecordsTimings;
 
-    /// <summary>How long after the sync folders could not all be read on the Drive DA Drive first tries again (then longer each time). Shorter in tests.</summary>
-    internal static TimeSpan RecordsStartingRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
+    private TimeSpan RecordsWriteDelay => RecordsTiming.WriteDelay;
 
-    /// <summary>How long a held change waits for a DA Drive's record before it is shown to the user. Shorter in tests.</summary>
-    internal static TimeSpan HeldChangeGrace { get; set; } = TimeSpan.FromMinutes(2);
+    private TimeSpan RecordsReadDelay => RecordsTiming.ReadDelay;
+
+    private TimeSpan RecordsStartingRetryDelay => RecordsTiming.StartingRetryDelay;
+
+    private TimeSpan HeldChangeGrace => RecordsTiming.HeldChangeGrace;
+
+    private TimeSpan RecordsReReadInterval => RecordsTiming.ReReadInterval;
 
     private bool RecordsAvailable => _backend is { Kind: "proton" } && _vault is not null;
 
@@ -513,9 +516,6 @@ public sealed partial class DADriveService
     }
 
     private void OnRecordsHeldChanged(object? sender, EventArgs e) => OnChanged();
-
-    /// <summary>How often the other computers' records are read while a change is held (a write they made may have been missed).</summary>
-    internal static TimeSpan RecordsReReadInterval { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>While anything is held, the other computers' records are read again now and then.</summary>
     private async Task ReadRecordsWhileHeldAsync()

@@ -38,6 +38,31 @@ public sealed record FolderSyncOptions
 
     /// <summary>The background check for silent corruption; its defaults if not given (tests shorten them).</summary>
     public Integrity.IntegrityCheckOptions? Integrity { get; init; }
+
+    /// <summary>The change records' timings; their defaults if not given (tests shorten them).</summary>
+    public RecordsTimings? Records { get; init; }
+}
+
+/// <summary>
+/// How long the change records wait, for one service. Not shared by the whole process: tests that shorten them run
+/// alongside others that do not.
+/// </summary>
+public sealed record RecordsTimings
+{
+    /// <summary>How long after a change this computer's record files are written.</summary>
+    public TimeSpan WriteDelay { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long after the change feed shows another computer's write its records are read.</summary>
+    public TimeSpan ReadDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long after the sync folders could not all be read on the Drive DA Drive first tries again (then longer each time).</summary>
+    public TimeSpan StartingRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a held change waits for a DA Drive's record before it is shown to the user.</summary>
+    public TimeSpan HeldChangeGrace { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>How often the other computers' records are read while a change is held (a write they made may have been missed).</summary>
+    public TimeSpan ReReadInterval { get; init; } = TimeSpan.FromMinutes(5);
 }
 
 /// <summary>

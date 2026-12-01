@@ -6,37 +6,90 @@ using DADrive.Core.Records;
 using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
+/// <summary>
+/// Two of the user's computers on one stand-in Proton account, with change records' waits shortened (for these two
+/// services only, so the classes below run alongside each other and everything else).
+/// </summary>
+public abstract class ChangeRecordsSyncBase : IDisposable
+{
+    private static readonly Sync.RecordsTimings Quick = new()
+    {
+        WriteDelay = TimeSpan.FromMilliseconds(200),
+        ReadDelay = TimeSpan.FromMilliseconds(100),
+        HeldChangeGrace = TimeSpan.Zero,
+        StartingRetryDelay = TimeSpan.FromMilliseconds(300),
+    };
+
+    private protected ChangeRecordsSyncBase()
+    {
+        A = new ProtonDriveHarness { Records = Quick };
+        B = new ProtonDriveHarness(A.Proton) { Records = Quick };
+    }
+
+    private protected static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private protected ProtonDriveHarness A { get; }
+
+    private protected ProtonDriveHarness B { get; }
+
+    private protected FakeDrive Server => A.Proton.Drive;
+
+    public void Dispose()
+    {
+        B.Dispose();
+        A.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>A, with one synced folder holding before.txt, then change records turned on, the starting point read and written.</summary>
+    private protected async Task<(DADriveService Service, string Local, string Remote)> FirstComputerAsync()
+    {
+        var a = await A.StartServiceAsync();
+        var remote = await a.CreateDriveFolderAsync(a.DriveRoot(), "Sync", Ct);
+        var local = Directory.CreateDirectory(A.Folder.Combine("Sync on A")).FullName;
+        await a.AddFolderAsync(local, remote, "Sync", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A first up to date");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "before.txt"), "from before");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "before.txt"), "before.txt uploaded");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
+
+        await a.StartRecordsAsync(Ct);
+        await A.WaitUntilAsync(() => a.GetState().Records is { On: true, Busy: false }, "A's starting point read");
+        await A.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "A's record files on the Drive");
+
+        return (a, local, remote);
+    }
+
+    /// <summary>The record files on the Drive, as the Drive page lists them (the server itself knows no names).</summary>
+    private protected static async Task<IReadOnlyList<DriveItemInfo>> RecordFilesAsync(DADriveService service)
+    {
+        var folder = (await service.ListDriveAsync(service.DriveRoot(), Ct)).FirstOrDefault(i => i.Name == DADriveService.RecordsFolderName);
+
+        return folder is null
+            ? []
+            : [.. (await service.ListDriveAsync(folder.Id, Ct)).Where(i => i.Name.EndsWith(".base", StringComparison.Ordinal) || i.Name.EndsWith(".recent", StringComparison.Ordinal))];
+    }
+
+    /// <summary>B, joined with A's code, syncing the same Drive folder into a folder of its own.</summary>
+    private protected async Task<(DADriveService Service, string Local)> SecondComputerAsync(DADriveService a, string remote)
+    {
+        var b = await B.StartServiceAsync();
+        await b.JoinRecordsAsync(a.ShowRecordsCode(), Ct);
+        var local = Directory.CreateDirectory(B.Folder.Combine("Sync on B")).FullName;
+        await b.AddFolderAsync(local, remote, "Sync", Ct);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "before.txt")) && b.GetState().Records is { Busy: false }, "B set up");
+
+        return (b, local);
+    }
+}
 
 /// <summary>
 /// Change records between two of the user's computers, on one stand-in Proton account: what one DA Drive does reaches
 /// the other without asking, and a change neither made (from the web, a phone, or the server itself, signed with the
 /// user's own key all the same) is held on both until the user accepts it.
 /// </summary>
-[Collection(nameof(ChangeRecordsCollection))]
-public sealed class ChangeRecordsSyncTests : IDisposable
+public sealed class ChangeRecordsSyncTests : ChangeRecordsSyncBase
 {
-    private readonly ProtonDriveHarness _a = new();
-    private readonly ProtonDriveHarness _b;
-
-    public ChangeRecordsSyncTests()
-    {
-        _b = new ProtonDriveHarness(_a.Proton);
-        DADriveService.RecordsWriteDelay = TimeSpan.FromMilliseconds(200);
-        DADriveService.RecordsReadDelay = TimeSpan.FromMilliseconds(100);
-        DADriveService.HeldChangeGrace = TimeSpan.Zero;
-        DADriveService.RecordsStartingRetryDelay = TimeSpan.FromMilliseconds(300);
-    }
-
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    private FakeDrive Server => _a.Proton.Drive;
-
-    public void Dispose()
-    {
-        _b.Dispose();
-        _a.Dispose();
-    }
-
     [Fact]
     [Trait("Attack", "Records")]
     public async Task Each_computer_takes_the_others_changes_unasked_and_one_neither_made_is_held_on_both_until_accepted()
@@ -48,23 +101,23 @@ public sealed class ChangeRecordsSyncTests : IDisposable
 
         // What each DA Drive does goes to the other, and nothing is held.
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "from A.txt"), "made on A");
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "from A.txt")), "A's file on B");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "from A.txt")), "A's file on B");
         Directory.CreateDirectory(Path.Combine(bLocal, "B's folder"));
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(bLocal, "B's folder", "from B.txt"), "made on B");
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "B's folder", "from B.txt")), "B's file on A");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "B's folder", "from B.txt")), "B's file on A");
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "from A.txt"), "edited on A");
-        await _a.WaitUntilAsync(() => File.ReadAllText(Path.Combine(bLocal, "from A.txt")) == "edited on A", "A's edit on B");
+        await A.WaitUntilAsync(() => File.ReadAllText(Path.Combine(bLocal, "from A.txt")) == "edited on A", "A's edit on B");
         File.Move(Path.Combine(bLocal, "B's folder", "from B.txt"), Path.Combine(bLocal, "renamed on B.txt"));
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "renamed on B.txt")), "B's move on A");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "renamed on B.txt")), "B's move on A");
         File.Delete(Path.Combine(aLocal, "before.txt"));
-        await _a.WaitUntilAsync(() => !File.Exists(Path.Combine(bLocal, "before.txt")), "A's removal on B");
+        await A.WaitUntilAsync(() => !File.Exists(Path.Combine(bLocal, "before.txt")), "A's removal on B");
         Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
         Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
 
         // A file "made on the web": signed with the user's own key, as Proton's apps sign, but no DA Drive recorded it.
-        using var key = _a.Proton.UnlockedAddressKey();
+        using var key = A.Proton.UnlockedAddressKey();
         var planted = ServerCrypto.PlantFile(Server, remote, "Invoice.pdf", Encoding.UTF8.GetBytes("not from a DA Drive"), key, FakeProton.Email);
-        await _a.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1 && b.GetState().Records!.HeldChangeCount == 1, "the file held on both");
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1 && b.GetState().Records!.HeldChangeCount == 1, "the file held on both");
         var held = Assert.Single(b.GetState().Records!.HeldChanges);
         Assert.Equal((planted.Id, "Invoice.pdf", "new", bLocal), (held.Id, held.Name, held.Change, held.Folder));
         await Task.Delay(TimeSpan.FromSeconds(2), Ct);
@@ -73,13 +126,17 @@ public sealed class ChangeRecordsSyncTests : IDisposable
 
         // Accepted on A: synced there, recorded with the content A received, and taken by B without asking.
         await a.AcceptHeldChangeAsync(planted.Id, a.GetState().Records!.HeldChanges.Single(h => h.Id == planted.Id).Token, Ct);
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "Invoice.pdf")), "the accepted file on A");
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "Invoice.pdf")), "the accepted file on B, unasked");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "Invoice.pdf")), "the accepted file on A");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "Invoice.pdf")), "the accepted file on B, unasked");
         Assert.Equal("not from a DA Drive", await File.ReadAllTextAsync(Path.Combine(bLocal, "Invoice.pdf"), Ct));
-        await _a.WaitUntilAsync(() => b.GetState().Records!.HeldChangeCount == 0, "nothing held on B");
+        await A.WaitUntilAsync(() => b.GetState().Records!.HeldChangeCount == 0, "nothing held on B");
         Assert.Contains(b.GetState().Records!.OtherComputers, c => c.Name == Environment.MachineName);
     }
+}
 
+/// <summary>A change no DA Drive made to something already synced: held, with the copy here kept, until accepted.</summary>
+public sealed class ChangeRecordsHeldSyncTests : ChangeRecordsSyncBase
+{
     [Fact]
     [Trait("Attack", "Records")]
     public async Task A_new_version_or_a_removal_no_DA_Drive_made_is_held_and_the_copy_here_kept_until_accepted()
@@ -87,8 +144,8 @@ public sealed class ChangeRecordsSyncTests : IDisposable
         var (a, local, remote) = await FirstComputerAsync();
         await using var _ = a;
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "keep.txt"), "keep me");
-        await _a.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "keep.txt"), "keep.txt uploaded");
-        await _a.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "keep.txt"), "keep.txt uploaded");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
 
         // The server offers a file's version again as a new one, and moves another to the trash.
         var listed = await a.ListDriveAsync(remote, Ct);
@@ -98,7 +155,7 @@ public sealed class ChangeRecordsSyncTests : IDisposable
         keep.State = FakeDrive.LinkState.Trashed;
         Server.Changed(keep, FakeDrive.EventType.UpdateMetadata);
 
-        await _a.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 2, "both held");
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 2, "both held");
         var held = a.GetState().Records!.HeldChanges;
         Assert.Equal("changed", held.Single(h => h.Id == before.Id).Change);
         Assert.Equal(("removed", "keep.txt"), held.Single(h => h.Id == keep.Id) is var r ? (r.Change, r.Name) : default);
@@ -107,11 +164,17 @@ public sealed class ChangeRecordsSyncTests : IDisposable
 
         // Accepted: the removal goes through (to the Trash), and nothing is held any more.
         Assert.Equal(2, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
-        await _a.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "keep.txt")), "the accepted removal made here");
-        Assert.Contains(Directory.GetFiles(Path.Combine(_a.TrashPath, "files")), f => File.ReadAllText(f) == "keep me");
-        await _a.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 0, "nothing held");
+        await A.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "keep.txt")), "the accepted removal made here");
+        Assert.Contains(Directory.GetFiles(Path.Combine(A.TrashPath, "files")), f => File.ReadAllText(f) == "keep me");
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 0, "nothing held");
     }
+}
 
+/// <summary>
+/// The record files themselves, under a server that changes them: a wrong code, a file altered, an older one put back.
+/// </summary>
+public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
+{
     [Fact]
     [Trait("Attack", "Records")]
     public async Task A_wrong_code_and_a_record_file_altered_on_the_Drive_are_refused_and_vouch_for_nothing()
@@ -121,18 +184,18 @@ public sealed class ChangeRecordsSyncTests : IDisposable
         var code = a.ShowRecordsCode();
         var aRecent = (await RecordFilesAsync(a)).Single(i => i.Name.EndsWith(".recent", StringComparison.Ordinal)).Name;
 
-        var b = await _b.StartServiceAsync();
+        var b = await B.StartServiceAsync();
         await using var __ = b;
         var wrong = await Assert.ThrowsAsync<ServiceException>(() => b.JoinRecordsAsync(RecordsCode.New().ToString(), Ct));
         Assert.Contains("does not open the change records", wrong.Message, StringComparison.Ordinal);
         await b.JoinRecordsAsync(code, Ct);
-        var bLocal = Directory.CreateDirectory(_b.Folder.Combine("Sync on B")).FullName;
+        var bLocal = Directory.CreateDirectory(B.Folder.Combine("Sync on B")).FullName;
         await b.AddFolderAsync(bLocal, remote, "Sync", Ct);
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "before.txt")) && b.GetState().Records is { Busy: false }, "B set up");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "before.txt")) && b.GetState().Records is { Busy: false }, "B set up");
 
         // The server plants a file, and swaps A's record file for one that says A made it: A's real file of changes,
         // made anew with an entry for the planted file and one byte of it altered (the server has no code to lock it with).
-        using var key = _a.Proton.UnlockedAddressKey();
+        using var key = A.Proton.UnlockedAddressKey();
         var planted = ServerCrypto.PlantFile(Server, remote, "Invoice.pdf", Encoding.UTF8.GetBytes("planted"), key, FakeProton.Email);
         var recentItem = (await RecordFilesAsync(a)).Single(i => i.Name == aRecent);
         var recent = Server.Find(recentItem.Id)!;
@@ -144,7 +207,7 @@ public sealed class ChangeRecordsSyncTests : IDisposable
         Server.Changed(recent, FakeDrive.EventType.UpdateMetadata);
         ServerCrypto.PlantFile(Server, recent.ParentId!, recentItem.Name, forged, key, FakeProton.Email);
 
-        await _a.WaitUntilAsync(() => b.GetState().Records!.Problem is not null && b.GetState().Records!.HeldChangeCount == 1, "the altered record refused and the file held");
+        await A.WaitUntilAsync(() => b.GetState().Records!.Problem is not null && b.GetState().Records!.HeldChangeCount == 1, "the altered record refused and the file held");
         Assert.Contains("changed by something other than DA Drive", b.GetState().Records!.Problem, StringComparison.Ordinal);
         Assert.Equal(planted.Id, Assert.Single(b.GetState().Records!.HeldChanges).Id);
         await Task.Delay(TimeSpan.FromSeconds(2), Ct);
@@ -153,28 +216,84 @@ public sealed class ChangeRecordsSyncTests : IDisposable
 
     [Fact]
     [Trait("Attack", "Records")]
+    public async Task A_record_file_that_does_not_check_out_stays_reported_whatever_else_reads_right_and_so_does_an_older_one_put_back()
+    {
+        var (a, aLocal, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        var code = RecordsCode.Parse(a.ShowRecordsCode())!;
+        var aFiles = await RecordFilesAsync(a);
+        var nameOfBase = aFiles.Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal)).Name;
+        var computerA = Guid.ParseExact(nameOfBase[..32], "N");
+        var aBase = Server.Find(aFiles.Single(f => f.Name == nameOfBase).Id)!;
+        var aRecent = Server.Find(aFiles.Single(f => f.Name.EndsWith(".recent", StringComparison.Ordinal)).Id)!;
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var __ = b;
+        await A.WaitUntilAsync(() => b.GetState().Records!.OtherComputers.Count == 1, "A's records read on B");
+        using var key = A.Proton.UnlockedAddressKey();
+
+        // A's file of all entries is swapped for one with a byte changed, and A's file of changes, untouched, is offered
+        // as a new version: one file that does not check out, and then one that does.
+        var altered = RecordsFormat.Write(code, new RecordsFile(RecordsFileKind.Base, computerA, "A", 1_000, 1_000, []));
+        altered[^20] ^= 1;
+        aBase.State = FakeDrive.LinkState.Trashed;
+        Server.Changed(aBase, FakeDrive.EventType.UpdateMetadata);
+        var planted = ServerCrypto.PlantFile(Server, aBase.ParentId!, nameOfBase, altered, key, FakeProton.Email);
+        Server.ReplayAsNewRevision(aRecent, _ => { });
+        Server.Changed(aRecent, FakeDrive.EventType.Update);
+
+        await A.WaitUntilAsync(() => b.GetState().Records!.Problem is not null, "the altered file reported");
+        Assert.Contains("changed by something other than DA Drive", b.GetState().Records!.Problem, StringComparison.Ordinal);
+
+        // Every later reading leaves it reported: the good file does not speak for the bad one.
+        b.ReadRecordsNow();
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        b.ReadRecordsNow();
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        Assert.Contains("changed by something other than DA Drive", b.GetState().Records!.Problem, StringComparison.Ordinal);
+
+        // The server now puts an older file of A's there instead: rightly locked (A wrote it once), and older than the
+        // one B has read. That file reads right, so it is no longer "changed"; it is reported as put back, and not used.
+        var older = RecordsFormat.Write(code, new RecordsFile(RecordsFileKind.Base, computerA, "A", 0, 0, []));
+        planted.State = FakeDrive.LinkState.Trashed;
+        Server.Changed(planted, FakeDrive.EventType.UpdateMetadata);
+        ServerCrypto.PlantFile(Server, aBase.ParentId!, nameOfBase, older, key, FakeProton.Email);
+
+        await A.WaitUntilAsync(() => b.GetState().Records!.Problem?.Contains("older copy", StringComparison.Ordinal) == true, "the older file reported");
+        Assert.True(File.Exists(Path.Combine(bLocal, "before.txt")));
+        Assert.True(File.Exists(Path.Combine(aLocal, "before.txt")));
+    }
+}
+
+/// <summary>
+/// Answers of the Drive that say more than a listing of what is there: an item shown where it is not, a folder said not
+/// to exist.
+/// </summary>
+public sealed class ChangeRecordsAnswersSyncTests : ChangeRecordsSyncBase
+{
+    [Fact]
+    [Trait("Attack", "Records")]
     public async Task An_item_shown_in_another_folder_while_it_names_its_own_is_held_where_it_was()
     {
         var (a, local, remote) = await FirstComputerAsync();
         await using var _ = a;
         Directory.CreateDirectory(Path.Combine(local, "Other"));
-        await _a.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Other"), "the folder uploaded");
-        await _a.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Other"), "the folder uploaded");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
         var listed = await a.ListDriveAsync(remote, Ct);
         var before = Server.Find(listed.Single(i => i.Name == "before.txt").Id)!;
         var other = Server.Find(listed.Single(i => i.Name == "Other").Id)!;
 
         // The server shows the file in the other folder: same ID, same version, readable there (the server holds the
         // keys), while the item still names the folder DA Drive recorded it in. Its own folder no longer lists it.
-        using var key = _a.Proton.UnlockedAddressKey();
+        using var key = A.Proton.UnlockedAddressKey();
         var shown = ServerCrypto.MakeFile(Server, other.Id, "before.txt", Encoding.UTF8.GetBytes("the server's"), key, FakeProton.Email, id: before.Id, revisionId: before.ActiveRevisionId);
         shown.ParentId = remote;
         Server.NotListed.Add(before.Id);
         Server.AlsoListed[other.Id] = [shown];
-        _a.Proton.RefreshOnce = true;
+        A.Proton.RefreshOnce = true;
 
         var movedTo = Path.Combine(local, "Other", "before.txt");
-        await _a.WaitUntilAsync(
+        await A.WaitUntilAsync(
             () =>
             {
                 Assert.False(File.Exists(movedTo), "moved to where the server showed it");
@@ -196,72 +315,29 @@ public sealed class ChangeRecordsSyncTests : IDisposable
         await using var _ = a;
         Directory.CreateDirectory(Path.Combine(local, "Papers"));
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Papers", "will.txt"), "keep me");
-        await _a.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Papers"), "the folder uploaded");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Papers"), "the folder uploaded");
         var papers = (await a.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Papers");
-        await _a.WaitUntilAsync(async () => (await a.ListDriveAsync(papers.Id, Ct)).Any(i => i.Name == "will.txt"), "the file uploaded");
-        await _a.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(papers.Id, Ct)).Any(i => i.Name == "will.txt"), "the file uploaded");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
 
         // The server tells the client to look at everything again, and answers for the folder that it does not exist.
         Server.SaidGone.Add(papers.Id);
-        _a.Proton.RefreshOnce = true;
+        A.Proton.RefreshOnce = true;
 
-        await _a.WaitUntilAsync(() => a.GetState().Records!.HeldChanges.Any(h => h.Id == papers.Id), "the removal held");
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChanges.Any(h => h.Id == papers.Id), "the removal held");
         var held = a.GetState().Records!.HeldChanges.Single(h => h.Id == papers.Id);
         Assert.Equal(("removed", "Papers"), (held.Change, held.Name));
         await Task.Delay(TimeSpan.FromSeconds(5), Ct);
         Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(local, "Papers", "will.txt"), Ct));
-        Assert.Empty(Directory.Exists(Path.Combine(_a.TrashPath, "files")) ? Directory.GetFileSystemEntries(Path.Combine(_a.TrashPath, "files")) : []);
+        Assert.Empty(Directory.Exists(Path.Combine(A.TrashPath, "files")) ? Directory.GetFileSystemEntries(Path.Combine(A.TrashPath, "files")) : []);
     }
+}
 
-    [Fact]
-    [Trait("Attack", "Records")]
-    public async Task A_record_file_that_does_not_check_out_stays_reported_whatever_else_reads_right_and_so_does_an_older_one_put_back()
-    {
-        var (a, aLocal, remote) = await FirstComputerAsync();
-        await using var _ = a;
-        var code = RecordsCode.Parse(a.ShowRecordsCode())!;
-        var aFiles = await RecordFilesAsync(a);
-        var nameOfBase = aFiles.Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal)).Name;
-        var computerA = Guid.ParseExact(nameOfBase[..32], "N");
-        var aBase = Server.Find(aFiles.Single(f => f.Name == nameOfBase).Id)!;
-        var aRecent = Server.Find(aFiles.Single(f => f.Name.EndsWith(".recent", StringComparison.Ordinal)).Id)!;
-        var (b, bLocal) = await SecondComputerAsync(a, remote);
-        await using var __ = b;
-        await _a.WaitUntilAsync(() => b.GetState().Records!.OtherComputers.Count == 1, "A's records read on B");
-        using var key = _a.Proton.UnlockedAddressKey();
-
-        // A's file of all entries is swapped for one with a byte changed, and A's file of changes, untouched, is offered
-        // as a new version: one file that does not check out, and then one that does.
-        var altered = RecordsFormat.Write(code, new RecordsFile(RecordsFileKind.Base, computerA, "A", 1_000, 1_000, []));
-        altered[^20] ^= 1;
-        aBase.State = FakeDrive.LinkState.Trashed;
-        Server.Changed(aBase, FakeDrive.EventType.UpdateMetadata);
-        var planted = ServerCrypto.PlantFile(Server, aBase.ParentId!, nameOfBase, altered, key, FakeProton.Email);
-        Server.ReplayAsNewRevision(aRecent, _ => { });
-        Server.Changed(aRecent, FakeDrive.EventType.Update);
-
-        await _a.WaitUntilAsync(() => b.GetState().Records!.Problem is not null, "the altered file reported");
-        Assert.Contains("changed by something other than DA Drive", b.GetState().Records!.Problem, StringComparison.Ordinal);
-
-        // Every later reading leaves it reported: the good file does not speak for the bad one.
-        b.ReadRecordsNow();
-        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
-        b.ReadRecordsNow();
-        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
-        Assert.Contains("changed by something other than DA Drive", b.GetState().Records!.Problem, StringComparison.Ordinal);
-
-        // The server now puts an older file of A's there instead: rightly locked (A wrote it once), and older than the
-        // one B has read. That file reads right, so it is no longer "changed"; it is reported as put back, and not used.
-        var older = RecordsFormat.Write(code, new RecordsFile(RecordsFileKind.Base, computerA, "A", 0, 0, []));
-        planted.State = FakeDrive.LinkState.Trashed;
-        Server.Changed(planted, FakeDrive.EventType.UpdateMetadata);
-        ServerCrypto.PlantFile(Server, aBase.ParentId!, nameOfBase, older, key, FakeProton.Email);
-
-        await _a.WaitUntilAsync(() => b.GetState().Records!.Problem?.Contains("older copy", StringComparison.Ordinal) == true, "the older file reported");
-        Assert.True(File.Exists(Path.Combine(bLocal, "before.txt")));
-        Assert.True(File.Exists(Path.Combine(aLocal, "before.txt")));
-    }
-
+/// <summary>
+/// What keeps change records going when the Drive does not help: their folder removed, the starting point not read.
+/// </summary>
+public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
+{
     [Fact]
     public async Task When_the_folder_of_record_files_is_removed_it_is_made_again_and_the_records_written_to_it()
     {
@@ -277,16 +353,16 @@ public sealed class ChangeRecordsSyncTests : IDisposable
         // The next change this computer records cannot be written there.
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "made after");
 
-        await _a.WaitUntilAsync(
+        await A.WaitUntilAsync(
             async () => (await a.ListDriveAsync(a.DriveRoot(), Ct)).Any(i => i.Name == DADriveService.RecordsFolderName && i.Id != folder.Id),
             "the folder made again");
-        await _a.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "this computer's records written to it");
+        await A.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "this computer's records written to it");
         Assert.Contains("was removed, not by DA Drive", a.GetState().Records!.Problem, StringComparison.Ordinal);
 
         // And they are whole: another computer joining reads them, and takes this computer's file without asking.
         var (b, bLocal) = await SecondComputerAsync(a, remote);
         await using var __ = b;
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "after.txt")), "the file on B");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "after.txt")), "the file on B");
         Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
     }
 
@@ -294,75 +370,30 @@ public sealed class ChangeRecordsSyncTests : IDisposable
     [Trait("Attack", "Records")]
     public async Task A_sync_folder_that_could_not_be_read_at_the_start_is_read_again_until_it_is_checked()
     {
-        var a = await _a.StartServiceAsync();
+        var a = await A.StartServiceAsync();
         await using var _ = a;
         var remote = await a.CreateDriveFolderAsync(a.DriveRoot(), "Sync", Ct);
-        var local = Directory.CreateDirectory(_a.Folder.Combine("Sync on A")).FullName;
+        var local = Directory.CreateDirectory(A.Folder.Combine("Sync on A")).FullName;
         await a.AddFolderAsync(local, remote, "Sync", Ct);
         Directory.CreateDirectory(Path.Combine(local, "Sub"));
-        await _a.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Sub"), "the folder uploaded");
-        await _a.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Sub"), "the folder uploaded");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
         var sub = (await a.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Sub");
 
         // The server fails one listing while the sync folder is read as found: until the folder has been read through,
         // nothing in it is checked, so one failure must not leave it that way.
         Server.SaidGone.Add(sub.Id);
         await a.StartRecordsAsync(Ct);
-        await _a.WaitUntilAsync(() => a.GetState().Records!.Problem?.Contains("keeps trying", StringComparison.Ordinal) == true, "the failure said");
+        await A.WaitUntilAsync(() => a.GetState().Records!.Problem?.Contains("keeps trying", StringComparison.Ordinal) == true, "the failure said");
         Assert.True(a.GetState().Records!.Busy);
 
         Server.SaidGone.Remove(sub.Id);
-        await _a.WaitUntilAsync(() => a.GetState().Records is { Busy: false, Problem: null }, "read through on a later try");
+        await A.WaitUntilAsync(() => a.GetState().Records is { Busy: false, Problem: null }, "read through on a later try");
 
         // Checked from here on: a file no DA Drive made is held.
-        using var key = _a.Proton.UnlockedAddressKey();
+        using var key = A.Proton.UnlockedAddressKey();
         ServerCrypto.PlantFile(Server, remote, "Invoice.pdf", Encoding.UTF8.GetBytes("planted"), key, FakeProton.Email);
-        await _a.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "the planted file held");
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "the planted file held");
         Assert.False(File.Exists(Path.Combine(local, "Invoice.pdf")));
     }
-
-    /// <summary>A, with one synced folder holding before.txt, then change records turned on, the starting point read and written.</summary>
-    private async Task<(DADriveService Service, string Local, string Remote)> FirstComputerAsync()
-    {
-        var a = await _a.StartServiceAsync();
-        var remote = await a.CreateDriveFolderAsync(a.DriveRoot(), "Sync", Ct);
-        var local = Directory.CreateDirectory(_a.Folder.Combine("Sync on A")).FullName;
-        await a.AddFolderAsync(local, remote, "Sync", Ct);
-        await _a.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A first up to date");
-        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "before.txt"), "from before");
-        await _a.WaitUntilAsync(async () => (await a.ListDriveAsync(remote, Ct)).Any(i => i.Name == "before.txt"), "before.txt uploaded");
-        await _a.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
-
-        await a.StartRecordsAsync(Ct);
-        await _a.WaitUntilAsync(() => a.GetState().Records is { On: true, Busy: false }, "A's starting point read");
-        await _a.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "A's record files on the Drive");
-
-        return (a, local, remote);
-    }
-
-    /// <summary>The record files on the Drive, as the Drive page lists them (the server itself knows no names).</summary>
-    private static async Task<IReadOnlyList<DriveItemInfo>> RecordFilesAsync(DADriveService service)
-    {
-        var folder = (await service.ListDriveAsync(service.DriveRoot(), Ct)).FirstOrDefault(i => i.Name == DADriveService.RecordsFolderName);
-
-        return folder is null
-            ? []
-            : [.. (await service.ListDriveAsync(folder.Id, Ct)).Where(i => i.Name.EndsWith(".base", StringComparison.Ordinal) || i.Name.EndsWith(".recent", StringComparison.Ordinal))];
-    }
-
-    /// <summary>B, joined with A's code, syncing the same Drive folder into a folder of its own.</summary>
-    private async Task<(DADriveService Service, string Local)> SecondComputerAsync(DADriveService a, string remote)
-    {
-        var b = await _b.StartServiceAsync();
-        await b.JoinRecordsAsync(a.ShowRecordsCode(), Ct);
-        var local = Directory.CreateDirectory(_b.Folder.Combine("Sync on B")).FullName;
-        await b.AddFolderAsync(local, remote, "Sync", Ct);
-        await _a.WaitUntilAsync(() => File.Exists(Path.Combine(local, "before.txt")) && b.GetState().Records is { Busy: false }, "B set up");
-
-        return (b, local);
-    }
 }
-
-/// <summary>Change records' tests set the service's records timings, so they do not run alongside each other.</summary>
-[CollectionDefinition(nameof(ChangeRecordsCollection), DisableParallelization = true)]
-public sealed class ChangeRecordsCollection;

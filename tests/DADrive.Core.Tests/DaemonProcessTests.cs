@@ -76,6 +76,7 @@ public sealed class DaemonProcessTests : IDisposable
     {
         var daemon = Start();
         await using var client = await ConnectAsync();
+        await StartedAsync(client);
 
         await client.CallAsync(Methods.SignIn, cancellationToken: Ct);
         var start = Stopwatch.GetTimestamp();
@@ -102,8 +103,8 @@ public sealed class DaemonProcessTests : IDisposable
         Start(backend: "proton");
         await using var client = await ConnectAsync();
 
-        var state = await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct);
-        Assert.Equal("proton", state!.Account.BackendKind);
+        var state = await StartedAsync(client);
+        Assert.Equal("proton", state.Account.BackendKind);
         Assert.False(state.Account.SignedIn);
         Assert.False(state.Account.SignInInProgress);
         Assert.Contains("keyring", state.Problem, StringComparison.Ordinal);
@@ -212,6 +213,26 @@ public sealed class DaemonProcessTests : IDisposable
         _started.Add(process);
 
         return process;
+    }
+
+    /// <summary>
+    /// The state once the service has finished starting. It answers before that (the app must be able to show
+    /// "Starting" and to quit it), so a test that needs it started waits for it to say so, however busy the machine.
+    /// </summary>
+    private static async Task<ServiceState> StartedAsync(IpcClient client)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            var state = (await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct))!;
+            if (!state.Account.Starting)
+            {
+                return state;
+            }
+
+            Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(60), "the service was still starting after a minute");
+            await Task.Delay(100, Ct);
+        }
     }
 
     private async Task<IpcClient> ConnectAsync()

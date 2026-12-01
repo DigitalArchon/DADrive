@@ -23,19 +23,15 @@ public sealed class SharedChangeFeedTests : IDisposable
 
     private readonly TestFolder _folder = new();
     private readonly FakeProton _proton = new();
-    private readonly TimeSpan _shareWindow = SharedVolumeEventClient.ShareWindow;
     private readonly TimeSpan _pollInterval = ForkSignIn.PollInterval;
 
     public SharedChangeFeedTests()
     {
-        // In proportion: shorter than the time between looks, as 10 seconds is to Proton's 90.
-        SharedVolumeEventClient.ShareWindow = TimeSpan.FromMilliseconds(150);
         ForkSignIn.PollInterval = TimeSpan.FromMilliseconds(20);
     }
 
     public void Dispose()
     {
-        SharedVolumeEventClient.ShareWindow = _shareWindow;
         ForkSignIn.PollInterval = _pollInterval;
         _folder.Dispose();
     }
@@ -133,9 +129,8 @@ public sealed class SharedChangeFeedTests : IDisposable
     [Fact]
     public async Task Askers_share_a_request_but_not_a_failure_and_not_each_others_cancelling()
     {
-        SharedVolumeEventClient.ShareWindow = TimeSpan.FromSeconds(10);
         var proton = new HeldFeed();
-        var shared = new SharedVolumeEventClient(proton);
+        var shared = new SharedVolumeEventClient(proton, TimeSpan.FromSeconds(10));
         using var cancel = new CancellationTokenSource();
 
         var first = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
@@ -174,6 +169,9 @@ public sealed class SharedChangeFeedTests : IDisposable
         var provider = new ProtonBackendProvider(NullLoggerFactory.Instance, new ProtonApiSettings
         {
             TestNetwork = () => new Forwarder(_proton),
+
+            // In proportion: shorter than the time between looks, as 10 seconds is to Proton's 90.
+            EventsShareWindow = TimeSpan.FromMilliseconds(150),
 
             // Proton's client waits at least this long between two looks of its own (20 seconds with Proton).
             TestConfiguration = new Dictionary<string, string?> { ["DriveApi:EventsThrottleInterval"] = "00:00:00.1" },

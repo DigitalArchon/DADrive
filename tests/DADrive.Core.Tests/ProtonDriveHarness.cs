@@ -48,6 +48,9 @@ internal sealed class ProtonDriveHarness : IDisposable
     /// <summary>The integrity check's timings; by default it never starts during a test.</summary>
     public Integrity.IntegrityCheckOptions Integrity { get; set; } = new() { StartDelay = TimeSpan.FromDays(1) };
 
+    /// <summary>The change records' timings; the service's own by default.</summary>
+    public Sync.RecordsTimings? Records { get; init; }
+
     public string TrashPath => Folder.Combine("Trash");
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -108,6 +111,7 @@ internal sealed class ProtonDriveHarness : IDisposable
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
                 EventsPollingInterval = TimeSpan.FromSeconds(1),
                 Integrity = Integrity,
+                Records = Records,
             });
     }
 
@@ -140,6 +144,10 @@ internal sealed class ProtonDriveHarness : IDisposable
     private ProtonApiSettings Settings() => new()
     {
         TestNetwork = () => new Forwarder(Proton),
+
+        // In proportion to the looks at the change feed, which here come every second (Proton's: every 90 seconds,
+        // an answer shared for 10). Left at 10 seconds, each change on the Drive would wait that long to be seen.
+        EventsShareWindow = TimeSpan.FromMilliseconds(100),
 
         // Proton's client waits at least 20 seconds between two looks at the change feed.
         TestConfiguration = new Dictionary<string, string?> { ["DriveApi:EventsThrottleInterval"] = "00:00:00.1" },

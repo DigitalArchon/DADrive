@@ -203,8 +203,18 @@ internal sealed class SharedPollingEventLogClientFactory(IRemoteEventLogClientFa
 /// Answers everyone who asks for a volume's changes from the same place in the feed, at about the same time, with
 /// one request to Proton.
 /// </summary>
-internal sealed class SharedVolumeEventClient(IVolumeEventClient proton) : IVolumeEventClient
+/// <param name="shareWindow">How long an answer is shared for (<see cref="DefaultShareWindow"/> if not given).</param>
+internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpan? shareWindow = null) : IVolumeEventClient
 {
+    /// <summary>
+    /// How long after a request was made others asking the same are given its answer. The engines of a volume ask
+    /// within moments of each other; an answer is never more than this old for anyone. Sized for Proton's 90 seconds
+    /// between looks: tests that look more often shorten it in proportion (<see cref="ProtonApiSettings.EventsShareWindow"/>).
+    /// </summary>
+    internal static readonly TimeSpan DefaultShareWindow = TimeSpan.FromSeconds(10);
+
+    private readonly TimeSpan _shareWindow = shareWindow ?? DefaultShareWindow;
+
     private readonly Dictionary<(string VolumeId, string? AnchorId), (Task<DriveEvents> Answer, long AskedAt)> _answers = [];
     private readonly Dictionary<string, List<EventListItem>> _rechecks = [];
     private readonly Lock _lock = new();
@@ -246,12 +256,6 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton) : IVolu
         return pending is { Count: > 0 } ? new DriveEvents(events.ResumeToken, [.. events.Events, .. pending]) : events;
     }
 
-    /// <summary>
-    /// How long after a request was made others asking the same are given its answer. The engines of a volume ask
-    /// within moments of each other; an answer is never more than this old for anyone.
-    /// </summary>
-    internal static TimeSpan ShareWindow { get; set; } = TimeSpan.FromSeconds(10);
-
     public Task<DriveEvents> GetEventsAsync(string volumeId, DriveEventResumeToken resumeToken, CancellationToken cancellationToken)
     {
         var key = (volumeId, resumeToken.AnchorId);
@@ -260,7 +264,7 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton) : IVolu
         lock (_lock)
         {
             var now = Stopwatch.GetTimestamp();
-            foreach (var old in _answers.Where(a => Stopwatch.GetElapsedTime(a.Value.AskedAt, now) > ShareWindow).Select(a => a.Key).ToList())
+            foreach (var old in _answers.Where(a => Stopwatch.GetElapsedTime(a.Value.AskedAt, now) > _shareWindow).Select(a => a.Key).ToList())
             {
                 _answers.Remove(old);
             }

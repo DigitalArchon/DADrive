@@ -48,6 +48,13 @@ internal sealed record ProtonApiSettings
 
     /// <summary>Lets tests watch Proton's services (wrap one to see how it is used). Applied last.</summary>
     public Action<IServiceCollection>? TestServices { get; init; }
+
+    /// <summary>
+    /// How long one answer from the change feed is shared between the sync folders that ask for it; ten seconds if
+    /// not given. Tests, which look at the feed every second or less instead of every ninety, shorten it in
+    /// proportion: left at ten seconds, every change on the Drive would reach them up to ten seconds late.
+    /// </summary>
+    public TimeSpan? EventsShareWindow { get; init; }
 }
 
 /// <summary>
@@ -157,7 +164,7 @@ internal sealed class ProtonApi : IAsyncDisposable
             provider.GetRequiredService<IAddressApiClient>()));
 
         // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
-        services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>()));
+        services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>(), settings.EventsShareWindow));
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
