@@ -114,7 +114,6 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 {
     private readonly IServiceClient _service;
     private readonly Action _exitApp;
-    private CancellationTokenSource? _messageTimer;
 
     public MainWindowViewModel(IServiceClient service, Action exitApp)
     {
@@ -175,8 +174,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     public partial string? Problem { get; set; }
 
+    /// <summary>A refusal or error from the last thing asked for; shown until it is dismissed or another takes its place.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowMessageOutsideShell))]
     public partial string? Message { get; set; }
+
+    /// <summary>The message, on the connection and welcome screens (in the shell it shows at the top of the page).</summary>
+    public bool ShowMessageOutsideShell => Message is not null && !ShowShell;
 
     [ObservableProperty]
     public partial bool IsTestDrive { get; set; }
@@ -193,21 +197,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// <summary>Connected and signed in: the sidebar and pages show.</summary>
     public bool ShowShell => IsConnected && IsSignedIn;
 
-    public void ShowMessage(string message)
-    {
-        Message = message;
-        _messageTimer?.Cancel();
-        var timer = _messageTimer = new CancellationTokenSource();
-        _ = Task.Delay(TimeSpan.FromSeconds(8), timer.Token).ContinueWith(
-            _ => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (_messageTimer == timer)
-                {
-                    Message = null;
-                }
-            }),
-            TaskScheduler.Default);
-    }
+    /// <summary>Shows a message until it is dismissed: an error that goes away by itself can go unread.</summary>
+    public void ShowMessage(string message) => Message = message;
 
     [RelayCommand]
     private void DismissMessage() => Message = null;
@@ -250,6 +241,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         OnPropertyChanged(nameof(ShowConnection));
         OnPropertyChanged(nameof(ShowWelcome));
         OnPropertyChanged(nameof(ShowShell));
+        OnPropertyChanged(nameof(ShowMessageOutsideShell));
     }
 
     private static string Describe(OverallStatus status) => status switch

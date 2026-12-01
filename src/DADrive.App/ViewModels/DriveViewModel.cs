@@ -171,8 +171,12 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (!state.Account.SignedIn)
         {
+            // Signed out: nothing of the account before is left for the next, a question half asked included.
+            _loading?.Cancel();
             Path.Clear();
             Items.Clear();
+            Selected = null;
+            CancelMode();
         }
 
         // Running and failed ones first, so that a failure is never pushed out of sight by those after it.
@@ -218,8 +222,15 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (item is { IsFolder: true })
         {
-            Path.Add(new Crumb(item.Info.Id, item.Name));
-            await LoadAsync();
+            var crumb = new Crumb(item.Info.Id, item.Name);
+            Path.Add(crumb);
+
+            // A folder that cannot be read is not left shown, empty: an upload or a move would go into it.
+            if (!await LoadAsync() && Path.Count > 1 && Path[^1] == crumb)
+            {
+                Path.RemoveAt(Path.Count - 1);
+                await LoadAsync();
+            }
         }
     }
 
@@ -337,13 +348,13 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>
     /// Reads the folder shown, showing items as they come. A folder left before it is read is let go of, and nothing it
-    /// sends after that is shown.
+    /// sends after that is shown. False if it could not be read.
     /// </summary>
-    private async Task LoadAsync()
+    private async Task<bool> LoadAsync()
     {
         if (Path.Count == 0)
         {
-            return;
+            return true;
         }
 
         _loading?.Cancel();
@@ -379,7 +390,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
             if (loading != _loading)
             {
-                return;
+                return true;
             }
 
             // Folders first, then by name, once all has come: sorting as items come would move the list under the pointer.
@@ -406,6 +417,8 @@ public sealed partial class DriveViewModel : PageViewModel
             {
                 Report(ex.Message);
             }
+
+            return false;
         }
         finally
         {
@@ -414,5 +427,7 @@ public sealed partial class DriveViewModel : PageViewModel
                 IsLoading = false;
             }
         }
+
+        return true;
     }
 }

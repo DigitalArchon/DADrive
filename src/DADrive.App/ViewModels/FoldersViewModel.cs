@@ -114,6 +114,16 @@ public sealed partial class FoldersViewModel : PageViewModel
 
     public override void Update(ServiceState state)
     {
+        if (!state.Account.SignedIn)
+        {
+            // Signed out: nothing half done for the account before is left for the next.
+            Step = 0;
+            LocalPath = string.Empty;
+            PreviewText = null;
+            PreviewProblem = null;
+            CanAdd = false;
+        }
+
         var confirming = Folders.Where(f => f.IsConfirmingRemove).Select(f => f.Info.Id).ToHashSet();
 
         Folders.Clear();

@@ -67,6 +67,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private int? _servicePid;
     private volatile bool _quitting;
     private bool _replacedForVersion;
+    private ServiceState? _pendingState;
     private readonly Action<Action> _onUiThread;
 
     /// <param name="onUiThread">Runs something on the window's thread, where everything the connection shows changes.</param>
@@ -112,8 +113,11 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         }
 
         // Inside an AppImage the app's files exist only while the app runs, so the service is started through
-        // the AppImage itself: it gets a mount of its own and outlives the window.
-        if (environment("APPIMAGE") is { Length: > 0 } appImage && environment("APPDIR") is { Length: > 0 } && exists(appImage))
+        // the AppImage itself: it gets a mount of its own and outlives the window. Only if this app is the one inside
+        // it: a program started from another AppImage (a terminal, an editor) inherits these two, and that program must
+        // not be started with "--daemon".
+        if (environment("APPIMAGE") is { Length: > 0 } appImage && environment("APPDIR") is { Length: > 0 } appDir
+            && IsInside(appDirectory, appDir) && exists(appImage))
         {
             return new DaemonCommand(appImage, ["--daemon"]);
         }
@@ -127,6 +131,14 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         ];
 
         return candidates.Select(Path.GetFullPath).Where(exists).Select(path => new DaemonCommand(path, [])).FirstOrDefault();
+    }
+
+    private static bool IsInside(string directory, string root)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + "/";
+        var top = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + "/";
+
+        return full.StartsWith(top, StringComparison.Ordinal);
     }
 
     public async Task ConnectAsync()
@@ -170,14 +182,25 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
             _servicePid = client.PeerProcessId ?? _servicePid;
             var connected = client;
-            connected.StateReceived += (_, received) => _onUiThread(() =>
+            // Only the latest state counts: if the window is busy when states come in quick succession, those in between
+            // are dropped rather than each shown in turn.
+            connected.StateReceived += (_, received) =>
             {
-                if (connected == _client)
+                if (Interlocked.Exchange(ref _pendingState, received) is not null)
                 {
-                    State = received;
-                    Changed?.Invoke(this, EventArgs.Empty);
+                    return;
                 }
-            });
+
+                _onUiThread(() =>
+                {
+                    var latest = Interlocked.Exchange(ref _pendingState, null);
+                    if (connected == _client && latest is not null)
+                    {
+                        State = latest;
+                        Changed?.Invoke(this, EventArgs.Empty);
+                    }
+                });
+            };
             connected.Disconnected += (_, _) => OnDisconnected(connected);
 
             _client = connected;

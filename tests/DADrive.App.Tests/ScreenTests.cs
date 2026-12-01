@@ -151,6 +151,53 @@ public sealed class ScreenTests
         Assert.Equal((Methods.KeepDamagedFile, (object?)new DamagedFileRequest(1, damaged.Path)), service.Calls[^1]);
     });
 
+    /// <summary>
+    /// A refusal or error is shown on every screen, the welcome one included, and stays until it is dismissed; signing
+    /// out leaves nothing half done of the account before.
+    /// </summary>
+    [Fact]
+    public Task Messages_show_on_every_screen_until_dismissed_and_signing_out_clears_what_was_half_done() => Headless.RunAsync(() =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        model.Folders.StartAddingCommand.Execute(null);
+        model.Folders.LocalPath = "/home/jamie/Projects";
+        Assert.True(model.Folders.IsAdding);
+
+        service.Set(FakeService.SignedOut());
+        Headless.Settle();
+        Assert.False(model.Folders.IsAdding);
+        Assert.Equal(string.Empty, model.Folders.LocalPath);
+
+        model.ShowMessage("Signing in did not work: the page was closed.");
+        Assert.True(model.ShowMessageOutsideShell);
+        Headless.Settle();
+        Assert.Equal("Signing in did not work: the page was closed.", model.Message);
+        Headless.Screenshot(window, "02b-welcome-message");
+        model.DismissMessageCommand.Execute(null);
+        Assert.False(model.ShowMessageOutsideShell);
+
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task A_folder_that_cannot_be_read_is_not_left_open_and_a_limit_that_turns_the_brake_off_says_so() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Unreadable.Add("docs");
+        var (_, model) = Headless.Open(service);
+        model.SelectedPage = model.Drive;
+        await model.Drive.ShownAsync();
+
+        await model.Drive.OpenCommand.ExecuteAsync(model.Drive.Items.Single(i => i.Name == "Documents"));
+        Assert.Equal(["My files"], model.Drive.Path.Select(c => c.Name));
+        Assert.Equal("That folder could not be read.", model.Message);
+
+        Assert.Null(model.Settings.ThresholdWarning);
+        model.Settings.Threshold = 50_000;
+        Assert.Contains("off in practice", model.Settings.ThresholdWarning, StringComparison.Ordinal);
+    });
+
     [Fact]
     public Task The_folders_page_lists_folders_and_adds_one_in_three_steps() => Headless.RunAsync(async () =>
     {

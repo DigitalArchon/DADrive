@@ -29,7 +29,7 @@
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding JournalEnabled}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
             <TextBlock Classes="wrap small"
-                       Text="The record holds the names of your files and folders and when they changed, which is private in itself. It is encrypted, stays on this computer, and is off unless you turn it on." />
+                       Text="The record holds the names of your files and folders and when they changed, which is private in itself. It is encrypted, stays on this computer, and is off unless you turn it on. Turned off, it stops recording, and what it has recorded stays until you delete it here." />
             <StackPanel Orientation="Horizontal" Spacing="10">
               <TextBlock Text="Keep history for" VerticalAlignment="Center" />
               <NumericUpDown Value="{Binding JournalRetentionDays}" Minimum="1" Maximum="3650" Increment="1" FormatString="0" Width="130" />
@@ -63,6 +63,7 @@
               <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding WindowMinutes}" Minimum="1" Maximum="1440" Increment="1" FormatString="0" Width="150" />
               <TextBlock Grid.Row="1" Grid.Column="2" Text="minutes" VerticalAlignment="Center" />
             </Grid>
+            <TextBlock Classes="wrap small error" Text="{Binding ThresholdWarning}" IsVisible="{Binding ThresholdWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
             <TextBlock Classes="wrap small muted"
                        Text="Separately, a folder that is found missing, rather than seen being deleted, is never removed from your Drive without asking, however small." />
           </StackPanel>

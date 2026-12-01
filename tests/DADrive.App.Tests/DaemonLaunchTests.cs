@@ -43,4 +43,23 @@ public sealed class DaemonLaunchTests
 
         Assert.Equal("/opt/dadrive/daemon/dadrive-daemon", command?.File);
     }
+
+    /// <summary>
+    /// Started from a terminal or editor that is an AppImage itself, the app inherits both variables, naming that
+    /// program: it must not be started with "--daemon".
+    /// </summary>
+    [Fact]
+    public void Both_variables_inherited_from_another_AppImage_are_not_followed()
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["APPIMAGE"] = "/home/someone/Applications/Terminal.AppImage",
+            ["APPDIR"] = "/tmp/.mount_TermiABC",
+        };
+
+        var command = ServiceConnection.FindDaemon(environment.GetValueOrDefault, "/opt/dadrive/app/", _ => true);
+
+        Assert.Equal("/opt/dadrive/daemon/dadrive-daemon", command?.File);
+        Assert.Empty(command!.Arguments);
+    }
 }

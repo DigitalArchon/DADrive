@@ -112,6 +112,14 @@
       </DockPanel>
     </Grid>
 
+    <!-- A refusal or error on the connection and welcome screens; in the shell it shows above the page. -->
+    <Border Classes="notice" IsVisible="{Binding ShowMessageOutsideShell}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="24" MaxWidth="560">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="{Binding Message, Converter={x:Static services:DisplayText.Converter}}" Classes="wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Classes="link" Content="Dismiss" Command="{Binding DismissMessageCommand}" />
+      </Grid>
+    </Border>
+
     <!-- Quit is within reach on every screen; signed in, it is in the sidebar. -->
     <Button IsVisible="{Binding !ShowShell}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="16" Command="{Binding AskToQuitCommand}">
       <StackPanel Orientation="Horizontal" Spacing="8">

@@ -25,7 +25,15 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]
+    [NotifyPropertyChangedFor(nameof(ThresholdWarning))]
     public partial decimal Threshold { get; set; } = 100;
+
+    /// <summary>At or above this, the brake is off in practice: no ordinary mistake removes that many files at once.</summary>
+    public const int ThresholdOffInPractice = 10_000;
+
+    public string? ThresholdWarning => Threshold >= ThresholdOffInPractice
+        ? $"At {Threshold:N0} files, this protection is off in practice: a mistake or a program that removes many files goes through without being asked about."
+        : null;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]

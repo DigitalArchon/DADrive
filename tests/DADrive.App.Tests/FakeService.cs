@@ -112,9 +112,17 @@ internal sealed class FakeService : IServiceClient
 
     private readonly List<string> _listings = [];
 
+    /// <summary>Folders whose listing fails, as one the service cannot read.</summary>
+    public HashSet<string> Unreadable { get; } = [];
+
     /// <summary>A listing reads the folder whole, in one page.</summary>
     private int StartListing(string folderId)
     {
+        if (Unreadable.Contains(folderId))
+        {
+            throw new ServiceException("That folder could not be read.");
+        }
+
         _listings.Add(folderId);
 
         return _listings.Count;
