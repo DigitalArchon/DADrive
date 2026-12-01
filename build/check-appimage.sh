@@ -5,8 +5,8 @@
 #   - the first here, from clean;
 #   - the second from a fresh clone of the same commit, at another path and with another home folder: its own NuGet,
 #     cargo and AppImage-runtime caches, and Proton's sources fetched and built from nothing (build/fetch-upstream.sh,
-#     build/build-upstream.sh). Only the pinned .NET SDK (./.dotnet) and the Rust toolchains (rustup, pinned by version)
-#     are shared.
+#     build/build-upstream.sh). Only the pinned .NET SDK (./.dotnet), the Rust toolchains (rustup, pinned by version)
+#     and the AppImage runtime already downloaded (checked against its pinned SHA-256 on every build) are shared.
 # Equal hashes then show that the result depends neither on where it is built nor on anything left from before.
 #
 #   build/check-appimage.sh [--quick] [--image-only]
@@ -40,6 +40,9 @@ else
     git clone --quiet --no-local "$root" "$clone"
     git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
     ln -s "$root/.dotnet" "$clone/.dotnet"
+    if [ -d "$root/build/cache" ]; then
+        cp -r "$root/build/cache" "$clone/build/cache"
+    fi
 
     rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
     (
