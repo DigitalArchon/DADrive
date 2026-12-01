@@ -512,7 +512,12 @@ the corruption check.
   else: Proton's web apps (Drive, Mail, Calendar, Pass, your account) and any app whose code
   the server can change take the same password in code the server sends, and so does
   DA Drive's own "sign in with your browser". The study leaves code served by the provider
-  out of scope for the same reason.
+  out of scope for the same reason. A server that has your password can also sign as you, so
+  every signature check passes for whatever it sends, and your older files stay open to it
+  after you change the password (a new password locks the same keys again). What still holds
+  then is what DA Drive enforces on its own side: a file from the Drive is never made
+  executable, removals and replacements over the limit are held, and what sync removes or
+  replaces goes to the Trash.
 - **Availability.** A server can refuse service, withhold files or delete what it stores. DA
   Drive makes sure that does not destroy your local copies without asking: removals and
   replacements over the limit are held, others go to the desktop Trash. Keep backups of what

@@ -28,6 +28,27 @@ close each one a client can close.
 The two go together: a sync app hands the server your files every day, so it is exactly
 where the server's honesty matters most.
 
+## Against Proton itself, end-to-end encryption means little
+
+End-to-end encryption keeps your files from anyone who gets hold of what Proton stores: an
+attacker who breaks in, a leaked backup, an insider reading the disks, a demand for the data
+Proton holds. **It does not keep them from Proton, if Proton (or whoever controls its servers
+and its apps) sets out to read them.** Proton writes and serves the apps you use: the web
+pages where you type your password, the phone and desktop apps, the code that unlocks your
+keys. A version of any of them that passed your password or keys on would unlock everything
+you have stored, old files included. Changing your password afterwards would not undo it: a
+new password locks the same keys again, and the server keeps the copy locked with the old one.
+
+This is true of any service whose provider also supplies the app, not of Proton alone, and it
+is not a claim that Proton does it. But it is a limit of the design, and no client can remove
+it. DA Drive's own sign-in keeps your password out of pages Proton serves, but the next time
+you sign in on the web, on your phone or in any other Proton app, it passes through Proton's
+code again.
+
+So DA Drive's first aim is not to keep your files from Proton, which in the end it cannot,
+but to keep Proton from changing them or slipping files onto your computer unnoticed, which a
+client can enforce on its own side.
+
 ## Why the name doesn't say "Proton Drive"
 
 The obvious name would have said what this is, something like "Proton Drive for Linux
@@ -43,7 +64,8 @@ has a name of its own, DA Drive, and says what it is in its description instead.
 
 ## What it does differently
 
-**If Proton's servers were compromised, DA Drive is built so that they could not**
+**If Proton's servers were compromised, DA Drive is built so that, without your password,
+they could not**
 - hand it keys of their own to encrypt your files to: only your own keys are used, and only
   ones that unlock and carry a valid signature;
 - slip a file or folder into your sync folders, or swap the key of one you have: an item
@@ -77,7 +99,8 @@ edited it holds the file and offers to restore the good copy from your Drive.
   to Proton (SRP) and works out the password of your keys itself, as Proton's desktop apps do.
   No page the server sends ever has it, so a compromised server cannot take it from one and
   decrypt your Drive with it. That protection is narrow: it covers only sign-ins made in
-  DA Drive, not Proton's web apps or any other place you type the same password.
+  DA Drive, not Proton's web apps or any other place you type the same password (see
+  [above](#against-proton-itself-end-to-end-encryption-means-little)).
 - The session, your keys and what DA Drive has learnt about your files are encrypted on disk,
   with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text
   fallback. The rest (the sync engine's records, with file names, as the files themselves are
