@@ -25,7 +25,7 @@
         <Border Classes="notice" IsVisible="{Binding IsConfirmingSignOut}">
           <StackPanel Spacing="10">
             <TextBlock Classes="wrap"
-                       Text="Sign out? Syncing stops and DA Drive forgets your sync folders and your sign-in. Your files stay where they are, on this computer and on your Drive." />
+                       Text="Sign out? Syncing stops and DA Drive forgets your sync folders, your sign-in, and your DA Drive code on this computer (make sure you have the code somewhere else). Your files stay where they are, on this computer and on your Drive." />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelSignOutCommand}" />
               <Button Classes="accent" Content="Sign out" Command="{Binding SignOutCommand}" />
@@ -68,8 +68,8 @@
             </StackPanel>
           </StackPanel>
         </Border>
-        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasCode}">
-          <Button Content="Show the code" Command="{Binding ShowCodeCommand}" IsVisible="{Binding !IsShowingCode}" />
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanForgetCode}">
+          <Button Content="Show the code" Command="{Binding ShowCodeCommand}" IsVisible="{Binding HasCode}" IsEnabled="{Binding !IsShowingCode}" />
           <Button Content="Forget it on this computer…" Command="{Binding AskToForgetCodeCommand}" IsVisible="{Binding !IsConfirmingForgetCode}" />
         </StackPanel>
         <Border Classes="notice" IsVisible="{Binding IsConfirmingForgetCode}">

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using System.Buffers;
 using System.Security.Cryptography;
 
 namespace DADrive.Encryption;
@@ -17,8 +16,9 @@ namespace DADrive.Encryption;
 internal sealed class ContentDecryptor : IDisposable
 {
     private readonly FolderKey _key;
-    private byte[] _buffer = ArrayPool<byte>.Shared.Rent(ContentFormat.SegmentSize + 1);
-    private byte[] _plain = ArrayPool<byte>.Shared.Rent(ContentFormat.PlainSegmentSize);
+    // Its own, never shared or handed back for reuse: see EncryptingReadStream.
+    private readonly byte[] _buffer = GC.AllocateUninitializedArray<byte>(ContentFormat.SegmentSize + 1);
+    private readonly byte[] _plain = GC.AllocateUninitializedArray<byte>(ContentFormat.PlainSegmentSize);
     private ContentSegments? _segments;
     private int _count;
     private long _index;
@@ -90,10 +90,6 @@ internal sealed class ContentDecryptor : IDisposable
         _disposed = true;
         _segments?.Dispose();
         CryptographicOperations.ZeroMemory(_plain);
-        ArrayPool<byte>.Shared.Return(_buffer);
-        ArrayPool<byte>.Shared.Return(_plain);
-        _buffer = [];
-        _plain = [];
     }
 
     private ReadOnlyMemory<byte> Open(int size, bool last)
@@ -142,6 +138,7 @@ public sealed class DecryptingReadStream : Stream
     private int _readCount;
     private long _position;
     private bool _ended;
+    private bool _failed;
 
     /// <param name="encryptedLength">The encrypted content's length, when known: the plain length follows from it.</param>
     public DecryptingReadStream(Stream encrypted, FolderKey key, long? encryptedLength = null, bool leaveOpen = false)
@@ -175,14 +172,23 @@ public sealed class DecryptingReadStream : Stream
 
     public override int Read(Span<byte> buffer)
     {
-        while (_plain.IsEmpty && !_ended)
+        ThrowIfFailed();
+        try
         {
-            if (!Feed())
+            while (_plain.IsEmpty && !_ended)
             {
-                _readCount = _encrypted.Read(_read, 0, _read.Length);
-                _readOffset = 0;
-                Fed();
+                if (!Feed())
+                {
+                    _readCount = _encrypted.Read(_read, 0, _read.Length);
+                    _readOffset = 0;
+                    Fed();
+                }
             }
+        }
+        catch (ContentNotOpenedException)
+        {
+            Fail();
+            throw;
         }
 
         return Take(buffer);
@@ -193,14 +199,23 @@ public sealed class DecryptingReadStream : Stream
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        while (_plain.IsEmpty && !_ended)
+        ThrowIfFailed();
+        try
         {
-            if (!Feed())
+            while (_plain.IsEmpty && !_ended)
             {
-                _readCount = await _encrypted.ReadAsync(_read, cancellationToken).ConfigureAwait(false);
-                _readOffset = 0;
-                Fed();
+                if (!Feed())
+                {
+                    _readCount = await _encrypted.ReadAsync(_read, cancellationToken).ConfigureAwait(false);
+                    _readOffset = 0;
+                    Fed();
+                }
             }
+        }
+        catch (ContentNotOpenedException)
+        {
+            Fail();
+            throw;
         }
 
         return Take(buffer.Span);
@@ -231,6 +246,21 @@ public sealed class DecryptingReadStream : Stream
         base.Dispose(disposing);
     }
 
+    /// <summary>Once the content has not opened, nothing more of it is given out, whatever is asked next.</summary>
+    private void Fail()
+    {
+        _failed = true;
+        _plain = default;
+    }
+
+    private void ThrowIfFailed()
+    {
+        if (_failed)
+        {
+            throw new ContentNotOpenedException("The content did not open with this folder's key: nothing more of it is given out");
+        }
+    }
+
     /// <summary>Hands what was read to the decryptor; true if that gave plain content (or there is more read to hand over).</summary>
     private bool Feed()
     {
@@ -255,12 +285,14 @@ public sealed class DecryptingReadStream : Stream
     {
         if (_readCount == 0)
         {
-            _plain = _decryptor.OpenLast();
-            _ended = true;
-            if (_length is { } told && told != _position + _plain.Length)
+            var last = _decryptor.OpenLast();
+            if (_length is { } told && told != _position + last.Length)
             {
                 throw new ContentNotOpenedException("The content is not as long as its size said");
             }
+
+            _plain = last;
+            _ended = true;
         }
     }
 
@@ -285,6 +317,7 @@ public sealed class DecryptingWriteStream : Stream
     private readonly Stream _plain;
     private readonly ContentDecryptor _decryptor;
     private bool _completed;
+    private bool _refused;
 
     /// <param name="plain">Where the plain content goes. It is not closed by this stream: it is the caller's.</param>
     public DecryptingWriteStream(Stream plain, FolderKey key)
@@ -292,6 +325,12 @@ public sealed class DecryptingWriteStream : Stream
         _plain = plain;
         _decryptor = new ContentDecryptor(key);
     }
+
+    /// <summary>
+    /// Whether content written here did not open with the folder's key. Whatever a downloader makes of the failed
+    /// write, this says what it was. Once refused, nothing more is taken.
+    /// </summary>
+    public bool HasRefused => _refused;
 
     public override bool CanRead => false;
 
@@ -317,7 +356,7 @@ public sealed class DecryptingWriteStream : Stream
             buffer = buffer[_decryptor.Add(buffer)..];
             if (_decryptor.HasSegment)
             {
-                _plain.Write(_decryptor.OpenSegment().Span);
+                _plain.Write(Open(last: false).Span);
             }
         }
     }
@@ -333,7 +372,7 @@ public sealed class DecryptingWriteStream : Stream
             buffer = buffer[_decryptor.Add(buffer.Span)..];
             if (_decryptor.HasSegment)
             {
-                await _plain.WriteAsync(_decryptor.OpenSegment(), cancellationToken).ConfigureAwait(false);
+                await _plain.WriteAsync(Open(last: false), cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -344,7 +383,7 @@ public sealed class DecryptingWriteStream : Stream
     {
         ThrowIfCompleted();
         _completed = true;
-        await _plain.WriteAsync(_decryptor.OpenLast(), cancellationToken).ConfigureAwait(false);
+        await _plain.WriteAsync(Open(last: true), cancellationToken).ConfigureAwait(false);
         await _plain.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -368,8 +407,26 @@ public sealed class DecryptingWriteStream : Stream
         base.Dispose(disposing);
     }
 
+    private ReadOnlyMemory<byte> Open(bool last)
+    {
+        try
+        {
+            return last ? _decryptor.OpenLast() : _decryptor.OpenSegment();
+        }
+        catch (ContentNotOpenedException)
+        {
+            _refused = true;
+            throw;
+        }
+    }
+
     private void ThrowIfCompleted()
     {
+        if (_refused)
+        {
+            throw new ContentNotOpenedException("The content did not open with this folder's key: nothing more of it is taken");
+        }
+
         if (_completed)
         {
             throw new InvalidOperationException("The content was already completed");

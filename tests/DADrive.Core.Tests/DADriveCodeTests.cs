@@ -26,7 +26,7 @@ public sealed class DADriveCodeTests : IDisposable
     public void The_check_shown_for_a_code_is_the_same_for_the_same_code_and_is_no_part_of_it()
     {
         var code = DADriveCode.New();
-        var again = DADriveCode.Parse(code.ToString().ToLowerInvariant().Replace('-', ' '))!;
+        var again = DADriveCode.Parse(" " + code.ToString().ToLowerInvariant().Replace('-', ' ') + "\r\n")!;
 
         Assert.Equal(code.Check, again.Check);
         Assert.Matches("^[0-9A-HJKMNP-TV-Z]{4}$", code.Check);
@@ -86,6 +86,7 @@ public sealed class DADriveCodeTests : IDisposable
         // Pasted again, as on any other computer.
         await service.EnterCodeAsync(code, Ct);
         Assert.Equal(code, service.ShowCode());
+        AssertNotLogged(code);
     }
 
     [Fact]
@@ -111,6 +112,7 @@ public sealed class DADriveCodeTests : IDisposable
         vault = await SecretVault.OpenAsync(_harness.Keyring, _harness.Paths.VaultDirectory, NullLogger.Instance, Ct);
         Assert.Null(vault.Read("records-code"));
         Assert.NotNull(vault.Read("code-secret"));
+        AssertNotLogged(code);
     }
 
     [Fact]
@@ -147,4 +149,154 @@ public sealed class DADriveCodeTests : IDisposable
         Assert.Null(vault.Read("code-secret"));
         Assert.Null(vault.Read("code-account"));
     }
+    [Fact]
+    public async Task A_code_that_cannot_be_read_is_said_and_can_be_forgotten_and_pasted_again()
+    {
+        var service = await _harness.StartServiceAsync();
+        var code = await service.CreateCodeAsync(Ct);
+        await service.DisposeAsync();
+
+        // The vault's file for it damaged (a disk fault, a restore of half the folder).
+        var item = Path.Combine(_harness.Paths.VaultDirectory, "code-secret.bin");
+        var bytes = await File.ReadAllBytesAsync(item, Ct);
+        bytes[^1] ^= 1;
+        await File.WriteAllBytesAsync(item, bytes, Ct);
+
+        service = await _harness.StartServiceAsync(signIn: false);
+        await using var _ = service;
+        var state = service.GetState().Code!;
+        Assert.False(state.Held);
+        Assert.Contains("could not be read", state.Problem, StringComparison.Ordinal);
+        Assert.Throws<ServiceException>(service.ShowCode);
+
+        // Forgetting works though there is no code in use; then the code goes in again and the problem is gone.
+        await service.ForgetCodeAsync(Ct);
+        Assert.Equal(new CodeInfo(true, false, null, null), service.GetState().Code);
+        await service.EnterCodeAsync(code, Ct);
+        Assert.Equal(new CodeInfo(true, true, DADriveCode.Parse(code)!.Check, null), service.GetState().Code);
+        AssertNotLogged(code);
+    }
+
+    [Fact]
+    public async Task Taking_the_code_over_from_change_records_survives_being_stopped_at_any_step_and_never_takes_another_accounts()
+    {
+        var service = await _harness.StartServiceAsync();
+        var code = await service.CreateCodeAsync(Ct);
+        var account = (await OpenVaultAsync()).ReadString("code-account")!;
+        await service.StartRecordsAsync(Ct);
+        await _harness.WaitUntilAsync(() => service.GetState().Records is { On: true, Busy: false }, "change records on");
+        await service.DisposeAsync();
+        var secret = (await OpenVaultAsync()).Read("code-secret")!;
+
+        // Stopped after whose it is was written, before the code itself: the old copy is still there, and is taken over.
+        var vault = await OpenVaultAsync();
+        vault.Write("records-code", secret);
+        vault.Delete("code-secret");
+        Assert.Equal(account, vault.ReadString("code-account"));
+        service = await _harness.StartServiceAsync(signIn: false);
+        Assert.Equal(code, service.ShowCode());
+        await service.DisposeAsync();
+
+        // A code with no word of whose it is (stopped the other way round, by an earlier build): kept, not thrown away.
+        vault = await OpenVaultAsync();
+        vault.Delete("code-account");
+        service = await _harness.StartServiceAsync(signIn: false);
+        Assert.Equal(code, service.ShowCode());
+        await service.DisposeAsync();
+        Assert.Equal(account, (await OpenVaultAsync()).ReadString("code-account"));
+
+        // The old copy unreadable: dropped once, not met again at every start; the code itself is untouched.
+        vault = await OpenVaultAsync();
+        vault.Write("records-code", secret);
+        var old = Path.Combine(_harness.Paths.VaultDirectory, "records-code.bin");
+        var bytes = await File.ReadAllBytesAsync(old, Ct);
+        bytes[^1] ^= 1;
+        await File.WriteAllBytesAsync(old, bytes, Ct);
+        service = await _harness.StartServiceAsync(signIn: false);
+        Assert.Equal(new CodeInfo(true, true, DADriveCode.Parse(code)!.Check, null), service.GetState().Code);
+        await service.DisposeAsync();
+        Assert.False(File.Exists(old));
+
+        // Change records' old copy of another account's code: never taken over as this account's.
+        vault = await OpenVaultAsync();
+        vault.DeleteAll("code-");
+        vault.Write("records-code", DADriveCode.New().Secret);
+        vault.WriteString("records-account", "another account");
+        service = await _harness.StartServiceAsync(signIn: false);
+        await using var _ = service;
+        Assert.False(service.GetState().Code!.Held);
+        Assert.False(service.GetState().Records!.On);
+        vault = await OpenVaultAsync();
+        Assert.Null(vault.Read("code-secret"));
+        Assert.Null(vault.Read("records-code"));
+        AssertNotLogged(code);
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task When_the_server_ends_the_session_the_code_in_use_is_let_go_of_and_the_next_sign_in_takes_what_the_vault_holds_for_it()
+    {
+        var service = await _harness.StartServiceAsync();
+        await using var _ = service;
+        var code = await service.CreateCodeAsync(Ct);
+        await service.StartRecordsAsync(Ct);
+        await _harness.WaitUntilAsync(() => service.GetState().Records is { On: true, Busy: false }, "change records on");
+
+        // The server ends the session (it can, at any time). The code and the records stay in the vault.
+        _harness.Proton.SessionRevoked = true;
+        await _harness.WaitUntilAsync(() => !service.GetState().Account.SignedIn, "the session ended");
+        await _harness.WaitUntilAsync(() => service.GetState().Code is not { Held: true } && service.GetState().Records is not { On: true }, "the code and the records let go of");
+        var vault = await OpenVaultAsync();
+        Assert.NotNull(vault.Read("code-secret"));
+
+        // Whoever signs in next gets what the vault holds for that account, not what the last session had in use.
+        // Here the vault says the code is another account's (as it would after a sign-in as someone else).
+        vault.WriteString("code-account", "another account");
+        vault.WriteString("records-account", "another account");
+        _harness.Proton.SessionRevoked = false;
+        await service.BeginSignInAsync();
+        await _harness.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _harness.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _harness.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
+
+        Assert.Equal(new CodeInfo(true, false, null, null), service.GetState().Code);
+        Assert.False(service.GetState().Records!.On);
+        Assert.Throws<ServiceException>(service.ShowCode);
+        Assert.Contains("Your DA Drive code comes first", (await Assert.ThrowsAsync<ServiceException>(() => service.StartRecordsAsync(Ct))).Message, StringComparison.Ordinal);
+
+        // A new code can be made for this account: the other one is not in the way.
+        var newer = await service.CreateCodeAsync(Ct);
+        Assert.NotEqual(code, newer);
+        AssertNotLogged(code);
+        AssertNotLogged(newer);
+    }
+
+    [Fact]
+    public async Task The_same_account_signing_in_again_after_its_session_ended_has_its_code_and_records_as_before()
+    {
+        var service = await _harness.StartServiceAsync();
+        await using var _ = service;
+        var code = await service.CreateCodeAsync(Ct);
+        await service.StartRecordsAsync(Ct);
+        await _harness.WaitUntilAsync(() => service.GetState().Records is { On: true, Busy: false }, "change records on");
+
+        _harness.Proton.SessionRevoked = true;
+        await _harness.WaitUntilAsync(() => !service.GetState().Account.SignedIn, "the session ended");
+        await _harness.WaitUntilAsync(() => service.GetState().Records is not { On: true }, "the records let go of");
+        _harness.Proton.SessionRevoked = false;
+        await service.BeginSignInAsync();
+        await _harness.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _harness.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _harness.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
+
+        Assert.Equal(code, service.ShowCode());
+        await _harness.WaitUntilAsync(() => service.GetState().Records is { On: true, Problem: null }, "change records on as before");
+        AssertNotLogged(code);
+    }
+
+    private Task<SecretVault> OpenVaultAsync() => SecretVault.OpenAsync(_harness.Keyring, _harness.Paths.VaultDirectory, NullLogger.Instance, Ct);
+
+    /// <summary>The code is in no log line, whatever was done with it.</summary>
+    private void AssertNotLogged(string code) =>
+        Assert.DoesNotContain(_harness.Log.Lines, line => line.Contains(code, StringComparison.Ordinal) || line.Contains(code.Replace("-", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal));
 }

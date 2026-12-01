@@ -99,12 +99,6 @@ public static class DenseText
             }
         }
 
-        // One encoding per content: the closing bit must have sat in the last character it could, not in one added after.
-        if (EncodedLength(decoded.Length) != text.Length)
-        {
-            return false;
-        }
-
         bytes = decoded;
 
         return true;

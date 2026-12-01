@@ -68,7 +68,7 @@ public sealed class DADriveCode
         var bytes = new List<byte>(Bytes);
         foreach (var raw in typed.ToUpperInvariant())
         {
-            if (raw is ' ' or '-' or '\t')
+            if (raw is ' ' or '-' or '\t' or '\r' or '\n')
             {
                 continue;
             }

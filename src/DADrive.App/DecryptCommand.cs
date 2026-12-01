@@ -31,18 +31,43 @@ internal static class DecryptCommand
         Your DA Drive code is asked for here and not shown. It is never given on the command line.
         """;
 
+    /// <summary>How long a first Ctrl+C is given to end the work in order before the program ends regardless.</summary>
+    private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(5);
+
     /// <summary>Runs the command from the program's start, with the terminal.</summary>
     public static int Run(string[] arguments)
     {
         using var cancel = new CancellationTokenSource();
+        var asking = false;
         Console.CancelKeyPress += (_, e) =>
         {
-            // Ctrl+C: what is being written is taken away again, then the program ends.
+            // Ctrl+C always ends the program within seconds. While the code is being asked for, and on a second
+            // Ctrl+C, at once. Otherwise the file being written is taken away again first, with a limit: work stuck
+            // on a disk that does not answer cannot be ended in order, and is not waited for.
+            if (asking || cancel.IsCancellationRequested)
+            {
+                return;
+            }
+
             e.Cancel = true;
             cancel.Cancel();
+            _ = Task.Delay(StopLimit).ContinueWith(_ => Environment.Exit(130), TaskScheduler.Default);
         };
 
-        return RunAsync(arguments, Console.In, Console.Out, Console.Error, Console.IsInputRedirected ? null : ReadHidden, cancel.Token).GetAwaiter().GetResult();
+        return RunAsync(arguments, Console.In, Console.Out, Console.Error, Console.IsInputRedirected ? null : Ask, cancel.Token).GetAwaiter().GetResult();
+
+        string? Ask()
+        {
+            asking = true;
+            try
+            {
+                return ReadHidden();
+            }
+            finally
+            {
+                asking = false;
+            }
+        }
     }
 
     /// <param name="askCode">Asks for the code on a terminal without showing it; null when standard input is not one (the code is then its first line).</param>
@@ -132,8 +157,9 @@ internal static class DecryptCommand
 
             return 1;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
+            // Whatever a download or a path can be made to cause: said in a line, never as a stack trace.
             await errors.WriteLineAsync($"dadrive decrypt: {ex.Message}").ConfigureAwait(false);
 
             return 1;

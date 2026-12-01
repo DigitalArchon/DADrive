@@ -19,7 +19,7 @@ public sealed partial class AccountViewModel
     public partial bool CodeAvailable { get; set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSetUpCode))]
+    [NotifyPropertyChangedFor(nameof(CanSetUpCode), nameof(CanForgetCode))]
     public partial bool HasCode { get; set; }
 
     /// <summary>What the code's card says of this computer, in words.</summary>
@@ -27,7 +27,11 @@ public sealed partial class AccountViewModel
     public partial string CodeStatus { get; set; } = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanForgetCode))]
     public partial string CodeProblem { get; set; } = string.Empty;
+
+    /// <summary>There is a code here to forget, or one that cannot be read and can only be forgotten.</summary>
+    public bool CanForgetCode => HasCode || CodeProblem.Length > 0;
 
     /// <summary>The code while it is shown; empty otherwise. It is never kept by the app longer than it is shown.</summary>
     [ObservableProperty]
@@ -71,6 +75,10 @@ public sealed partial class AccountViewModel
         {
             // Nothing of a code that is no longer here stays on the screen.
             HideCode();
+        }
+
+        if (!CanForgetCode)
+        {
             IsConfirmingForgetCode = false;
         }
         else
@@ -157,6 +165,17 @@ public sealed partial class AccountViewModel
         {
             CopyNote = "The desktop did not take it. Select the code and copy it yourself.";
         }
+    }
+
+    /// <summary>
+    /// The page is no longer in front of the user (another page, or the window put away): the code is not left on a
+    /// screen that will come back later, nor one half-typed in its box.
+    /// </summary>
+    public void PutCodeAway()
+    {
+        HideCode();
+        TypedCode = string.Empty;
+        IsEnteringCode = false;
     }
 
     [RelayCommand]

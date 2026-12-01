@@ -6,6 +6,8 @@
   -->
   <PropertyGroup>
     <RootNamespace>DADrive.Encryption</RootNamespace>
+    <!-- For the one call into the C library (an exclusive mkdir), which .NET does not offer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

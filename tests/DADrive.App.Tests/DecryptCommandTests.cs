@@ -109,6 +109,14 @@ public sealed class DecryptCommandTests : IDisposable
             Assert.Contains("dadrive decrypt DOWNLOAD OUTPUT", _errors.ToString(), StringComparison.Ordinal);
         }
 
+        // A place that is no place: said in a line, after nothing was written, and never as a stack trace.
+        foreach (var arguments in new string[][] { [zip, string.Empty], [string.Empty, Path.Combine(_folder, "none")], [zip, Path.Combine(_folder, "absent", "deeper")] })
+        {
+            Assert.Equal(1, await RunAsync(arguments, _code.ToString()));
+            Assert.StartsWith("dadrive decrypt: ", _errors.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("   at ", _errors.ToString(), StringComparison.Ordinal);
+        }
+
         Assert.Equal(0, await RunAsync(["--help"], string.Empty));
         Assert.Contains("never given on the command line", _output.ToString(), StringComparison.Ordinal);
 
@@ -123,12 +131,8 @@ public sealed class DecryptCommandTests : IDisposable
     [Fact]
     public async Task The_program_itself_runs_the_command_without_a_window_or_the_sync_service()
     {
-        // The app's own program, as "dadrive decrypt" starts it: the one tests/run-all.sh built (DADRIVE_APP), or the
-        // one a plain build leaves beside the tests, when it is whole there.
-        var beside = Path.Combine(AppContext.BaseDirectory, "dadrive");
-        var program = Environment.GetEnvironmentVariable("DADRIVE_APP")
-            ?? (File.Exists(beside) && File.Exists(beside + ".runtimeconfig.json") ? beside : null);
-        Assert.SkipUnless(program is not null && File.Exists(program), "The app's program is not built where the tests can run it");
+        var program = Program();
+        Assert.SkipUnless(program is not null, "The app's program is not built where the tests can run it");
 
         var tree = new EncryptedTree(_code);
         tree.Items["kept.txt"] = "kept"u8.ToArray();
@@ -136,7 +140,7 @@ public sealed class DecryptCommandTests : IDisposable
         await tree.WriteZipAsync(zip);
         var output = Path.Combine(_folder, "opened");
 
-        var start = new ProcessStartInfo(program, [DecryptCommand.Name, zip, output])
+        var start = new ProcessStartInfo(program!, [DecryptCommand.Name, zip, output])
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -174,6 +178,61 @@ public sealed class DecryptCommandTests : IDisposable
         {
             Assert.False(Directory.Exists(Path.Combine(_folder, made)), $"{made} was made");
         }
+    }
+
+    [Fact]
+    public async Task Ctrl_C_ends_the_program_within_seconds_whatever_it_is_waiting_for()
+    {
+        var program = Program();
+        Assert.SkipUnless(program is not null, "The app's program is not built where the tests can run it");
+
+        // Waiting for the code on a standard input that never gives a line: nothing there can be stopped in order.
+        var start = new ProcessStartInfo(program!, [DecryptCommand.Name, Path.Combine(_folder, "absent.zip"), Path.Combine(_folder, "opened")])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        using var process = Process.Start(start)!;
+        try
+        {
+            // Once it is running (its start is the app's, with all of Avalonia to load) and has not ended by itself.
+            await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+            Assert.False(process.HasExited, "ended before it was asked to");
+
+            var asked = Stopwatch.StartNew();
+            using (var interrupt = Process.Start("kill", ["-INT", process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)]))
+            {
+                Assert.True(interrupt.WaitForExit(TimeSpan.FromSeconds(10)));
+            }
+
+            // In order if it can, and regardless after five seconds; a second Ctrl+C is not needed.
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(20)), "still running 20 seconds after Ctrl+C");
+            Assert.True(asked.Elapsed < TimeSpan.FromSeconds(15), $"took {asked.Elapsed}");
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.False(Directory.Exists(Path.Combine(_folder, "opened")));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The app's own program, as "dadrive decrypt" starts it: the one tests/run-all.sh built (DADRIVE_APP), or the one a
+    /// plain build leaves beside the tests, when it is whole there. Null if neither is there.
+    /// </summary>
+    private static string? Program()
+    {
+        var beside = Path.Combine(AppContext.BaseDirectory, "dadrive");
+        var program = Environment.GetEnvironmentVariable("DADRIVE_APP")
+            ?? (File.Exists(beside) && File.Exists(beside + ".runtimeconfig.json") ? beside : null);
+
+        return program is not null && File.Exists(program) ? program : null;
     }
 
     /// <summary>Runs the command as with standard input that is not a terminal, with fresh output to look at.</summary>

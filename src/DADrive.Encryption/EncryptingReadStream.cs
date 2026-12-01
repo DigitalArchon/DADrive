@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using System.Buffers;
 using System.Security.Cryptography;
 
 namespace DADrive.Encryption;
@@ -35,8 +34,10 @@ public sealed class EncryptingReadStream : Stream
     private readonly List<UInt128> _tags = [];
     private readonly long _length;
 
-    private byte[] _plainBuffer = ArrayPool<byte>.Shared.Rent(ContentFormat.PlainSegmentSize + 1);
-    private byte[] _segment = ArrayPool<byte>.Shared.Rent(ContentFormat.SegmentSize);
+    // The stream's own, never shared or handed back for reuse: a read of the source that was let go of (a file on a
+    // share that stopped answering) may still write into the buffer long after this stream was closed.
+    private readonly byte[] _plainBuffer = GC.AllocateUninitializedArray<byte>(ContentFormat.PlainSegmentSize + 1);
+    private readonly byte[] _segment = GC.AllocateUninitializedArray<byte>(ContentFormat.SegmentSize);
     private int _segmentCount;
     private int _segmentOffset;
     private long _nextIndex;
@@ -45,6 +46,12 @@ public sealed class EncryptingReadStream : Stream
     private bool _lastSealed;
     private bool _failed;
     private bool _disposed;
+
+    /// <summary>Something was read from the source since it was last at its start: going back means moving it.</summary>
+    private bool _sourceMoved;
+
+    /// <summary>A read of the source failed or was stopped part-way through a segment: what was read of it is lost.</summary>
+    private bool _lostPlace;
 
     /// <param name="plain">The file's content. Read from where it stands; it must be seekable for the stream to go back to the start.</param>
     /// <param name="plainLength">How much content there is from there: the encrypted length follows from it.</param>
@@ -65,6 +72,12 @@ public sealed class EncryptingReadStream : Stream
         _segments = new ContentSegments(key, header);
         _length = ContentFormat.EncryptedSize(plainLength);
     }
+
+    /// <summary>
+    /// Whether the upload has ended because the file was not what it was: shorter or longer than told, or changed
+    /// between two reads. Whatever an uploader makes of the failed read, this says what it was.
+    /// </summary>
+    public bool HasFailed => _failed;
 
     public override bool CanRead => true;
 
@@ -97,6 +110,7 @@ public sealed class EncryptingReadStream : Stream
             }
 
             var read = 0;
+            _lostPlace = true;
             while (read < want + 1)
             {
                 // One byte more than the segment holds: a file that goes on past the size told shows here.
@@ -109,6 +123,7 @@ public sealed class EncryptingReadStream : Stream
                 read += got;
             }
 
+            _lostPlace = false;
             Seal(want, read);
         }
 
@@ -133,6 +148,7 @@ public sealed class EncryptingReadStream : Stream
             }
 
             var read = 0;
+            _lostPlace = true;
             while (read < want + 1)
             {
                 var got = await _plain.ReadAsync(_plainBuffer.AsMemory(read, WantFromPlain(want, read)), cancellationToken).ConfigureAwait(false);
@@ -144,6 +160,7 @@ public sealed class EncryptingReadStream : Stream
                 read += got;
             }
 
+            _lostPlace = false;
             Seal(want, read);
         }
 
@@ -154,7 +171,7 @@ public sealed class EncryptingReadStream : Stream
     public override long Seek(long offset, SeekOrigin origin)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (offset == _position && origin == SeekOrigin.Begin)
+        if (origin == SeekOrigin.Begin && offset == _position && (offset != 0 || !_sourceMoved))
         {
             return _position;
         }
@@ -164,7 +181,10 @@ public sealed class EncryptingReadStream : Stream
             throw new NotSupportedException("An encrypted upload is read forward, or again from its start");
         }
 
+        // Also when nothing has been handed out yet: a read that failed part-way has moved the source all the same.
         _plain.Seek(_plainStart, SeekOrigin.Begin);
+        _sourceMoved = false;
+        _lostPlace = false;
         _segmentCount = 0;
         _segmentOffset = 0;
         _nextIndex = 0;
@@ -190,10 +210,6 @@ public sealed class EncryptingReadStream : Stream
             _disposed = true;
             _segments.Dispose();
             CryptographicOperations.ZeroMemory(_plainBuffer);
-            ArrayPool<byte>.Shared.Return(_plainBuffer);
-            ArrayPool<byte>.Shared.Return(_segment);
-            _plainBuffer = [];
-            _segment = [];
             if (!_leaveOpen)
             {
                 _plain.Dispose();
@@ -212,6 +228,14 @@ public sealed class EncryptingReadStream : Stream
             throw Changed();
         }
 
+        if (_lostPlace)
+        {
+            // The read before this one failed, or was stopped, with part of a segment taken from the source: going on
+            // from here would seal content out of place. From the start again, or not at all.
+            throw new IOException("An earlier read of the file did not finish: the upload has to be read again from its start");
+        }
+
+        _sourceMoved = true;
         want = 0;
         if (_lastSealed)
         {

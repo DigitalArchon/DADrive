@@ -545,6 +545,30 @@ public sealed class ScreenTests
         await account.CreateCodeCommand.ExecuteAsync(null);
         Assert.Equal(Methods.CreateCode, service.Calls[^1].Method);
         Assert.Equal((code, true, true), (account.ShownCode, account.IsShowingCode, account.IsCodeNew));
+
+        // The code does not stay on a screen the user has left: another page, or the window put away to the tray.
+        service.Set(FakeService.Busy() with { Records = off, Code = held });
+        await account.ShowCodeCommand.ExecuteAsync(null);
+        model.SelectedPage = model.Overview;
+        Assert.Equal((string.Empty, false), (account.ShownCode, account.IsShowingCode));
+        model.SelectedPage = account;
+        await account.ShowCodeCommand.ExecuteAsync(null);
+        account.StartEnteringCodeCommand.Execute(null);
+        account.TypedCode = "7KQM-XR2P";
+        model.WindowPutAway();
+        Assert.Equal((string.Empty, false, string.Empty, false), (account.ShownCode, account.IsShowingCode, account.TypedCode, account.IsEnteringCode));
+
+        // A code kept here that cannot be read: there is nothing to show, but it can be forgotten (which is the way out).
+        service.Set(FakeService.Busy() with { Records = off, Code = new CodeInfo(true, false, null, "The DA Drive code kept on this computer could not be read. Forget it on this computer, then paste it again.") });
+        Assert.False(account.HasCode);
+        Assert.True(account.CanForgetCode);
+        Assert.StartsWith("The DA Drive code kept on this computer could not be read", account.CodeProblem, StringComparison.Ordinal);
+        account.AskToForgetCodeCommand.Execute(null);
+        await account.ForgetCodeCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.ForgetCode, service.Calls[^1].Method);
+        Headless.Screenshot(window, "13f-account-code-unreadable");
+        service.Set(FakeService.Busy() with { Records = off, Code = none });
+        Assert.False(account.CanForgetCode);
     });
 
     [Fact]

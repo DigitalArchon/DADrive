@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace DADrive.Encryption;
@@ -34,14 +36,28 @@ public sealed class FolderRecoveryException(string message) : Exception(message)
 /// folder cannot be unpacked first.
 /// </para>
 /// </remarks>
-public static class FolderRecovery
+public static partial class FolderRecovery
 {
+    /// <summary>
+    /// The deepest an item may sit in the encrypted folder. Far beyond anything a computer syncs (a path there is
+    /// 4096 bytes at most); it keeps a download made to be deep from costing more than it is worth.
+    /// </summary>
+    private const int DeepestPath = 255;
+
+    private const int EEXIST = 17;
+    private const int ENOENT = 2;
+
     /// <param name="download">The zip file, or a folder, holding the encrypted folder.</param>
-    /// <param name="output">A folder that does not exist yet.</param>
+    /// <param name="output">A folder that does not exist yet, in one that does.</param>
     /// <param name="header">The folder's header from a recovery sheet, for a download that has none; null to use the download's own.</param>
     /// <exception cref="FolderRecoveryException">The download cannot be opened: no header, another code's folder, an output folder already there.</exception>
     public static async Task<RecoveredFolder> OpenAsync(string download, string output, DADriveCode code, byte[]? header, CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(download) || string.IsNullOrWhiteSpace(output))
+        {
+            throw new FolderRecoveryException("Give the download, and a folder to write the plain files to.");
+        }
+
         if (Path.Exists(output))
         {
             throw new FolderRecoveryException($"{output} is already there: give a folder that does not exist yet.");
@@ -50,10 +66,10 @@ public static class FolderRecovery
         using var source = OpenSource(download);
         var entries = source.Entries;
 
-        // The encrypted folder is the one holding the header file. With a header from the recovery sheet and none in the
-        // download, it is the download itself, or the one folder at its top (when that folder's name is not itself a
-        // name of the encrypted folder's).
-        var headerEntry = entries.Where(e => !e.IsFolder && e.Parts[^1] == FolderHeader.FileName).MinBy(e => e.Parts.Length);
+        // The encrypted folder is the one holding the header file (a file, never a link to one). With a header from the
+        // recovery sheet and none in the download, it is the download itself, or the one folder at its top (when that
+        // folder's name is not itself a name of the encrypted folder's).
+        var headerEntry = entries.Where(e => e is { IsFolder: false, Link: false, Unreadable: false } && e.Parts[^1] == FolderHeader.FileName).MinBy(e => e.Parts.Length);
         if (header is null)
         {
             if (headerEntry is null)
@@ -61,7 +77,14 @@ public static class FolderRecovery
                 throw new FolderRecoveryException($"There is no {FolderHeader.FileName} file in the download. Give the folder's header from your recovery sheet.");
             }
 
-            header = await ReadHeaderAsync(source, headerEntry, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                header = await ReadHeaderAsync(source, headerEntry, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+            {
+                throw new FolderRecoveryException($"The download's {FolderHeader.FileName} file could not be read ({ex.GetType().Name}). Give the folder's header from your recovery sheet.");
+            }
         }
 
         FolderKey key;
@@ -87,45 +110,65 @@ public static class FolderRecovery
             top = oneFolder && !names.TryDecrypt(tops[0], out _) ? [tops[0]] : [];
         }
 
-        // Private to the user: what is written here is what the encryption was for.
-        Directory.CreateDirectory(output, UnixFileMode.UserRead | UserWriteExecute);
+        MakeNew(output);
 
-        // Each encrypted name met, by its path in the download, and what it decrypted to (null: it did not).
-        var plainNames = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var tree = new NameTree(names);
         var notOpened = new List<NotOpenedItem>();
         var files = 0;
         var folders = 0;
         foreach (var entry in entries.OrderBy(e => e.Parts.Length))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (entry.Parts.Length <= top.Length || !entry.Parts.AsSpan(0, top.Length).SequenceEqual(top))
+            var within = entry.Parts.Length >= top.Length && entry.Parts.AsSpan(0, top.Length).SequenceEqual(top);
+            if (!within)
             {
+                // The folders the encrypted folder is in are no items of it; everything else outside it is said, so
+                // that "all opened" is never said of a download only part of which was looked at.
+                if (!(entry.IsFolder && entry.Parts.Length < top.Length && top.AsSpan(0, entry.Parts.Length).SequenceEqual(entry.Parts)))
+                {
+                    notOpened.Add(new NotOpenedItem(Shown(entry.Parts, []), "it is outside the encrypted folder that was opened (the one holding the header file)"));
+                }
+
                 continue;
             }
 
             var inside = entry.Parts[top.Length..];
-            if (inside is [FolderHeader.FileName] && !entry.IsFolder)
+            if (inside.Length == 0 || (inside is [FolderHeader.FileName] && entry == headerEntry))
             {
                 continue;
             }
 
             // Every part of the path is decrypted before anything is made for it.
-            var plain = Decrypt(inside);
-            var shown = Printable(string.Join('/', inside.Select((part, i) => plain[i] ?? part)));
+            var plain = inside.Length <= DeepestPath ? tree.Decrypt(inside) : [];
+            var shown = Shown(inside, plain);
             try
             {
-                var failed = Array.IndexOf(plain, null);
-                if (failed >= 0)
+                if (inside.Length > DeepestPath)
                 {
-                    throw new NotOpened(failed == plain.Length - 1
+                    throw new NotOpened("it is nested deeper than any folder DA Drive syncs");
+                }
+
+                if (plain.Length < inside.Length)
+                {
+                    throw new NotOpened(plain.Length == inside.Length - 1
                         ? "its name is not one DA Drive encrypted for this folder"
                         : "it is in a folder whose name is not one DA Drive encrypted for this folder");
+                }
+
+                if (entry.Unreadable)
+                {
+                    throw new NotOpened("it could not be read: nothing in it was opened");
+                }
+
+                if (entry.Link)
+                {
+                    throw new NotOpened("a link, which no encrypted folder holds");
                 }
 
                 var target = output;
                 for (var i = 0; i < plain.Length; i++)
                 {
-                    target = Path.Combine(target, plain[i]!);
+                    target = Path.Combine(target, plain[i]);
                     if ((i < plain.Length - 1 || entry.IsFolder) && !Directory.Exists(target))
                     {
                         Directory.CreateDirectory(target);
@@ -136,11 +179,6 @@ public static class FolderRecovery
                 if (entry.IsFolder)
                 {
                     continue;
-                }
-
-                if (entry.Link)
-                {
-                    throw new NotOpened("a link, which no encrypted folder holds");
                 }
 
                 if (!ContentFormat.TryPlainSize(entry.Length, out _))
@@ -159,36 +197,38 @@ public static class FolderRecovery
             {
                 notOpened.Add(new NotOpenedItem(shown, "its content was changed or cut short, or was not encrypted by DA Drive for this folder"));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
             {
                 notOpened.Add(new NotOpenedItem(shown, $"could not be read or written ({ex.GetType().Name})"));
             }
         }
 
         return new RecoveredFolder(files, folders, notOpened);
-
-        // The plain name of each part of a path, null for a part that is not a name of this folder's. A link is no folder.
-        string?[] Decrypt(string[] parts)
-        {
-            var plain = new string?[parts.Length];
-            var seen = string.Empty;
-            for (var i = 0; i < parts.Length; i++)
-            {
-                seen = i == 0 ? parts[i] : seen + "/" + parts[i];
-                if (!plainNames.TryGetValue(seen, out var name))
-                {
-                    name = names.TryDecrypt(parts[i], out var decrypted) ? decrypted : null;
-                    plainNames[seen] = name;
-                }
-
-                plain[i] = name;
-            }
-
-            return plain;
-        }
     }
 
-    private const UnixFileMode UserWriteExecute = UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    /// <summary>
+    /// Makes the output folder, private to the user (what is written there is what the encryption was for), and only
+    /// if nothing is there: a folder that someone else put there in the meantime is never written into.
+    /// </summary>
+    private static void MakeNew(string output)
+    {
+        if (MakeDirectory(Path.GetFullPath(output), (uint)Private) == 0)
+        {
+            return;
+        }
+
+        throw new FolderRecoveryException(Marshal.GetLastPInvokeError() switch
+        {
+            EEXIST => $"{output} is already there: give a folder that does not exist yet.",
+            ENOENT => $"{output} cannot be made: the folder it would be in does not exist.",
+            var error => $"{output} cannot be made (error {error}).",
+        });
+    }
+
+    [LibraryImport("libc", EntryPoint = "mkdir", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int MakeDirectory(string path, uint mode);
 
     private static async Task<byte[]> ReadHeaderAsync(Source source, Entry entry, CancellationToken cancellationToken)
     {
@@ -200,8 +240,9 @@ public static class FolderRecovery
     }
 
     /// <summary>
-    /// Decrypts one file. It is written under another name until it has opened to its end, so that a file cut short is
-    /// never left looking whole. (A short name of its own: the file's may already be as long as a name can be.)
+    /// Decrypts one file. It is written under another name until it has opened to its end and is on the disk, so that
+    /// a file cut short is never left looking whole. (A short name of its own: the file's may already be as long as a
+    /// name can be.)
     /// </summary>
     private static async Task WriteAsync(Source source, Entry entry, FolderKey key, string target, CancellationToken cancellationToken)
     {
@@ -211,20 +252,25 @@ public static class FolderRecovery
         }
 
         var partial = Path.Combine(Path.GetDirectoryName(target)!, $".dadrive-partial-{Environment.ProcessId}");
+        var made = false;
         try
         {
             await using (var encrypted = source.Open(entry))
             await using (var plain = new DecryptingReadStream(encrypted, key, entry.Length, leaveOpen: true))
             await using (var file = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                made = true;
                 await plain.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
+                file.Flush(flushToDisk: true);
             }
 
             File.Move(partial, target, overwrite: false);
+            made = false;
         }
         finally
         {
-            if (File.Exists(partial))
+            // Only what this call made: a file of that very name in the download is another matter.
+            if (made)
             {
                 File.Delete(partial);
             }
@@ -257,19 +303,76 @@ public static class FolderRecovery
         throw new FolderRecoveryException($"{download} is neither a zip file nor a folder.");
     }
 
-    /// <summary>A name from the download, for a message: nothing in it that could act on a terminal.</summary>
-    private static string Printable(string name) =>
-        string.Create(name.Length, name, static (text, source) =>
+    /// <summary>An item's path for a message: in plain as far as its names opened, as the download has it from there on.</summary>
+    private static string Shown(string[] parts, string[] plain) =>
+        Printable(string.Join('/', parts.Select((part, i) => i < plain.Length ? plain[i] : part)));
+
+    /// <summary>
+    /// A name from the download, for a message: nothing in it that could act on a terminal or change how the line
+    /// reads (control and formatting characters), and no longer than a line or two.
+    /// </summary>
+    private static string Printable(string name)
+    {
+        const int longest = 300;
+        var text = name.Length <= longest ? name : string.Concat(name.AsSpan(0, longest), "…");
+
+        return string.Create(text.Length, text, static (shown, source) =>
         {
-            for (var i = 0; i < text.Length; i++)
+            for (var i = 0; i < shown.Length; i++)
             {
-                text[i] = char.IsControl(source[i]) ? '?' : source[i];
+                shown[i] = char.GetUnicodeCategory(source[i]) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+                    ? '?'
+                    : source[i];
             }
         });
+    }
 
     private sealed class NotOpened(string why) : Exception(why);
 
-    private sealed record Entry(string[] Parts, bool IsFolder, long Length, object Handle, bool Link = false);
+    /// <param name="Unreadable">A folder of an unpacked download that could not be listed.</param>
+    private sealed record Entry(string[] Parts, bool IsFolder, long Length, object? Handle, bool Link = false, bool Unreadable = false);
+
+    /// <summary>
+    /// The encrypted names met, each once, by the folder they are in: so that a download with many items, or one made to
+    /// be deep, costs memory by its number of names and not by the length of its paths.
+    /// </summary>
+    private sealed class NameTree(NameCipher names)
+    {
+        private readonly Dictionary<(int Folder, string Name), int> _ids = [];
+        private readonly List<string?> _plain = [null];
+
+        /// <summary>The plain names of the path's parts, up to (not including) the first that is not a name of this folder's.</summary>
+        public string[] Decrypt(string[] parts)
+        {
+            var plain = new List<string>(parts.Length);
+            var folder = 0;
+            foreach (var part in parts)
+            {
+                // Longer than any encrypted name: not looked up, and not kept.
+                if (part.Length > NameCipher.LongestName)
+                {
+                    break;
+                }
+
+                if (!_ids.TryGetValue((folder, part), out var id))
+                {
+                    id = _plain.Count;
+                    _plain.Add(names.TryDecrypt(part, out var name) ? name : null);
+                    _ids[(folder, part)] = id;
+                }
+
+                if (_plain[id] is not { } known)
+                {
+                    break;
+                }
+
+                plain.Add(known);
+                folder = id;
+            }
+
+            return [.. plain];
+        }
+    }
 
     private abstract class Source : IDisposable
     {
@@ -301,7 +404,7 @@ public static class FolderRecovery
             }
         }
 
-        public override Stream Open(Entry entry) => ((ZipArchiveEntry)entry.Handle).Open();
+        public override Stream Open(Entry entry) => ((ZipArchiveEntry)entry.Handle!).Open();
 
         public override void Dispose() => _zip.Dispose();
     }
@@ -311,31 +414,39 @@ public static class FolderRecovery
     {
         public FolderSource(string path)
         {
-            var root = new DirectoryInfo(path);
-            var pending = new Stack<(DirectoryInfo Folder, string[] Parts)>([(root, [])]);
+            var listing = new EnumerationOptions { AttributesToSkip = 0, ReturnSpecialDirectories = false, IgnoreInaccessible = false };
+            var pending = new Stack<(DirectoryInfo Folder, string[] Parts)>([(new DirectoryInfo(path), [])]);
             while (pending.TryPop(out var current))
             {
-                foreach (var item in current.Folder.EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, ReturnSpecialDirectories = false }))
+                try
                 {
-                    string[] parts = [.. current.Parts, item.Name];
-                    if (item.LinkTarget is not null)
+                    foreach (var item in current.Folder.EnumerateFileSystemInfos("*", listing))
                     {
-                        Entries.Add(new Entry(parts, false, 0, item, Link: true));
+                        string[] parts = [.. current.Parts, item.Name];
+                        if (item.LinkTarget is not null)
+                        {
+                            Entries.Add(new Entry(parts, false, 0, null, Link: true));
+                        }
+                        else if (item is DirectoryInfo folder)
+                        {
+                            Entries.Add(new Entry(parts, true, 0, null));
+                            pending.Push((folder, parts));
+                        }
+                        else if (item is FileInfo file)
+                        {
+                            Entries.Add(new Entry(parts, false, file.Length, file));
+                        }
                     }
-                    else if (item is DirectoryInfo folder)
-                    {
-                        Entries.Add(new Entry(parts, true, 0, item));
-                        pending.Push((folder, parts));
-                    }
-                    else if (item is FileInfo file)
-                    {
-                        Entries.Add(new Entry(parts, false, file.Length, item));
-                    }
+                }
+                catch (Exception ex) when (current.Parts.Length > 0 && ex is IOException or UnauthorizedAccessException)
+                {
+                    // Said, not passed over: a folder that could not be listed is part of the download that was not opened.
+                    Entries.Add(new Entry(current.Parts, true, 0, null, Unreadable: true));
                 }
             }
         }
 
         public override Stream Open(Entry entry) =>
-            new FileStream(((FileInfo)entry.Handle).FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+            new FileStream(((FileInfo)entry.Handle!).FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 }

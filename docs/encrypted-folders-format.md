@@ -125,6 +125,13 @@ for the folder or was changed since. They end with 0 when everything opened, 2 w
 was left out, and 1 when nothing could be done. Nothing in a download decides where anything
 is written: every path in the output is made of names that decrypted.
 
+- **One encrypted folder a run:** the one whose header file is nearest the top of the download.
+  Everything outside it, another encrypted folder included, is listed as left out, never
+  passed over: "all opened" is said only of a download all of which was looked at.
+- **An unpacked download** is read as plain files and folders only. Links are not followed (the
+  header file's neither), and a folder that cannot be listed is said.
+- **Ctrl+C** ends either tool within seconds, and leaves no file that is not whole.
+
 ## What is checked against what
 
 - `tests/DADrive.Core.Tests/EncryptionVectors/tink.json`: names and content encrypted by Tink

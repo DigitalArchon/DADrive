@@ -2230,6 +2230,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 Unsubscribe(backend);
                 await StopEnginesAsync().ConfigureAwait(false);
 
+                // The code and the change records stay in the vault, for the account they are for, and are taken up
+                // from there by whoever signs in next (which need not be the same account): nothing of them stays in use.
+                LetGoOfRecordsAndCode();
+
                 lock (_lock)
                 {
                     // What is held stays listed until the user signs in again (or signs out).

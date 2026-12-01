@@ -361,6 +361,19 @@ public sealed class EncryptionFormatTests
         }
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ContentFormat.EncryptedSize(-1));
+
+        // The far end: a segment's number is 32 bits, which sets the largest file; sizes past it, up to the largest
+        // number there is, are no file's (and wrap nothing round to a size that passes).
+        var largest = ContentFormat.EncryptedSize(ContentFormat.LargestPlainSize);
+        Assert.Equal(ContentFormat.MostSegments * ContentFormat.SegmentSize, largest);
+        Assert.True(ContentFormat.TryPlainSize(largest, out var most));
+        Assert.Equal(ContentFormat.LargestPlainSize, most);
+        Assert.Throws<ArgumentOutOfRangeException>(() => ContentFormat.EncryptedSize(ContentFormat.LargestPlainSize + 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ContentFormat.EncryptedSize(long.MaxValue));
+        foreach (var size in new[] { largest + 1, largest + 17, largest + ContentFormat.SegmentSize, long.MaxValue - ContentFormat.SegmentSize, long.MaxValue - 1, long.MaxValue, long.MinValue })
+        {
+            Assert.False(ContentFormat.TryPlainSize(size, out var none), $"{size} passed as the size of {none} bytes");
+        }
     }
 
     [Fact]
@@ -499,6 +512,22 @@ public sealed class EncryptionFormatTests
         Assert.Equal(plain.Length, sized.Length);
         using var wrongSize = new DecryptingReadStream(new MemoryStream(encrypted), Folder, encrypted.Length + 100);
         await Assert.ThrowsAsync<ContentNotOpenedException>(() => ReadAllAsync(wrongSize, 65_536));
+
+        // Once refused, nothing more is given out, however often it is asked: not the last segment, and not a clean end.
+        await Assert.ThrowsAsync<ContentNotOpenedException>(async () => _ = await wrongSize.ReadAsync(buffer, Ct));
+        Assert.Throws<ContentNotOpenedException>(() => wrongSize.Read(buffer, 0, buffer.Length));
+        await Assert.ThrowsAsync<ContentNotOpenedException>(async () => _ = await reading.ReadAsync(buffer, Ct));
+
+        // The same for content written through: after a segment that did not open, no more is taken.
+        var destination = new MemoryStream();
+        using var writing = new DecryptingWriteStream(destination, Folder);
+        var oneBitOff = (byte[])encrypted.Clone();
+        oneBitOff[5000] ^= 1;
+        await Assert.ThrowsAsync<ContentNotOpenedException>(async () => await writing.WriteAsync(oneBitOff, Ct));
+        Assert.True(writing.HasRefused);
+        Assert.Equal(0, destination.Length);
+        await Assert.ThrowsAsync<ContentNotOpenedException>(async () => await writing.WriteAsync(new byte[10], Ct));
+        await Assert.ThrowsAsync<ContentNotOpenedException>(() => writing.CompleteAsync(Ct));
     }
 
     [Fact]
@@ -559,6 +588,70 @@ public sealed class EncryptionFormatTests
         await oneWay.ReadExactlyAsync(new byte[100], Ct);
         Assert.Throws<NotSupportedException>(() => oneWay.Seek(0, SeekOrigin.Begin));
         Assert.Equal(oneWay.Length - 100, (await ReadAllAsync(oneWay, 81_920)).Length);
+    }
+
+    [Fact]
+    public async Task A_source_that_gives_little_at_a_time_or_fails_part_way_never_puts_content_out_of_place()
+    {
+        var plain = EncryptionVectors.Pattern(ContentFormat.FirstPlainSegmentSize + ContentFormat.PlainSegmentSize + 3000);
+        var header = EncryptionVectors.Hex(EncryptionVectors.Tink.GetProperty("content")[0], "header");
+        var expected = await EncryptAsync(plain, Folder, header);
+
+        // A few bytes at a time, as a pipe or a slow share gives them: the same bytes come out.
+        using (var slow = new EncryptingReadStream(new Unsteady(plain) { AtMost = 4097 }, Folder, plain.Length, leaveOpen: false, header))
+        {
+            Assert.True(Same(expected, await ReadAllAsync(slow, 81_920)));
+        }
+
+        // The source fails in the middle of the second segment, with part of it already taken. Going on from there
+        // would seal content out of place: the stream refuses to, until it is read again from its start.
+        var source = new Unsteady(plain) { FailAt = ContentFormat.FirstPlainSegmentSize + 500_000 };
+        using var upload = new EncryptingReadStream(source, Folder, plain.Length, leaveOpen: false, header);
+        var got = new MemoryStream();
+        var buffer = new byte[60_000];
+        await Assert.ThrowsAsync<IOException>(async () =>
+        {
+            for (int read; (read = await upload.ReadAsync(buffer, Ct)) > 0;)
+            {
+                got.Write(buffer, 0, read);
+            }
+        });
+        Assert.False(upload.HasFailed, "the file did not change: the source failed");
+        Assert.Equal(ContentFormat.SegmentSize, got.Length);
+        source.FailAt = null;
+        var again = await Assert.ThrowsAsync<IOException>(async () => _ = await upload.ReadAsync(buffer, Ct));
+        Assert.Contains("from its start", again.Message, StringComparison.Ordinal);
+        upload.Position = 0;
+        Assert.True(Same(expected, await ReadAllAsync(upload, 81_920)));
+
+        // The same when the very first read fails, with nothing handed out yet: "back to the start" still has to move the source.
+        var early = new Unsteady(plain) { FailAt = 1000 };
+        using var second = new EncryptingReadStream(early, Folder, plain.Length, leaveOpen: false, header);
+        Assert.Throws<IOException>(() => second.Read(buffer, 0, buffer.Length));
+        Assert.Equal(0, second.Position);
+        early.FailAt = null;
+        second.Seek(0, SeekOrigin.Begin);
+        Assert.True(Same(expected, await ReadAllAsync(second, 81_920)));
+
+        // Without the synchronous calls ever crossing a segment the tests above would say nothing of them.
+        using var reading = new DecryptingReadStream(new MemoryStream(expected), Folder);
+        var readBack = new MemoryStream();
+        for (int read; (read = reading.Read(buffer, 0, buffer.Length)) > 0;)
+        {
+            readBack.Write(buffer, 0, read);
+        }
+
+        Assert.True(Same(plain, readBack.ToArray()));
+        var written = new MemoryStream();
+        using var writing = new DecryptingWriteStream(written, Folder);
+        for (var offset = 0; offset < expected.Length; offset += 300_000)
+        {
+            writing.Write(expected, offset, Math.Min(300_000, expected.Length - offset));
+        }
+
+        await writing.CompleteAsync(Ct);
+        Assert.True(Same(plain, written.ToArray()));
+        Assert.False(writing.HasRefused);
     }
 
     [Theory]
@@ -671,6 +764,40 @@ public sealed class EncryptionFormatTests
         }
 
         return all.ToArray();
+    }
+
+    /// <summary>A file that gives no more than so much at a time, and can be made to fail when reading reaches a place.</summary>
+    private sealed class Unsteady(byte[] content) : MemoryStream(content, writable: false)
+    {
+        public int AtMost { get; init; } = int.MaxValue;
+
+        public long? FailAt { get; set; }
+
+        public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Allowed(count));
+
+        public override int Read(Span<byte> buffer) => base.Read(buffer[..Allowed(buffer.Length)]);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Allowed(buffer.Length)], cancellationToken);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            base.ReadAsync(buffer, offset, Allowed(count), cancellationToken);
+
+        private int Allowed(int count)
+        {
+            if (FailAt is { } place && Position + Math.Min(count, AtMost) > place)
+            {
+                // Part of what was asked is given first, as a disk does before it fails.
+                if (Position < place)
+                {
+                    return (int)(place - Position);
+                }
+
+                throw new IOException("The disk stopped answering");
+            }
+
+            return Math.Min(count, AtMost);
+        }
     }
 
     /// <summary>A source that can only be read forward, as a pipe is.</summary>

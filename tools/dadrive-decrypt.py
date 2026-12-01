@@ -23,9 +23,12 @@ import argparse
 import base64
 import getpass
 import os
+import stat
 import struct
 import sys
+import unicodedata
 import zipfile
+import zlib
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -167,133 +170,203 @@ def read_fully(stream):
     return read
 
 
-class ZipSource:
+class Item:
+    """One entry of the download: its path as the download has it, and how to read it."""
+
+    def __init__(self, parts, is_folder, opener=None, problem=None):
+        self.parts, self.is_folder, self.opener, self.problem = parts, is_folder, opener, problem
+
+
+def zip_items(path):
     """The zip as Proton's web app gives it. Read as it is: an encrypted name can be longer than a file system holds."""
+    archive = zipfile.ZipFile(path)
+    items = []
+    for info in archive.infolist():
+        name = info.filename
+        if not info.flag_bits & 0x800:
+            # Without the zip's own "this is UTF-8" mark, Python reads names as an old code page. They are UTF-8.
+            try:
+                name = name.encode("cp437").decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+        parts = [part for part in name.split("/") if part]
+        if parts:
+            items.append(Item(parts, name.endswith("/"), lambda info=info: archive.open(info)))
+    return items
 
-    def __init__(self, path):
-        self.zip = zipfile.ZipFile(path)
-        self.entries = [(info.filename.rstrip("/").split("/"), info) for info in self.zip.infolist() if info.filename.strip("/")]
 
-    def files(self):
-        return [(parts, info.is_dir()) for parts, info in self.entries]
+def folder_items(path):
+    """The zip unpacked. Links are not followed, and only plain files are read: an encrypted folder holds nothing else."""
+    items = []
 
-    def open(self, parts):
-        for candidate, info in self.entries:
-            if candidate == parts:
-                return self.zip.open(info)
-        raise KeyError(parts)
+    def unreadable(error):
+        relative = os.path.relpath(error.filename, path)
+        items.append(Item(relative.split(os.sep), True, problem="it could not be read: nothing in it was opened"))
+
+    for where, folders, names in os.walk(path, onerror=unreadable):
+        relative = os.path.relpath(where, path)
+        parts = [] if relative == "." else relative.split(os.sep)
+        for name in folders + names:
+            full = os.path.join(where, name)
+            mode = os.lstat(full).st_mode
+            if stat.S_ISLNK(mode):
+                items.append(Item(parts + [name], False, problem="a link, which no encrypted folder holds"))
+            elif stat.S_ISDIR(mode):
+                items.append(Item(parts + [name], True))
+            elif stat.S_ISREG(mode):
+                items.append(Item(parts + [name], False, lambda full=full: open(full, "rb")))
+            else:
+                items.append(Item(parts + [name], False, problem="not a file"))
+    return items
 
 
-class FolderSource:
-    def __init__(self, path):
-        self.path = path
-        self.listed = []
-        for where, folders, names in os.walk(path):
-            relative = os.path.relpath(where, path)
-            parts = [] if relative == "." else relative.split(os.sep)
-            self.listed += [(parts + [name], True) for name in folders]
-            self.listed += [(parts + [name], False) for name in names]
+def printable(name):
+    """A name from the download, for a message: nothing that could act on a terminal or change how the line reads."""
+    name = name if len(name) <= 300 else name[:300] + "…"
+    return "".join("?" if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in name)
 
-    def files(self):
-        return self.listed
 
-    def open(self, parts):
-        return open(os.path.join(self.path, *parts), "rb")
+def read_header_text(text):
+    compact = "".join(text.split())
+    if len(compact) != 110 or not all(c.isascii() and (c.isalnum() or c in "-_") for c in compact):
+        raise NotOpened("That is not a header from a recovery sheet.")
+    return base64.urlsafe_b64decode(compact + "==")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Opens a DA Drive encrypted folder downloaded from Proton Drive.")
     parser.add_argument("download", help="the zip file, or a folder, holding the encrypted folder")
-    parser.add_argument("output", help="a folder that does not exist yet")
+    parser.add_argument("output", help="a folder that does not exist yet, in one that does")
     parser.add_argument("--header", help="the folder's header from your recovery sheet")
     arguments = parser.parse_args()
 
     if os.path.lexists(arguments.output):
         sys.exit(f"{arguments.output} is already there: give a folder that does not exist yet.")
-    source = FolderSource(arguments.download) if os.path.isdir(arguments.download) else ZipSource(arguments.download)
 
     try:
+        try:
+            listed = folder_items(arguments.download) if os.path.isdir(arguments.download) else zip_items(arguments.download)
+        except (OSError, zipfile.BadZipFile) as problem:
+            raise NotOpened(f"{arguments.download} could not be read: {problem}")
+
         typed = getpass.getpass("Your DA Drive code: ") if sys.stdin.isatty() else sys.stdin.readline()
         code = parse_code(typed)
 
-        # The encrypted folder is the one holding the header file; with a header from the recovery sheet and none in
-        # the download, it is the download itself, or the one folder at its top (see below).
-        listed = source.files()
-        headers = [parts for parts, is_folder in listed if parts[-1] == HEADER_NAME and not is_folder]
-        if headers:
-            top = min(headers, key=len)[:-1]
-            with source.open(top + [HEADER_NAME]) as stream:
-                found = stream.read(HEADER_SIZE + 1)
-        else:
-            top = None
-            found = None
+        # The encrypted folder is the one holding the header file (a file, never a link to one); with a header from
+        # the recovery sheet and none in the download, it is the download itself, or the one folder at its top.
+        headers = [item for item in listed if item.parts[-1] == HEADER_NAME and item.opener and not item.is_folder]
+        found = min(headers, key=lambda item: len(item.parts)) if headers else None
         if arguments.header:
-            compact = "".join(arguments.header.split())
-            header = base64.urlsafe_b64decode(compact + "=" * (-len(compact) % 4))
-        elif found is not None:
-            header = found
+            header = read_header_text(arguments.header)
+        elif found:
+            try:
+                with found.opener() as stream:
+                    header = stream.read(HEADER_SIZE + 1)
+            except (OSError, zipfile.BadZipFile, zlib.error) as problem:
+                raise NotOpened(f"The download's {HEADER_NAME} file could not be read. Give the folder's header from your recovery sheet with --header.")
         else:
             raise NotOpened(f"There is no {HEADER_NAME} file in the download. Give the folder's header from your recovery sheet with --header.")
         folder = Folder(*open_header(code, header))
     except NotOpened as problem:
         sys.exit(str(problem))
 
-    if top is None:
-        tops = {parts[0] for parts, _ in listed}
+    if found:
+        top = found.parts[:-1]
+    else:
+        tops = {item.parts[0] for item in listed}
         top = []
-        if len(tops) == 1 and all(len(parts) > 1 or is_folder for parts, is_folder in listed):
+        if len(tops) == 1 and all(len(item.parts) > 1 or item.is_folder for item in listed):
             # One folder at the top: the encrypted folder itself, unless its name is one of the folder's own names.
             try:
                 folder.name(next(iter(tops)))
             except NotOpened:
                 top = [tops.pop()]
 
-    os.makedirs(arguments.output)
-    names, opened, skipped = {(): arguments.output}, 0, []
+    # Private to the user, and only if nothing is there: what is written here is what the encryption was for.
+    try:
+        os.mkdir(arguments.output, 0o700)
+    except OSError as problem:
+        sys.exit(f"{arguments.output} cannot be made: {problem.strerror}.")
 
-    def plain_path(parts):
-        """Where an item goes: each part of its path decrypted, the folders above it made on the way."""
-        if tuple(parts) not in names:
-            names[tuple(parts)] = os.path.join(plain_path(parts[:-1]), folder.name(parts[-1]))
-        return names[tuple(parts)]
+    # Each encrypted name met, once, by the folder it is in: (folder's number, name) to (its own number, plain name).
+    names, opened, skipped = {}, 0, []
 
-    for parts, is_folder in sorted(listed, key=lambda item: len(item[0])):
-        if parts[:len(top)] != top or len(parts) == len(top):
+    def plain_parts(parts):
+        """The plain names of a path's parts, up to (not including) the first that is not a name of this folder's."""
+        plain, parent = [], 0
+        for part in parts:
+            if len(part) > 255:
+                break
+            if (parent, part) not in names:
+                try:
+                    names[(parent, part)] = (len(names) + 1, folder.name(part))
+                except NotOpened:
+                    names[(parent, part)] = (len(names) + 1, None)
+            parent, name = names[(parent, part)]
+            if name is None:
+                break
+            plain.append(name)
+        return plain
+
+    for item in sorted(listed, key=lambda item: len(item.parts)):
+        parts = item.parts
+        if parts[:len(top)] != top:
+            # The folders the encrypted folder is in are no items of it; everything else outside it is said.
+            if not (item.is_folder and top[:len(parts)] == parts):
+                skipped.append((printable("/".join(parts)), "it is outside the encrypted folder that was opened (the one holding the header file)"))
             continue
         inside = parts[len(top):]
-        if inside == [HEADER_NAME]:
+        if not inside or item is found:
             continue
-        shown = "/".join(inside)
+        plain = plain_parts(inside) if len(inside) <= 255 else []
+        shown = printable("/".join(plain + inside[len(plain):]))
         try:
-            target = plain_path(inside)
-            shown = os.path.relpath(target, arguments.output)
-            if is_folder:
+            if len(inside) > 255:
+                raise NotOpened("it is nested deeper than any folder DA Drive syncs")
+            if len(plain) < len(inside):
+                raise NotOpened("its name is not one DA Drive encrypted for this folder" if len(plain) == len(inside) - 1
+                                else "it is in a folder whose name is not one DA Drive encrypted for this folder")
+            if item.problem:
+                raise NotOpened(item.problem)
+            target = os.path.join(arguments.output, *plain)
+            if item.is_folder:
                 os.makedirs(target, exist_ok=True)
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                raise NotOpened("another item of the download has the same name")
 
-            # Written under another name until it has opened to its end: a file cut short is never left as if whole.
-            # (A short name of its own: the file's may already be as long as a name can be.)
+            # Written under another name until it has opened to its end and is on the disk: a file cut short is never
+            # left as if whole. (A short name of its own: the file's may already be as long as a name can be.)
             partial = os.path.join(os.path.dirname(target), f".dadrive-partial-{os.getpid()}")
+            made = False
             try:
-                with source.open(parts) as stream, open(partial, "xb") as out:
+                with item.opener() as stream, open(partial, "xb") as out:
+                    made = True
                     folder.content(read_fully(stream), out.write)
+                    out.flush()
+                    os.fsync(out.fileno())
                 os.rename(partial, target)
+                made = False
                 opened += 1
-            except BaseException:
-                if os.path.exists(partial):
+            finally:
+                if made:
                     os.remove(partial)
-                raise
         except NotOpened as problem:
             skipped.append((shown, str(problem)))
+        except (OSError, zipfile.BadZipFile, zlib.error) as problem:
+            skipped.append((shown, f"could not be read or written ({type(problem).__name__})"))
 
     print(f"{opened} file(s) written to {arguments.output}.")
     if skipped:
-        print(f"{len(skipped)} item(s) were not opened (they were not made by DA Drive for this folder, or were changed):", file=sys.stderr)
+        print(f"{len(skipped)} item(s) were not opened:", file=sys.stderr)
         for name, problem in skipped:
             print(f"  {name}: {problem}", file=sys.stderr)
         sys.exit(2)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped. What was written so far is whole; the rest was not written.")

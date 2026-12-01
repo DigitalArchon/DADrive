@@ -126,31 +126,34 @@ public sealed partial class DADriveService
     /// <summary>At start, with an account signed in: the code kept from before is taken up again.</summary>
     private void TakeUpCode(IDriveBackend backend)
     {
-        if (_vault is null || backend.Kind != "proton" || _code is not null)
+        if (_vault is null || backend.Kind != "proton")
         {
             return;
         }
 
+        // Whatever was in use before (an earlier session's, perhaps another account's): what the vault holds decides.
+        lock (_lock)
+        {
+            _code = null;
+            _codeProblem = null;
+        }
+
         try
         {
-            // Before it had a card of its own, the code was kept as change records' own, and only while they were on.
-            if (_vault.Read(RecordsCodeItemBefore) is { } before)
-            {
-                if (_vault.Read(CodeSecretItem) is null && _vault.ReadString(RecordsAccountItem) is { } account)
-                {
-                    _vault.Write(CodeSecretItem, before);
-                    _vault.WriteString(CodeAccountItem, account);
-                }
-
-                _vault.Delete(RecordsCodeItemBefore);
-            }
-
+            TakeOverCodeFromRecords();
             if (_vault.Read(CodeSecretItem) is not { } secret)
             {
                 return;
             }
 
-            if (_vault.ReadString(CodeAccountItem) != backend.AccountId)
+            // Whose it is was written before the code itself, so a code without it was not kept by this version: it is
+            // taken as this account's. A code is not thrown away for a doubt; it may be the only copy.
+            var account = _vault.ReadString(CodeAccountItem);
+            if (account is null)
+            {
+                _vault.WriteString(CodeAccountItem, backend.AccountId);
+            }
+            else if (account != backend.AccountId)
             {
                 // Another account's: of no use here.
                 ForgetCodeKept();
@@ -170,9 +173,44 @@ public sealed partial class DADriveService
             _logger.LogWarning("The DA Drive code kept here could not be read: {ExceptionType}", ex.GetType().Name);
             lock (_lock)
             {
-                _codeProblem = "The DA Drive code kept on this computer could not be read. Forget it here, then paste it again.";
+                _codeProblem = "The DA Drive code kept on this computer could not be read. Forget it on this computer, then paste it again.";
             }
         }
+    }
+
+    /// <summary>
+    /// Before it had a card of its own, the code was kept as change records' own, and only while they were on: taken
+    /// over as the DA Drive code, once. Whose it is goes in first, the code after, and the old copy goes last: stopped
+    /// at any point, the next start finds either the old copy still there or the new one whole.
+    /// </summary>
+    private void TakeOverCodeFromRecords()
+    {
+        byte[]? before;
+        try
+        {
+            before = _vault!.Read(RecordsCodeItemBefore);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or Secrets.VaultItemUnreadableException)
+        {
+            // Nothing can be read from it, now or later: not met again at every start.
+            _logger.LogWarning("The code kept by change records from before could not be read ({ExceptionType}); it is dropped", ex.GetType().Name);
+            _vault!.Delete(RecordsCodeItemBefore);
+
+            return;
+        }
+
+        if (before is null)
+        {
+            return;
+        }
+
+        if (_vault.Read(CodeSecretItem) is null && _vault.ReadString(RecordsAccountItem) is { } account)
+        {
+            _vault.WriteString(CodeAccountItem, account);
+            _vault.Write(CodeSecretItem, before);
+        }
+
+        _vault.Delete(RecordsCodeItemBefore);
     }
 
     /// <summary>Deletes the code from the vault; false if it could not be.</summary>
@@ -181,6 +219,9 @@ public sealed partial class DADriveService
         try
         {
             _vault?.DeleteAll("code-");
+
+            // And a copy from before the code had its card, which would otherwise be taken over again at the next start.
+            _vault?.Delete(RecordsCodeItemBefore);
 
             return true;
         }
@@ -215,8 +256,9 @@ public sealed partial class DADriveService
     {
         try
         {
-            _vault!.Write(CodeSecretItem, code.Secret);
-            _vault.WriteString(CodeAccountItem, backend.AccountId);
+            // Whose it is first: a code is never in the vault without it, whatever stops this half-way.
+            _vault!.WriteString(CodeAccountItem, backend.AccountId);
+            _vault.Write(CodeSecretItem, code.Secret);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

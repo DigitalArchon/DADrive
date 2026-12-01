@@ -43,15 +43,6 @@ public sealed class FolderRecoveryTests : IDisposable
         await tree.WriteZipAsync(flat, top: null);
         Assert.Empty((await FolderRecovery.OpenAsync(flat, _folder.Combine("opened flat"), _code, null, Ct)).NotOpened);
         ReferenceScriptTests.AssertSame(tree, _folder.Combine("opened flat"));
-
-        // What the independent script makes of the same zip is the same, file for file.
-        if (ReferenceScriptTests.HasPython)
-        {
-            var script = _folder.Combine("dadrive-decrypt.py");
-            await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
-            Assert.Equal(0, ReferenceScriptTests.Run("python3", ["-I", script, zip, _folder.Combine("by the script")], _code.ToString(), out _, out _));
-            ReferenceScriptTests.AssertSame(tree, _folder.Combine("by the script"));
-        }
     }
 
     [Fact]
@@ -235,6 +226,240 @@ public sealed class FolderRecoveryTests : IDisposable
         await cancelled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FolderRecovery.OpenAsync(zip, _folder.Combine("stopped"), _code, null, cancelled.Token));
         Assert.False(Directory.Exists(_folder.Combine("stopped")));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task Nothing_in_a_download_is_passed_over_without_being_said()
+    {
+        // Two encrypted folders in one zip, the second deeper than the first: only one can be opened in a run (the
+        // one whose header is nearest the top), and everything of the other is said, not skipped.
+        var first = new EncryptedTree(_code);
+        first.Items["kept.txt"] = "kept"u8.ToArray();
+        var second = new EncryptedTree(_code);
+        second.Items["other.txt"] = "the other folder's"u8.ToArray();
+        var zip = _folder.Combine("two.zip");
+        await using (var file = File.Create(zip))
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Create);
+            await AddAsync(archive, "A/" + FolderHeader.FileName, first.Header);
+            await AddAsync(archive, "A/" + first.Encrypt("kept.txt"), await first.EncryptAsync(first.Items["kept.txt"]!));
+            archive.CreateEntry("Deeper/B/");
+            await AddAsync(archive, "Deeper/B/" + FolderHeader.FileName, second.Header);
+            await AddAsync(archive, "Deeper/B/" + second.Encrypt("other.txt"), await second.EncryptAsync(second.Items["other.txt"]!));
+            await AddAsync(archive, "beside.txt", "beside the folders"u8.ToArray());
+
+            // The same name twice, and a name that is a file and a folder at once.
+            await AddAsync(archive, "A/" + first.Encrypt("twice.txt"), await first.EncryptAsync("the first"u8.ToArray()));
+            await AddAsync(archive, "A/" + first.Encrypt("twice.txt"), await first.EncryptAsync("the second"u8.ToArray()));
+            await AddAsync(archive, "A/" + first.Encrypt("both"), await first.EncryptAsync("a file"u8.ToArray()));
+            await AddAsync(archive, "A/" + first.Encrypt("both") + "/" + first.Encrypt("inside.txt"), await first.EncryptAsync("in a folder"u8.ToArray()));
+
+            // Made to be deep, and made to be long: neither is worth more than a line.
+            await AddAsync(archive, "A/" + string.Concat(Enumerable.Repeat("a/", 30_000)) + "deep.txt", [1]);
+            await AddAsync(archive, "A/" + new string('x', 60_000), [1]);
+            await AddAsync(archive, "A/bidi \u202e and bell \a.txt", [1]);
+        }
+
+        var result = await FolderRecovery.OpenAsync(zip, _folder.Combine("opened"), _code, null, Ct);
+
+        Assert.Equal(3, result.Files);
+        Assert.Equal("kept", await File.ReadAllTextAsync(_folder.Combine("opened", "kept.txt"), Ct));
+        Assert.Equal("the first", await File.ReadAllTextAsync(_folder.Combine("opened", "twice.txt"), Ct));
+        Assert.Equal("a file", await File.ReadAllTextAsync(_folder.Combine("opened", "both"), Ct));
+        var said = result.NotOpened.ToDictionary(item => item.Name, item => item.Why);
+        Assert.Contains("outside the encrypted folder", said["Deeper/B"], StringComparison.Ordinal);
+        Assert.Contains("outside the encrypted folder", said["Deeper/B/" + FolderHeader.FileName], StringComparison.Ordinal);
+        Assert.Contains("outside the encrypted folder", said["Deeper/B/" + second.Encrypt("other.txt")], StringComparison.Ordinal);
+        Assert.Contains("outside the encrypted folder", said["beside.txt"], StringComparison.Ordinal);
+        Assert.Contains("the same name", said["twice.txt"], StringComparison.Ordinal);
+        Assert.Contains("could not be read or written", said["both/inside.txt"], StringComparison.Ordinal);
+        Assert.Contains(said, item => item.Value.Contains("nested deeper", StringComparison.Ordinal) && item.Key.Length <= 301);
+        Assert.Contains(said, item => item.Key.StartsWith("xxxx", StringComparison.Ordinal) && item.Key.Length <= 301);
+        Assert.Contains("bidi ? and bell ?.txt", said.Keys);
+        Assert.Equal(9, result.NotOpened.Count);
+
+        // The header file of the download, when it cannot be read, is said in words; so is one swapped for a link.
+        var broken = _folder.Combine("broken.zip");
+        await using (var file = File.Create(broken))
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Create);
+            await using (var entry = archive.CreateEntry("A/" + FolderHeader.FileName, CompressionLevel.SmallestSize).Open())
+            {
+                await entry.WriteAsync(new byte[4000], Ct);
+            }
+        }
+
+        var bytes = await File.ReadAllBytesAsync(broken, Ct);
+        var data = bytes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(FolderHeader.FileName)) + FolderHeader.FileName.Length;
+        bytes.AsSpan(data, 12).Fill(0xff);
+        await File.WriteAllBytesAsync(broken, bytes, Ct);
+        var unreadable = await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(broken, _folder.Combine("no"), _code, null, Ct));
+        Assert.Contains("could not be read", unreadable.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_folder.Combine("no")));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task An_unpacked_download_is_read_only_as_plain_files_and_folders_and_what_cannot_be_read_is_said()
+    {
+        var tree = new EncryptedTree(_code);
+        tree.Items["kept.txt"] = "kept"u8.ToArray();
+        tree.Items["Locked"] = null;
+        tree.Items["Locked/unseen.txt"] = "cannot be listed"u8.ToArray();
+        var download = _folder.Combine("Private");
+        await tree.WriteFolderAsync(download);
+
+        // The header swapped for a link to a file elsewhere (a real header, even): a link is never read.
+        var elsewhere = _folder.Combine("a header elsewhere");
+        await File.WriteAllBytesAsync(elsewhere, tree.Header, Ct);
+        File.Delete(Path.Combine(download, FolderHeader.FileName));
+        File.CreateSymbolicLink(Path.Combine(download, FolderHeader.FileName), elsewhere);
+        var linked = await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(download, _folder.Combine("no"), _code, null, Ct));
+        Assert.Contains("There is no " + FolderHeader.FileName, linked.Message, StringComparison.Ordinal);
+
+        // With the header given, the link is one more item that is not the folder's; a folder that cannot be listed
+        // is said, not taken for empty.
+        var locked = Path.Combine(download, tree.Encrypt("Locked"));
+        File.SetUnixFileMode(locked, UnixFileMode.None);
+        try
+        {
+            Assert.SkipWhen(Try(() => Directory.EnumerateFileSystemEntries(locked).Any()), "Run as a user that can read anything: nothing is unreadable to it");
+            var result = await FolderRecovery.OpenAsync(download, _folder.Combine("opened"), _code, tree.Header, Ct);
+
+            Assert.Equal(1, result.Files);
+            var said = result.NotOpened.ToDictionary(item => item.Name, item => item.Why);
+            Assert.Contains("could not be read", said["Locked"], StringComparison.Ordinal);
+            Assert.Contains(FolderHeader.FileName, said.Keys);
+            Assert.Equal(2, said.Count);
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        static bool Try(Func<bool> listing)
+        {
+            try
+            {
+                listing();
+
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Stopped_part_way_it_leaves_no_file_that_is_not_whole_and_the_output_folder_is_made_only_if_new()
+    {
+        var tree = new EncryptedTree(_code);
+        tree.Items["a small one.txt"] = "whole"u8.ToArray();
+        tree.Items["large.bin"] = EncryptionVectors.Pattern(40 * 1024 * 1024);
+        var download = _folder.Combine("Private");
+        await tree.WriteFolderAsync(download);
+        var output = _folder.Combine("opened");
+
+        // Stopped (Ctrl+C) as soon as the large file has begun to be written.
+        using var stop = new CancellationTokenSource();
+        var watching = Task.Run(async () =>
+        {
+            while (!Directory.Exists(output) || !Directory.EnumerateFiles(output, ".dadrive-partial-*").Any())
+            {
+                await Task.Delay(1, Ct);
+            }
+
+            await stop.CancelAsync();
+        }, Ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FolderRecovery.OpenAsync(download, output, _code, null, stop.Token));
+        await watching;
+
+        // Nothing under a name it does not have whole, and nothing left half-written under any name.
+        Assert.All(Directory.EnumerateFiles(output), path => Assert.Equal("a small one.txt", Path.GetFileName(path)));
+
+        // The folder it would write to must be new, and the folder that is to hold it must be there.
+        Assert.Contains("already there", (await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(download, output, _code, null, Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("does not exist", (await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(download, _folder.Combine("absent", "opened"), _code, null, Ct))).Message, StringComparison.Ordinal);
+        foreach (var nowhere in new[] { string.Empty, " " })
+        {
+            await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(download, nowhere, _code, null, Ct));
+            await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(nowhere, _folder.Combine("no"), _code, null, Ct));
+        }
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task The_script_and_the_command_make_the_same_of_a_download_benign_or_not()
+    {
+        Assert.SkipUnless(ReferenceScriptTests.HasPython, "Needs python3 with the cryptography package");
+        var script = _folder.Combine("dadrive-decrypt.py");
+        await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
+
+        // As it should be: file for file the same.
+        var tree = Tree();
+        var zip = _folder.Combine("Private.zip");
+        await tree.WriteZipAsync(zip);
+        Assert.Equal(0, ReferenceScriptTests.Run("python3", ["-I", script, zip, _folder.Combine("by the script")], _code.ToString(), out _, out _));
+        ReferenceScriptTests.AssertSame(tree, _folder.Combine("by the script"));
+
+        // And as someone with the Drive but no key can make it: both leave out the same items, and write the same files.
+        var hostile = new EncryptedTree(_code);
+        hostile.Items["kept.txt"] = "kept"u8.ToArray();
+        hostile.Items["Papers"] = null;
+        hostile.Items["Papers/will.txt"] = "to my heirs"u8.ToArray();
+        hostile.Foreign["added on the web.txt"] = "in the clear"u8.ToArray();
+        hostile.Foreign["../climbs out.txt"] = "x"u8.ToArray();
+        hostile.Foreign[hostile.Encrypt("cut short.bin")] = (await hostile.EncryptAsync(EncryptionVectors.Pattern(3000)))[..^1];
+        hostile.Foreign[hostile.Encrypt("kept.txt") + "/under a file.txt"] = await hostile.EncryptAsync("x"u8.ToArray());
+        var hostileZip = _folder.Combine("hostile.zip");
+        await hostile.WriteZipAsync(hostileZip);
+        await using (var file = new FileStream(hostileZip, FileMode.Open, FileAccess.ReadWrite))
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Update);
+            await AddAsync(archive, "Private/" + hostile.Encrypt("kept.txt"), await hostile.EncryptAsync("a second file of the same name"u8.ToArray()));
+            await AddAsync(archive, "outside the folder.txt", "x"u8.ToArray());
+        }
+
+        var ours = await FolderRecovery.OpenAsync(hostileZip, _folder.Combine("ours"), _code, null, Ct);
+        Assert.Equal(2, ReferenceScriptTests.Run("python3", ["-I", script, hostileZip, _folder.Combine("theirs")], _code.ToString(), out var said, out var problems));
+        Assert.Contains($"{ours.Files} file(s) written", said, StringComparison.Ordinal);
+        Assert.Contains($"{ours.NotOpened.Count} item(s) were not opened", problems, StringComparison.Ordinal);
+        Assert.All(ours.NotOpened, item => Assert.Contains("  " + item.Name + ": ", problems, StringComparison.Ordinal));
+        Assert.Equal(Listing(_folder.Combine("ours")), Listing(_folder.Combine("theirs")));
+        ReferenceScriptTests.AssertSame(hostile, _folder.Combine("theirs"));
+
+        // Unpacked, with a link and something that is no file put among the files: neither tool follows or opens them.
+        var download = _folder.Combine("unpacked");
+        var unpacked = new EncryptedTree(_code);
+        unpacked.Items["kept.txt"] = "kept"u8.ToArray();
+        await unpacked.WriteFolderAsync(download);
+        var secret = _folder.Combine("outside.bin");
+        await File.WriteAllBytesAsync(secret, await unpacked.EncryptAsync("read through a link"u8.ToArray()), Ct);
+        File.CreateSymbolicLink(Path.Combine(download, unpacked.Encrypt("link.txt")), secret);
+        Directory.CreateSymbolicLink(Path.Combine(download, unpacked.Encrypt("linked folder")), _folder.Path);
+        var oursUnpacked = await FolderRecovery.OpenAsync(download, _folder.Combine("ours unpacked"), _code, null, Ct);
+        Assert.Equal(2, ReferenceScriptTests.Run("python3", ["-I", script, download, _folder.Combine("theirs unpacked")], _code.ToString(), out _, out problems));
+        Assert.Equal(["link.txt", "linked folder"], oursUnpacked.NotOpened.Select(i => i.Name).Order(StringComparer.Ordinal));
+        Assert.All(oursUnpacked.NotOpened, item => Assert.Contains("  " + item.Name + ": ", problems, StringComparison.Ordinal));
+        Assert.Equal(Listing(_folder.Combine("ours unpacked")), Listing(_folder.Combine("theirs unpacked")));
+
+        // A header from the sheet that is not one is said in words by the script too, with nothing written.
+        Assert.NotEqual(0, ReferenceScriptTests.Run("python3", ["-I", script, zip, _folder.Combine("bad header"), "--header", "not a header"], _code.ToString(), out _, out problems));
+        Assert.Contains("not a header from a recovery sheet", problems, StringComparison.Ordinal);
+        Assert.DoesNotContain("Traceback", problems, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_folder.Combine("bad header")));
+
+        static string[] Listing(string folder) =>
+            [.. Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories).Select(path => Path.GetRelativePath(folder, path)).Order(StringComparer.Ordinal)];
+    }
+
+    private static async Task AddAsync(ZipArchive archive, string name, byte[] content)
+    {
+        await using var entry = archive.CreateEntry(name, CompressionLevel.NoCompression).Open();
+        await entry.WriteAsync(content, Ct);
     }
 
     /// <summary>Names of every length and script, content of every size, folders nested and empty.</summary>

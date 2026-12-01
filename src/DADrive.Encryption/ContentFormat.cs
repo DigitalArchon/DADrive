@@ -41,14 +41,21 @@ public static class ContentFormat
     /// <summary>The smallest encrypted file: the header and one empty last segment, for an empty file.</summary>
     public const int SmallestEncryptedSize = HeaderSize + TagSize;
 
+    /// <summary>How many segments a file can have: a segment's number is 32 bits in its nonce.</summary>
+    public const long MostSegments = 1L << 32;
+
+    /// <summary>The largest content that can be encrypted: 4 EiB less the room the header and the tags take.</summary>
+    public const long LargestPlainSize = (MostSegments * PlainSegmentSize) - HeaderSize;
+
     /// <summary>The encrypted size of content of the given plain size.</summary>
     public static long EncryptedSize(long plainSize)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(plainSize);
-        var withHeader = checked(plainSize + HeaderSize);
-        var segments = (withHeader + PlainSegmentSize - 1) / PlainSegmentSize;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(plainSize, LargestPlainSize);
+        var withHeader = plainSize + HeaderSize;
+        var segments = ((withHeader - 1) / PlainSegmentSize) + 1;
 
-        return checked(withHeader + (segments * TagSize));
+        return withHeader + (segments * TagSize);
     }
 
     /// <summary>
@@ -63,7 +70,13 @@ public static class ContentFormat
             return false;
         }
 
-        var segments = (encryptedSize + SegmentSize - 1) / SegmentSize;
+        // A segment's number is 32 bits in its nonce: more segments than that cannot have been written.
+        var segments = ((encryptedSize - 1) / SegmentSize) + 1;
+        if (segments > MostSegments)
+        {
+            return false;
+        }
+
         var lastSegment = encryptedSize - ((segments - 1) * SegmentSize);
 
         // A last segment after the first holds at least one byte of content: an empty one is never written.

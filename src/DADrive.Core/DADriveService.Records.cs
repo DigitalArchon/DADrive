@@ -135,6 +135,29 @@ public sealed partial class DADriveService
         _ = ReleaseAsync([.. held.Select(h => (h.Id, h.Seen.Removed)), .. waiting], _stopping.Token);
     }
 
+    /// <summary>
+    /// The session ended on the server's side (not a sign-out): the change records and the code are saved and let go
+    /// of, not forgotten. They are read again from the vault at the next sign-in, which checks whose they are; kept in
+    /// use here, they would be taken for the next account's, whoever that is. Called with the change lock held.
+    /// </summary>
+    private void LetGoOfRecordsAndCode()
+    {
+        if (_records is { } records)
+        {
+            SaveRecords();
+            records.Changed -= OnRecordsChanged;
+            records.HeldChanged -= OnRecordsHeldChanged;
+        }
+
+        lock (_lock)
+        {
+            _records = null;
+            ClearRecordsRunState();
+            _code = null;
+            _codeProblem = null;
+        }
+    }
+
     /// <summary>What is kept while change records run, forgotten when they stop. Called under the lock.</summary>
     private void ClearRecordsRunState()
     {

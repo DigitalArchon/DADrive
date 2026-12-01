@@ -222,8 +222,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     partial void OnSelectedPageChanged(PageViewModel value)
     {
+        if (value != Account)
+        {
+            Account.PutCodeAway();
+        }
+
         _ = value.ShownAsync();
     }
+
+    /// <summary>The window was put away (to the tray) or closed: nothing secret stays on a screen that comes back later.</summary>
+    public void WindowPutAway() => Account.PutCodeAway();
 
     partial void OnIsConnectedChanged(bool value) => NotifyScreens();
 

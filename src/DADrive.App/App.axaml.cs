@@ -79,10 +79,12 @@ public sealed class App : Application
                     {
                         e.Cancel = true;
                         window.Hide();
+                        model.WindowPutAway();
                     }
                 };
                 window.Closed += (_, _) =>
                 {
+                    model.WindowPutAway();
                     window = null;
                     if (_tray is null)
                     {
