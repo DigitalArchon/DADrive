@@ -231,7 +231,18 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             NameValidator.ThrowIfInvalid(backupName);
 
             Check(Libc.RenameAt2(_parent.Value, _finalName, _parent.Value, backupName, Libc.RENAME_NOREPLACE), "rename");
-            Check(Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_NOREPLACE), "rename");
+            if (Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_NOREPLACE) != 0)
+            {
+                // The download could not take the name: the original goes back under it, rather than being left under the
+                // backup name only, which the engine would take for a rename of the file.
+                var errno = Marshal.GetLastPInvokeError();
+                if (Libc.RenameAt2(_parent.Value, backupName, _parent.Value, _finalName, Libc.RENAME_NOREPLACE) != 0)
+                {
+                    _logger.LogError("A file kept under a backup name could not be put back under its own: error {ErrorCode}", Marshal.GetLastPInvokeError());
+                }
+
+                throw Errors.Map(new LinuxIoException(errno, "rename"), FileInfo.Id);
+            }
 
             return;
         }
@@ -296,7 +307,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         try
         {
             using var directory = LinuxFs.Open(_parent.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open");
-            _ = Libc.FSync(directory.Value);
+            if (Libc.FSync(directory.Value) != 0)
+            {
+                _logger.LogWarning("Could not write a folder through to disk: error {ErrorCode}", Marshal.GetLastPInvokeError());
+            }
         }
         catch (LinuxIoException ex)
         {
