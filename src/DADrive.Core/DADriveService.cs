@@ -2482,6 +2482,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             started = false;
         }
 
+        if (_folderOptions.AfterEngineStart is { } afterStart)
+        {
+            await afterStart(folder.LocalPath).ConfigureAwait(false);
+        }
+
         // Looked at before taking the lock: the disk may be slow, or gone.
         var inPlace = started || new LinuxRootInspector().IsInPlace(folder.Root);
         var trashProblem = started ? (_folderOptions.Trash ?? new DesktopTrash()).Check(folder.LocalPath) : null;
@@ -2525,7 +2530,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (started)
             {
                 _engines[folder.Id] = engine;
-                _folderProblems.Remove(folder.Id);
+
+                // Whatever was said of the folder while it was not syncing is over. Not so a failure of watching it
+                // that came while the engine started: that is of the engine now running, and stays until watching resumes.
+                if (!(_folderProblems.TryGetValue(folder.Id, out var shown) && shown.Message.StartsWith(WatchingStoppedPrefix, StringComparison.Ordinal)))
+                {
+                    _folderProblems.Remove(folder.Id);
+                }
 
                 var integrity = _folderOptions.Integrity ?? new IntegrityCheckOptions();
                 _checkRate ??= new ReadRate(integrity.BytesPerSecond);

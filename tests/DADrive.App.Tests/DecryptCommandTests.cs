@@ -187,7 +187,10 @@ public sealed class DecryptCommandTests : IDisposable
         Assert.SkipUnless(program is not null, "The app's program is not built where the tests can run it");
 
         // Waiting for the code on a standard input that never gives a line: nothing there can be stopped in order.
-        var start = new ProcessStartInfo(program!, [DecryptCommand.Name, Path.Combine(_folder, "absent.zip"), Path.Combine(_folder, "opened")])
+        // Started as a terminal starts it, with Ctrl+C's signal not ignored. (A test run in the background of a script
+        // is started with it ignored, and hands that on: the program would then not hear of a Ctrl+C sent before it
+        // has set itself up to, however long that takes on a busy machine.)
+        var start = new ProcessStartInfo("env", ["--default-signal=INT", program!, DecryptCommand.Name, Path.Combine(_folder, "absent.zip"), Path.Combine(_folder, "opened")])
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -197,7 +200,8 @@ public sealed class DecryptCommandTests : IDisposable
         using var process = Process.Start(start)!;
         try
         {
-            // Once it is running (its start is the app's, with all of Avalonia to load) and has not ended by itself.
+            // Whenever it comes: before the program has set itself up (the signal then ends it, as it ends any program),
+            // or after (it stops in order, or is ended regardless after five seconds).
             await Task.Delay(TimeSpan.FromSeconds(2), Ct);
             Assert.False(process.HasExited, "ended before it was asked to");
 

@@ -157,6 +157,53 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     /// <summary>
+    /// Watching can fail in the moment the folder's engine is starting, before the service has taken the engine into
+    /// use (a busy computer, a large folder). Taking it into use must not wipe that off the folder's card.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_whose_watching_fails_while_it_starts_still_says_so()
+    {
+        // Holds the service between "the engine has started" and "the engine is in use" until the failure was reported.
+        ProtonDriveHarness? made = null;
+        using var drive = made = new ProtonDriveHarness
+        {
+            Options = options => options with
+            {
+                AfterEngineStart = async _ =>
+                {
+                    for (var waited = System.Diagnostics.Stopwatch.StartNew(); waited.Elapsed < TimeSpan.FromSeconds(60) && !WatcherFailed();)
+                    {
+                        await Task.Delay(20, Ct);
+                    }
+                },
+            },
+        };
+        bool WatcherFailed() => made!.Log.Lines.Any(line => line.Contains("The folder watcher failed", StringComparison.Ordinal));
+
+        var local = Directory.CreateDirectory(drive.Folder.Combine("Sync here")).FullName;
+        var failures = 0;
+        var delays = DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays;
+        DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = root => root == local && Interlocked.Increment(ref failures) == 1 ? 28 /* ENOSPC */ : null;
+        DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = [TimeSpan.FromSeconds(4)];
+        try
+        {
+            await using var service = await drive.StartServiceAsync();
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+
+            // Adding returns once the engine is in use: the failure came before that, and is on the card.
+            Assert.True(WatcherFailed());
+            Assert.Contains("limit on watched folders", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+            await drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem is null, "watching again");
+        }
+        finally
+        {
+            DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = null;
+            DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = delays;
+        }
+    }
+
+    /// <summary>
     /// Watching a folder can fail after it started, most often on the system's limit on watched folders. That is
     /// shown on the folder, watching is tried again, and what changed meanwhile still goes up.
     /// </summary>

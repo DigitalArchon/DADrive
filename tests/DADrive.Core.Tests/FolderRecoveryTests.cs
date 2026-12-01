@@ -363,22 +363,47 @@ public sealed class FolderRecoveryTests : IDisposable
         await tree.WriteFolderAsync(download);
         var output = _folder.Combine("opened");
 
-        // Stopped (Ctrl+C) as soon as the large file has begun to be written.
-        using var stop = new CancellationTokenSource();
-        var watching = Task.Run(async () =>
+        // Stopped (Ctrl+C) as soon as the large file has begun to be written. Watched for from a thread of its own, so
+        // that a busy machine does not get round to stopping it only when the file is done; and if it still was done
+        // first, tried again: what is being shown needs a file caught half-way.
+        var stopped = false;
+        for (var attempt = 0; attempt < 10 && !stopped; attempt++)
         {
-            while (!Directory.Exists(output) || !Directory.EnumerateFiles(output, ".dadrive-partial-*").Any())
+            output = _folder.Combine($"opened {attempt}");
+            using var stop = new CancellationTokenSource();
+            var folder = output;
+            var watching = new Thread(() =>
             {
-                await Task.Delay(1, Ct);
+                while (!stop.IsCancellationRequested && !(Directory.Exists(folder) && Directory.EnumerateFiles(folder, ".dadrive-partial-*").Any()))
+                {
+                    Thread.SpinWait(200);
+                }
+
+                stop.Cancel();
+            });
+            watching.Start();
+            try
+            {
+                await FolderRecovery.OpenAsync(download, output, _code, null, stop.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                stopped = true;
             }
 
             await stop.CancelAsync();
-        }, Ct);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FolderRecovery.OpenAsync(download, output, _code, null, stop.Token));
-        await watching;
+            watching.Join();
 
-        // Nothing under a name it does not have whole, and nothing left half-written under any name.
-        Assert.All(Directory.EnumerateFiles(output), path => Assert.Equal("a small one.txt", Path.GetFileName(path)));
+            // Stopped or not: nothing under a name it does not have whole, and nothing left half-written under any name.
+            Assert.All(Directory.EnumerateFiles(output), path => Assert.Contains(Path.GetFileName(path), new[] { "a small one.txt", "large.bin" }));
+            if (File.Exists(Path.Combine(output, "large.bin")))
+            {
+                Assert.Equal(tree.Items["large.bin"]!.Length, new FileInfo(Path.Combine(output, "large.bin")).Length);
+            }
+        }
+
+        Assert.True(stopped, "never caught part-way in ten tries");
+        Assert.False(File.Exists(Path.Combine(output, "large.bin")));
 
         // The folder it would write to must be new, and the folder that is to hold it must be there.
         Assert.Contains("already there", (await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(download, output, _code, null, Ct))).Message, StringComparison.Ordinal);

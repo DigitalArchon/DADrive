@@ -47,6 +47,9 @@ public sealed record FolderSyncOptions
 
     /// <summary>Runs before a folder's engine starts, given the folder's path: tests put a disk that does not answer here.</summary>
     internal Func<string, Task>? BeforeEngineStart { get; init; }
+
+    /// <summary>Run when a folder's engine has started (or failed to), before it is taken into use; for tests of what happens in between.</summary>
+    internal Func<string, Task>? AfterEngineStart { get; init; }
 }
 
 /// <summary>
