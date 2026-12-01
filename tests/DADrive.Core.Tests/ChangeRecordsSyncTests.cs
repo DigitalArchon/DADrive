@@ -74,7 +74,22 @@ public abstract class ChangeRecordsSyncBase : IDisposable
     private protected async Task<(DADriveService Service, string Local)> SecondComputerAsync(DADriveService a, string remote)
     {
         var b = await B.StartServiceAsync();
-        await b.JoinRecordsAsync(a.ShowRecordsCode(), Ct);
+
+        // The other computer may be writing its record files this very moment: reading one as it is replaced fails, and
+        // joining says to try again, as a person would.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await b.JoinRecordsAsync(a.ShowRecordsCode(), Ct);
+                break;
+            }
+            catch (ServiceException ex) when (attempt < 5 && ex.Message.Contains("Try again", StringComparison.Ordinal))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+            }
+        }
+
         var local = Directory.CreateDirectory(B.Folder.Combine("Sync on B")).FullName;
         await b.AddFolderAsync(local, remote, "Sync", Ct);
         await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "before.txt")) && b.GetState().Records is { Busy: false }, "B set up");

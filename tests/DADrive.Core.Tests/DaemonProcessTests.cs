@@ -65,7 +65,15 @@ public sealed class DaemonProcessTests : IDisposable
         var idFile = Path.Combine(Path.GetDirectoryName(SocketPath)!, "daemon.pid");
         Assert.Equal(daemon.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), File.ReadAllText(idFile));
 
-        await client.CallAsync(Methods.Quit, cancellationToken: Ct);
+        try
+        {
+            await client.CallAsync(Methods.Quit, cancellationToken: Ct);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // Gone before its answer got out: it quit, which is what was asked.
+        }
+
         Assert.True(daemon.WaitForExit(20_000), "the service did not quit within 20 seconds");
         Assert.False(File.Exists(SocketPath));
         Assert.False(File.Exists(idFile));
