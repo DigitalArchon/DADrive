@@ -270,7 +270,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _problem = ex is VaultKeyMissingException
                     ? "The keyring has no key for the sign-in stored on this computer. Sign in again to start afresh."
                     : $"The desktop keyring could not be used ({ex.Message}). You can use DA Drive, but you will have to sign in each time it starts.";
-                _logger.LogWarning("The vault could not be opened: {Message}", ex.Message);
+                _logger.LogWarning("The vault could not be opened: {ExceptionType}", ex.GetType().Name);
             }
         }
 
@@ -2559,7 +2559,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         catch (IOException ex)
         {
-            _logger.LogWarning("Could not delete the content record of a removed sync folder: {Message}", ex.Message);
+            _logger.LogWarning("Could not delete the content record of a removed sync folder: {ExceptionType}", ex.GetType().Name);
         }
 
         var directory = Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -2572,7 +2572,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         catch (IOException ex)
         {
-            _logger.LogWarning("Could not delete the records of a removed sync folder: {Message}", ex.Message);
+            _logger.LogWarning("Could not delete the records of a removed sync folder: {ExceptionType}", ex.GetType().Name);
         }
     }
 

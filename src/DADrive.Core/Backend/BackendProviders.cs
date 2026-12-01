@@ -179,7 +179,7 @@ public sealed class TestBackendProvider : IBackendProvider
             }
             catch (IOException ex)
             {
-                _logger.LogWarning("Could not save the test Drive: {Message}", ex.Message);
+                _logger.LogWarning("Could not save the test Drive: {ExceptionType}", ex.GetType().Name);
             }
         }
     }

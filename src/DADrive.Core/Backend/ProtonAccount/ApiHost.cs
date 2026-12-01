@@ -61,7 +61,7 @@ internal sealed class VaultRepositoryFactory(SecretVault? vault, ILogger logger)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or VaultItemUnreadableException || Serializer.IsExpectedException(ex))
             {
-                logger.LogWarning("Could not read {Name} from the vault: {Message}", name, ex.Message);
+                logger.LogWarning("Could not read {Name} from the vault: {ExceptionType}", name, ex.GetType().Name);
 
                 return default;
             }
@@ -85,7 +85,7 @@ internal sealed class VaultRepositoryFactory(SecretVault? vault, ILogger logger)
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || Serializer.IsExpectedException(ex))
             {
                 // Like Proton's own file store: the value is kept in memory; it is lost at the next restart.
-                logger.LogWarning("Could not write {Name} to the vault: {Message}", name, ex.Message);
+                logger.LogWarning("Could not write {Name} to the vault: {ExceptionType}", name, ex.GetType().Name);
             }
         }
     }

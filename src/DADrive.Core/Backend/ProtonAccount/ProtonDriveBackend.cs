@@ -235,7 +235,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
             catch (Exception ex)
             {
                 // Whatever went wrong, the loop goes on: a resumed session must never silently stop trying.
-                _logger.LogInformation("Resuming the Proton session failed: {ExceptionType}: {Message}", ex.GetType().Name, ex.Message);
+                _logger.LogInformation("Resuming the Proton session failed: {ExceptionType}", ex.GetType().Name);
             }
 
             if (result is { IsSuccess: true })

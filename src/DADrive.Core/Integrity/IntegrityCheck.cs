@@ -278,7 +278,7 @@ internal sealed class IntegrityCheck(
         }
         catch (IOException ex)
         {
-            logger.LogInformation("A file could not be checked: {Message}", ex.Message);
+            logger.LogInformation("A file could not be checked: {ExceptionType}", ex.GetType().Name);
 
             return false;
         }
