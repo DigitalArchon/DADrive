@@ -1,7 +1,7 @@
 # Plan: encrypted folders
 
-Written 2026-12-01, for review before any of it is built. Status: **proposed**, revised the
-same day after review (what changed is listed at the end).
+Written 2026-12-01. Status: **agreed** the same day, after a review and with the decisions at
+the end settled (what changed on the way is listed there too).
 
 ## Goal
 
@@ -27,8 +27,8 @@ not part of this plan.
 | Sees each file's size | Yes | **Yes, to the byte** (the plain size follows from the encrypted one) |
 | Sees how long each name is | Only with your password | **Yes, to the byte** |
 | Sees which items in the folder have the same name | Only with your password | **Yes** (decision D4) |
-| Sees modification times | Yes | Yes, in the first version (see decision D2) |
-| Sees the encrypted folder's own name | Yes | Yes: it sits in a plain folder |
+| Sees modification times | Yes | Yes (decision D2) |
+| Sees the encrypted folder's own name | Yes | Yes: it sits at the top of the Drive, which is plain |
 | Puts in a file or folder of its own making | Held, unless it has your password; then only [change records](change-records.md) hold it | **Cannot**: only what was made with the folder's key opens. Anything else is held |
 | Changes a file's content | The same | **Cannot**: any change fails to open |
 | Swaps two files in the folder, rolls one back, puts a copy elsewhere in the folder, or removes one | Caught by change records | **Caught by change records only**: the encryption ties content to the folder, not to the file or its place |
@@ -145,17 +145,27 @@ as unpadded base64url of the 16-byte synthetic IV followed by the ciphertext.
   folder as Cryptomator has; either way `dadrive decrypt` could no longer open a plain
   download with the code and the header alone. That is the reason. A lesser one: a move made
   on the web inside the encrypted folder still opens.
-- **Length**: Proton allows 255 characters per name, which leaves 175 bytes (UTF-8) for the
-  plain name. Longer names are not synced in an encrypted folder; the folder's card lists them, as
-  it lists names that are not valid text today. Linux allows 255 bytes. (Decision D7.)
-  - Names that are not valid text are left out by the Linux file layer (its watcher and its
-    listings), before the engine sees them. The length limit goes in the same place, as a
-    limit the file layer is given for that sync folder: this is the one change to the local side.
-  - The engine makes names of its own (a conflict copy's). One it makes too long for an
-    encrypted folder is refused by the layer with the engine's "invalid name" error, which
-    leaves the item for the user, and is listed on the card.
-- Every encrypted name is base64url, so it never has an extension: Proton files everything
-  under a generic type, and no name can start with a dot and be taken for the header file.
+- **Length: every name the computer can hold fits** (decision D7). Proton's apps allow a name
+  255 characters, counted as UTF-16 units, and they are the only ones counting: the server
+  never sees a name, only Proton's encryption of it (`NodeOperations.ValidateName` in Proton's
+  SDK, which follows the web app's check). Base64url holds a name of up to 175 bytes (UTF-8) in
+  that. Linux allows 255 bytes, so a longer name is written in a **denser form** instead:
+  - 14 bits per character, each written as the CJK ideograph numbered U+4E00 plus those bits
+    (U+4E00 to U+8DFF: all in use since Unicode 1.1, one UTF-16 unit each, and left alone by
+    Unicode normalisation).
+  - After the last byte comes a single 1 bit, then 0 bits to fill the last character, so that
+    every length reads back one way only.
+  - The longest name (255 bytes, 271 once encrypted) takes 155 characters.
+  - **One name, one form:** up to 175 bytes always base64url, longer always the denser form.
+    A name found in the other form, or one that reads back to anything but a whole number of
+    bytes, was not made by DA Drive: held.
+  - The cost is in a download from the web app: a name in the denser form takes up to 465
+    bytes in UTF-8, more than a Linux file system holds, so such a folder cannot be unpacked
+    as it is. `dadrive decrypt` reads the zip itself for that reason.
+  - Nothing changes on the computer's side: the file layer and the engine work with plain
+    names, limited as in any sync folder.
+- No encrypted name, in either form, has a dot in it: Proton files everything under a generic
+  type, and no name can be taken for the header file.
 
 .NET has AES, AES-GCM and HKDF but not AES-SIV: it is written here from AES (CMAC and CTR, as
 RFC 5297 defines them). RFC 5297's own vectors use keys half the size Tink takes, so the code
@@ -177,8 +187,7 @@ sync engine
 So the engine, the removal gate, change records and the change journal see plain names and
 content. Change records then hash plain content and compare plain names, as for any folder,
 and the journal can later restore by name. (The record files hold those names and hashes, and
-are themselves locked under the code.) The local side changes in one place only: the limit on
-name length, above.
+are themselves locked under the code.) The local side does not change at all.
 
 ### What the layer does
 
@@ -213,20 +222,29 @@ name length, above.
 
 ### Boundaries
 
-- **An encrypted folder is a sync folder of its own.** It cannot be inside another sync
-  folder, nor hold one, on the computer or on the Drive (DA Drive already refuses sync folders
-  that overlap on the Drive, and that check stays as it is).
-- **An encrypted Drive folder found inside a plain sync folder** (made there on another
-  computer, or moved there) cannot be synced by either: not as plain files, and not as an
-  encrypted folder of its own, since it is inside a synced one. (Decision D8.)
+- **An encrypted folder is a folder at the top of the Drive ("My files"), and a sync folder of
+  its own.** Never anywhere else, and never inside another sync folder or holding one, on the
+  computer or on the Drive. This is not a limit of the first version: nesting is never
+  supported (decision D8).
+  - A new encrypted folder is always made at the top of the Drive, and only a folder at the
+    top can be added as one.
+  - DA Drive already refuses sync folders that overlap on the Drive, and that check stays as
+    it is. So a computer that syncs the whole Drive as one sync folder cannot also have an
+    encrypted folder; the app says so when one is added.
+  - An encrypted folder that has been moved away from the top (on the web, or by the server)
+    is not synced until it is moved back: its card says so, and nothing on the computer is
+    removed. It is checked when the folder's sync starts and whenever the Drive reports the
+    folder itself changed.
+- **An encrypted Drive folder found inside a plain sync folder** (a sync folder of the whole
+  Drive sees every one; elsewhere, one moved there) is never synced through it: not as plain
+  files, and not as encrypted ones.
   - Every engine's view of the Drive gets a small guard, plain folders' included. When a
     listing of a folder shows a header file in it, the guard holds everything in that folder
     (the existing held-item mechanism: nothing is downloaded, and nothing is taken as removed),
     remembers the folder, and from then on shows the folder itself as held and refuses any
     upload into it, as DA Drive already does for a folder the server planted.
   - The local folder of that name stays as it is (empty, if it was new). The app says what it
-    is and what to do: move it out of the synced folder on the Drive page, then add it as an
-    encrypted folder.
+    is: an encrypted folder, synced only as a sync folder of its own from the top of the Drive.
   - A header the server plants in a plain folder therefore stops that folder syncing, loudly;
     a server can stop a folder syncing in any case. Nothing local is removed.
   - A file called `.dadrive-encrypted` on the computer is never uploaded from a plain sync
@@ -235,19 +253,30 @@ name length, above.
 - **A sync folder set up as encrypted is never treated as plain**, whatever the Drive shows:
   with the header gone, hidden or changed, it goes on encrypting with the key it has, and
   puts the header back.
-- **The Drive page** shows and downloads the insides of an encrypted folder decrypted, when this
-  computer has the code (so a held item can be looked at before it is accepted). Its view of
-  the Drive is one client for the whole Drive, not one per sync folder, so it cannot be "the
-  same layer" as an engine's: for each item it finds the encrypted folder it is in by walking
-  up to a folder whose key this computer holds (the answer is kept for the folders passed),
-  and decrypts with that. Moving an item into or out of an encrypted folder there is refused: it
-  would leave a plain item inside, or an encrypted one outside. Uploading into an encrypted
-  folder from the Drive page comes later (decision D5).
+- **The Drive page works inside an encrypted folder as it does anywhere**, when this computer
+  has the folder's key (decision D5): listing, downloading, uploading, making a folder,
+  renaming, moving within the same encrypted folder, and removing. Names and content pass
+  through the same encryption as a sync engine's, with the same checks (the header left out,
+  an item not made by DA Drive shown as held, no segment sealed twice, no thumbnail).
+  - The Drive page's view of the Drive is one client for the whole Drive, not one per sync
+    folder. So the encryption is given a way to find an item's folder key instead of one fixed
+    key: it walks up from the item to the top of the Drive (the answer is kept for the folders
+    passed) and takes the key of the top folder it arrives in, if this computer holds one. An
+    engine's is the same code with the one key it was started with.
+  - Without the key (the folder is encrypted, but not added on this computer and no code
+    here), the page shows the folder as encrypted and refuses to change anything in it: an
+    upload there would be a plain file in an encrypted folder.
+  - Moving an item into or out of an encrypted folder, or between two, is refused: it would
+    leave a plain item inside, an encrypted one outside, or one under the wrong key. (Download
+    and upload does it.)
+  - Moving, renaming or removing the header file is refused, and so is moving the encrypted
+    folder itself away from the top. Renaming the folder is allowed: its name is plain.
 - **Change records' starting point** and **Check my Drive** read through the same layer.
 
 ### Setting one up
 
-- **New:** Folders, **Add**, then "a new encrypted Drive folder" with a name.
+- **New:** Folders, **Add**, then "a new encrypted Drive folder" with a name. It is made at
+  the top of the Drive.
   - DA Drive makes the key and the header, keeps both in the vault, makes the Drive folder and
     writes the header to it, then reads the header back from the Drive and compares it. Only
     then does anything else go up: no file is ever encrypted under a key whose header is not
@@ -255,8 +284,9 @@ name length, above.
   - The app says that the folder's own name is visible to Proton, and that everything inside it is not.
   - The local folder may already hold files: they go up encrypted.
 - **On another computer:** Folders, **Add**, then "an encrypted Drive folder from another
-  computer", and pick it. The user says it is encrypted; DA Drive does not work it out from
-  what the Drive shows. With no code on this computer yet, it asks for it first.
+  computer", and pick it from the folders at the top of the Drive. The user says it is
+  encrypted; DA Drive does not work it out from what the Drive shows. With no code on this
+  computer yet, it asks for it first.
   - If the folder has no header, or the code does not open it, adding is **refused**, with
     the reason. It is never added as a plain folder instead: a server that hid the header
     would otherwise get every new file unencrypted.
@@ -312,23 +342,28 @@ files into it. Not in the first version; the manual describes the manual way.
   like `kA3x0…`, which download as data no one can open without the code.
   - Deleting there is a deletion: held if change records are on.
   - Renaming there makes a name that no longer decrypts: held.
-  - Uploading there makes a plain item, which is never synced. The app lists it so the user can move it out or remove it.
+  - Uploading there makes a plain item, which is never synced. The app lists it so the user can move it out or remove it. (DA Drive's own Drive page encrypts what it uploads there.)
 - Proton's version history keeps working: each version is a whole encrypted file.
 - Thumbnails: DA Drive uploads none today. When thumbnails are built, encrypted folders must never get any: a rule for later, and a test.
 
 ## Phases
 
-Each phase is its own branch from `main`, merged fast-forward after every suite passes on both
-lab machines and the AppImage builds identically twice.
+Each phase is its own branch from `main`, merged fast-forward after every suite passes on the
+lab machines (ext4 and btrfs) and the AppImage builds identically twice.
+
+Tests never reach Proton, so one thing here rests on reading Proton's code and not on a run:
+that a name in the denser form (CJK characters, up to 465 bytes) is taken by Proton's servers.
+A name of 255 CJK characters, which Proton's own apps allow, is larger still. It is the first
+thing to try on a real account before any folder is trusted to this (E5 lists the checks).
 
 | Phase | What | Size |
 |---|---|---|
 | E0 | The DA Drive code as its own card and lifecycle; change records use it | S |
-| E1 | Formats: header, Tink streaming AEAD, AES-SIV; test vectors from Tink, RFC 5297 and Wycheproof; the Python reference script | M |
+| E1 | Formats: header, Tink streaming AEAD, AES-SIV, both forms of a name; test vectors from Tink, RFC 5297 and Wycheproof; the Python reference script | M |
 | E2 | `dadrive decrypt`, from a zip or a folder, with the header from the download or a recovery sheet | S |
-| E3 | The layer: listings, details, feed, upload (with the re-read check), download, names, sizes, held foreign items, long names in the file layer, the guard for plain folders, change records and journal through it | L |
-| E4 | Service and app: new encrypted folder, adding one on another computer, keys and headers in the vault, the header put back, the recovery sheet, Drive page reading and downloading, the texts | L |
-| E5 | Tests across the whole, documentation (manual, README), and a lab run at scale | M |
+| E3 | The layer: listings, details, feed, upload (with the re-read check), download, names, sizes, held foreign items, the guard for plain folders, change records and journal through it | L |
+| E4 | Service and app: new encrypted folder (top of the Drive only), adding one on another computer, keys and headers in the vault, the header put back, a folder moved from the top not synced, the recovery sheet, the Drive page working inside encrypted folders, the texts | L |
+| E5 | Tests across the whole, documentation (manual, README), a lab run at scale, and the list of checks to make on a real account | M |
 
 About twice the size of change records. E1 and E2 come first so that nothing is ever uploaded
 in a format DA Drive cannot also undo with a separate tool. E3 starts only on top of the
@@ -347,7 +382,8 @@ and a review then found three ways past them.
 - **The layer:**
   - Sizes at every segment edge (0, 1, a segment less one, a segment, a segment plus one, many).
   - Re-reading any region while uploading gives the same bytes; with the file changed in between, the upload fails and no second sealing of a segment is ever handed on.
-  - Names at 175 and 176 bytes, and a conflict copy's name that passes 175.
+  - Names at 175, 176 and 255 bytes: the form changes at 176, and each reads back.
+  - A name in the wrong form for its length, and one with stray bits at the end, is held.
   - Names in every script.
   - Thumbnails and photo details given to an upload never reach Proton's client.
 - **End to end, on the stand-in Proton:**
@@ -359,26 +395,37 @@ and a review then found three ways past them.
   - **Header removed later:** the folder goes on encrypting, and the header is put back.
   - **Wrong code:** refused.
   - **Plain parent:** a plain sync folder holding an encrypted Drive folder holds it whole and uploads nothing into it; a local `.dadrive-encrypted` in a plain folder is not uploaded.
+  - **Top of the Drive only:** an encrypted folder cannot be made or added anywhere else, nor beside a sync folder of the whole Drive; one moved from the top is not synced until it is back.
+  - **Drive page:** an upload, a new folder, a rename and a move made there inside an encrypted folder send no plain name or content, and sync to the other computer; a move across the folder's edge is refused; without the key nothing in the folder can be changed.
   - **Change records:** they work across encrypted folders.
   - **Recovery:** `dadrive decrypt` recovers a folder downloaded as the web app gives it (the zip), and one whose header comes from a recovery sheet.
 - **Lab:**
   - Both machines.
   - Encryption throughput on a folder of several GB, against a plain one.
 
-## Decisions for review
+## Decisions (settled 2026-12-01)
 
-- **D1. One code for change records and encrypted folders.** Recommended: yes, with separate
-  keys derived from it. The alternative, a code per folder, means more codes to keep. A
-  folder-only code, for sharing one folder without the whole code, can be added later.
-- **D2. Modification times.** The first version leaves them visible to Proton. Hiding them needs the real time stored inside the encrypted content. The sync engine, though, sets a downloaded file's time from what the Drive lists before the content arrives. So hiding times means a change in how the local layer finishes a download. Recommended: later, as its own step.
-- **D3. Segment size.** 1 MiB (Tink's `AES256_GCM_HKDF_1MB`). A smaller size costs more overhead and speed for no gain here.
-- **D4. Names not bound to their folder.** Recommended, as above: a plain download stays openable with the code and the header alone. The cost is that Proton can see which items anywhere in the folder share a name, and how long every name is.
-- **D5. Uploading into an encrypted folder from the Drive page.** Recommended: later. The first version reads and downloads there, and uploads only through the sync folder.
-- **D6. Which folders.** Decide before the first upload: your four folders coming from Seafile
-  are the ideal case, since an encrypted folder must start empty on the Drive.
-- **D7. Names longer than 175 bytes.** Recommended: not synced in the first version (listed). A "long names" file per folder, as some other tools use, can come later.
-- **D8. An encrypted folder inside a plain sync folder.** Recommended: not allowed in the first version. Found there, it is held whole and the user is told to move it out. Letting the two nest would mean an exception to the overlap rule and an engine that leaves a subtree out, neither of which exists today.
-- **D9. Copies of the header.** Recommended: in each computer's vault, put back on the Drive when missing, and on a recovery sheet the user can keep with the code. The alternative, a folder key worked out from the code alone, would need no header but could never give one folder away without the whole code.
+- **D1. One code for change records and encrypted folders.** Yes, with separate keys derived
+  from it. A folder-only code, for sharing one folder without the whole code, can be added
+  later.
+- **D2. Modification times stay visible to Proton.** They are not encrypted. Hiding them
+  would need the real time stored inside the encrypted content, and a change in how the local
+  layer finishes a download (the engine sets a file's time from the Drive's listing before the
+  content arrives). A maybe for the future; nothing in the format stands in its way.
+- **D3. Segment size.** 1 MiB (Tink's `AES256_GCM_HKDF_1MB`).
+- **D4. Names not bound to their folder.** A plain download stays openable with the code and
+  the header alone. The cost is that Proton can see which items anywhere in the folder share a
+  name, and how long every name is.
+- **D5. The Drive page works inside encrypted folders from the start,** uploads included.
+- **D6. Which folders.** The four folders coming from Seafile first: an encrypted folder must
+  start empty on the Drive.
+- **D7. Long names work from the start.** Every name the computer can hold syncs; names over
+  175 bytes are written in the denser form (see Names).
+- **D8. Encrypted folders are folders at the top of the Drive only, for good.** One inside a
+  sync folder, or below another folder, is never supported. Found inside a plain sync folder,
+  it is held whole.
+- **D9. Copies of the header.** In each computer's vault, put back on the Drive when missing,
+  and on a recovery sheet the user can keep with the code.
 
 ## Changes after review (2026-12-01)
 
@@ -388,3 +435,10 @@ and a review then found three ways past them.
 - **Plain sync folders:** an encrypted folder inside one is held whole, not "left out and added on its own", which the overlap rule forbids (D8).
 - **What Proton still sees:** exact sizes and name lengths, equal names anywhere in the folder; swaps and rollbacks inside a folder are caught by change records only.
 - **Smaller:** the long-name limit goes in the Linux file layer; the Drive page needs its own way to find an item's encrypted folder; Tink's segment sizes spelled out; Wycheproof vectors; the reference script on `cryptography`; `dadrive decrypt` reads the zip; E4 is large, and each phase is reviewed.
+
+## Changes with the decisions (2026-12-01)
+
+- **Top of the Drive only (D8):** an encrypted folder is made and added there and nowhere else, for good; one moved away is not synced until it is back.
+- **Long names (D7):** names over 175 bytes are written in a denser form, so every name Linux allows syncs. The limit in the Linux file layer is gone, and with it the only change to the local side.
+- **Drive page (D5):** everything it does works inside an encrypted folder from the start, through the same encryption, which finds the folder's key by walking up to the top of the Drive.
+- **Modification times (D2):** left visible; hiding them is a maybe for the future.
