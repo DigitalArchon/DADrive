@@ -67,6 +67,11 @@ DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$root/.dotnet/dotnet" publish \
     "$root/src/DADrive.Daemon/DADrive.Daemon.csproj" \
     -c Debug -r linux-x64 --self-contained true -o "$out/bin/daemon" -v q -clp:ErrorsOnly
 
+# The app's own program, for the test that runs "dadrive decrypt" as a terminal does.
+DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1 "$root/.dotnet/dotnet" publish \
+    "$root/src/DADrive.App/DADrive.App.csproj" \
+    -c Debug -r linux-x64 --self-contained true -o "$out/bin/app" -v q -clp:ErrorsOnly
+
 echo "built in $(( $(date +%s) - started )) s; running on: ${places[*]}"
 
 # What runs on each machine: $1 is the folder the binaries are in, the rest are the suites. The settings come first,
@@ -76,7 +81,7 @@ set -uo pipefail
 bin=$1
 shift
 if [ -n "$test_dir" ]; then export DADRIVE_TEST_DIR=$test_dir; fi
-export DADRIVE_DAEMON=$bin/daemon/dadrive-daemon DOTNET_CLI_TELEMETRY_OPTOUT=1 AVALONIA_TELEMETRY_OPTOUT=1 LC_ALL=C
+export DADRIVE_DAEMON=$bin/daemon/dadrive-daemon DADRIVE_APP=$bin/app/dadrive DOTNET_CLI_TELEMETRY_OPTOUT=1 AVALONIA_TELEMETRY_OPTOUT=1 LC_ALL=C
 target=${DADRIVE_TEST_DIR:-$bin}
 echo "host: $(uname -n), kernel $(uname -r), $(nproc) CPUs, file system: $(findmnt -no FSTYPE -T "$target")"
 results=$(mktemp -d)

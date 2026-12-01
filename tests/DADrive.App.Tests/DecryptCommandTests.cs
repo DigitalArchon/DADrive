@@ -123,9 +123,12 @@ public sealed class DecryptCommandTests : IDisposable
     [Fact]
     public async Task The_program_itself_runs_the_command_without_a_window_or_the_sync_service()
     {
-        // The app's own program, as "dadrive decrypt" starts it: built beside the tests.
-        var program = Path.Combine(AppContext.BaseDirectory, "dadrive");
-        Assert.SkipUnless(File.Exists(program), "The app's program is not beside the tests");
+        // The app's own program, as "dadrive decrypt" starts it: the one tests/run-all.sh built (DADRIVE_APP), or the
+        // one a plain build leaves beside the tests, when it is whole there.
+        var beside = Path.Combine(AppContext.BaseDirectory, "dadrive");
+        var program = Environment.GetEnvironmentVariable("DADRIVE_APP")
+            ?? (File.Exists(beside) && File.Exists(beside + ".runtimeconfig.json") ? beside : null);
+        Assert.SkipUnless(program is not null && File.Exists(program), "The app's program is not built where the tests can run it");
 
         var tree = new EncryptedTree(_code);
         tree.Items["kept.txt"] = "kept"u8.ToArray();
