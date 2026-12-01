@@ -24,6 +24,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.GetState:
                 return Protocol.ToNode(service.GetState());
 
+            case Methods.Ping:
+                return null;
+
             case Methods.SignIn:
                 await service.BeginSignInAsync();
                 return null;

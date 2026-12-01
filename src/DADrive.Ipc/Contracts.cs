@@ -156,6 +156,9 @@ public sealed record FolderPreview(string? Problem, int LocalItems, bool LocalCo
 public static class Methods
 {
     public const string GetState = "getState";
+
+    /// <summary>Answers at once: the app asks now and then to see that the service is still there.</summary>
+    public const string Ping = "ping";
     public const string SignIn = "signIn";
     public const string CancelSignIn = "cancelSignIn";
     public const string SignOut = "signOut";

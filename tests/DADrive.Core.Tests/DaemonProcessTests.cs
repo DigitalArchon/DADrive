@@ -91,6 +91,55 @@ public sealed class DaemonProcessTests : IDisposable
         await client.CallAsync(Methods.Quit, cancellationToken: Ct);
     }
 
+    [Fact]
+    public async Task The_service_quits_at_once_even_while_it_is_still_starting()
+    {
+        // A session bus that takes the connection and never answers: opening the keyring waits, for minutes.
+        Directory.CreateDirectory(_runtime);
+        var busPath = Path.Combine(_runtime, "silent-bus");
+        using var bus = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        bus.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(busPath));
+        bus.Listen();
+        var held = new List<System.Net.Sockets.Socket>();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    held.Add(await bus.AcceptAsync(Ct));
+                }
+            }
+            catch (Exception ex) when (ex is System.Net.Sockets.SocketException or ObjectDisposedException or OperationCanceledException)
+            {
+                // The test is over.
+            }
+        }, Ct);
+
+        var daemon = Start(backend: "proton", sessionBus: busPath);
+        await using var client = await ConnectAsync();
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        Assert.False(daemon.HasExited);
+
+        // Still waiting for the keyring: with none at all, it would already say so.
+        var state = await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct);
+        Assert.DoesNotContain("keyring", state!.Problem ?? string.Empty, StringComparison.Ordinal);
+
+        var asked = Stopwatch.GetTimestamp();
+        try
+        {
+            await client.CallAsync(Methods.Quit, cancellationToken: Ct);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // Gone before it could answer.
+        }
+
+        Assert.True(daemon.WaitForExit(15_000), "the service did not quit within 15 seconds while starting");
+        Assert.True(Stopwatch.GetElapsedTime(asked) < TimeSpan.FromSeconds(10), $"quitting took {Stopwatch.GetElapsedTime(asked)}");
+        held.ForEach(s => s.Dispose());
+    }
+
     /// <summary>
     /// The service program: where DADRIVE_DAEMON says (the remote test script puts it there), or in its own build
     /// folder in this checkout.
@@ -114,7 +163,8 @@ public sealed class DaemonProcessTests : IDisposable
         throw new FileNotFoundException("The sync service program was not found; build src/DADrive.Daemon or set DADRIVE_DAEMON");
     }
 
-    private Process Start(string backend = "test")
+    /// <param name="sessionBus">The session bus to give it; by default one that is not there.</param>
+    private Process Start(string backend = "test", string? sessionBus = null)
     {
         var info = new ProcessStartInfo(DaemonPath())
         {
@@ -129,7 +179,7 @@ public sealed class DaemonProcessTests : IDisposable
         info.Environment["DADRIVE_BACKEND"] = backend;
 
         // Never the desktop's own session bus, so never the user's keyring: a bus that is not there.
-        info.Environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + _folder.Combine("no-session-bus");
+        info.Environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + (sessionBus ?? _folder.Combine("no-session-bus"));
         info.Environment.Remove("DISPLAY");
         info.Environment.Remove("WAYLAND_DISPLAY");
 

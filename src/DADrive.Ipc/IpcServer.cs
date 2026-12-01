@@ -214,26 +214,45 @@ public sealed partial class IpcServer : IAsyncDisposable
             JsonNode? id = null;
             JsonObject reply;
 
+            string method;
+            JsonNode? parameters;
             try
             {
                 var request = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException("Empty request");
                 id = request["id"]?.DeepClone();
-                var method = request["method"]?.GetValue<string>() ?? throw new InvalidDataException("No method");
+                method = request["method"]?.GetValue<string>() ?? throw new InvalidDataException("No method");
+                parameters = request["params"];
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException or FormatException)
+            {
+                await SendAsync(Protocol.Encode(new JsonObject { ["id"] = id, ["error"] = "The request was not understood" })).ConfigureAwait(false);
 
-                var result = await server._handler(method, request["params"], cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            try
+            {
+                var result = await server._handler(method, parameters, cancellationToken).ConfigureAwait(false);
                 reply = new JsonObject { ["id"] = id, ["result"] = result };
             }
             catch (ServiceException ex)
             {
                 reply = new JsonObject { ["id"] = id, ["error"] = ex.Message };
             }
-            catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException or FormatException)
+            catch (Exception ex) when (ex is JsonException or FormatException)
             {
+                // Parameters of the wrong shape.
                 reply = new JsonObject { ["id"] = id, ["error"] = "The request was not understood" };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The connection is gone: there is nobody to answer.
+                return;
             }
             catch (OperationCanceledException)
             {
-                return;
+                // Stopped by its own time limit: the app is told so, not left to guess.
+                reply = new JsonObject { ["id"] = id, ["error"] = "This took too long, so the sync service stopped it." };
             }
             catch (Exception ex)
             {

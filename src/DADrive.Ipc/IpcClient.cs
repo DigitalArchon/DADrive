@@ -33,9 +33,16 @@ public sealed class IpcClient : IAsyncDisposable
 
     private IpcClient(Socket socket)
     {
+        PeerProcessId = PeerProcessIdOf(socket);
         _stream = new NetworkStream(socket, ownsSocket: true);
         _readLoop = Task.Run(ReadLoopAsync);
     }
+
+    /// <summary>
+    /// The process at the other end, as the kernel vouches for it (SO_PEERCRED); null if that could not be read. Lets the
+    /// app end a service that no longer answers.
+    /// </summary>
+    public int? PeerProcessId { get; }
 
     /// <summary>The service's state, each time it changes. Raised on a background thread.</summary>
     public event EventHandler<ServiceState>? StateReceived;
@@ -44,6 +51,27 @@ public sealed class IpcClient : IAsyncDisposable
     public event EventHandler? Disconnected;
 
     public bool IsConnected => Volatile.Read(ref _closed) == 0;
+
+    private static int? PeerProcessIdOf(Socket socket)
+    {
+        const int SolSocket = 1;
+        const int SoPeerCred = 17;
+
+        try
+        {
+            // struct ucred { pid_t pid; uid_t uid; gid_t gid; }
+            var credentials = new byte[12];
+
+            return socket.GetRawSocketOption(SolSocket, SoPeerCred, credentials) >= 4
+                && System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(credentials) is > 0 and var pid
+                ? pid
+                : null;
+        }
+        catch (SocketException)
+        {
+            return null;
+        }
+    }
 
     /// <exception cref="ServiceUnavailableException">Nothing is listening, or the connection was not made in time.</exception>
     public static async Task<IpcClient> ConnectAsync(string socketPath, TimeSpan timeout, CancellationToken cancellationToken)

@@ -78,17 +78,32 @@ using var onInterrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, conte
     shutdown.TrySetResult();
 });
 
-try
+// Quit and SIGTERM are acted on at once, even while starting: opening the keyring alone can wait minutes for the user.
+using var starting = new CancellationTokenSource();
+var started = Task.Run(async () =>
 {
-    await service.StartAsync(CancellationToken.None);
-}
-catch (Exception ex)
-{
-    logger.LogError(ex, "Starting failed");
-}
+    try
+    {
+        await service.StartAsync(starting.Token);
+    }
+    catch (OperationCanceledException) when (starting.IsCancellationRequested)
+    {
+        logger.LogInformation("Starting was given up: the service is quitting");
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Starting failed");
+    }
+});
 
 await shutdown.Task;
 logger.LogInformation("Stopping");
+await starting.CancelAsync();
+if (!started.IsCompleted)
+{
+    // Given a moment to let go; whatever it is stuck on is left behind with the rest.
+    await Task.WhenAny(started, Task.Delay(TimeSpan.FromSeconds(2)));
+}
 
 // Quitting always ends the service: whatever has not stopped within the limit is left behind.
 var stopped = service.StopAsync().WaitAsync(TimeSpan.FromSeconds(15));

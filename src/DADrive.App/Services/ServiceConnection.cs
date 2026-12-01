@@ -39,29 +39,50 @@ public interface IServiceClient
 
     Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null);
 
-    /// <summary>Asks the service to stop. Gives up waiting after a couple of seconds.</summary>
+    /// <summary>Asks the service to stop; if it does not answer within a couple of seconds, ends it.</summary>
     Task QuitServiceAsync();
 }
 
 /// <summary>
 /// The app's connection to the sync service. It starts the service if it is not running, reconnects when the
-/// connection is lost, and never lets a call wait without limit.
+/// connection is lost, notices when the service stops answering, and never lets a call wait without limit.
 /// </summary>
 public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 {
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan StartupWait = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan PingLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan QuitLimit = TimeSpan.FromSeconds(2);
 
     private readonly string _socketPath;
     private readonly DaemonCommand? _daemon;
     private readonly SemaphoreSlim _connecting = new(1, 1);
     private IpcClient? _client;
-    private bool _quitting;
 
-    public ServiceConnection(string socketPath, DaemonCommand? daemon)
+    /// <summary>The service's process, as the kernel said when the app last connected: what Quit ends if it does not answer.</summary>
+    private int? _servicePid;
+    private volatile bool _quitting;
+    private readonly Action<Action> _onUiThread;
+
+    /// <param name="onUiThread">Runs something on the window's thread, where everything the connection shows changes.</param>
+    public ServiceConnection(string socketPath, DaemonCommand? daemon, Action<Action>? onUiThread = null)
     {
         _socketPath = socketPath;
         _daemon = daemon;
+        _onUiThread = onUiThread ?? OnAvaloniaUiThread;
+    }
+
+    private static void OnAvaloniaUiThread(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(action);
+        }
     }
 
     public event EventHandler? Changed;
@@ -107,6 +128,10 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     public async Task ConnectAsync()
     {
         await _connecting.WaitAsync().ConfigureAwait(false);
+
+        // Kept only once it has answered: a service that takes the connection but never answers is let go of, so that
+        // trying again really tries again.
+        IpcClient? client = null;
         try
         {
             if (_client is { IsConnected: true })
@@ -116,7 +141,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
             SetStatus(ConnectionStatus.Connecting, null);
 
-            var client = await TryConnectAsync().ConfigureAwait(false);
+            client = await TryConnectAsync().ConfigureAwait(false);
             if (client is null)
             {
                 if (!StartDaemon())
@@ -141,27 +166,43 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
                 }
             }
 
-            client.StateReceived += (_, state) => Dispatcher.UIThread.Post(() =>
+            _servicePid = client.PeerProcessId ?? _servicePid;
+            var connected = client;
+            connected.StateReceived += (_, state) => _onUiThread(() =>
             {
-                State = state;
-                Changed?.Invoke(this, EventArgs.Empty);
+                if (connected == _client)
+                {
+                    State = state;
+                    Changed?.Invoke(this, EventArgs.Empty);
+                }
             });
-            client.Disconnected += (_, _) => OnDisconnected(client);
-            _client = client;
+            connected.Disconnected += (_, _) => OnDisconnected(connected);
 
-            var state = await client.CallAsync<ServiceState>(Methods.GetState).ConfigureAwait(false);
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            var state = await connected.CallAsync<ServiceState>(Methods.GetState).ConfigureAwait(false);
+            _client = connected;
+            client = null;
+
+            _onUiThread(() =>
             {
                 State = state;
                 SetStatus(ConnectionStatus.Connected, null);
             });
+
+            _ = WatchAsync(connected);
         }
-        catch (Exception ex) when (ex is ServiceUnavailableException or ServiceException)
+        catch (Exception ex)
         {
-            SetStatus(ConnectionStatus.Unavailable, ex.Message);
+            SetStatus(
+                ConnectionStatus.Unavailable,
+                ex is ServiceUnavailableException or ServiceException ? ex.Message : $"The sync service could not be reached ({ex.GetType().Name}).");
         }
         finally
         {
+            if (client is not null)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+
             _connecting.Release();
         }
     }
@@ -187,12 +228,109 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         {
             if (_client is { IsConnected: true } client)
             {
-                await client.CallAsync(Methods.Quit, timeout: TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                await client.CallAsync(Methods.Quit, timeout: QuitLimit).ConfigureAwait(false);
+
+                return;
             }
         }
-        catch (Exception ex) when (ex is ServiceUnavailableException or ServiceException)
+        catch (ServiceUnavailableException)
         {
-            // Quitting goes ahead regardless.
+            // It did not answer: ended below.
+        }
+        catch (ServiceException)
+        {
+            return;
+        }
+
+        EndService();
+    }
+
+    /// <summary>
+    /// Ends a service that does not answer: asked to stop (SIGTERM), then made to (SIGKILL) if it is still there a moment
+    /// later. Never waits long: one stuck on a dead disk cannot even be killed until the disk lets go, and is left.
+    /// </summary>
+    private void EndService()
+    {
+        if (_servicePid is not { } pid || !IsOurService(pid))
+        {
+            return;
+        }
+
+        Signal(pid, "TERM");
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(QuitLimit).ConfigureAwait(false);
+            if (IsOurService(pid))
+            {
+                Signal(pid, "KILL");
+            }
+        });
+    }
+
+    /// <summary>Sends a signal with <c>kill</c>, waiting a second at most for it to run.</summary>
+    private static void Signal(int pid, string signal)
+    {
+        try
+        {
+            using var kill = Process.Start(new ProcessStartInfo("kill", [$"-{signal}", pid.ToString(System.Globalization.CultureInfo.InvariantCulture)]) { UseShellExecute = false });
+            kill?.WaitForExit(1000);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // No kill program: nothing more can be done from here.
+        }
+    }
+
+    /// <summary>Whether the process is still there and is DA Drive's service (its number may have been reused).</summary>
+    private static bool IsOurService(int pid)
+    {
+        try
+        {
+            var commandLine = File.ReadAllText($"/proc/{pid}/cmdline");
+
+            return commandLine.Contains("dadrive-daemon", StringComparison.Ordinal) || commandLine.Contains("--daemon", StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Asks the service now and then whether it is still there. One that stops answering is shown as not answering, with
+    /// Try again and Quit, instead of the window going on as if all were well.
+    /// </summary>
+    private async Task WatchAsync(IpcClient client)
+    {
+        while (!_quitting && client == _client && client.IsConnected)
+        {
+            await Task.Delay(PingEvery).ConfigureAwait(false);
+            if (_quitting || client != _client)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.CallAsync(Methods.Ping, timeout: PingLimit).ConfigureAwait(false);
+            }
+            catch (ServiceException)
+            {
+                // It answered.
+            }
+            catch (ServiceUnavailableException)
+            {
+                if (_quitting || client != _client)
+                {
+                    return;
+                }
+
+                _client = null;
+                SetStatus(ConnectionStatus.Unavailable, "The sync service is not answering. Try again, or quit DA Drive.");
+                await client.DisposeAsync().ConfigureAwait(false);
+
+                return;
+            }
         }
     }
 
@@ -255,7 +393,9 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             return;
         }
 
-        Dispatcher.UIThread.Post(() => SetStatus(ConnectionStatus.Connecting, "The connection to the sync service was lost; reconnecting…"));
+        _client = null;
+
+        SetStatus(ConnectionStatus.Connecting, "The connection to the sync service was lost; reconnecting…");
 
         // The service went away: start it again, as on startup.
         _ = Task.Run(async () =>
@@ -267,15 +407,11 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
     private void SetStatus(ConnectionStatus status, string? problem)
     {
-        if (!Dispatcher.UIThread.CheckAccess())
+        _onUiThread(() =>
         {
-            Dispatcher.UIThread.Post(() => SetStatus(status, problem));
-
-            return;
-        }
-
-        Status = status;
-        Problem = problem;
-        Changed?.Invoke(this, EventArgs.Empty);
+            Status = status;
+            Problem = problem;
+            Changed?.Invoke(this, EventArgs.Empty);
+        });
     }
 }

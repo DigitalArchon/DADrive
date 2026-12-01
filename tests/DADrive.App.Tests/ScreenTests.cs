@@ -286,6 +286,22 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task Quitting_works_from_the_connection_screen_too() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { Status = ConnectionStatus.Unavailable, Problem = "The sync service is not answering.", State = null };
+        var exited = false;
+        var model = new MainWindowViewModel(service, () => exited = true);
+        var window = new Views.MainWindow { DataContext = model };
+        window.Show();
+        Assert.True(model.ShowConnection);
+
+        model.AskToQuitCommand.Execute(null);
+        await model.QuitCommand.ExecuteAsync(null);
+        Assert.Equal("quit", service.Calls[^1].Method);
+        Assert.True(exited);
+    });
+
+    [Fact]
     public Task A_refusal_from_the_service_is_shown_not_thrown() => Headless.RunAsync(async () =>
     {
         var service = new RefusingService();

@@ -32,6 +32,8 @@ namespace DADrive.Core;
 public sealed partial class DADriveService : IAsyncDisposable
 {
     private const int MaxActivity = 300;
+
+    private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
 
     private static readonly TimeSpan EngineStopLimit = TimeSpan.FromSeconds(10);
@@ -62,7 +64,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>Files found damaged, by folder and file ID.</summary>
     private readonly Dictionary<(int FolderId, long FileId), IntegrityFinding> _damaged = [];
-    private readonly Dictionary<int, string> _folderProblems = [];
+    /// <summary>
+    /// Why a folder is not syncing, and whether that is because it is missing (or not the folder set up). Worked out when
+    /// the problem is found, so that showing it never waits on the disk under the lock.
+    /// </summary>
+    private readonly Dictionary<int, (string Message, bool Missing)> _folderProblems = [];
     private readonly LinkedList<ActivityInfo> _activity = new();
 
     /// <summary>Files the engine has held back because they had only just changed, and when it said so.</summary>
@@ -339,7 +345,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.RemoteFolderName,
                     f.Paused,
                     FolderStatusOf(f),
-                    _folderProblems.GetValueOrDefault(f.Id)))
+                    _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null))
                 .ToList();
 
             var heldFolders = Gate.HeldFolderRemovals.Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
@@ -947,9 +953,9 @@ public sealed partial class DADriveService : IAsyncDisposable
             return FolderStatus.Paused;
         }
 
-        if (_folderProblems.ContainsKey(folder.Id))
+        if (_folderProblems.TryGetValue(folder.Id, out var problem))
         {
-            return new LinuxRootInspector().IsInPlace(folder.Root) ? FolderStatus.Failed : FolderStatus.Missing;
+            return problem.Missing ? FolderStatus.Missing : FolderStatus.Failed;
         }
 
         if (!_engines.TryGetValue(folder.Id, out var engine))
@@ -1426,7 +1432,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             lock (_lock)
             {
-                _folderProblems[folder.Id] = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
+                _folderProblems[folder.Id] = (NotInPlace, Missing: true);
             }
 
             _logger.LogWarning("Sync folder {FolderId} is not the folder that was set up; it is not synced", folder.Id);
@@ -1466,7 +1472,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             lock (_lock)
             {
-                _folderProblems[folder.Id] = "The folder is not where it was. Put it back, or remove it from the list.";
+                _folderProblems[folder.Id] = ("The folder is not where it was. Put it back, or remove it from the list.", Missing: true);
             }
 
             OnChanged();
@@ -1483,6 +1489,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             started = false;
         }
 
+        // Looked at before taking the lock: the disk may be slow, or gone.
+        var inPlace = started || new LinuxRootInspector().IsInPlace(folder.Root);
         lock (_lock)
         {
             if (started)
@@ -1503,9 +1511,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             else
             {
-                _folderProblems[folder.Id] = new LinuxRootInspector().IsInPlace(folder.Root)
-                    ? "Syncing could not start for this folder."
-                    : "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
+                _folderProblems[folder.Id] = inPlace ? ("Syncing could not start for this folder.", Missing: false) : (NotInPlace, Missing: true);
             }
         }
     }
