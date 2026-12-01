@@ -114,7 +114,8 @@ publish DADrive.Daemon "$lib/daemon"
 
 # Every runtime pack published must be one pinned, by the hash NuGet recorded when it downloaded it.
 packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
-for pack in $(command grep -ho '"runtimepack\.[^"]*"' "$lib"/*/*.deps.json | tr -d '"' | sed 's/^runtimepack\.//' | tr 'A-Z' 'a-z' | sort -u); do
+# (Each is named with its version among the libraries, and without it among a library's dependencies.)
+for pack in $(command grep -ho '"runtimepack\.[^"/]*/[^"]*"' "$lib"/*/*.deps.json | tr -d '"' | sed 's/^runtimepack\.//' | tr 'A-Z' 'a-z' | sort -u); do
     id=${pack%/*} pack_version=${pack#*/}
     recorded=$(cat "$packages/$id/$pack_version/$id.$pack_version.nupkg.sha512" 2>/dev/null || true)
     if ! printf '%s\n' "$RUNTIME_PACKS" | command grep -qxF "$pack=$recorded"; then
