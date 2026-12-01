@@ -20,6 +20,9 @@
          (ProtonApi.AppVersion) must match it; a test checks that. -->
     <Version>0.1.0</Version>
     <Product>DA Drive</Product>
+    <!-- Sentry (referenced by Proton's sync agent) would write every build property, the project folder among them,
+         into the sync service as strings. DA Drive sends no crash reports. -->
+    <SentryDisableSourceGenerator>true</SentryDisableSourceGenerator>
     <Copyright>GPL-3.0-or-later</Copyright>
   </PropertyGroup>
   <ItemGroup>

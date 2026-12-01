@@ -13,6 +13,14 @@
   <Target Name="WriteSentryAttributes" />
 
   <!--
+    Its source generator, in every program that references it (the sync service), writes the build's properties into
+    the program as strings, the project folder among them. Off, for the same reason.
+  -->
+  <PropertyGroup>
+    <SentryDisableSourceGenerator>true</SentryDisableSourceGenerator>
+  </PropertyGroup>
+
+  <!--
     Proton's code is built here with DA Drive's patches applied (build/patches), and its assemblies still name Proton AG
     as their maker. Each one built from a patched checkout says that it was changed, as the GPL asks of changed files.
   -->

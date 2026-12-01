@@ -124,8 +124,21 @@ install -D -m 644 "$root/upstream/windows-drive/LICENSE-MIT.md" "$doc/windows-dr
 install -D -m 644 "$root/upstream/sdk/LICENSE.md" "$doc/sdk/LICENSE.md"
 install -D -m 644 "$root/upstream/dotnet-crypto/LICENSE.txt" "$doc/dotnet-crypto/LICENSE.txt"
 
-# Nothing shipped may say where or by whom it was built: the same commit must give the same file anywhere.
-if leaks=$(grep -rlaF -e "$HOME/" -e "$root" "$appdir"); then
+# Nothing shipped may say where or by whom it was built: the same commit must give the same file anywhere. Looked for
+# as UTF-8 and as UTF-16, as .NET keeps string literals (ASCII paths; a path with other letters is looked for as UTF-8).
+utf16() {
+    local text=$1 pattern="" c i
+    for ((i = 0; i < ${#text}; i++)); do
+        c=${text:i:1}
+        case "$c" in
+            [][\\.*^\$+?\(\){}\|]) pattern+="\\$c" ;;
+            *) pattern+="$c" ;;
+        esac
+        pattern+='\x00'
+    done
+    printf '%s' "$pattern"
+}
+if leaks=$({ grep -rlaF -e "$HOME/" -e "$root" "$appdir"; grep -rlaP -e "$(utf16 "$HOME/")" -e "$(utf16 "$root")" "$appdir"; } | sort -u | grep .); then
     echo "error: these files hold the builder's home or project path:" >&2
     echo "$leaks" | sed "s|$appdir/||" >&2
     exit 1
