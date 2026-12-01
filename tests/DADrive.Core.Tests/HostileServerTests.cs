@@ -68,6 +68,46 @@ public sealed class HostileServerTests : IDisposable
         await AssertDownloadRefusedAsync(backend, file);
     }
 
+    /// <summary>
+    /// A server cannot put such a block in a file unseen (the signed manifest lists each block's hash), so this checks
+    /// the decryption itself, as the SDK does it for blocks and Proton's sync code for names and passphrases: the same
+    /// data, encrypted the same way by hand, is read with the integrity check and refused without it.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "C4")]
+    public void C4_a_block_or_message_as_a_legacy_packet_without_integrity_protection_is_refused()
+    {
+        using var contentKey = PgpSessionKey.Generate();
+        using var nodeKey = ServerCrypto.NewKey(FakeProton.Email);
+        var data = RandomNumberGenerator.GetBytes(5000);
+        var withCheck = LegacyPackets.WithIntegrityCheck(contentKey, data);
+        var withoutCheck = LegacyPackets.WithoutIntegrityCheck(contentKey, data);
+
+        Assert.Equal(data, DecryptBlock(contentKey, withCheck));
+        Assert.ThrowsAny<Exception>(() => DecryptBlock(contentKey, withoutCheck));
+
+        Assert.Equal(data, DecryptMessage(nodeKey, LegacyPackets.Message(contentKey, nodeKey, withCheck)));
+        Assert.ThrowsAny<Exception>(() => DecryptMessage(nodeKey, LegacyPackets.Message(contentKey, nodeKey, withoutCheck)));
+
+        static byte[] DecryptBlock(PgpSessionKey key, byte[] block)
+        {
+            using var decrypting = key.OpenDecryptingStream(new MemoryStream(block));
+            using var output = new MemoryStream();
+            decrypting.CopyTo(output);
+
+            return output.ToArray();
+        }
+
+        static byte[] DecryptMessage(PgpPrivateKey key, byte[] message)
+        {
+            using var decrypting = new PgpPrivateKeyRing([key]).OpenDecryptingStream(new MemoryStream(message));
+            using var output = new MemoryStream();
+            decrypting.CopyTo(output);
+
+            return output.ToArray();
+        }
+    }
+
     [Fact]
     [Trait("Attack", "C1")]
     public async Task C1_a_tampered_file_never_reaches_a_sync_folder()
@@ -389,7 +429,7 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
-    [Trait("Attack", "C7")]
+    [Trait("Attack", "D2")]
     public async Task An_earlier_name_put_back_is_held_and_the_newer_one_kept_here()
     {
         var (service, local, remote) = await SyncedEmptyFolderAsync();
@@ -414,6 +454,86 @@ public sealed class HostileServerTests : IDisposable
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);
         Assert.True(File.Exists(Path.Combine(local, "Q1 final.ods")));
         Assert.False(File.Exists(Path.Combine(local, "Q1.ods")));
+    }
+
+    [Fact]
+    [Trait("Attack", "D1")]
+    public async Task D1_two_names_swapped_are_held_on_the_item_given_the_older_name()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+        var folder = Server.Find(remote)!;
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+
+        // A file named long ago on another device, before DA Drive ever read it.
+        await using var device = await _drive.SignInAsync();
+        var (oldId, _) = await UploadAsync(device, remote, "old.txt", blocks: 1);
+        var oldFile = Server.Find(oldId)!;
+        oldFile.Name = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("old.txt"), addressKey, DateTimeOffset.UtcNow.AddHours(-3));
+
+        // Synced here, with a file named just now beside it.
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var (newId, _) = await UploadAsync(service, remote, "new.txt", blocks: 1);
+        var newFile = Server.Find(newId)!;
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "old.txt")) && File.Exists(Path.Combine(local, "new.txt")), "both synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // The server swaps their names: both still genuinely signed by the user.
+        (oldFile.Name, newFile.Name) = (newFile.Name, oldFile.Name);
+        Server.Changed(oldFile, FakeDrive.EventType.UpdateMetadata);
+        Server.Changed(newFile, FakeDrive.EventType.UpdateMetadata);
+
+        // The item given the older name is held. The other is given a newer one, as a real rename gives: a swap is told
+        // only on the item given the older name.
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == newId) == true, "the item given the older name held");
+        Assert.Equal("rolled-back", service.GetState().HeldDriveItems!.Single(i => i.Id == newId).Reason);
+        Assert.True(File.Exists(Path.Combine(local, "new.txt")));
+    }
+
+    [Fact]
+    [Trait("Attack", "D3")]
+    public async Task D3_an_items_records_moved_under_another_folder_do_not_decrypt_and_it_is_held()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var a = await service.CreateDriveFolderAsync(remote, "A", Ct);
+        var b = await service.CreateDriveFolderAsync(remote, "B", Ct);
+        var (fileId, content) = await UploadAsync(service, a, "report.pdf", blocks: 1);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "A", "report.pdf")), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // Moved by the server alone: its key and name are still encrypted to its old folder's key.
+        var file = Server.Find(fileId)!;
+        file.ParentId = b;
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the moved item held");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Equal(content, await File.ReadAllBytesAsync(Path.Combine(local, "A", "report.pdf"), Ct));
+        Assert.False(File.Exists(Path.Combine(local, "B", "report.pdf")));
+    }
+
+    [Fact]
+    [Trait("Attack", "F1")]
+    public async Task F1_the_same_file_uploaded_twice_gives_different_ciphertext_and_block_hashes()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot(), "Twice", Ct);
+        var source = Path.Combine(Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName, "same.bin");
+        await ProtonDriveHarness.WriteOldAsync(source, RandomNumberGenerator.GetBytes(100_000));
+
+        // The same content under two names: nothing on the server may show that they are the same.
+        var copy = Path.Combine(_drive.Folder.Path, "same copy.bin");
+        File.Copy(source, copy);
+        service.StartUpload(source, folder);
+        service.StartUpload(copy, folder);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.Done) == 2, "both uploaded");
+
+        var blocks = Server.ChildrenOf(folder).Select(f => f.Active!.Blocks[1].BlobId).ToList();
+        Assert.Equal(2, blocks.Count);
+        Assert.NotEqual(SHA256.HashData(Server.Blob(blocks[0])), SHA256.HashData(Server.Blob(blocks[1])));
+        Assert.False(Server.Blob(blocks[0]).AsSpan(0, 64).SequenceEqual(Server.Blob(blocks[1]).AsSpan(0, 64)));
     }
 
     [Fact]
@@ -506,6 +626,38 @@ public sealed class HostileServerTests : IDisposable
         Assert.True(File.Exists(Path.Combine(local, "other.txt")));
         Assert.Empty(Directory.Exists(Path.Combine(_drive.TrashPath, "files")) ? Directory.GetFiles(Path.Combine(_drive.TrashPath, "files")) : []);
         Assert.Equal(FakeDrive.LinkState.Active, Server.Find(spoiled.Id)!.State);
+    }
+
+    /// <summary>
+    /// B1: a file "signed by you" with a key of the server's. B2: one "uploaded anonymously", signed with a key that is
+    /// not its folder's. Each is whole and readable with the keys the server made for it; a file made the same way but
+    /// signed with the user's own key syncs, so the signatures alone give the planted one away.
+    /// </summary>
+    [Theory]
+    [InlineData(FakeProton.Email)]
+    [InlineData(null)]
+    [Trait("Attack", "B1")]
+    [Trait("Attack", "B2")]
+    public async Task B1_B2_a_file_the_server_planted_is_held_and_never_written_to_disk(string? signatureEmail)
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        using var serverKey = ServerCrypto.NewKey(signatureEmail ?? "anonymous@proton.invalid");
+        var planted = RandomNumberGenerator.GetBytes(3000);
+        var plantedFile = ServerCrypto.PlantFile(Server, remote, "Invoice.pdf", planted, serverKey, signatureEmail);
+
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+        var genuine = RandomNumberGenerator.GetBytes(3000);
+        ServerCrypto.PlantFile(Server, remote, "Genuine.pdf", genuine, addressKey, FakeProton.Email);
+
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Genuine.pdf")) && service.GetState().HeldDriveItems?.Count > 0, "both files seen");
+        Assert.Equal(genuine, await File.ReadAllBytesAsync(Path.Combine(local, "Genuine.pdf"), Ct));
+        var held = Assert.Single(service.GetState().HeldDriveItems!);
+        Assert.Equal(plantedFile.Id, held.Id);
+        Assert.Equal("unverified", held.Reason);
+
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.DoesNotContain(Files(local), f => new FileInfo(f).Length == planted.Length && File.ReadAllBytes(f).AsSpan().SequenceEqual(planted));
     }
 
     [Fact]

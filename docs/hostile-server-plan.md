@@ -289,12 +289,12 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | Phase | What | Size | Status |
 |---|---|---|---|
 | A | Quick fixes: HTTPS-and-Proton-only requests; no accepted manifest failures (done right after Phase 0's stand-in Drive, which its tests need) | S | Done |
-| 0 | A hostile test server and the attack tests | L | Stand-in Drive done; attack tests added with the phase that fixes them (C1, C2 so far) |
+| 0 | A hostile test server and the attack tests | L | Done: every row of the table has a test except E2, E3 (Phase 3) and G1 (Phase 4) |
 | 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
 | H | A held state in the engine | M-L | Done for items that cannot be decrypted (patch 0007; R1 passes); verification failures join in Phase 2 |
 | 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path done (patch sdk-0001; A1, A2 and A3 on the SDK's reads pass); "Check my Drive" done; B4 passes; root share pin not needed (see below); the accept step to do |
-| 3 | Names and metadata | M | Not started |
-| 5 | Guards for what already passes | S | Not started |
+| 3 | Names and metadata | M | Media type (E1), SHA-1 (E5), text direction, signature times (D1, D2, D4) done; signed size and time (E2, E3) and name hashes to do |
+| 5 | Guards for what already passes | S | Done (2026-12-01): B1, B2, C4, D3, F1 tests; both audits; write-backs listed |
 | 4 | Other people's keys and links | M | Before any sharing ships |
 
 ### Phase A: quick fixes (size S, do first)
@@ -576,6 +576,26 @@ The engine must be able to keep an item it will not sync, without deleting it an
   secret/public match check).
 - Discard streamed plaintext when a decryption stream ends in an error (SEIPDv1 streaming emits
   plaintext before the MDC check).
+- **Done 2026-12-01.**
+  - Tests: C4 (the same data encrypted by hand with and without the integrity check: read with it, refused without,
+    on both the SDK's block path and the key-based path names and passphrases take; gpg reads the hand-made legacy
+    packet, so it is well formed), D3, F1, and B1 and B2 for files (a whole file of the server's making, readable with
+    its own keys, held; the same file signed with the user's key syncs). C1 and C2 were already there.
+  - Key import: the only import without a passphrase is the SDK's own cache of keys it has already unlocked
+    (`PgpPrivateKeyJsonConverter`), and that cache is in memory (`SqliteCacheRepository.OpenInMemory`). No key from
+    the server is imported that way.
+  - Streamed plaintext: every download (sync, the Drive page, restores) goes to a temporary file that takes the real
+    name only after the whole content has been decrypted and checked; a failure deletes it.
+  - Write-backs the server can trigger, listed across Proton's sync code and SDK: neither has the web app's start-up
+    repairs (no share migrations, no new hash keys for items the server lists, no re-signing of existing keys).
+    What is left: the main volume made at sign-in when the server lists none (every key made here, the share's
+    encrypted only to the user's own keys: A4); moving an item uploaded anonymously signs its passphrase with the
+    user's key, but only after it checks out against its folder (B4); conflict handling writes the user's own data
+    with the user's keys. During an upload the SDK deletes a draft the server names as left over from an earlier
+    try of this client; that needs no key, so it gives a server nothing it cannot do to its own storage, and is left
+    as it is. Key algorithms are fixed in code throughout; a server chooses only which of the user's (trusted) keys
+    are used.
+  - Rule for later: any repair or migration DA Drive takes on runs only on items that check out.
 - Proton's encryption model change: when DA Drive adopts it, record per item the newest format it has
   been seen in, and refuse an older format for that item afterwards (paper section 4.2). Generate new
   keys locally with fixed algorithms; never let a server answer choose them.
@@ -601,8 +621,8 @@ All the hardening comes before any trial run on a real account. In order:
    Proton's apps expect (they allow no difference at all), but never more than ten minutes from this computer's clock
    (`ProtonClock`); a greater difference is shown to the user. So a server can move signature times by ten minutes at
    most, which is the resolution Phase 3b's comparisons of signature times can rely on.
-4. Phase 5: the guards, and the audit of write-backs the server can trigger.
-5. Every encrypted block checked in full before upload (integrity plan).
+4. Phase 5: the guards, and the audit of write-backs the server can trigger. Done 2026-12-01.
+5. Every encrypted block checked in full before upload (integrity plan). Done 2026-12-01 (patch `sdk-0002`).
 
 Found on the way (2026-12-01), to fix with the app items: a Drive page download right after the file changed elsewhere
 gives the version before, until the change feed has told of the change (about 90 seconds). Proton's client keeps the
@@ -660,7 +680,8 @@ this plan elsewhere (below). Paths are relative to those roots.
   shares and encrypts each one's session key to the root folder's key (`containers/MainContainer.tsx:152`,
   `legacy/store/_shares/useShareActions.ts:143-200`), and makes new hash keys for nodes the server lists
   (`legacy/store/_sanitization/useSanitization.ts:13-51`). List every such repair or migration in
-  windows-drive and the SDK, allow it only on verified items, and add an attack test.
+  windows-drive and the SDK, allow it only on verified items, and add an attack test. (Done with Phase 5: neither
+  has such repairs; see there.)
 
 **Into Phase 3**
 - **Bidirectional text.** The web app wraps claimed emails in `<bdi>` (`modals/DetailsModal/authorship.tsx:123-126`).

@@ -90,6 +90,54 @@ internal static class ServerCrypto
     }
 
     /// <summary>
+    /// A file of the server's making, whole: a key the server holds, <paramref name="content"/> in one block under a
+    /// content key the server holds, signed with that file key as Proton's apps sign it, and its passphrase, name,
+    /// manifest and attributes signed by <paramref name="signer"/> under <paramref name="signatureEmail"/>. With the
+    /// user's own key as the signer, it is a file like any other.
+    /// </summary>
+    public static FakeDrive.Node PlantFile(FakeDrive drive, string parentId, string name, byte[] content, PgpPrivateKey signer, string? signatureEmail)
+    {
+        var parent = drive.Find(parentId)!;
+        var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var fileKey = NewKey("Drive key <no-reply@proton.me>");
+        var file = new FakeDrive.Node
+        {
+            Id = drive.NewLinkId(),
+            ParentId = parentId,
+            Type = FakeDrive.LinkType.File,
+            State = FakeDrive.LinkState.Active,
+            Name = EncryptToLocked(parent.NodeKey, Encoding.UTF8.GetBytes(name), signer),
+            Hash = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+            NodeKey = Locked(fileKey, passphrase),
+            NodePassphrase = EncryptToLocked(parent.NodeKey, Encoding.ASCII.GetBytes(passphrase)),
+            NodePassphraseSignature = SignDetached(signer, Encoding.ASCII.GetBytes(passphrase)),
+            SignatureEmail = signatureEmail,
+            NameSignatureEmail = signatureEmail,
+            MediaType = "application/octet-stream",
+        };
+        using var contentKey = ReplaceContentKey(file, fileKey);
+
+        var blobId = "planted-" + Guid.NewGuid().ToString("N");
+        drive.ReplaceBlob(blobId, LegacyPackets.WithIntegrityCheck(contentKey, content));
+        var revision = new FakeDrive.Revision
+        {
+            Id = "planted-revision-" + Guid.NewGuid().ToString("N"),
+            State = FakeDrive.RevisionState.Active,
+            CreateTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            VerificationCode = RandomNumberGenerator.GetBytes(32),
+            SignatureEmail = signatureEmail,
+            XAttr = EncryptToLocked(file.NodeKey, Encoding.UTF8.GetBytes("{\"Common\":{\"Size\":" + content.Length + "}}"), signer),
+        };
+        revision.Blocks[1] = new FakeDrive.Block { Index = 1, BlobId = blobId };
+        revision.EncryptedSize = drive.Blob(blobId).Length;
+        revision.ManifestSignature = SignDetached(signer, Manifest(drive, revision));
+        file.Revisions.Add(revision);
+        file.ActiveRevisionId = revision.Id;
+
+        return drive.Plant(file);
+    }
+
+    /// <summary>
     /// Replaces an existing folder's key with one of the server's (as if the folder had been made again on another
     /// device): its passphrase signed by <paramref name="signer"/>, its name left as it was.
     /// </summary>
