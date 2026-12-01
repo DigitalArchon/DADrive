@@ -263,6 +263,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         var damagedCount = Math.Max(state.DamagedFileCount, damagedFiles.Count);
         foreach (var damaged in damagedFiles.Take(DamagedBanners))
         {
+            if (damaged.Restoring)
+            {
+                Banners.Add(new BannerViewModel(
+                    $"\"{Path.GetFileName(damaged.Path)}\" is being restored from your Drive.",
+                    null,
+                    null,
+                    $"The Drive's copy is downloaded and checked first; the transfer shows how far it is. Until it is done, the file is not uploaded. ({damaged.Path})"));
+                continue;
+            }
+
             var request = new DamagedFileRequest(damaged.FolderId, damaged.Path);
             Banners.Add(new BannerViewModel(
                 $"\"{Path.GetFileName(damaged.Path)}\" is damaged on this computer.",

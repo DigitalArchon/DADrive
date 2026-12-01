@@ -149,7 +149,7 @@ public sealed class IntegrityTests : IDisposable
         var damaged = await DamageAsync(service, thesis);
 
         var folderId = Assert.Single(service.GetState().Folders).Id;
-        await service.RestoreDamagedFileAsync(folderId, thesis, Ct);
+        Assert.Equal(ActivityStatus.Done, (await RestoreAsync(service, folderId, thesis)).Status);
 
         Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
         Assert.Equal(id, TestFolder.IdOf(thesis));
@@ -294,7 +294,7 @@ public sealed class IntegrityTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Problem.Contains("saved over", StringComparison.Ordinal)) == true, "the save seen");
 
         var folderId = Assert.Single(service.GetState().Folders).Id;
-        await service.RestoreDamagedFileAsync(folderId, thesis, Ct);
+        Assert.Equal(ActivityStatus.Done, (await RestoreAsync(service, folderId, thesis)).Status);
 
         Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
         Assert.Empty(service.GetState().DamagedFiles ?? []);
@@ -310,6 +310,66 @@ public sealed class IntegrityTests : IDisposable
         Assert.All(revisions, r => Assert.Equal(revisions[0].EncryptedSize, r.EncryptedSize));
         Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
         Assert.Empty(service.GetState().DamagedFiles ?? []);
+    }
+
+    /// <summary>
+    /// A large file takes as long as it takes: Restore gives up only when the download stops making progress, and then
+    /// leaves the file as it was, still held.
+    /// </summary>
+    [Fact]
+    public async Task Restore_waits_for_a_slow_download_that_keeps_going_and_gives_up_on_one_that_stops()
+    {
+        _drive.Integrity = Quick();
+        var stallLimit = DADriveService.RestoreStallLimit;
+        DADriveService.RestoreStallLimit = TimeSpan.FromSeconds(3);
+        try
+        {
+            var (service, local, remote) = await SyncedFolderAsync(("Film.mkv", (2 * 4 * 1024 * 1024) + 1000));
+            await using var _ = service;
+            var film = Path.Combine(local, "Film.mkv");
+            var damaged = await DamageAsync(service, film);
+            var folderId = Assert.Single(service.GetState().Folders).Id;
+            var blobs = _drive.Proton.Drive.Find(DriveFile(remote, "Film.mkv").Id)!.Active!.Blocks.Values.OrderBy(b => b.Index).Select(b => b.BlobId).ToList();
+
+            // One block stops coming: given up, and nothing changed here.
+            _drive.Proton.DelayFor = path => path.EndsWith("/" + blobs[1], StringComparison.Ordinal) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero;
+            var stopped = await RestoreAsync(service, folderId, film);
+            Assert.Equal(ActivityStatus.Failed, stopped.Status);
+            Assert.Contains("stopped making progress", stopped.Error, StringComparison.Ordinal);
+            Assert.Equal(damaged, await File.ReadAllBytesAsync(film, Ct));
+            Assert.False(Assert.Single(service.GetState().DamagedFiles!).Restoring);
+
+            // Each block slower than the one before, all of it longer than the limit, but something comes all the time.
+            _drive.Proton.DelayFor = path => blobs.FindIndex(b => path.EndsWith("/" + b, StringComparison.Ordinal)) is var i and >= 0 ? TimeSpan.FromSeconds(2 * (i + 1)) : TimeSpan.Zero;
+            Assert.Equal(ActivityStatus.Done, (await RestoreAsync(service, folderId, film)).Status);
+            Assert.Equal(_contents["Film.mkv"], await File.ReadAllBytesAsync(film, Ct));
+            Assert.Empty(service.GetState().DamagedFiles ?? []);
+        }
+        finally
+        {
+            DADriveService.RestoreStallLimit = stallLimit;
+        }
+    }
+
+    [Fact]
+    public async Task A_download_a_restore_left_behind_is_removed_at_the_next_start()
+    {
+        Directory.CreateDirectory(_drive.Paths.RestoreDirectory);
+        await File.WriteAllTextAsync(Path.Combine(_drive.Paths.RestoreDirectory, "left behind"), "plain content", Ct);
+
+        await using var service = await _drive.StartServiceAsync();
+
+        Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory));
+    }
+
+    /// <summary>Restores a damaged file, waits for the restore to end, and returns how it ended.</summary>
+    private async Task<TransferInfo> RestoreAsync(DADriveService service, int folderId, string path)
+    {
+        var id = service.StartRestoreDamagedFile(folderId, path);
+        Assert.True(service.GetState().DamagedFiles!.Single(d => d.Path == path).Restoring);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == id && t.Status is not ActivityStatus.InProgress), "the restore to end");
+
+        return service.GetState().Transfers.Single(t => t.Id == id);
     }
 
     /// <summary>Saves a file as most editors do: a new file beside it, renamed over it. Returns the old ID and what was saved.</summary>

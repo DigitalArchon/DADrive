@@ -68,6 +68,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>Files found damaged, by folder and file ID.</summary>
     private readonly Dictionary<(int FolderId, long FileId), IntegrityFinding> _damaged = [];
+
+    /// <summary>Damaged files whose Drive copy is being put back, by folder and file ID.</summary>
+    private readonly HashSet<(int FolderId, long FileId)> _restoring = [];
     /// <summary>
     /// Why a folder is not syncing, and whether that is because it is missing (or not the folder set up). Worked out when
     /// the problem is found, so that showing it never waits on the disk under the lock.
@@ -145,9 +148,13 @@ public sealed partial class DADriveService : IAsyncDisposable
     public RemovalGate Gate { get; }
 
     /// <summary>Loads the settings and folders, opens the vault, restores the last session and starts syncing.</summary>
+    /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
+    internal static TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _paths.EnsureExist();
+        ClearRestoreDownloads();
         _settings = (ReadOwnFile<AppSettings>(_paths.SettingsFile, out var settingsAside) ?? new AppSettings()).Validated();
         _detailedLog?.Set(_settings.DetailedLog);
         _folders = ReadOwnFile<SyncFolderList>(_paths.FoldersFile, out var foldersAside) ?? SyncFolderList.Empty;
@@ -367,7 +374,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var damaged = _damaged
                 .OrderBy(d => d.Value.FoundUtc)
                 .Take(ServiceState.ListedAtMost)
-                .Select(d => new DamagedFileInfo(d.Key.FolderId, d.Value.Path, Describe(d.Value), d.Value.FoundUtc))
+                .Select(d => new DamagedFileInfo(d.Key.FolderId, d.Value.Path, Describe(d.Value), d.Value.FoundUtc, _restoring.Contains(d.Key)))
                 .ToList();
 
             var allHeldItems = _backend?.HeldItems ?? _heldItems?.Items ?? [];
@@ -1581,7 +1588,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         return recorded;
     }
 
-    private async Task StopEngineAsync(int folderId)
+    /// <summary>Stops a folder's engine and check; false if the engine did not stop in time and was let go of.</summary>
+    private async Task<bool> StopEngineAsync(int folderId)
     {
         FolderSync? engine;
         lock (_lock)
@@ -1590,13 +1598,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             _folderProblems.Remove(folderId);
         }
 
-        if (engine is not null)
-        {
-            await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
-        }
+        var stopped = engine is null || await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
 
         await StopChecksAsync([folderId]).ConfigureAwait(false);
         await CloseContentRecordsAsync([folderId]).ConfigureAwait(false);
+
+        return stopped;
     }
 
     private void OnDamagedFile(int folderId, IntegrityFinding finding)
@@ -1708,54 +1715,120 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     // --- Damaged files
 
-    /// <summary>
-    /// Puts the Drive's copy back into a file found damaged on the disk. The damaged file is kept in the Trash, and
-    /// the Drive's content (checked as every download is, and against what was recorded when the file was synced) is
-    /// written into the same file, with the time it had, so that there is nothing to sync.
-    /// </summary>
-    public async Task RestoreDamagedFileAsync(int folderId, string path, CancellationToken cancellationToken)
+    /// <summary>Downloads for restores that a crash or a stop left behind: plain content, so not kept.</summary>
+    private void ClearRestoreDownloads()
     {
-        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var (folder, finding) = DamagedFile(folderId, path);
-            var backend = _backend is { } b && _backendReady ? b : throw new ServiceException("Not connected to the Drive.");
-            var record = RecordOf(folderId, finding.FileId)
-                ?? throw new ServiceException("There is no record of what this file held, so the right copy cannot be told. Keep this version, or restore the file from a backup.");
+            if (Directory.Exists(_paths.RestoreDirectory))
+            {
+                Directory.Delete(_paths.RestoreDirectory, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("Downloads left by an earlier restore could not be deleted ({ExceptionType})", ex.GetType().Name);
+        }
+    }
 
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
-            limit.CancelAfter(BrowserCallLimit);
-            var remoteId = await FindOnDriveAsync(backend, folder, path, limit.Token).ConfigureAwait(false)
-                ?? throw new ServiceException("This file is not on your Drive, so there is no good copy to put back. Keep this version, or restore it from a backup.");
+    /// <summary>
+    /// Starts putting the Drive's copy back into a file found damaged on the disk, and returns at once: it shows as a
+    /// download in the state's transfers, and the file stays held until it is done. The damaged file is kept in the
+    /// Trash, and the Drive's content (checked as every download is, and against what was recorded when the file was
+    /// synced) is written into the same file, with the time it had, so that there is nothing to sync.
+    /// </summary>
+    public int StartRestoreDamagedFile(int folderId, string path)
+    {
+        var (folder, finding) = DamagedFile(folderId, path);
+        var backend = _backend is { } b && _backendReady ? b : throw new ServiceException("Not connected to the Drive.");
+        var record = RecordOf(folderId, finding.FileId)
+            ?? throw new ServiceException("There is no record of what this file held, so the right copy cannot be told. Keep this version, or restore the file from a backup.");
 
-            var download = Path.Combine(_paths.DataDirectory, "restore", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(Path.GetDirectoryName(download)!);
+        lock (_lock)
+        {
+            if (!_restoring.Add((folderId, finding.FileId)))
+            {
+                throw new ServiceException("That file is being restored already.");
+            }
+        }
+
+        OnChanged();
+
+        return StartTransfer(Path.GetFileName(path), TransferDirection.Download, async (progress, _) =>
+        {
             try
             {
-                await backend.Browser.DownloadAsync(remoteId, download, null, limit.Token).ConfigureAwait(false);
-                if (!await Task.Run(() => SHA256.HashData(File.ReadAllBytes(download)).AsSpan().SequenceEqual(record.Sha256), limit.Token).ConfigureAwait(false))
+                await RestoreAsync(backend, folder, path, finding, record, progress).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_lock)
                 {
-                    throw new ServiceException("The copy on your Drive is not the version this file was synced with: it was changed elsewhere since. Keep this version, or download the Drive's from the Drive page.");
+                    _restoring.Remove((folderId, finding.FileId));
                 }
 
-                // The engine is stopped while the file is put right, so that it never sees it half done.
-                await StopEngineAsync(folderId).ConfigureAwait(false);
+                OnChanged();
+            }
+        });
+    }
+
+    private async Task RestoreAsync(IDriveBackend backend, SyncFolder folder, string path, IntegrityFinding finding, ContentRecord record, IProgress<double> progress)
+    {
+        // Given up when nothing comes for a while, not after a fixed time: a large file takes as long as it takes.
+        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        stalled.CancelAfter(RestoreStallLimit);
+        var remoteId = await FindOnDriveAsync(backend, folder, path, stalled.Token).ConfigureAwait(false)
+            ?? throw new ServiceException("This file is not on your Drive, so there is no good copy to put back. Keep this version, or restore it from a backup.");
+
+        var download = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_paths.RestoreDirectory);
+        try
+        {
+            var downloading = new StallWatch(stalled, RestoreStallLimit, value => progress.Report(value * 0.9));
+            await backend.Browser.DownloadAsync(remoteId, download, downloading, stalled.Token).ConfigureAwait(false);
+            if (!await Task.Run(() => HashOf(download, _stopping.Token).AsSpan().SequenceEqual(record.Sha256), _stopping.Token).ConfigureAwait(false))
+            {
+                throw new ServiceException("The copy on your Drive is not the version this file was synced with: it was changed elsewhere since. Keep this version, or download the Drive's from the Drive page.");
+            }
+
+            // The folder list stays as it is while the file is put right; the engine is stopped, so that it never sees
+            // it half done.
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            try
+            {
+                lock (_lock)
+                {
+                    if (!_damaged.TryGetValue((folder.Id, finding.FileId), out var current) || current.SavedOverBy != finding.SavedOverBy)
+                    {
+                        throw new ServiceException("The file changed while its copy was being downloaded, so it was left as it is. Look at it again, then choose.");
+                    }
+                }
+
+                if (!await StopEngineAsync(folder.Id).ConfigureAwait(false))
+                {
+                    throw new ServiceException("Syncing this folder did not stop in time, so the file was left as it is. Try again in a moment.");
+                }
+
                 try
                 {
-                    await Task.Run(
+                    var unreadable = await Task.Run(
                         () => ContentRestorer.Restore(path, finding.SavedOverBy ?? finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
                         CancellationToken.None).ConfigureAwait(false);
+                    if (unreadable > 0)
+                    {
+                        _logger.LogWarning("A damaged file was restored; {Bytes} bytes of it could not be read and are blank in its copy in the Trash", unreadable);
+                    }
 
                     lock (_lock)
                     {
-                        _damaged.Remove((folderId, finding.FileId));
+                        _damaged.Remove((folder.Id, finding.FileId));
                     }
 
                     _safety?.Changed();
                 }
                 finally
                 {
-                    if (CurrentFolder(folderId) is { Paused: false } current)
+                    if (CurrentFolder(folder.Id) is { Paused: false } current)
                     {
                         await StartEngineAsync(current, CancellationToken.None).ConfigureAwait(false);
                     }
@@ -1763,15 +1836,58 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             finally
             {
-                File.Delete(download);
+                _changes.Release();
             }
+        }
+        catch (OperationCanceledException) when (!_stopping.IsCancellationRequested)
+        {
+            throw new ServiceException("The download from your Drive stopped making progress, so the file was left as it is. Try again later.");
         }
         finally
         {
-            _changes.Release();
+            try
+            {
+                File.Delete(download);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("A restore's download could not be deleted ({ExceptionType}); it goes at the next start", ex.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>The SHA-256 of a file, read as a stream: files of any size.</summary>
+    private static byte[] HashOf(string path, CancellationToken cancellationToken)
+    {
+        using var file = File.OpenRead(path);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[1 << 20];
+        int read;
+        while ((read = file.Read(buffer)) > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            hash.AppendData(buffer, 0, read);
         }
 
-        OnChanged();
+        return hash.GetHashAndReset();
+    }
+
+    /// <summary>Passes progress on, and puts off the limit each time some comes.</summary>
+    private sealed class StallWatch(CancellationTokenSource limit, TimeSpan stallLimit, Action<double> report) : IProgress<double>
+    {
+        public void Report(double value)
+        {
+            try
+            {
+                limit.CancelAfter(stallLimit);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Over already.
+            }
+
+            report(value);
+        }
     }
 
     /// <summary>

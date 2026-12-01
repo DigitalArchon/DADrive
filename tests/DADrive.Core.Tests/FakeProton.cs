@@ -87,7 +87,7 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>How long each Drive request waits before it is answered (a slow server); none by default.</summary>
     public TimeSpan Delay { get; set; }
 
-    /// <summary>A longer wait for some requests, by path (one slow folder, say).</summary>
+    /// <summary>A longer wait for some requests, by path (one slow folder, say; file storage too).</summary>
     public Func<string, TimeSpan>? DelayFor { get; set; }
 
     /// <summary>An answer of the test's own for a request, instead of the usual one; null to answer as usual.</summary>
@@ -123,7 +123,7 @@ internal sealed class FakeProton : HttpMessageHandler
         var path = request.RequestUri!.AbsolutePath;
         var route = (request.Method.Method, path);
 
-        var delay = path.StartsWith("/drive/", StringComparison.Ordinal) ? Delay + (DelayFor?.Invoke(path) ?? TimeSpan.Zero) : TimeSpan.Zero;
+        var delay = (path.StartsWith("/drive/", StringComparison.Ordinal) ? Delay : TimeSpan.Zero) + (DelayFor?.Invoke(path) ?? TimeSpan.Zero);
         if (delay > TimeSpan.Zero)
         {
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);

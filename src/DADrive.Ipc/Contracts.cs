@@ -103,7 +103,8 @@ public sealed record SettingsInfo(
 /// <summary>A synced file found damaged on disk: its content changed without it being edited, or the disk cannot read it.</summary>
 /// <param name="Path">Where it is, in full.</param>
 /// <param name="Problem">What is wrong, in words for the user.</param>
-public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, DateTime SinceUtc);
+/// <param name="Restoring">The Drive's copy is being put back; the transfer shows how far it is.</param>
+public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, DateTime SinceUtc, bool Restoring = false);
 
 /// <summary>A download or upload started from the Drive browser.</summary>
 public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error);
