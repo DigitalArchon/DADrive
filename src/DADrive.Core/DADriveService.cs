@@ -2035,15 +2035,27 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
-        ContentRecords content;
+        // Read and decrypted outside the lock, which the state is read under (called holding _changes, so no other
+        // start of this folder can come between).
+        ContentRecords? content;
         lock (_lock)
         {
-            if (!_content.TryGetValue(folder.Id, out content!))
+            _content.TryGetValue(folder.Id, out content);
+        }
+
+        if (content is null)
+        {
+            var opened = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>());
+            lock (_lock)
             {
-                content = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>());
-                _content[folder.Id] = content;
+                _content[folder.Id] = opened;
             }
 
+            content = opened;
+        }
+
+        lock (_lock)
+        {
             if (_recheckContent.Remove(folder.Id))
             {
                 content.MakePassDue();
