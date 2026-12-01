@@ -1,0 +1,10 @@
+<Project>
+  <!--
+    Microsoft's test platform registers a telemetry extension in every test program, which reports usage to
+    Microsoft unless DOTNET_CLI_TELEMETRY_OPTOUT is set wherever the tests run. DA Drive's tests report nothing to
+    anyone, so its hook is taken out of the build (by the ID its package registers it under).
+  -->
+  <ItemGroup>
+    <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />
+  </ItemGroup>
+</Project>

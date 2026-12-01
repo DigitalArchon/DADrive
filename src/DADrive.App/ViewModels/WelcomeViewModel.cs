@@ -34,11 +34,16 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         SignInError = state.Account.SignInError;
         IsTestDrive = state.Account.BackendKind == "test";
 
-        // The sign-in page opens in the browser by itself, once.
+        // The sign-in page opens in the browser by itself, once. Its address carries a key: it is not kept once the
+        // sign-in is over.
         if (SignInUrl is { } url && url != _openedUrl)
         {
             _openedUrl = url;
-            Desktop.Open(url);
+            Desktop.OpenPrivately(url);
+        }
+        else if (SignInUrl is null)
+        {
+            _openedUrl = null;
         }
 
         if (!SignInInProgress)
@@ -78,7 +83,7 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     {
         if (SignInUrl is { } url)
         {
-            Desktop.Open(url);
+            Desktop.OpenPrivately(url);
         }
     }
 

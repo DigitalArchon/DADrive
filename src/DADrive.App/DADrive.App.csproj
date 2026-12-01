@@ -18,6 +18,9 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.23" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 
+    <!-- Already there through Avalonia's Linux support: the session bus, for the desktop portal and the tray. -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+
     <!--
       Avalonia's build-time telemetry: on every compile it reports a machine identifier, a hash of the machine
       name and details of the build environment. DA Drive's builds report nothing to anyone, so its build hook

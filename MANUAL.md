@@ -67,8 +67,11 @@ DA Drive then unlocks your keys and finds your Drive ("My files"). A new account
 never used Drive gets one made, as Proton's own apps would.
 
 **Signing out** ends the session at Proton and removes everything DA Drive stored for the
-account. Ending the session from Proton's web settings has the same effect on DA Drive: it
-stops, says so, and asks you to sign in again.
+account: the session and keys, the sync folders' records, what was held for your answer, the
+client ID Proton sees on uploads (so that another account signed in later is not linked to
+this one), the change journal and its key, any download for a restore, and the detailed log.
+The normal log stays; it names no files and no account. Ending the session from Proton's web
+settings has the same effect on DA Drive: it stops, says so, and asks you to sign in again.
 
 ### Sync folders
 
@@ -436,7 +439,11 @@ Keeping the patches small is what keeps that adaptation cheap.
 Only the requests the work needs, to Proton, over HTTPS:
 
 - No telemetry, no crash reports, no analytics, no reports of failed pin checks, no feature
-  flags. Proton's code has all of these; they are left out.
+  flags. Proton's code has all of these; they are left out. The same goes for the build and
+  the tests: Avalonia's build telemetry and Microsoft's test telemetry are not built in.
+- The sign-in page is opened through the desktop portal where there is one, so that its
+  address, which carries a key, is not on a command line other users of the computer can
+  read.
 - Requests carry `x-pm-appversion: external-drive-dadrive@<version>-alpha`, as Proton asks of
   third-party apps.
 - Besides the work itself, the only regular request is the Drive's change feed: every 90
@@ -461,9 +468,11 @@ Only the requests the work needs, to Proton, over HTTPS:
 
 ### Logs
 
-DA Drive always keeps a log (`~/.local/state/dadrive/daemon.log`). It names no files and not
-your account: Proton's components write `<private>` instead, and the text of an error that
-names a file is left out. For tracking down a problem, Settings has a **detailed log**. It
+DA Drive always keeps a log (`~/.local/state/dadrive/daemon.log`, in a folder only your user
+can open). It names no files and not your account: Proton's components write `<private>`
+instead, the text of an error that names a file is left out, and so are Proton's internal IDs
+for your Drive, its folders and keys (shown as `[id]`), which would identify the account to
+Proton. For tracking down a problem, Settings has a **detailed log**. It
 has everything, names and addresses included, goes to a file of its own
 (`daemon-detailed.log`), and is deleted when you turn it off. Look at it before you pass it on
 to anyone.
