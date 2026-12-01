@@ -324,6 +324,57 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "E2")]
+    public async Task E2_the_signed_size_and_time_are_used_whatever_the_server_says()
+    {
+        var (service, local, remote, fileId, content, signedTime) = await SyncedFileAsync("Report.pdf");
+
+        // The size and time the server keeps beside a file are its own, unsigned.
+        var file = Server.Find(fileId)!;
+        file.ModifyTime = DateTimeOffset.UtcNow.AddDays(3).ToUnixTimeSeconds();
+        file.Active!.EncryptedSize = 12;
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+
+        await using var restarted = await RestartAsync(service);
+        var item = Assert.Single(await restarted.ListDriveAsync(remote, Ct));
+        Assert.Equal(content.Length, item.Size);
+        Assert.Equal(signedTime, item.ModifiedUtc);
+
+        await AssertKeptAsync(restarted, Path.Combine(local, "Report.pdf"), content, signedTime);
+    }
+
+    /// <summary>Without the signed attributes, the size and time are unknown: shown as such, and used for nothing.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Attack", "E3")]
+    public async Task E3_without_signed_attributes_size_and_time_are_unknown_and_the_copy_here_is_kept(bool corrupted)
+    {
+        var (service, local, remote, fileId, content, signedTime) = await SyncedFileAsync("Report.pdf");
+
+        // Left out, or a message the client cannot open (encrypted to a key of the server's).
+        var file = Server.Find(fileId)!;
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        file.Active!.XAttr = corrupted ? ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("""{"Common":{"Size":12}}""")) : null;
+        file.ModifyTime = DateTimeOffset.UtcNow.AddDays(3).ToUnixTimeSeconds();
+        file.Active.EncryptedSize = 12;
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+
+        await using var restarted = await RestartAsync(service);
+        var item = Assert.Single(await restarted.ListDriveAsync(remote, Ct));
+        Assert.Null(item.Size);
+        Assert.Null(item.ModifiedUtc);
+
+        var copy = Path.Combine(local, "Report.pdf");
+        await AssertKeptAsync(restarted, copy, content, signedTime);
+
+        // An edit here still goes up as the next version.
+        await File.WriteAllTextAsync(copy, "edited here", Ct);
+        await _drive.WaitUntilAsync(() => file.Revisions.Count(r => r.State == FakeDrive.RevisionState.Active) == 1 && file.Active!.Id != file.Revisions[0].Id, "the edit uploaded");
+        Assert.Equal(["Report.pdf"], Directory.GetFiles(local).Select(f => Path.GetFileName(f)));
+    }
+
+    [Fact]
     [Trait("Attack", "E5")]
     public async Task E5_a_download_whose_sha1_differs_from_its_signed_one_is_refused_whatever_the_server_flags()
     {
@@ -885,6 +936,35 @@ public sealed class HostileServerTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
 
         return (service, local, remote);
+    }
+
+    /// <summary>A file uploaded into a synced folder and synced down, with the time its signed attributes gave it here.</summary>
+    private async Task<(DADriveService Service, string Local, string Remote, string FileId, byte[] Content, DateTime SignedTime)> SyncedFileAsync(string name)
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        var (fileId, content) = await UploadAsync(service, remote, name, blocks: 1);
+        var copy = Path.Combine(local, name);
+        await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        return (service, local, remote, fileId, content, File.GetLastWriteTimeUtc(copy));
+    }
+
+    /// <summary>Started again, so that what the server changed is read afresh (a running client keeps what it has read).</summary>
+    private async Task<DADriveService> RestartAsync(DADriveService service)
+    {
+        await service.DisposeAsync();
+
+        return await _drive.StartServiceAsync(signIn: false);
+    }
+
+    /// <summary>Once the service has caught up, the copy here is as it was: content and time.</summary>
+    private async Task AssertKeptAsync(DADriveService service, string copy, byte[] content, DateTime time)
+    {
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date after the restart");
+        await Task.Delay(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
+        Assert.Equal(time, File.GetLastWriteTimeUtc(copy));
     }
 
     private static void SwapFirstTwoBlocks(FakeDrive.Revision revision) =>

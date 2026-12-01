@@ -327,7 +327,7 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | 5 | Encryption without integrity | Passes | Passes: the encryption library refuses it |
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
 | 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders. A name or a version older than one DA Drive has seen for the item is held (an hour's allowance for clocks). Swapping two names for newer ones, or rolling back before DA Drive first saw an item, cannot be told apart from a real change; a local version replaced goes to the Trash all the same, and many at once are held |
-| 8 | Metadata the server can change | Partly fails | Partly: a changed author is refused. Still to do: the file type, the server's fallback size and time, its "checksum verified" flag |
+| 8 | Metadata the server can change | Partly fails | **Fixed**: a changed author is refused; sizes, times and checksums are taken only from what you signed (unknown without it); the file type the server sets never renames a file, and its "checksum verified" flag is ignored |
 | 9 | Files planted by the server | Fails | **Fixed**: held, not synced, and never moved or signed as yours |
 | 10 | Folders planted by the server | Fails | **Fixed**: held, and nothing is uploaded into a planted folder |
 | 11 | Plaintext leaks | Passes | Passes |
@@ -341,20 +341,16 @@ is from reading the current code, not from the study.
 ## What is not done yet
 
 The hostile-server work is in phases. Done: the quick fixes (downloads, the network), the
-test server, trusted keys, held items, and the checks on both paths that read items. Still to
-do, in order:
+test server, trusted keys, held items, the checks on both paths that read items, names and
+metadata, and guards for what already passed. Still to do:
 
 - **Accepting a held item.** An item signed with a key that can no longer be checked (for
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
   are, so a later swap by the server is held again.
-- **Metadata (column 8), the rest.** Using only signed sizes and times everywhere, and checking
-  thumbnails or not showing them. (Names and versions put back, the server's file type and its
-  "checksum verified" flag are done.)
 - **Keeping a version you restored yourself.** Restoring an old version of a file in Proton's
   web app looks to DA Drive like a rollback, and the file is held. Until accepting is built,
   restore by downloading the old version and saving it over the file instead.
-- **Guards** for what already passes, so it stays that way.
 - **Other people's keys,** before any sharing is built: pinned the first time they are seen,
   with a change treated as a warning.
 
@@ -456,6 +452,7 @@ to anyone.
      sets renaming a file;
   10. leaving out the desktop Trash at the top of a sync folder, on both sides;
   11. holding names and versions older than ones seen before;
+  12. taking an item's time only from its signed attributes, never the server's own;
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.

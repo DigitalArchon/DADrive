@@ -1,0 +1,20 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs
+index 43edca0..2e7f637 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs
+@@ -20,9 +20,12 @@ internal abstract record RemoteNode(
+     public string? NameHash => Link.NameHash;
+     public DateTime CreationTime => DateTimeOffset.FromUnixTimeSeconds(Link.CreationTime).UtcDateTime;
+ 
+-    public virtual DateTime ModificationTime =>
+-        ExtendedAttributes?.Common?.LastWriteTime
+-        ?? DateTimeOffset.FromUnixTimeSeconds(Link.ModificationTime).UtcDateTime;
++    /// <summary>
++    /// DA Drive: the time in the item's signed attributes, or default (unknown) without one. The link's own
++    /// modification time is the server's, unsigned, so it is never taken as the item's: not shown, and not put on a
++    /// downloaded file.
++    /// </summary>
++    public virtual DateTime ModificationTime => ExtendedAttributes?.Common?.LastWriteTime ?? default;
+ 
+     public DateTime? DeletionTime =>
+         Link.DeletionTime is not null ? DateTimeOffset.FromUnixTimeSeconds(Link.DeletionTime.GetValueOrDefault()).UtcDateTime : default(DateTime?);

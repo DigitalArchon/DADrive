@@ -289,11 +289,11 @@ a registration made after `.AddFileSystemClient()` wins) and keep patches small.
 | Phase | What | Size | Status |
 |---|---|---|---|
 | A | Quick fixes: HTTPS-and-Proton-only requests; no accepted manifest failures (done right after Phase 0's stand-in Drive, which its tests need) | S | Done |
-| 0 | A hostile test server and the attack tests | L | Done: every row of the table has a test except E2, E3 (Phase 3) and G1 (Phase 4) |
+| 0 | A hostile test server and the attack tests | L | Done: every row of the table has a test except G1 (Phase 4) |
 | 1 | Trusted keys at one point | S-M | Done (patch 0006, `TrustedAddressKeys`; A4, A4b, A5, A5b, C3 pass) |
 | H | A held state in the engine | M-L | Done for items that cannot be decrypted (patch 0007; R1 passes); verification failures join in Phase 2 |
 | 2 | Let verification decide | M | Legacy path done (patch 0008; A2, B2b, B3, E4 pass); SDK path done (patch sdk-0001; A1, A2 and A3 on the SDK's reads pass); "Check my Drive" done; B4 passes; root share pin not needed (see below); the accept step to do |
-| 3 | Names and metadata | M | Media type (E1), SHA-1 (E5), text direction, signature times (D1, D2, D4) done; signed size and time (E2, E3) and name hashes to do |
+| 3 | Names and metadata | M | Done (2026-12-01): media type (E1), SHA-1 (E5), text direction, signature times (D1, D2, D4), signed size and time only (E2, E3, patch 0012) |
 | 5 | Guards for what already passes | S | Done (2026-12-01): B1, B2, C4, D3, F1 tests; both audits; write-backs listed |
 | 4 | Other people's keys and links | M | Before any sharing ships |
 
@@ -555,6 +555,24 @@ The engine must be able to keep an item it will not sync, without deleting it an
   - Check thumbnails against the manifest, or do not show them.
   - Author: verified in Phase 2. Show creation times from signatures, or not at all.
 - Passing: C5, D1, D2, D4, E1, E2, E3, E5.
+- **Done 2026-12-01.**
+  - Size and time (E2, E3, patch 0012): an item's time is the one in its signed attributes, or unknown; Proton's
+    client fell back to the link's own time, which is the server's. Unknown, the Drive page shows no time and a
+    download keeps the time it was written. The size was already the signed one or unknown. Tests: E2 (the server's
+    size and time changed, the signed ones shown and the copy here untouched), E3 (attributes left out, or a message
+    the client cannot open: no size or time shown, the copy here untouched, and the next edit goes up as a version).
+    Before the patch the Drive page showed the server's time.
+  - The engine decides whether a remote file's content changed by its version ID alone, so the server's size and
+    time never decided a download or an upload. Its check before changing a remote file still accepts the server's
+    size where no signed size exists; the version ID check before it is the one that decides, and dropping the
+    fallback would leave files without a signed size stuck.
+  - Attributes that are not an OpenPGP message at all make the SDK refuse the whole answer it was in, so new versions
+    of that file wait (nothing is lost, and a server can refuse uploads anyway).
+  - Thumbnails (C5): DA Drive never fetches or shows them.
+  - Name hashes: not signed, so a server that swaps two names swaps their hashes too; checking a hash against its
+    name would catch nothing. Left out on purpose.
+  - "Claimed" values: after patches 0009 and 0012, every size, time, SHA-1 and media type that reaches DA Drive's own
+    code is a signed one or unknown, so no separate type is needed.
 
 ### Phase 4: other people's keys and links (size M; needed before any sharing ships)
 
@@ -611,6 +629,7 @@ All the hardening comes before any trial run on a real account. In order:
    and its `AddressKeyFlags` enum gives the third flag the value 3, overlapping the first two.)
 2. Overlapping Drive folders refused, as overlapping local ones are.
 3. Phase 3: signature times, name swaps and rollbacks, file version rollbacks, name hashes, metadata, bidi controls.
+   Done 2026-12-01 (see Phase 3).
    3b and 3c done (2026-12-01): the times of name signatures and of each file's signed details are remembered per item
    (`SignatureTimes`, in the vault: IDs and times only), and one older than seen, beyond an hour, holds the item
    (patch 0011, with a dotnet-crypto patch binding the signature details the native library already gave). The
