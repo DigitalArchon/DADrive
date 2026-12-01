@@ -40,7 +40,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
 
-    private static readonly TimeSpan EngineStopLimit = TimeSpan.FromSeconds(10);
+    /// <summary>How long an engine is given to stop before it is let go of (and kept track of until it has stopped).</summary>
+    internal static TimeSpan EngineStopLimit { get; set; } = TimeSpan.FromSeconds(10);
+
+    private const string StillStoppingProblem = "Syncing this folder is still stopping from before; it starts again once that is done.";
     private static readonly TimeSpan BrowserCallLimit = TimeSpan.FromSeconds(60);
 
     /// <summary>How long the preview of a new sync folder counts the Drive folder's items.</summary>
@@ -62,6 +65,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private readonly IDetailedLog? _detailedLog;
     private readonly Lock _lock = new();
     private readonly Dictionary<int, FolderSync> _engines = [];
+
+    /// <summary>Engines that did not stop within the limit and are still stopping, by sync folder.</summary>
+    private readonly Dictionary<int, FolderSync> _stillStopping = [];
 
     /// <summary>Folders the engines could not list, since when and why; the most kept is <see cref="ListingFailuresKept"/>.</summary>
     private readonly Dictionary<(int FolderId, string Path), (DateTime Since, string Reason)> _listingFailures = [];
@@ -910,7 +916,19 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await StopEngineAsync(folderId).ConfigureAwait(false);
+            var stopped = await StopEngineAsync(folderId).ConfigureAwait(false);
+            lock (_lock)
+            {
+                stopped &= !IsStillStopping(folderId);
+            }
+
+            if (!stopped)
+            {
+                // Its records are not deleted under an engine still using them, nor the folder taken from the list the
+                // removal gate checks.
+                throw new ServiceException("Syncing this folder has not stopped yet. Try removing it again in a moment.");
+            }
+
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
             DeleteEngineState(folderId);
             Gate.ForgetFolder(folderId);
@@ -1963,6 +1981,18 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
+        lock (_lock)
+        {
+            if (IsStillStopping(folder.Id))
+            {
+                // Two engines on one folder's records would each act on what the other did: started once the old one has
+                // stopped (ForgetWhenStoppedAsync).
+                _folderProblems[folder.Id] = (StillStoppingProblem, Missing: false);
+
+                return;
+            }
+        }
+
         folder = RecordFileSystemOf(folder);
         if (!new LinuxRootInspector().IsInPlace(folder.Root))
         {
@@ -2118,12 +2148,72 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         var stopped = engine is null || await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
+        if (!stopped)
+        {
+            lock (_lock)
+            {
+                _stillStopping[folderId] = engine!;
+            }
+
+            _ = ForgetWhenStoppedAsync(folderId, engine!);
+        }
 
         await StopChecksAsync([folderId]).ConfigureAwait(false);
         await CloseContentRecordsAsync([folderId]).ConfigureAwait(false);
 
         return stopped;
     }
+
+    /// <summary>
+    /// Waits for an engine that overran its stop to stop after all; the folder can then start again, and be removed. If
+    /// it should be syncing by then, it is started.
+    /// </summary>
+    private async Task ForgetWhenStoppedAsync(int folderId, FolderSync engine)
+    {
+        await engine.StillStopping.ConfigureAwait(false);
+        lock (_lock)
+        {
+            if (_stillStopping.GetValueOrDefault(folderId) == engine)
+            {
+                _stillStopping.Remove(folderId);
+            }
+
+            if (_folderProblems.TryGetValue(folderId, out var problem) && problem.Message.StartsWith(StillStoppingProblem, StringComparison.Ordinal))
+            {
+                _folderProblems.Remove(folderId);
+            }
+        }
+
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is { Paused: false } folder && !_engines.ContainsKey(folderId))
+            {
+                await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>Whether an engine of the folder's from before is still stopping. Called under the lock.</summary>
+    private bool IsStillStopping(int folderId) => _stillStopping.TryGetValue(folderId, out var old) && !old.StillStopping.IsCompleted;
 
     private void OnDamagedFile(int folderId, IntegrityFinding finding)
     {
@@ -2543,8 +2633,21 @@ public sealed partial class DADriveService : IAsyncDisposable
             _engines.Clear();
         }
 
-        // Side by side, each with its own limit, so stopping takes at most that long in all.
-        await Task.WhenAll(engines.Select(e => e.StopAsync(EngineStopLimit))).ConfigureAwait(false);
+        // Side by side, each with its own limit, so stopping takes at most that long in all. One that overruns is kept
+        // track of until it has stopped.
+        var stopped = await Task.WhenAll(engines.Select(e => e.StopAsync(EngineStopLimit))).ConfigureAwait(false);
+        foreach (var (engine, inTime) in engines.Zip(stopped))
+        {
+            if (!inTime)
+            {
+                lock (_lock)
+                {
+                    _stillStopping[engine.Folder.Id] = engine;
+                }
+
+                _ = ForgetWhenStoppedAsync(engine.Folder.Id, engine);
+            }
+        }
         await StopChecksAsync(folderIds).ConfigureAwait(false);
         await CloseContentRecordsAsync(folderIds).ConfigureAwait(false);
     }

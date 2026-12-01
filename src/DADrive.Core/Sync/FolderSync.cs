@@ -226,9 +226,10 @@ public sealed class FolderSync : IAsyncDisposable
             return true;
         }
 
+        var stopping = agent.StopAsync();
         try
         {
-            await agent.StopAsync().WaitAsync(limit).ConfigureAwait(false);
+            await stopping.WaitAsync(limit).ConfigureAwait(false);
             agent.Dispose();
 
             return true;
@@ -236,10 +237,17 @@ public sealed class FolderSync : IAsyncDisposable
         catch (TimeoutException)
         {
             _logger.LogWarning("The sync engine for sync folder {FolderId} did not stop in time and was let go of", _folder.Id);
+            StillStopping = stopping.ContinueWith(_ => agent.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
             return false;
         }
     }
+
+    /// <summary>
+    /// Once a stop has taken longer than its limit: completes when the engine has stopped after all. Until then it may
+    /// still act on the folder and its records, so no other engine may start on them, and they may not be deleted.
+    /// </summary>
+    public Task StillStopping { get; private set; } = Task.CompletedTask;
 
     /// <summary>Asks the engine to look for changes now, instead of at its next pass.</summary>
     public void SyncNow() => _agent?.Synchronize();

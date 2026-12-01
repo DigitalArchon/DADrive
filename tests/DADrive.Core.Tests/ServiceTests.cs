@@ -259,6 +259,54 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task An_engine_that_overruns_its_stop_is_waited_for_before_the_folder_starts_again_or_goes()
+    {
+        var limit = DADriveService.EngineStopLimit;
+        DADriveService.EngineStopLimit = TimeSpan.FromTicks(1);
+        try
+        {
+            await using var f = await ServiceFixture.StartAsync();
+            await f.SignInAsync();
+            var documents = await f.DriveItemAsync("Documents");
+            var local = Directory.CreateDirectory(Path.Combine(f.Home, "Docs")).FullName;
+            var folder = (await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct))!;
+            await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
+
+            // Every stop overruns its limit here. Paused and at once resumed: the new engine starts only once the old one
+            // has stopped, never beside it, and then syncs as before.
+            await f.Client.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, true), cancellationToken: Ct);
+            await f.Client.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, false), cancellationToken: Ct);
+            File.WriteAllText(Path.Combine(local, "after.txt"), "x");
+            File.SetLastWriteTimeUtc(Path.Combine(local, "after.txt"), DateTime.UtcNow.AddMinutes(-1));
+            await f.WaitUntilAsync(() => f.ListAsync(documents.Id).Result.Any(i => i.Name == "after.txt"), "the folder syncing again");
+            Assert.Null((await f.GetStateAsync()).Folders.Single().Problem);
+
+            // Removed: refused while the engine is still stopping, done once it has.
+            await f.Client.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(folder.Id, true), cancellationToken: Ct);
+            var removing = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    await f.Client.CallAsync(Methods.RemoveFolder, new FolderIdRequest(folder.Id), cancellationToken: Ct);
+
+                    break;
+                }
+                catch (ServiceException ex) when (ex.Message.Contains("not stopped yet", StringComparison.Ordinal) && removing.Elapsed < TimeSpan.FromSeconds(60))
+                {
+                    await Task.Delay(200, Ct);
+                }
+            }
+
+            Assert.Empty((await f.GetStateAsync()).Folders);
+        }
+        finally
+        {
+            DADriveService.EngineStopLimit = limit;
+        }
+    }
+
+    [Fact]
     public async Task A_large_drive_folder_comes_in_pages_and_a_listing_can_be_stopped()
     {
         await using var f = await ServiceFixture.StartAsync();
