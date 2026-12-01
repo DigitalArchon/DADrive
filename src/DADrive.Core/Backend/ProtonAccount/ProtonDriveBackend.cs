@@ -54,6 +54,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _api = api;
         _account = account;
         _logger = logger;
+        api.SignatureTimes.UseAccount(account.UserId);
         _authentication = api.Services.GetRequiredService<IAuthenticationService>();
         _users = api.Services.GetRequiredService<IUserClient>();
 

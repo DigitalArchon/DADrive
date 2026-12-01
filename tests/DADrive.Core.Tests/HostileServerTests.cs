@@ -508,6 +508,41 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "D2")]
+    public async Task An_earlier_name_put_back_after_the_server_ended_the_session_is_held_once_signed_in_again()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, _) = await UploadAsync(service, remote, "Q1.ods", blocks: 1);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Q1.ods")), "the file synced");
+        var file = Server.Find(fileId)!;
+        var folder = Server.Find(remote)!;
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+
+        file.Name = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("Q1 final.ods"), addressKey);
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Q1 final.ods")), "the rename synced");
+
+        // The server ends the session (refusing a request is enough), so the user has to sign in again...
+        _drive.Proton.SessionRevoked = true;
+        await _drive.WaitUntilAsync(() => !service.GetState().Account.SignedIn, "the session ended");
+        _drive.Proton.SessionRevoked = false;
+
+        // ...and then offers the name before, genuinely signed by the user, hours earlier.
+        file.Name = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("Q1.ods"), addressKey, DateTimeOffset.UtcNow.AddHours(-3));
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
+
+        await _drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the earlier name held");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.True(File.Exists(Path.Combine(local, "Q1 final.ods")));
+        Assert.False(File.Exists(Path.Combine(local, "Q1.ods")));
+    }
+
+    [Fact]
     [Trait("Attack", "D1")]
     public async Task D1_two_names_swapped_are_held_on_the_item_given_the_older_name()
     {

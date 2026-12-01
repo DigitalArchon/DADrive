@@ -1551,7 +1551,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 try
                 {
-                    await _provider.SignOutAsync(backend, _vault, CancellationToken.None).WaitAsync(EngineStopLimit).ConfigureAwait(false);
+                    await _provider.SessionEndedAsync(backend, _vault, CancellationToken.None).WaitAsync(EngineStopLimit).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

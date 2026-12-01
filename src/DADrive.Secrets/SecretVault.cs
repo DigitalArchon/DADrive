@@ -234,17 +234,21 @@ public sealed class SecretVault
         File.Delete(PathOf(name));
     }
 
-    /// <summary>Deletes every item whose name starts with <paramref name="prefix"/> (all of one kind, such as an account's).</summary>
-    public void DeleteAll(string prefix)
+    /// <summary>
+    /// Deletes every item whose name starts with <paramref name="prefix"/> (all of one kind, such as an account's), but
+    /// the one named <paramref name="except"/>, if given.
+    /// </summary>
+    public void DeleteAll(string prefix, string? except = null)
     {
         if (!Directory.Exists(_directory))
         {
             return;
         }
 
+        var kept = except is null ? null : PathOf(except);
         foreach (var file in Directory.GetFiles(_directory, "*.bin"))
         {
-            if (Path.GetFileNameWithoutExtension(file).StartsWith(prefix, StringComparison.Ordinal))
+            if (Path.GetFileNameWithoutExtension(file).StartsWith(prefix, StringComparison.Ordinal) && file != kept)
             {
                 File.Delete(file);
             }

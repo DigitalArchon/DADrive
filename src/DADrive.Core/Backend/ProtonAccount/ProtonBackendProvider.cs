@@ -63,8 +63,9 @@ public sealed class ProtonBackendProvider : IBackendProvider
 
     public async Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken)
     {
-        // A session left over from an account whose session ended is not used again.
-        Forget(vault);
+        // A session left over from an account whose session ended is not used again. What the account's items were
+        // last seen as is kept: it is dropped if another account signs in.
+        ForgetSession(vault);
 
         var api = ProtonApi.Create(vault, _loggerFactory, _settings);
         try
@@ -85,10 +86,22 @@ public sealed class ProtonBackendProvider : IBackendProvider
     {
         if (backend is ProtonDriveBackend proton)
         {
+            // Before the vault is cleared: closing the backend afterwards would otherwise save the record again.
+            proton.Api.SignatureTimes.Discard();
             await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
         }
 
         Forget(vault);
+    }
+
+    public async Task SessionEndedAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)
+    {
+        if (backend is ProtonDriveBackend proton)
+        {
+            await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
+        }
+
+        ForgetSession(vault);
     }
 
     /// <summary>Removes everything stored for the account: the session, the key passphrase, the account record.</summary>
@@ -103,6 +116,13 @@ public sealed class ProtonBackendProvider : IBackendProvider
         // ID, which Proton sees on uploads and would link the next account signed in here to this one.
         vault.DeleteAll(VaultRepositoryFactory.ItemPrefix);
     }
+
+    /// <summary>
+    /// Removes the session and everything that opens the account (keys, the account record, the client ID), but keeps
+    /// when the account's items were last seen signed (<see cref="SignatureTimes"/>): the server can end a session, and
+    /// must not wipe that record by doing so.
+    /// </summary>
+    internal static void ForgetSession(SecretVault? vault) => vault?.DeleteAll(VaultRepositoryFactory.ItemPrefix, except: SignatureTimes.ItemName);
 
     private async Task<IDriveBackend> CompleteSignInAsync(ProtonApi api, HttpClient auth, ForkSignIn.Pending pending, SecretVault? vault, CancellationToken cancellationToken)
     {
@@ -141,7 +161,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
                 }
             }
 
-            Forget(vault);
+            ForgetSession(vault);
             await api.DisposeAsync().ConfigureAwait(false);
 
             if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)

@@ -83,6 +83,9 @@ internal sealed class ProtonApi : IAsyncDisposable
 
     public IServiceProvider Services => _services;
 
+    /// <summary>When each item's name and version were signed, the latest seen (kept across sessions of one account).</summary>
+    internal SignatureTimes SignatureTimes => _signatureTimes;
+
     /// <summary>Items Proton's client code could not read and held.</summary>
     public HeldDriveItems HeldItems { get; }
 

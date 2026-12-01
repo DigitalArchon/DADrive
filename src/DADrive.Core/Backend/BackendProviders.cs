@@ -22,7 +22,15 @@ public interface IBackendProvider
     /// <param name="cancellationToken">Cancels the whole sign-in, including the wait for the user.</param>
     Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken);
 
+    /// <summary>The user signs out: everything stored for the account goes.</summary>
     Task SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The session ended without the user signing out (the server ended it, or it could not be resumed): the session
+    /// goes, but what protects the account's data from a server that ends sessions on purpose is kept.
+    /// </summary>
+    Task SessionEndedAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken) =>
+        SignOutAsync(backend, vault, cancellationToken);
 }
 
 /// <summary>

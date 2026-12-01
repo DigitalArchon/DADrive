@@ -20,8 +20,11 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// (<see cref="ProtonClock"/>), and a signature dated in the future does not verify at all.
 /// </para>
 /// <para>
-/// Kept in the vault, so encrypted: it holds item IDs and times, no names. Without a vault (no keyring), it is kept in
-/// memory only, and a restart forgets what was seen. Recording never waits on the disk: a save follows a moment later.
+/// Kept in the vault, so encrypted: it holds item IDs and times, no names, and the ID of the account it is about. It
+/// outlives the session: a server that ends the session (any refused request does) and offers old names or versions
+/// once the user has signed in again is caught as well. It is deleted when the user signs out, and replaced when another
+/// account signs in. Without a vault (no keyring), it is kept in memory only, and a restart or a new session forgets
+/// what was seen. Recording never waits on the disk: a save follows a moment later.
 /// </para>
 /// </remarks>
 internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
@@ -31,7 +34,10 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
     /// <summary>How much older than one seen before a signature may be and still pass: clocks differ a little.</summary>
     public static readonly TimeSpan Allowance = TimeSpan.FromHours(1);
 
-    private const byte FormatVersion = 1;
+    /// <summary>The first format had no account ID: it was deleted at every sign-out, so it is the account's that resumes.</summary>
+    private const byte FirstFormat = 1;
+
+    private const byte FormatVersion = 2;
     private static readonly TimeSpan SaveLimit = TimeSpan.FromSeconds(10);
 
     private readonly Dictionary<(string LinkId, SignedPart Part), long> _seen = [];
@@ -42,6 +48,12 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
     private readonly CancellationTokenSource _closing = new();
     private bool _dirty;
     private bool _saveScheduled;
+
+    /// <summary>The account the record is about; null until known (a sign-in under way), and nothing is saved until then.</summary>
+    private string? _accountId;
+
+    /// <summary>The account signed out: nothing is recorded or saved any more.</summary>
+    private bool _discarded;
 
     public SignatureTimes(SecretVault? vault, ILogger logger)
     {
@@ -60,17 +72,53 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
             // Every item's times are learnt again as it is read; only a rollback in between would be missed.
             logger.LogWarning("The record of signature times could not be read ({ExceptionType}); starting a new one", ex.GetType().Name);
             _seen.Clear();
+            _accountId = null;
         }
     }
 
     /// <summary>How long after a change it is saved. Shorter in tests.</summary>
     internal static TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// The account whose items are read from now on. A record kept for another account is not used, and is replaced
+    /// at the next save.
+    /// </summary>
+    public void UseAccount(string accountId)
+    {
+        lock (_lock)
+        {
+            if (_accountId is not null && _accountId != accountId)
+            {
+                _logger.LogInformation("The record of signature times was another account's; starting a new one");
+                _seen.Clear();
+                _dirty = true;
+            }
+
+            _accountId = accountId;
+        }
+    }
+
+    /// <summary>The user signed out: forgets everything here, and nothing is saved again (the vault's copy is deleted by the caller).</summary>
+    public void Discard()
+    {
+        lock (_lock)
+        {
+            _discarded = true;
+            _seen.Clear();
+            _dirty = false;
+        }
+    }
+
     public bool IsOlderThanSeen(string linkId, SignedPart part, DateTimeOffset signedAt)
     {
         var ticks = signedAt.UtcTicks;
         lock (_lock)
         {
+            if (_discarded)
+            {
+                return false;
+            }
+
             if (_seen.TryGetValue((linkId, part), out var seen))
             {
                 if (ticks < seen - Allowance.Ticks)
@@ -91,9 +139,6 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
         }
     }
 
-    /// <summary>Forgets everything (signed out), here and in the vault.</summary>
-    public static void Delete(SecretVault? vault) => vault?.Delete(ItemName);
-
     public async Task SaveAsync(CancellationToken cancellationToken)
     {
         await _saving.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -102,7 +147,7 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
             byte[] bytes;
             lock (_lock)
             {
-                if (!_dirty || _vault is null)
+                if (!_dirty || _vault is null || _discarded || _accountId is null)
                 {
                     return;
                 }
@@ -144,17 +189,41 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
         }
     }
 
-    // Layout: version, count; then per entry: part (1 byte), time (8 bytes, UTC ticks), ID length (2 bytes), ID (UTF-8).
-    // All little-endian.
+    // Layout: version; the account ID's length (2 bytes) and the ID (UTF-8), from version 2; count (4 bytes); then per
+    // entry: part (1 byte), time (8 bytes, UTC ticks), ID length (2 bytes), ID (UTF-8). All little-endian.
     private void Parse(byte[] bytes)
     {
-        if (bytes.Length < 5 || bytes[0] != FormatVersion)
+        if (bytes.Length < 1 || bytes[0] is not (FirstFormat or FormatVersion))
         {
             throw new FormatException("Unknown format");
         }
 
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1));
-        var offset = 5;
+        var offset = 1;
+        if (bytes[0] == FormatVersion)
+        {
+            if (bytes.Length < offset + 2)
+            {
+                throw new FormatException("Cut short");
+            }
+
+            var accountLength = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset));
+            offset += 2;
+            if (accountLength == 0 || bytes.Length < offset + accountLength)
+            {
+                throw new FormatException("Cut short");
+            }
+
+            _accountId = Encoding.UTF8.GetString(bytes, offset, accountLength);
+            offset += accountLength;
+        }
+
+        if (bytes.Length < offset + 4)
+        {
+            throw new FormatException("Cut short");
+        }
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset));
+        offset += 4;
         for (var i = 0; i < count; i++)
         {
             if (offset + 11 > bytes.Length)
@@ -181,6 +250,10 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
         using var output = new MemoryStream();
         output.WriteByte(FormatVersion);
         Span<byte> number = stackalloc byte[8];
+        var account = Encoding.UTF8.GetBytes(_accountId!);
+        BinaryPrimitives.WriteUInt16LittleEndian(number, checked((ushort)account.Length));
+        output.Write(number[..2]);
+        output.Write(account);
         BinaryPrimitives.WriteInt32LittleEndian(number, _seen.Count);
         output.Write(number[..4]);
 
