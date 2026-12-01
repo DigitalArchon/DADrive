@@ -1,3 +1,6 @@
+# Makes the remote client treat a failed signature on an item's passphrase, name, hash key, content key or
+# attributes as an unverified item, which is held, instead of logging it and going on (Phase 2).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
 index ca8d3e7..019d361 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs

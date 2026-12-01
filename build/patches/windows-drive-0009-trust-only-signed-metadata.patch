@@ -1,3 +1,7 @@
+# Always checks a download against the SHA-1 in the version's signed attributes (the server's unsigned
+# "checksum verified" flag decided it); and lets the server's media type add .protondoc or .protonsheet to a
+# local name only for a file with no content (Phase 3).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs
 index a4b8a0e..efc4711 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileRevision.cs

@@ -24,6 +24,9 @@ export DOTNET_NOLOGO=1
 # global.json (SDK version, test runner) is found from the working directory.
 cd "$root"
 
+# Proton's sources must be exactly the pinned commits with this project's patches: never build a security fix's absence.
+"$root/build/check-upstream.sh"
+
 ffi="$up/dotnet-crypto/src/rust/proton-crypto-ffi"
 
 echo "== 1/4 Rust crypto library"

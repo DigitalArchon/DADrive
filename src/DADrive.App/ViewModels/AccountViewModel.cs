@@ -178,4 +178,14 @@ public sealed class AboutViewModel(IServiceClient service, Action<string> report
     public override string Icon => "InfoIcon";
 
     public string Version { get; } = typeof(AboutViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
+
+    /// <summary>
+    /// Which of Proton's sources this build is made of: a digest of the pinned commits, this project's patches and the
+    /// Rust crates' lock (build/upstream.lock, build/patches, build/proton-crypto-ffi.Cargo.lock), set by the AppImage
+    /// build. Anyone can work it out from the repository at the same commit and compare.
+    /// </summary>
+    public string SourceDigest { get; } = typeof(AboutViewModel).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(a => a.Key == "SourceDigest" && !string.IsNullOrEmpty(a.Value))?.Value is { } digest
+        ? $"Proton's sources, as patched: {digest}"
+        : "Proton's sources, as patched: not recorded (a development build)";
 }

@@ -1,3 +1,6 @@
+# When moving an item to the Trash fails, the engine fell back to deleting it for good. It now fails, and
+# the item stays: nothing sync removes is ever destroyed.
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs
 index 60ed00f..1d3ac6a 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/FileSystem/Local/LocalDecoratedFileSystemClientFactory.cs

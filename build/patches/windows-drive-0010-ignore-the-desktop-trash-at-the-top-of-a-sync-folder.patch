@@ -1,3 +1,6 @@
+# Leaves out the desktop Trash (.Trash, .Trash-<uid>) at the top of a sync folder, on both sides: synced, it
+# would send back up everything sync removes, and an item of that name on the Drive would be taken as deleted.
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
 index da0bda4..c5b0e22 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs

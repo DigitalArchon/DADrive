@@ -1,3 +1,6 @@
+# Remembers when each item's name and each file's version were signed, and holds one signed more than an hour
+# before one already seen for the same item: an old name or version the server offers again (Phase 3).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs
 index a1b0294..7624fa6 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Configuration/ApiClientConfigurator.cs

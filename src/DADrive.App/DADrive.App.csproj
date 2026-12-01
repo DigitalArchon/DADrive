@@ -29,6 +29,11 @@
     <PackageReference Include="Avalonia.BuildServices" Version="11.3.2" ExcludeAssets="all" PrivateAssets="all" />
   </ItemGroup>
 
+  <!-- Set by build/build-appimage.sh: a digest of Proton's pinned sources and this project's patches, shown in About. -->
+  <ItemGroup Condition="'$(SourceDigest)' != ''">
+    <AssemblyMetadata Include="SourceDigest" Value="$(SourceDigest)" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../DADrive.Ipc/DADrive.Ipc.csproj" />
   </ItemGroup>

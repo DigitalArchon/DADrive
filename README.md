@@ -118,7 +118,11 @@ Linux parts (the file layer, change watching, keyring storage, sign-in and the u
 interface) and the checks described above.
 
 Proton's sources are used at pinned commits with patches kept in `build/patches`. Each one
-says what it changes and why.
+says what it changes and why. Both build scripts first check that `./upstream` holds exactly
+the pinned commits with every patch applied, and nothing else (`build/check-upstream.sh`), so
+a build can never leave out a security fix unseen; the AppImage's About page shows a digest of
+the pins, the patches and the Rust crates' lock, which anyone can work out from the
+repository and compare.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
 `x-pm-appversion: external-drive-dadrive@<version>-alpha`. Besides the work itself, the only

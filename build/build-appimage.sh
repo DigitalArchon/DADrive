@@ -43,6 +43,12 @@ export TZ=UTC LC_ALL=C
 SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
 
+# Proton's sources must be exactly the pinned commits with this project's patches: never build a security fix's absence.
+"$root/build/check-upstream.sh"
+
+# Which of Proton's sources went in, for the About page: the pins, every patch, and the Rust crates' lock.
+source_digest=$(cat "$root/build/upstream.lock" "$root"/build/patches/*.patch "$root/build/proton-crypto-ffi.Cargo.lock" | sha256sum | cut -c1-16)
+
 if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
     echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
 fi
@@ -80,7 +86,7 @@ lib="$appdir/usr/lib/dadrive"
 publish() {
     "$dotnet" publish "$root/src/$1/$1.csproj" -c Release -r linux-x64 --self-contained \
         -p:ContinuousIntegrationBuild=true -p:DebugType=none -p:DebugSymbols=false \
-        "-p:PathMap=$root=/dadrive" -o "$2" -v q -nologo
+        "-p:PathMap=$root=/dadrive" "-p:SourceDigest=$source_digest" -o "$2" -v q -nologo
 }
 
 publish DADrive.App "$lib/app"

@@ -1,3 +1,6 @@
+# An item that cannot be decrypted stopped its whole folder's listing, or the change feed. It is now held
+# (left as it is, not synced) and the rest goes on (Phase H).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
 index 15cf584..f62ce71 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs

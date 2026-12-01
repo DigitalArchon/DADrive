@@ -1,3 +1,7 @@
+# Binds the signature details proton-rpgp already returns (when a signature was made, and by which key ID),
+# which the C# wrapper left unimplemented. DA Drive needs the time to hold names and versions older than ones
+# seen before (hostile-server plan, Phase 3).
+
 diff --git a/src/dotnet/Pgp/PgpSignatureDetails.cs b/src/dotnet/Pgp/PgpSignatureDetails.cs
 index 2e4415e..83dee30 100644
 --- a/src/dotnet/Pgp/PgpSignatureDetails.cs

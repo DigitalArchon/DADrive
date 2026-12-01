@@ -1,3 +1,6 @@
+# Builds the Windows app's logic project for plain .NET instead of net-windows, so that DA Drive can use the
+# parts of it that do not depend on Windows. No behaviour changes.
+
 diff --git a/src/Proton.Drive.App/Proton.Drive.App.csproj b/src/Proton.Drive.App/Proton.Drive.App.csproj
 index 641af92..c90db11 100644
 --- a/src/Proton.Drive.App/Proton.Drive.App.csproj

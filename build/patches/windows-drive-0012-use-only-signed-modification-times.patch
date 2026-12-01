@@ -1,3 +1,6 @@
+# Takes an item's modification time only from its signed attributes; without them it is unknown. The link's
+# own time is the server's, unsigned, and was shown and put on downloaded files (Phase 3).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs
 index 43edca0..2e7f637 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNode.cs

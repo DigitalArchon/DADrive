@@ -1,3 +1,6 @@
+# Lets DA Drive's own assemblies use internal types of the sync agent (InternalsVisibleTo), so that it can
+# put its Linux file layer and its safety checks in place of the Windows ones. No behaviour changes.
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj
 index c70c3af..9a85d06 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj

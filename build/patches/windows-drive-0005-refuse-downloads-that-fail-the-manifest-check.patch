@@ -1,3 +1,6 @@
+# A download whose blocks do not match the signed manifest was logged and accepted; it is now refused, and
+# nothing of it is written in place (hostile-server plan, Phase A).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs
 index a7667ed..1b809b2 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkRemoteFileRevision.cs

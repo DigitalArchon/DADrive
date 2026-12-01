@@ -1,3 +1,6 @@
+# Before a block is uploaded, decrypts it in full and compares it with the plaintext read, so that a block
+# corrupted while being encrypted (memory, a bug) never reaches the Drive (integrity plan).
+
 diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
 index c4ae9bf..b53a641 100644
 --- a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs

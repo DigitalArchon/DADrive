@@ -7,6 +7,7 @@
     <StackPanel Spacing="14" MaxWidth="720" HorizontalAlignment="Left">
       <TextBlock Classes="h1" Text="About DA Drive" />
       <TextBlock Classes="muted" Text="{Binding Version, StringFormat='Version {0}'}" />
+      <TextBlock Classes="small muted" Text="{Binding SourceDigest}" />
       <TextBlock Classes="wrap" Text="An unofficial Linux app for Proton Drive." />
       <Border Classes="notice">
         <StackPanel Spacing="4">

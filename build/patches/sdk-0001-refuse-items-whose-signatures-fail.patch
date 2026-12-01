@@ -1,3 +1,7 @@
+# Makes the SDK refuse an item, or a share, whose key passphrase, name, hash key, content key or readable
+# attributes fail their signature check, instead of recording the failure and going on; and an item
+# anonymous in some parts and signed in others. Thrown before anything is cached (Phase 2).
+
 diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
 index 3c2d745..8a7046b 100644
 --- a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs

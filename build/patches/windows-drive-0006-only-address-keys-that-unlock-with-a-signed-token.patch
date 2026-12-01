@@ -1,3 +1,6 @@
+# Trusts only the user's own address keys that unlock and carry a token signed by the user's key; a key the
+# server lists without one is ignored for signing and verifying (Phase 1).
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs
 index e50560d..3269fa1 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Cryptography/AddressKeyProvider.cs

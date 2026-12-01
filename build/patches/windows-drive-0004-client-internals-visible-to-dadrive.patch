@@ -1,3 +1,6 @@
+# Lets DA Drive's own assemblies use internal types of the remote client (InternalsVisibleTo), for its
+# trusted-key provider and held items. No behaviour changes.
+
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj
 index dcfa223..73b84ab 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Proton.Drive.Sdk.Sync.Client.csproj

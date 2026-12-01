@@ -21,6 +21,15 @@ dest="$root/upstream"
 
 mkdir -p "$dest/feed"
 
+# A patch is named after the checkout it is for; one named after none would never be applied, unseen.
+for patch in "$root"/build/patches/*.patch; do
+    owner=$(basename "$patch"); owner=${owner%%-[0-9][0-9][0-9][0-9]-*}
+    if ! grep -qE "^$owner[[:space:]]" "$lock"; then
+        echo "error: $(basename "$patch") is for no checkout in build/upstream.lock" >&2
+        exit 1
+    fi
+done
+
 while read -r name url commit _; do
     case "$name" in '' | '#'*) continue ;; esac
 
