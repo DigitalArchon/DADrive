@@ -81,6 +81,7 @@ rm -rf -- "$packages/proton.cryptography/0.40.1" "$packages/proton.sdk/0.32.1-ru
     "$packages/proton.drive.sdk/0.32.1-rust" "$packages/proton.drive.sdk.account/0.32.1-rust"
 
 # The compiler server keeps what it read of an assembly by its path, so it would go on compiling against the old one.
+# Only the pinned SDK's own servers are stopped (their names come from its path): other .NET installations' are not.
 "$dotnet" build-server shutdown >/dev/null
 
 echo "== 4/4 Sync engine and app logic"

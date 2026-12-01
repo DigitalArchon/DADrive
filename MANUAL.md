@@ -495,7 +495,8 @@ Only the requests the work needs, to Proton, over HTTPS:
   address, which carries a key, is not on a command line other users of the computer can
   read.
 - Requests carry `x-pm-appversion: external-drive-dadrive@<version>-alpha`, as Proton asks of
-  third-party apps.
+  third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
+  (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the only regular request is the Drive's change feed: every 90
   seconds or so, one request for all the sync folders on the Drive, as in Proton's own app.
 

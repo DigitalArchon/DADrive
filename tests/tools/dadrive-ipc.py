@@ -5,7 +5,9 @@
     dadrive-ipc.py getState
     dadrive-ipc.py addFolder '{"localPath": "/home/me/Docs", "remoteFolderId": "...", "remoteFolderName": "Docs"}'
 
-The socket is $XDG_RUNTIME_DIR/dadrive/daemon.sock (DADRIVE_SOCKET overrides it). Gives up after 30 seconds.
+The socket must be given in DADRIVE_SOCKET: there is no default, so that a request meant for a test setup
+(DADRIVE_BACKEND=test keeps its socket at $XDG_RUNTIME_DIR/dadrive-test/daemon.sock) never reaches the service
+syncing your real folders by mistake. Gives up after 30 seconds.
 """
 
 import json
@@ -19,7 +21,10 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
 
-    path = os.environ.get("DADRIVE_SOCKET") or os.path.join(os.environ["XDG_RUNTIME_DIR"], "dadrive", "daemon.sock")
+    path = os.environ.get("DADRIVE_SOCKET")
+    if not path:
+        print("DADRIVE_SOCKET is not set: say which service to ask (see --help)", file=sys.stderr)
+        return 2
     request = {"id": 1, "method": sys.argv[1], "params": json.loads(sys.argv[2]) if len(sys.argv) > 2 else None}
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
