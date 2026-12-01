@@ -60,6 +60,24 @@ public sealed class FileLoggerTests : IDisposable
         Assert.Contains(nameof(Thrown), log);
     }
 
+    /// <summary>Proton's internal IDs identify the account to Proton: the normal log leaves them out.</summary>
+    [Fact]
+    public void Protons_internal_IDs_are_left_out_of_the_normal_log_and_its_folder_is_private()
+    {
+        const string linkId = "5ATGbTKBLD1iCkzIaY_7z8xn5pmrNrS3ijrBO5i3d8TpuV9jGdaZTXCVz1bzqJxwKRgZAnU2D8n7LlY0r1w8Ow==";
+        const string shareId = "wQ8FMlMQjmP0PZ0BYW8HGJyZzhsvU4l6aK4PSUi4KaE8OKpOs7dzWZ9oS6aYFQ0Wc3J0Sb_OpOXQq0lu6Ifw-g==";
+        var engine = _log.CreateLogger("Proton.Drive.Sdk.Sync.Client.RemoteNodeService");
+
+        engine.LogWarning("Failed to decrypt the link with ID={LinkId} on share with ID={ShareId}", linkId, shareId);
+        engine.LogWarning(Thrown(new InvalidOperationException($"No key for share {shareId}")), "Listing failed");
+
+        Assert.Contains("Failed to decrypt the link with ID=[id] on share with ID=[id]", Normal);
+        Assert.Contains("InvalidOperationException: No key for share [id]", Normal);
+        Assert.DoesNotContain(linkId, Normal);
+        Assert.DoesNotContain(shareId, Normal);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_folder.Path));
+    }
+
     [Fact]
     public void Routine_HTTP_messages_are_left_out_of_the_normal_log_but_not_problems()
     {

@@ -57,8 +57,13 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
     {
         _path = path;
         _detailedPath = detailedPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(detailedPath)!);
+        // Private, as the other folders are: the logs say when the user's files change, if not which.
+        foreach (var folder in new[] { Path.GetDirectoryName(path)!, Path.GetDirectoryName(detailedPath)! }.Distinct())
+        {
+            Directory.CreateDirectory(folder, PrivateFolder);
+            File.SetUnixFileMode(folder, PrivateFolder);
+        }
+
         _writer = Open(path);
     }
 
@@ -107,6 +112,16 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
         }
     }
 
+    private const UnixFileMode PrivateFolder = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    /// <summary>
+    /// Proton's internal IDs (of the volume, shares, items and keys: long base64 strings) as the normal log shows them:
+    /// not at all. They identify the account to Proton; the detailed log keeps them.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex ProtonId = new("[A-Za-z0-9_-]{40,}={0,2}", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static string WithoutIds(string text) => ProtonId.Replace(text, "[id]");
+
     private static string Line(LogLevel level, string category, string message) =>
         $"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss.fff} {level,-11} {category}: {message}";
 
@@ -116,7 +131,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
         var text = string.Empty;
         for (var e = exception; e is not null; e = e.InnerException)
         {
-            var message = e.Message.Contains('/', StringComparison.Ordinal) ? Withheld : e.Message;
+            var message = e.Message.Contains('/', StringComparison.Ordinal) ? Withheld : WithoutIds(e.Message);
             text += $"\n    {(e == exception ? string.Empty : "inner: ")}{e.GetType().Name}: {message}";
         }
 
@@ -178,7 +193,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
             }
             else if (IsEnabled(level, category) && Stopwatch.GetTimestamp() >= _quietUntil)
             {
-                WriteLine(ref _writer, _path, Line(level, shortCategory, message) + (exception is null ? string.Empty : Plain(exception)));
+                WriteLine(ref _writer, _path, Line(level, shortCategory, WithoutIds(message)) + (exception is null ? string.Empty : Plain(exception)));
             }
         }
     }
