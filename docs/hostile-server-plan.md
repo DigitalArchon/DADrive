@@ -594,6 +594,13 @@ All the hardening comes before any trial run on a real account. In order:
 4. Phase 5: the guards, and the audit of write-backs the server can trigger.
 5. Every encrypted block checked in full before upload (integrity plan).
 
+Found on the way (2026-12-01), to fix with the app items: a Drive page download right after the file changed elsewhere
+gives the version before, until the change feed has told of the change (about 90 seconds). Proton's client keeps the
+items it has read by ID (`RemoteNodeService`, and the SDK's own cache for downloads) until an event replaces them; the
+download takes the revision from there. The version given is a real, checked one, so nothing is damaged. A fix needs both
+cached items dropped (or read afresh) before a Drive page download: a patch, as neither cache can be reached from outside.
+Reading the item from a fresh listing alone is not enough, and can make the SDK's own metadata check fail.
+
 Then the readiness work: a tray icon like the other DA apps' (StatusNotifierItem, with a menu and a notice when no
 tray host is running) together with starting at login, and a lab run of a first upload at a realistic scale.
 Phase 4 applies only if sharing is ever built; until then its rule stands: nothing is encrypted to another person's

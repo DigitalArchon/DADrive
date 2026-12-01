@@ -190,10 +190,23 @@ public sealed class IntegrityTests : IDisposable
 
         await _drive.WaitUntilAsync(() => _drive.Proton.Drive.Find(file.Id)!.Revisions.Count(r => r.State == FakeDrive.RevisionState.Active) == 1 && _drive.Proton.Drive.Find(file.Id)!.Revisions.Count == 2, "the kept file uploaded");
         Assert.Empty(service.GetState().DamagedFiles ?? []);
-        var copy = _drive.Folder.Combine("from the Drive.odt");
-        service.StartDownload(file.Id, "from the Drive.odt", _drive.Folder.Path);
-        await _drive.WaitUntilAsync(() => File.Exists(copy), "the download");
-        Assert.Equal(edited, await File.ReadAllBytesAsync(copy, Ct));
+
+        // The Drive page knows of the new version once the change feed has told of it, a moment later: until then a
+        // download gives the version before (see the plan). So it is asked for until it comes.
+        var downloads = Directory.CreateDirectory(_drive.Folder.Combine("downloads")).FullName;
+        await _drive.WaitUntilAsync(async () => (await DownloadAsync(service, file.Id, downloads)).AsSpan().SequenceEqual(edited), "the kept version from the Drive");
+    }
+
+    private int _downloads;
+
+    /// <summary>Downloads a file from the Drive page into a new file, and returns what it got (nothing if it failed).</summary>
+    private async Task<byte[]> DownloadAsync(DADriveService service, string id, string folder)
+    {
+        var name = $"download {++_downloads}.bin";
+        var transfer = service.StartDownload(id, name, folder);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status is not ActivityStatus.InProgress), "a download");
+
+        return File.Exists(Path.Combine(folder, name)) ? await File.ReadAllBytesAsync(Path.Combine(folder, name), Ct) : [];
     }
 
     [Fact]
