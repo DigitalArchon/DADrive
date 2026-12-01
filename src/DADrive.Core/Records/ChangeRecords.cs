@@ -2,6 +2,7 @@
 
 using System.Buffers.Binary;
 using System.Text;
+using DADrive.Encryption;
 
 namespace DADrive.Core.Records;
 

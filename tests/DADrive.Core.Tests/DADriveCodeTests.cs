@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Encryption;
 using DADrive.Ipc;
 using DADrive.Secrets;
 using Microsoft.Extensions.Logging.Abstractions;

@@ -3,7 +3,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace DADrive.Core;
+namespace DADrive.Encryption;
 
 /// <summary>
 /// The DA Drive code, which ties a user's computers together: 160 random bits, made by DA Drive (never chosen by the
@@ -14,7 +14,7 @@ namespace DADrive.Core;
 /// Each use takes its own key from the code through HKDF-SHA-256 with its own salt and info, so that no key says
 /// anything about another: change records here, and each further use beside it.
 /// </remarks>
-internal sealed class DADriveCode
+public sealed class DADriveCode
 {
     public const int Bytes = 20;
 
@@ -29,6 +29,7 @@ internal sealed class DADriveCode
         var derived = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 48, Encoding.ASCII.GetBytes("DA Drive change records"), Encoding.ASCII.GetBytes("v1 key and group"));
         RecordsKey = derived[..32];
         RecordsGroup = derived[32..];
+        FolderKeysKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 32, Encoding.ASCII.GetBytes("DA Drive"), Encoding.ASCII.GetBytes("folder keys v1"));
         Check = CheckOf(secret);
     }
 
@@ -37,6 +38,9 @@ internal sealed class DADriveCode
 
     /// <summary>Names the group of computers that share this code, in each record's header: says "not ours" without trying the key.</summary>
     public byte[] RecordsGroup { get; }
+
+    /// <summary>The AES-256-GCM key each encrypted folder's own key is locked with, in the folder's header (<see cref="FolderHeader"/>).</summary>
+    public byte[] FolderKeysKey { get; }
 
     /// <summary>
     /// Four letters and digits that are the same wherever the code is the same: shown on each computer, so that a

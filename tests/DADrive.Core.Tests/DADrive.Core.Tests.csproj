@@ -26,6 +26,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Test vectors for the formats of encrypted folders, and the script that opens one without DA Drive: built in,
+         so that the tests have them on whatever machine the built tests are run. -->
+    <EmbeddedResource Include="EncryptionVectors/*.json" LogicalName="vectors/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../tools/dadrive-decrypt.py" LogicalName="tools/dadrive-decrypt.py" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

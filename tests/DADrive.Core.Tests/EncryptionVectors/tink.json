@@ -1,0 +1,160 @@
+{
+ "about": "Made with tests/tools/make-encryption-vectors.py and Tink 1.16.1. Plain content: byte i is (7 i + 3) mod 251.",
+ "code": "208H-44RM-2MB1-E60S-38DH-R78Y-3WG2-28H3",
+ "folderKey": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+ "folderId": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+ "header": "444144524501a0a1a2a3a4a5a6a7a8a9aaabacadaeafc0c1c2c3c4c5c6c7c8c9cacb0924e5d396194512f40dc3d177e85feb906b51e1cc4feb4b958815edf3c10f0f4f0a8d6f08a2a9b57e67aefc898515c9",
+ "contentKey": "99f02cc2a7d3853559d5224c4ca527731f6121e255ce09a172efba41d27ca4c6",
+ "namesKey": "27f943f170298df9b7b3a3bf0847f65b8cef76c0efc43b90d8a0827d9dcbfc57a232a4c4ca85babeb51a03b425be16c4c048e17c032c0f26bd27ba3ad39c836b",
+ "content": [
+  {
+   "plainSize": 0,
+   "encryptedSize": 56,
+   "header": "283a79b9244a84b63ec75ec5fa9d4368b108fea2b3904fdf10bdebb343bcf0cb472e8523fef71ba3",
+   "sha256": "33a80ab19b6d3b63c98cff41c17f5ba7177d7a68eeb9c52a2ef1c0b62d207109",
+   "encrypted": "283a79b9244a84b63ec75ec5fa9d4368b108fea2b3904fdf10bdebb343bcf0cb472e8523fef71ba394e1865db8051a0ea9c7092eec78d78f"
+  },
+  {
+   "plainSize": 1,
+   "encryptedSize": 57,
+   "header": "283e32d6af3c295757f4080dd78d7614901d213f57d1b31091b285ba0d1004bdff83195539f0d318",
+   "sha256": "2aeae2eb1cc44bdcc89eee02f5f3b97a4fe67ae45f0bfc1f609c868bd671c23d",
+   "encrypted": "283e32d6af3c295757f4080dd78d7614901d213f57d1b31091b285ba0d1004bdff83195539f0d31854ac9e0564fd15d5928bd9a593049576df"
+  },
+  {
+   "plainSize": 1000,
+   "encryptedSize": 1056,
+   "header": "2827cad9f7e4dcb2cf567499ddafc23c002189a4d81bc0672ec3c546c40573cfa978691e2e398613",
+   "sha256": "c7a5eba6b1a5ff7996c6856f3d33d0a47087a07e0861d2fb15ffaecb6deccd07",
+   "encrypted": "2827cad9f7e4dcb2cf567499ddafc23c002189a4d81bc0672ec3c546c40573cfa978691e2e398613bcd429fdd78dce748c6d55613fcd011db3dcb2ec37960fe403d0aa60dde24486c55c1fd3db6534b32b5ad7b2ad236f119c03dbde2dda8beec465afbdea5c3bfc1ea41d6e42f724500a564722150c18a7c48206ffd48d6c9b9d49a99d1e82c3bba3b6f18919876d12216e932318429da08fb51fa5f0c339b2b6bdfa21c24a2f4fdf74256992f7a5062adcf98307d034bff21bbafea0890336bbf79ac633d76ea8c077bbf0849a2b07abaf2ae828d2d3b715a90e89f8a63f129c9a47c8876942e8f595242e5dc43688eed2de93e5b81e2ee207851bf6e02303bf4fea5e653adfbae8c4095f5e7828378d68ebf44d82dc40e1652aa69e6f2b44a1a11db6e4f272cea84b845da8e8c8fc216915b17f359c669d579f3f3eaf681d0d7afd85df91fa3118fa7530ac37b926d66b96c9db184cb4848a65c88c46fa01fae9320c16f3e2467960ee20de5fbb788d6c8799f11e4b1294aa770a512be28977fb1ce8950edfd64f0b5f4b363200c089656b8b764d3717cfa828492ddd457903b218580cd6f90905730a9f58aad1b2aaaf11d98b0286c50f9dfe088fdd03e07d1dc52a43ade7e2f1f0047f73bd5d277bf61e9ade7f1a47d5dce8ffca19f945ed75a4f8050ca7287f87a6f63384047462fe664a506d5ef935227e48473be7f067f636469afc0a2920e15b84b3825f61bac9f50184a70e61b975681ca1c36ae4372f499b3338cb9e7492738c6aa92f13657216eae965e8ac77ad8c69a6fdd073d26e47e5be80e1419cea7fd0e6955cd56698e298c3ab93eaa8bc092a7b582f7323c0a277c412d316cd72518df3007c782c214d5ad38fb05b5c1388802ae617a38b2a93263cb0f476a7fbab3be77fc4dd4031a6b0ef9bb98c622eb9f4960d2f25c2c6b326186cbc66135ab80d30741846de05f072f7013d44b7d3a523e48e0e519f8af3b1f300fa2d7edd3471c6fb82db57500e532cb263cfc18f93d9374bc25a7a6cd5606569ac81543035b4d8510f49116e5e2278131643432fbeb848ad8ecd2f4c8c3957fd72a356fec62f8ba26c4a036b4f910f19022dee1f1c389f6ac7690736430daecd6d1f61f31435f1ffc5e3df7efda54abe156905f36e213dde55455e6067a67641f9df735e1e69a677fd47523c33761a21fbb27051555ad3549cdcd3a0bfd71fab9f04040b6d2f09b5bd4a6e37aa5a9ae5811ab2b7a247747cbdabd79b760de06b2754bfc0390bf90bd4eccea0ceae8f0d08a73189957bac1fd8099d09d5404f4e1d5f3313dab1015f6ec9efa4dabda23db4524dda1dfd2ec350ea9fe7b74fb70fbd255d91267f50df645c84ff24796abbd6650422e4110aa6744204eec456b83f4698f9d8a08f7d25ad5f941192843a16e1adb6455750cae1de4d58a11e4f547246944d74cec4d3013a86e2984b148553f5f61c67fb705bdd9ad1"
+  },
+  {
+   "plainSize": 1048519,
+   "encryptedSize": 1048575,
+   "header": "282f20024e1c27dbd7631367edc1f0650826a2075da7d90fdbf22283892547c8d96181968e6e9c0b",
+   "sha256": "5f19921bdbb435b7c02c5a3ade04e209c942673664fac1421c7d306025d585f7"
+  },
+  {
+   "plainSize": 1048520,
+   "encryptedSize": 1048576,
+   "header": "281cd087f3d68eb43ace653bdcf6186794a6b46ada63a8b76fd7e6f5f06c85a48d4a3f953ecbd536",
+   "sha256": "eadbd40996ef5102d49d4354d8dec06f2a031934339d90f33552a73efe2ec26a"
+  },
+  {
+   "plainSize": 1048521,
+   "encryptedSize": 1048593,
+   "header": "286bfe97d81986f33299f0c0a449b589253143d5d9fe19754b8a57cd570fd307819bb100336f1579",
+   "sha256": "6aef3d87882c53e982bf016e1a9f5a29701984554e15ecfbbbffb3c488b0bec9"
+  },
+  {
+   "plainSize": 2097080,
+   "encryptedSize": 2097152,
+   "header": "2816f8907df3f137890c264c3c143efc82e386b17ff2b0a5b01578f2c8507a4c3c1677f4c46cf849",
+   "sha256": "016f438daf1c4a44348cc56307d2df013e2f02c22dd34ecbf2a8ae41a41f6fef"
+  },
+  {
+   "plainSize": 2097081,
+   "encryptedSize": 2097169,
+   "header": "28b06234097dc336b5a32f8571d20c159717083093469ca7ba573038d2b26c543f1ff19f85e9fd85",
+   "sha256": "6b3c0073800b071a78b4fe3641f5ab37062d13022f88cd4af95f13964125b57f"
+  },
+  {
+   "plainSize": 4194427,
+   "encryptedSize": 4194547,
+   "header": "2887937a98c775d149b8986f5ac0f907d6ade92cd6e82a7c2799e33328b069a45b8f7156e672c219",
+   "sha256": "04fab14389ae0ffa716388c8e855db04d7f0125d1211fcb04e0f395950403c59"
+  }
+ ],
+ "names": [
+  {
+   "name": "a",
+   "bytes": 1,
+   "sealed": "e9b50871c5013ecaf58c71b2ea12951f92",
+   "encrypted": "6bUIccUBPsr1jHGy6hKVH5I"
+  },
+  {
+   "name": "report.pdf",
+   "bytes": 10,
+   "sealed": "997852123370e2e71db6db8397db05e5e54105a703fb5080ff26",
+   "encrypted": "mXhSEjNw4ucdttuDl9sF5eVBBacD-1CA_yY"
+  },
+  {
+   "name": ".hidden",
+   "bytes": 7,
+   "sealed": "71493867e997042f3bfc55e02989241bb4340df3eade46",
+   "encrypted": "cUk4Z-mXBC87_FXgKYkkG7Q0DfPq3kY"
+  },
+  {
+   "name": "name with spaces and a trailing dot.",
+   "bytes": 36,
+   "sealed": "3a1ac3e05a68a3488fc0b3233be21e31463526acd0f91bf8ac7db36a0a8dfcee03823b3f28e904d93d66d5abe2e6ed2db9e110c0",
+   "encrypted": "OhrD4Fpoo0iPwLMjO-IeMUY1JqzQ-Rv4rH2zagqN_O4Dgjs_KOkE2T1m1avi5u0tueEQwA"
+  },
+  {
+   "name": "Übergrößenträger.txt",
+   "bytes": 24,
+   "sealed": "11ce6fda2953eea529f6fd768992021a7b99350d3402d996431e8acb0e53e9f3cf3315776b2c2b9e",
+   "encrypted": "Ec5v2ilT7qUp9v12iZICGnuZNQ00AtmWQx6Kyw5T6fPPMxV3aywrng"
+  },
+  {
+   "name": "файл.txt",
+   "bytes": 12,
+   "sealed": "9e0f02fc35488772d1ec64d638ecc1e0a2f2602c33507dcb9b011410",
+   "encrypted": "ng8C_DVIh3LR7GTWOOzB4KLyYCwzUH3LmwEUEA"
+  },
+  {
+   "name": "文件.doc",
+   "bytes": 10,
+   "sealed": "ef95ff0ea4348a29a462d9e74463ecdb96cef07ffa2ba14acd43",
+   "encrypted": "75X_DqQ0iimkYtnnRGPs25bO8H_6K6FKzUM"
+  },
+  {
+   "name": "ملف.txt",
+   "bytes": 10,
+   "sealed": "e17d64a6dcecc2ce4c9ed7ee145b5749b22bb41778c03d071697",
+   "encrypted": "4X1kptzsws5MntfuFFtXSbIrtBd4wD0HFpc"
+  },
+  {
+   "name": "🙂 notes 🙂.md",
+   "bytes": 18,
+   "sealed": "5ee7b90f55a2d9f0dcef9b650f3d53ae0353dcd5a3ddcbd92bb96a2d55fd63b1cb4e",
+   "encrypted": "Xue5D1Wi2fDc75tlDz1TrgNT3NWj3cvZK7lqLVX9Y7HLTg"
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "bytes": 175,
+   "sealed": "c471248427ca311257524706c8434b8f2b26a02a28b1fa54b1fd8a601a3baf3620c85cb78251515a9482b81f118e3fc4dc627542fb29957a2b31a8a8cec7f73b93957e3e43d739078da4ef3df3ee11274c4a443f1dfd40c288478d89d2c09c4952fefb192ba0161238c73d0eae2284ddadf46663507ac601311a1b09c39a3ecddbc00c34159645b2ef530edcfd853c153d0b96abba223eedc1ead6a958d83d51aca2310c865fdd11237821bffec6a166f3281ab3ca4c89a925d981c89759a9",
+   "encrypted": "xHEkhCfKMRJXUkcGyENLjysmoCoosfpUsf2KYBo7rzYgyFy3glFRWpSCuB8Rjj_E3GJ1QvsplXorMaiozsf3O5OVfj5D1zkHjaTvPfPuESdMSkQ_Hf1AwohHjYnSwJxJUv77GSugFhI4xz0OriKE3a30ZmNQesYBMRobCcOaPs3bwAw0FZZFsu9TDtz9hTwVPQuWq7oiPu3B6tapWNg9UayiMQyGX90RI3ghv_7GoWbzKBqzykyJqSXZgciXWak"
+  },
+  {
+   "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "bytes": 176,
+   "sealed": "ae6cf250c31c735284dc67cc61963bcd5c72417cba6e3617cfed4bca422a03db8dbb0d75319979edae17d4ce7aabfabeafc1a50f77269f6457477b61c73a3c59b1fd06494a2b21975450752aff460f65dd13907fc060e847c6f329833bdfc6aa1831c6908aeab96b7e5a36a7c8090f5aa0f87f8b6fafcd8cd4951cd4e91fb81b8bf8dcc69a25949d7e100a65a4152dc6861eaed42ad7e92a125b902456dab197046de5ac67a5e043d3a1ca4d4c00442ed02413bbce6c3358715575d58c5cef20",
+   "encrypted": "禛崥儌橳抡密洱澖峳揇圅誺榍潼趵姊床渽簶褍歌林疶簗茳疪緪貯繩廷檚浤揑薶唜蠼摬淐朥堫噥荅俔磿徃葝艎广縘岄洛脩滎诼梨昱群嚮磥祾撍硼渤嵚瘾嗸箾緍焵坑腓真簆蚿煳咚坥埗虀塥眅惜栘沮茊签犨恛爉卭磆攄楹棆沗湃苨檤茰乄妴偁峯屬嫖唕揗掌攻耈"
+  },
+  {
+   "name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééz",
+   "bytes": 175,
+   "sealed": "5567fafc9b7c98e65c761596ff96ed8b55f74ec965f5d25fefad6fc092d6ad8f3a3c66c9f6922895c1577668b6221c2507b6252dd53119cc3c5bf61d33397e2c38e12ede6e6d89be70ec466000f7922273cd7d7a10ee2f13b5066efd1ef0c035673cfef66f310152588788d034a179539489cb2f9708bdd54f4fffb685c5f2188ece1aa291d3e9a94452928aeb3f6562920d30e0cd2efad1785c7a11c0daa3bb476fd05307b930dc46ef053ec6e3ababba28d95482fb53ca73dab4983fc6fe",
+   "encrypted": "VWf6_Jt8mOZcdhWW_5bti1X3Tsll9dJf761vwJLWrY86PGbJ9pIolcFXdmi2IhwlB7YlLdUxGcw8W_YdMzl-LDjhLt5ubYm-cOxGYAD3kiJzzX16EO4vE7UGbv0e8MA1Zzz-9m8xAVJYh4jQNKF5U5SJyy-XCL3VT0__toXF8hiOzhqikdPpqURSkorrP2Vikg0w4M0u-tF4XHoRwNqju0dv0FMHuTDcRu8FPsbjq6u6KNlUgvtTynPatJg_xv4"
+  },
+  {
+   "name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "bytes": 176,
+   "sealed": "e47137c1fb34683700591ebe9780d5f1ef38794c59599d59054a8398dba93b3dbc3862757e10d2b462b1cb0d1c8c33292181f9991e2be2aa4eaac1f5efbb2e68ee4029f33c177f4f36b1571e0ada027a0e3ad230fc8f97cbfd13fb590834220baea39d8ca10609fac822d4ecac6ceb964e7adaadd89a7f6aa5d6c60712308564b8867e9e5a28b42527ea7bfeaa78e4acb14f0f02000c187cf0fb4c22f01ab27079d91435ec1ef5a6cad30660d5f8c469d67eee868127d50efa669ed8bd75b04a",
+   "encrypted": "蜜慼嗬艨寀厑裺斀荼泳濥婙摧掐挪冘蓪憳蓰虢歟漍壑炱胃忈绌眡湾枑蚯炪憪稟斾褮栻爂痌託淓腫卜氊蒀疠蛫怰责蝼練懻摂兂嘮粣畣堐昧裈嚵峊羳禖憞箪蕢桿梩歬昜怰潙妈柺汚堭偒涩觾碞届胅崏亀仁濳绻愈紁磉繹葅兞繻莦肴繦兗蛄桵痮蠚伧荃綦桻暽歬动"
+  },
+  {
+   "name": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "bytes": 255,
+   "sealed": "c28118f2c37ffb57892724abd556770345049e28fa65ea2f31b6c73efa3cce926816b7030379ba0779ec73b152dd0f41b29425c4109fa89567562c0a1318b3c3b0e4c75cf4f3c16cc47743d342a91cf0b4105e2e0e13dad718431b71d0962ebfe74c60c1a7d66a470f68a248e9db07db96c06765abd6145f280ae9d2a4ed9d554627e43a54abd68bd214d608f36d5b59e234fa0ac32cd0b3fd64ce71b07726681ab65ab11657b787c7aa56ad75654234dd7152f1b54ab93abdcaee1419f59125bdc7dd16a042ff012893013680216ae6e58e6389cb7a57bb6f5e07aca4ed2336f356834f81148f5ef4fbc4f6fc36a95e8ac9df3c74c01d640d25a7259b142ccd9e591710de78b698bea70764fdef8c",
+   "encrypted": "纠徏复跻揢恲悯捖毀艐恸盺杺烳哛唾貏嫩垠撷什薛瘝蟬櫬挭舽侲猉橁偾皕柕烀癌暳绬屌歳苳繛婇欏慂硇崋幁氮冄训橡儛橴坢裿界昰桽枩唏栨犎畬嗛现呶撯搔旊亮畊狭畕扢涐衔磵皽噓搈諛掵疈苺傰胍像譤膜椇檙瘚箖礑杞薇翪獪菕獂嬷攕姆荊籎秜禸戙譤恛蔟欖瘐緰劢愁宠倖禛玎曢檷睞襯斁裊憴然諕瘴谄抏施嶼懛訶硗皬畼詴縇摀芖甥瓅僌葹朗刷疋桢貧俙州谲"
+  },
+  {
+   "name": "文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文",
+   "bytes": 255,
+   "sealed": "6729fabebb57e42611f55278852ab3ee9ca650357245ccb12982d7a8eabb4a24c811571ab7876cd42663eeddb90c8c22e2c0043ccaa1dcee9b3bcbe909086cf09306e7bda54e47586cb5138a90ae6f3bf51819a85dc4e41ff7ba949e78a814870d64b1cbc5d38d1af4ae0a25729bef3a89a8652c517bdeacd5217ef1bbc2faffa4a55e35ff6ab36ef9cce81aa89e91860508b3c476d9415b7cfdeb2b2026eed86d501d2da63e3586f270c563b785b8cbc6c627ceb365f3773827d116facd9966585ec36de26dc74d18837042a51357b4755909afa4350bc27274c1bcce25ce8ab6f4ec75e8dfe7a5f4bd865cc3174e1d6750d77d7d0755b198a8ad64d9828aeb06f98e7dae48f205112268b5c6ba76",
+   "encrypted": "柊涫裭旤垄浕埢匪竻矊杀荲彳夒琋斨袮芢愠彗咭虶腐瑣覷榐耰烢縁凌碇櫮瓎誾爤噬訤繮泶獎忖哋扎墐禛膿扠枨敱屁跞袔疞墁怜孤穲詝尴棴禂灗塯紺灪呒罅觞礵怗视观貿衊捸菿梬蓯申瘚砧眘昔嚳缝箔卭諽裊耂榻晭戇惚書莆誜婖峞厸胱穢洺腥諝膂浄擺腦摥潻六蚛橴艢兰庩張泑荙偫衃戯偲欰槌蚗岊箽峇斣淧睽姘杳儗憇摵兝譽俕椙炢筤葠皮稛螎浫犏嘔弢栭橫矚"
+  }
+ ]
+}

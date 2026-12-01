@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The DA Drive code and the formats of encrypted folders. Nothing of Proton's is referenced here, and no package:
+    the sync service uses it, and so does `dadrive decrypt`, which must open a folder with nothing else at hand.
+  -->
+  <PropertyGroup>
+    <RootNamespace>DADrive.Encryption</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DADrive.Core.Tests" />
+  </ItemGroup>
+
+</Project>

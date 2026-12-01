@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using DADrive.Core.Records;
+using DADrive.Encryption;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Shared.Repository;
 

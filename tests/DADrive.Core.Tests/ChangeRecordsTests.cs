@@ -2,6 +2,7 @@
 
 using System.Security.Cryptography;
 using DADrive.Core.Records;
+using DADrive.Encryption;
 
 namespace DADrive.Core.Tests;
 

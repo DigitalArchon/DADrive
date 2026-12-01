@@ -393,6 +393,7 @@
       "dadrive.core": {
         "type": "Project",
         "dependencies": {
+          "DADrive.Encryption": "[0.1.0, )",
           "DADrive.Ipc": "[0.1.0, )",
           "DADrive.Secrets": "[0.1.0, )",
           "DADrive.Sync.Journal": "[0.1.0, )",
@@ -402,6 +403,9 @@
           "Microsoft.Extensions.Configuration.Json": "[10.0.14, )",
           "Proton.Drive.Sdk.Sync.Agent": "[3.1.0, )"
         }
+      },
+      "dadrive.encryption": {
+        "type": "Project"
       },
       "dadrive.ipc": {
         "type": "Project",

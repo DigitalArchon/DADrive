@@ -16,6 +16,7 @@
     <ProjectReference Include="../DADrive.Sync.TestDrive/DADrive.Sync.TestDrive.csproj" />
     <ProjectReference Include="../DADrive.Secrets/DADrive.Secrets.csproj" />
     <ProjectReference Include="../DADrive.Ipc/DADrive.Ipc.csproj" />
+    <ProjectReference Include="../DADrive.Encryption/DADrive.Encryption.csproj" />
     <ProjectReference Include="../../upstream/windows-drive/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/Proton.Drive.Sdk.Sync.Agent.csproj" />
   </ItemGroup>
 

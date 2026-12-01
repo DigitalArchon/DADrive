@@ -3,6 +3,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using DADrive.Core.Records;
+using DADrive.Encryption;
 using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
