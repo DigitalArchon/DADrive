@@ -97,6 +97,58 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
+    public async Task A_held_folder_the_engine_stops_asking_to_remove_goes_from_view_and_is_forgotten_after_a_day_of_it_running()
+    {
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 3));
+
+        // Restored from the Trash, as the banner says: the engine no longer asks.
+        Run(TimeSpan.FromMinutes(16));
+        Assert.Empty(_gate.HeldFolderRemovals);
+        Assert.Single(_gate.Export().HeldFolders);
+
+        Run(TimeSpan.FromHours(25), folders: [2]);
+        Assert.Single(_gate.Export().HeldFolders);
+
+        Run(TimeSpan.FromHours(25));
+        Assert.Empty(_gate.Export().HeldFolders);
+    }
+
+    [Fact]
+    public async Task An_answer_for_a_folder_that_is_not_held_is_not_kept()
+    {
+        // A banner left from before: no answer is given in advance.
+        Assert.False(_gate.ConfirmRemoval("folder-1"));
+        Assert.False(_gate.DeclineFolderRemoval("folder-1"));
+
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 3));
+        Assert.Single(_gate.HeldFolderRemovals);
+    }
+
+    [Fact]
+    public async Task Keep_it_on_the_drive_keeps_a_held_folder_without_asking_until_asked_again()
+    {
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 3));
+        Assert.True(_gate.DeclineFolderRemoval("folder-1"));
+
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 3));
+        Assert.Empty(_gate.HeldFolderRemovals);
+        Assert.Equal(1, _gate.DeclinedRemovals[1]);
+
+        Assert.Equal(1, _gate.AskAgain(1));
+        Assert.Single(_gate.HeldFolderRemovals);
+    }
+
+    [Fact]
+    public async Task A_sync_folder_taken_off_the_list_takes_its_held_folders_with_it()
+    {
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 3));
+
+        _gate.ForgetFolder(1);
+
+        Assert.Empty(_gate.Export().HeldFolders);
+    }
+
+    [Fact]
     public async Task A_small_folder_removal_that_was_seen_happening_is_not_held()
     {
         _gate.RecordWitnessedRemoval("folder-1");
@@ -240,7 +292,7 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
-    public async Task Held_removals_the_engine_stops_asking_for_are_no_longer_shown_and_are_forgotten_after_a_day()
+    public async Task Held_removals_the_engine_stops_asking_for_are_no_longer_shown_and_are_forgotten_after_a_day_of_it_running()
     {
         for (var i = 0; i < 12; i++)
         {
@@ -250,17 +302,98 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Single(_gate.HeldMassRemovals);
 
         // The user put the files back, so the engine no longer asks.
-        _time.Advance(TimeSpan.FromMinutes(16));
+        Run(TimeSpan.FromMinutes(16));
         Assert.Empty(_gate.HeldMassRemovals);
 
         // Asked for again, it is still held, and shown again.
         Assert.NotNull(await RemoteFile("file-10"));
         Assert.Equal(1, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
 
-        // Not asked for in a day, it is forgotten: asked for later, it counts as any new removal.
-        _time.Advance(TimeSpan.FromHours(25));
+        // Not asked for in a day of the engine running, it is forgotten: asked for later, it counts as any new removal.
+        Run(TimeSpan.FromHours(25));
         Assert.Null(await RemoteFile("file-10"));
         Assert.Empty(_gate.HeldMassRemovals);
+    }
+
+    [Fact]
+    public async Task A_held_removal_does_not_lapse_while_the_folders_engine_is_not_running()
+    {
+        await EngageAsync();
+
+        // Paused on seeing the question, or signed out, or the service stopped: only other folders' engines run.
+        Run(TimeSpan.FromDays(3), folders: [2]);
+
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.Equal(1, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+    }
+
+    [Fact]
+    public async Task A_held_removal_does_not_lapse_while_the_computer_sleeps()
+    {
+        await EngageAsync();
+        _gate.CountRunningTime([1]);
+
+        // Asleep for a weekend, the engine "running" all along.
+        _time.Advance(TimeSpan.FromDays(3));
+        _gate.CountRunningTime([1]);
+
+        Assert.NotNull(await RemoteFile("file-10"));
+    }
+
+    [Fact]
+    public async Task A_held_removal_survives_a_restart_however_long_the_service_was_stopped()
+    {
+        await EngageAsync();
+
+        // Held for more than a day of running, asked for all along; the last of those asks was never saved on its own.
+        for (var hour = 0; hour < 25; hour++)
+        {
+            Run(TimeSpan.FromHours(1));
+            Assert.NotNull(await RemoteFile("file-10"));
+        }
+
+        var saved = RoundTrip(_gate.Export());
+        _time.Advance(TimeSpan.FromDays(3));
+        var restarted = NewGate();
+        restarted.Restore(saved);
+        restarted.CountRunningTime([1]);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        restarted.CountRunningTime([1]);
+
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-10", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.Equal(1, Assert.Single(restarted.HeldMassRemovals).ItemsHeld);
+    }
+
+    [Fact]
+    public async Task Keep_them_keeps_what_was_shown_held_without_asking_and_ask_again_asks()
+    {
+        await EngageAsync();
+        Assert.NotNull(await RemoteFile("file-11"));
+        var shown = Assert.Single(_gate.HeldMassRemovals);
+
+        Assert.Equal(2, _gate.DeclineMassRemoval(RemovalDirection.ToDrive, 1, shown.ItemsHeld));
+        Assert.Empty(_gate.HeldMassRemovals);
+        Assert.Equal(2, _gate.DeclinedRemovals[1]);
+
+        // Still refused when asked for, and not asked about; kept across a restart.
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.Empty(_gate.HeldMassRemovals);
+        var restarted = NewGate();
+        restarted.Restore(RoundTrip(_gate.Export()));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-10", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.Empty(restarted.HeldMassRemovals);
+
+        // Another removal while the window is still full is a question of its own.
+        Assert.NotNull(await RemoteFile("file-12"));
+        Assert.Equal(1, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+
+        // Asked about again: all of them.
+        Assert.Equal(2, _gate.AskAgain(1));
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.NotNull(await RemoteFile("file-11"));
+        Assert.Equal(3, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+        Assert.Empty(_gate.DeclinedRemovals);
+        Assert.Equal(3, Confirm(RemovalDirection.ToDrive));
     }
 
     [Fact]
@@ -423,6 +556,7 @@ public sealed class RemovalGateTests : IDisposable
 
         // An answer not used within a day lapses.
         _time.Advance(TimeSpan.FromHours(25));
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 5));
         Assert.NotNull(await RemoteFolder("folder-2", contents: 5));
         Assert.Equal(["folder-1", "folder-2"], _gate.HeldFolderRemovals.Select(h => h.RemoteFolderId).Order());
     }
@@ -460,8 +594,10 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Null(await RemoteFile("file-1"));
         Assert.Equal(1, changes);
 
-        _gate.ConfirmRemoval("folder-1");
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 0));
         Assert.Equal(2, changes);
+        _gate.ConfirmRemoval("folder-1");
+        Assert.Equal(3, changes);
     }
 
     [Fact]
@@ -495,6 +631,29 @@ public sealed class RemovalGateTests : IDisposable
 
         Assert.Equal(7, LocalTreeCounter.Count(tree, 100, Ct));
         Assert.Equal(3, LocalTreeCounter.Count(tree, 3, Ct));
+    }
+
+    /// <summary>Ten removals go through and the eleventh ("file-10") is held: the brake is engaged in sync folder 1.</summary>
+    private async Task EngageAsync()
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.Single(_gate.HeldMassRemovals);
+    }
+
+    /// <summary>Time passes with these sync folders' engines running (sync folder 1's unless said), counted every minute.</summary>
+    private void Run(TimeSpan time, int[]? folders = null)
+    {
+        _gate.CountRunningTime(folders ?? [1]);
+        for (var passed = TimeSpan.Zero; passed < time; passed += TimeSpan.FromMinutes(1))
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            _gate.CountRunningTime(folders ?? [1]);
+        }
     }
 
     /// <summary>The user's "go ahead" for what is held in one direction, as the app sends it: as many as it shows.</summary>

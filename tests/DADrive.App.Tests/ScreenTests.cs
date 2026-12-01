@@ -99,6 +99,32 @@ public sealed class ScreenTests
         Assert.Equal((Methods.ConfirmFolderRemoval, (object?)new RemoteIdRequest("taxes")), service.Calls[^1]);
     });
 
+    [Fact]
+    public Task Saying_no_to_a_held_removal_keeps_it_and_the_folder_says_so_until_asked_again() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.NeedsAttention() };
+        var (window, model) = Headless.Open(service);
+
+        Assert.Equal(("Keep it on the Drive", "Keep them"), (model.Banners[0].OtherActionLabel, model.Banners[1].OtherActionLabel));
+        await model.Banners[0].OtherAction.ExecuteAsync(null);
+        Assert.Equal((Methods.DeclineFolderRemoval, (object?)new RemoteIdRequest("taxes")), service.Calls[^1]);
+        await model.Banners[1].OtherAction.ExecuteAsync(null);
+        Assert.Equal((Methods.DeclineMassRemoval, (object?)new MassRemovalRequest("ToDrive", 1, 37)), service.Calls[^1]);
+
+        var state = FakeService.NeedsAttention();
+        service.Set(state with { HeldFolderRemovals = [], HeldMassRemovals = [], Folders = [.. state.Folders.Select(f => f with { Declined = f.Id == 1 ? 38 : 0 })] });
+        Headless.Settle();
+        Assert.Empty(model.Banners);
+        model.SelectedPage = model.Folders;
+        var folder = model.Folders.Folders.Single(f => f.Info.Id == 1);
+        Assert.Contains("You chose to keep 38 items", folder.Declined);
+        Headless.Settle();
+        Headless.Screenshot(window, "05b-declined-removals");
+
+        await folder.AskAgainCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AskAgain, (object?)new FolderIdRequest(1)), service.Calls[^1]);
+    });
+
     /// <summary>
     /// The state comes up to five times a second: a banner stays the same one, where it was, with its question open,
     /// and confirming lets through what the question named, not what is held by then.

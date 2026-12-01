@@ -68,7 +68,8 @@ public sealed record FolderInfo(
     string RemoteFolderName,
     bool Paused,
     FolderStatus Status,
-    string? Problem);
+    string? Problem,
+    int Declined = 0);
 
 public sealed record ActivityInfo(
     int FolderId,
@@ -192,6 +193,9 @@ public static class Methods
     public const string SyncNow = "syncNow";
     public const string ConfirmFolderRemoval = "confirmFolderRemoval";
     public const string ConfirmMassRemoval = "confirmMassRemoval";
+    public const string DeclineFolderRemoval = "declineFolderRemoval";
+    public const string DeclineMassRemoval = "declineMassRemoval";
+    public const string AskAgain = "askAgain";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";

@@ -88,6 +88,19 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.ConfirmMassRemoval(release.Direction, release.FolderId, release.Items);
                 return null;
 
+            case Methods.DeclineFolderRemoval:
+                service.DeclineFolderRemoval(Params<RemoteIdRequest>().Id);
+                return null;
+
+            case Methods.DeclineMassRemoval:
+                var keep = Params<MassRemovalRequest>();
+                service.DeclineMassRemoval(keep.Direction, keep.FolderId, keep.Items);
+                return null;
+
+            case Methods.AskAgain:
+                service.AskAgain(Params<FolderIdRequest>().FolderId);
+                return null;
+
             case Methods.UpdateSettings:
                 await service.UpdateSettingsAsync(Params<SettingsInfo>(), ct);
                 return null;

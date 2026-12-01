@@ -166,6 +166,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long after the start the change journal's old history is first dropped. Shorter in tests.</summary>
     internal static TimeSpan JournalPruneDelay { get; set; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>How often the time each sync folder's engine runs is counted (<see cref="RemovalGate.CountRunningTime"/>).</summary>
+    internal static TimeSpan RunningTimeStep { get; set; } = TimeSpan.FromMinutes(1);
+
     /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
     internal static TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -191,6 +194,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         Gate.SetBrakeOptions(BrakeOptions(_settings));
         TakeUpSafetyRecord();
         _ = PruneJournalDailyAsync();
+        _ = CountRunningTimeAsync();
 
         if (_provider.Kind != "test")
         {
@@ -381,6 +385,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         lock (_lock)
         {
+            var declined = Gate.DeclinedRemovals;
             var folders = _folders.Folders.Select(f => new FolderInfo(
                     f.Id,
                     f.LocalPath,
@@ -388,7 +393,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.RemoteFolderName,
                     f.Paused,
                     FolderStatusOf(f),
-                    _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null))
+                    _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
+                    declined.GetValueOrDefault(f.Id)))
                 .ToList();
 
             var heldFolders = Gate.HeldFolderRemovals.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
@@ -814,8 +820,46 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     public void ConfirmFolderRemoval(string remoteFolderId)
     {
-        Gate.ConfirmRemoval(remoteFolderId);
+        if (!Gate.ConfirmRemoval(remoteFolderId))
+        {
+            OnChanged();
+
+            throw new ServiceException("That folder is no longer waiting for an answer");
+        }
+
         SyncNow();
+        OnChanged();
+    }
+
+    /// <summary>The user's "keep it on the Drive" for a held folder: it stays, and is not asked about again.</summary>
+    public void DeclineFolderRemoval(string remoteFolderId)
+    {
+        if (!Gate.DeclineFolderRemoval(remoteFolderId))
+        {
+            OnChanged();
+
+            throw new ServiceException("That folder is no longer waiting for an answer");
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>The user's "keep them" for the mass removal they were shown: at most that many stay, without asking again.</summary>
+    public void DeclineMassRemoval(string direction, int folderId, int items)
+    {
+        if (!Enum.TryParse<RemovalDirection>(direction, out var parsed))
+        {
+            throw new ServiceException("Unknown direction");
+        }
+
+        Gate.DeclineMassRemoval(parsed, folderId, items);
+        OnChanged();
+    }
+
+    /// <summary>What the user said no to in a sync folder is asked about again.</summary>
+    public void AskAgain(int folderId)
+    {
+        Gate.AskAgain(folderId);
         OnChanged();
     }
 
@@ -2272,6 +2316,32 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Drops the journal's detail older than its retention, a few minutes after the start and then once a day, for as
     /// long as the service runs.
     /// </summary>
+    /// <summary>
+    /// Every minute, tells the removal gate which sync folders' engines run: a held removal lapses only after a day of
+    /// its engine running without asking for it, never for time the folder was paused, signed out or asleep.
+    /// </summary>
+    private async Task CountRunningTimeAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                int[] running;
+                lock (_lock)
+                {
+                    running = [.. _engines.Keys];
+                }
+
+                Gate.CountRunningTime(running);
+                await Task.Delay(RunningTimeStep, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+    }
+
     private async Task PruneJournalDailyAsync()
     {
         try

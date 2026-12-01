@@ -180,10 +180,14 @@ DA Drive's first rule is not to lose your files.
   replaying old versions of everything, or a program here scrambling your files, from going
   through unasked. Each sync folder is counted, and answered, on its own. **Go ahead** lets
   through what the app showed you, no more; counting then starts again, so whatever follows is
-  asked about again once it passes the limit. If you put the files back instead (from the
-  Trash, say), the question goes away by itself within about a quarter of an hour.
-- **A missing folder is not a delete.** A sync folder that is found missing, rather than seen
-  being deleted, is never removed from your Drive without asking, however small.
+  asked about again once it passes the limit. **Keep them** leaves them where they are and
+  stops asking: the folder's card then says how many you kept, which are not synced until you
+  put them back on the other side, or choose **Ask me again**. If you put the files back
+  instead (from the Trash, say), the question goes away by itself within about a quarter of an
+  hour.
+- **A missing folder is not a delete.** A folder inside a sync folder that is found missing,
+  rather than seen being deleted, is never removed from your Drive without asking, however
+  small. **Keep it on the Drive** answers no, in the same way as **Keep them**.
 - **Only the folder that was set up is synced.** A sync folder is known by its own ID and by the
   file system it is on, so another disk mounted in its place (or the same disk reformatted, or
   a btrfs snapshot rolled back to) is not taken for it: nothing is synced until the right one
@@ -193,7 +197,9 @@ DA Drive's first rule is not to lose your files.
 - **What is held stays held.** Removals waiting for your answer, damaged files and held Drive
   items are kept on disk, so a restart, a crash or a change of settings lets none of them
   through. Changing the limits in Settings does not release what is already held: only your
-  answer does. Should that record itself be unreadable, it is set aside and every removal waits
+  answer does. A held removal is dropped only once sync has run for a day without asking for it
+  any more (you put the files back); time the computer is off or asleep, or the folder paused,
+  or you signed out, does not count towards that day. Should that record itself be unreadable, it is set aside and every removal waits
   for you until you answer, as what was held before cannot be known. Signing out forgets it,
   along with the sync folders.
 

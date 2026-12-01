@@ -40,7 +40,9 @@ public sealed record HeldMassRemoval(RemovalDirection Direction, int FolderId, i
 public sealed record BrakeEntry(string Key, int Weight, DateTime AtUtc);
 
 /// <summary>One removal held: the item's key, how many files it counts for, when it was held, and when the engine last asked for it.</summary>
-public sealed record HeldBrakeEntry(string Key, int Weight, DateTime HeldUtc, DateTime LastAskedUtc);
+/// <param name="AskedAtRunning">The folder's engine time (<see cref="RemovalGate.CountRunningTime"/>) when it was last asked for.</param>
+/// <param name="Declined">The user said no: it stays held, and is no longer asked about.</param>
+public sealed record HeldBrakeEntry(string Key, int Weight, DateTime HeldUtc, DateTime LastAskedUtc, TimeSpan AskedAtRunning = default, bool Declined = false);
 
 /// <summary>
 /// What one brake (one direction, one sync folder) knows, kept across restarts: the removals let through in the
@@ -66,8 +68,14 @@ public sealed record RemovalBrakeState(
 /// </para>
 /// <para>
 /// A held removal the engine no longer asks for (the user put the files back, say) stops being shown after a while,
-/// and is forgotten after a day. Forgotten, it would count afresh if the engine asked for it again: never more than
-/// the threshold goes without asking.
+/// and is forgotten after a day of the folder's engine running without asking for it. Time the engine was not running
+/// does not count (the computer off or asleep, the folder paused, signed out): the engine could not ask then, and a
+/// hold must not lapse because the user paused on seeing it. Forgotten, it would count afresh if the engine asked for
+/// it again: never more than the threshold goes without asking.
+/// </para>
+/// <para>
+/// The user can also say no (<see cref="Decline"/>): those removals stay held, but are no longer asked about, and do not
+/// keep the brake engaged; they are forgotten in the same way once the engine stops asking for them.
 /// </para>
 /// <para>Not thread-safe on its own; <see cref="RemovalGate"/> calls it under a lock.</para>
 /// </remarks>
@@ -82,7 +90,7 @@ internal sealed class RemovalBrake
     /// <summary>What the daily limit counts over.</summary>
     private static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
-    /// <summary>How long a held removal the engine no longer asks for is kept.</summary>
+    /// <summary>How long a held removal the engine no longer asks for is kept, in time the folder's engine was running.</summary>
     internal static readonly TimeSpan KeptFor = TimeSpan.FromDays(1);
 
     private readonly Dictionary<string, (DateTime At, int Weight)> _admitted = new(StringComparer.Ordinal);
@@ -108,7 +116,7 @@ internal sealed class RemovalBrake
     /// <summary>Goes up whenever anything worth saving at once changes (not when the engine merely asks again).</summary>
     public int Version { get; private set; }
 
-    public bool IsEngaged => _held.Count > 0 || _holdingAll;
+    public bool IsEngaged => _holdingAll || _held.Values.Any(h => !h.Declined);
 
     /// <summary>Nothing worth keeping: no need to save it, or to keep it at all.</summary>
     public bool IsEmpty => _held.Count == 0 && _admitted.Count == 0 && !_holdingAll;
@@ -165,10 +173,14 @@ internal sealed class RemovalBrake
         Version++;
     }
 
+    /// <summary>The removals the user said no to that the engine still asks for.</summary>
+    public int DeclinedCount(DateTime now) => _held.Values.Count(h => h.Declined && now - h.LastAskedUtc <= ShownFor);
+
     /// <summary>Decides without needing the weight, when that is possible. Null means: weigh it and call <see cref="Admit"/>.</summary>
-    public bool? TryDecideWithoutWeight(string key, DateTime now)
+    /// <param name="running">How long the folder's engine has run (<see cref="RemovalGate.CountRunningTime"/>).</param>
+    public bool? TryDecideWithoutWeight(string key, DateTime now, TimeSpan running)
     {
-        Prune(now);
+        PruneAdmitted(now);
 
         if (_admitted.ContainsKey(key))
         {
@@ -178,8 +190,9 @@ internal sealed class RemovalBrake
 
         if (_held.TryGetValue(key, out var held))
         {
-            // Still wanted: it stays held, and shown.
-            _held[key] = held with { LastAskedUtc = now };
+            // Still wanted: it stays held, and shown. Not saved for this alone: a restart restores the time asked and
+            // the engine time together, so nothing lapses for it.
+            _held[key] = held with { LastAskedUtc = now, AskedAtRunning = running };
 
             return false;
         }
@@ -188,9 +201,9 @@ internal sealed class RemovalBrake
     }
 
     /// <summary>Lets the removal go ahead, or holds it.</summary>
-    public bool Admit(string key, int weight, DateTime now)
+    public bool Admit(string key, int weight, DateTime now, TimeSpan running)
     {
-        var decided = TryDecideWithoutWeight(key, now);
+        var decided = TryDecideWithoutWeight(key, now, running);
         if (decided is not null)
         {
             return decided.Value;
@@ -206,7 +219,7 @@ internal sealed class RemovalBrake
             return true;
         }
 
-        _held[key] = new HeldBrakeEntry(key, weight, now, now);
+        _held[key] = new HeldBrakeEntry(key, weight, now, now, running);
         Version++;
 
         return false;
@@ -238,7 +251,7 @@ internal sealed class RemovalBrake
             _admitted[held.Key] = (now, 0);
         }
 
-        foreach (var stale in _held.Values.Where(h => now - h.LastAskedUtc > ShownFor).ToList())
+        foreach (var stale in _held.Values.Where(h => !h.Declined && now - h.LastAskedUtc > ShownFor).ToList())
         {
             _held.Remove(stale.Key);
         }
@@ -249,21 +262,69 @@ internal sealed class RemovalBrake
         return released.Count;
     }
 
-    private IEnumerable<HeldBrakeEntry> Shown(DateTime now) => _held.Values.Where(h => now - h.LastAskedUtc <= ShownFor);
+    /// <summary>
+    /// The user's "no, keep them" for what they were shown: at most <paramref name="count"/> held removals, those held
+    /// longest first, stay held for as long as the engine asks for them, without asking the user again. Counting starts
+    /// afresh for anything else.
+    /// </summary>
+    /// <returns>How many were declined: none if nothing was held.</returns>
+    public int Decline(DateTime now, int count)
+    {
+        var declined = Shown(now).OrderBy(h => h.HeldUtc).ThenBy(h => h.Key, StringComparer.Ordinal).Take(Math.Max(count, 0)).ToList();
+        if (declined.Count == 0)
+        {
+            return 0;
+        }
 
-    private void Prune(DateTime now)
+        foreach (var held in declined)
+        {
+            _held[held.Key] = held with { Declined = true };
+        }
+
+        _holdingAll = false;
+        Version++;
+
+        return declined.Count;
+    }
+
+    /// <summary>The removals the user said no to are asked about again.</summary>
+    /// <returns>How many.</returns>
+    public int AskAgain()
+    {
+        var declined = _held.Values.Where(h => h.Declined).ToList();
+        foreach (var held in declined)
+        {
+            _held[held.Key] = held with { Declined = false };
+        }
+
+        if (declined.Count > 0)
+        {
+            Version++;
+        }
+
+        return declined.Count;
+    }
+
+    /// <summary>Forgets the held removals the engine has not asked for in a day of its running.</summary>
+    /// <param name="running">How long the folder's engine has run.</param>
+    public void PruneHeld(TimeSpan running)
+    {
+        foreach (var key in _held.Values.Where(h => running - h.AskedAtRunning > KeptFor).Select(h => h.Key).ToList())
+        {
+            _held.Remove(key);
+            Version++;
+        }
+    }
+
+    private IEnumerable<HeldBrakeEntry> Shown(DateTime now) => _held.Values.Where(h => !h.Declined && now - h.LastAskedUtc <= ShownFor);
+
+    private void PruneAdmitted(DateTime now)
     {
         // What went through is kept a day, for the daily limit; the window counts its own part of it.
         var cutoff = now - Day;
         foreach (var key in _admitted.Where(a => a.Value.At < cutoff).Select(a => a.Key).ToList())
         {
             _admitted.Remove(key);
-            Version++;
-        }
-
-        foreach (var key in _held.Values.Where(h => now - h.LastAskedUtc > KeptFor).Select(h => h.Key).ToList())
-        {
-            _held.Remove(key);
             Version++;
         }
     }

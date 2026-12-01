@@ -24,7 +24,21 @@ public interface ILocalRootInspector
 }
 
 /// <summary>A folder the engine wants to remove from the Drive, held until the user says whether that is right.</summary>
-public sealed record HeldFolderRemoval(string RemoteFolderId, string Name, DateTime HeldSinceUtc);
+/// <param name="FolderId">The sync folder whose engine asked; 0 in records kept before this was.</param>
+/// <param name="LastAskedUtc">When the engine last asked to remove it: it is shown only while the engine still asks.</param>
+/// <param name="AskedAtRunning">The sync folder's engine time (<see cref="RemovalGate.CountRunningTime"/>) at that moment.</param>
+/// <param name="Declined">The user said to keep it on the Drive: it stays held, and is no longer asked about.</param>
+public sealed record HeldFolderRemoval(
+    string RemoteFolderId,
+    string Name,
+    DateTime HeldSinceUtc,
+    int FolderId = 0,
+    DateTime LastAskedUtc = default,
+    TimeSpan AskedAtRunning = default,
+    bool Declined = false);
+
+/// <summary>How long a sync folder's engine has run, in all (<see cref="RemovalGate.CountRunningTime"/>).</summary>
+public sealed record FolderRunningTime(int FolderId, TimeSpan Running);
 
 /// <summary>A held folder the user said may be removed from the Drive, and until when that answer stands.</summary>
 public sealed record ConfirmedFolderRemoval(string RemoteFolderId, DateTime ValidUntilUtc);
@@ -36,7 +50,8 @@ public sealed record ConfirmedFolderRemoval(string RemoteFolderId, DateTime Vali
 public sealed record RemovalGateState(
     IReadOnlyList<RemovalBrakeState> Brakes,
     IReadOnlyList<HeldFolderRemoval> HeldFolders,
-    IReadOnlyList<ConfirmedFolderRemoval> ConfirmedFolders)
+    IReadOnlyList<ConfirmedFolderRemoval> ConfirmedFolders,
+    IReadOnlyList<FolderRunningTime>? RunningTimes = null)
 {
     public static readonly RemovalGateState Empty = new([], [], []);
 }
@@ -91,6 +106,12 @@ public sealed class RemovalGate
     /// </summary>
     private static readonly TimeSpan ConfirmationLifetime = TimeSpan.FromHours(24);
 
+    /// <summary>
+    /// The most one count of running time adds. Counted every minute or so: a longer gap is the computer asleep (or the
+    /// clock changed), which is not time the engine could ask in.
+    /// </summary>
+    private static readonly TimeSpan LongestStep = TimeSpan.FromMinutes(3);
+
     private readonly Func<IReadOnlyCollection<SyncRootIdentity>> _syncRoots;
     private readonly ILocalRootInspector _inspector;
     private readonly ILogger<RemovalGate> _logger;
@@ -100,6 +121,8 @@ public sealed class RemovalGate
     private readonly Dictionary<string, DateTime> _confirmedFolders = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HeldFolderRemoval> _heldFolders = new(StringComparer.Ordinal);
     private readonly Dictionary<(RemovalDirection Direction, int FolderId), RemovalBrake> _brakes = [];
+    private readonly Dictionary<int, TimeSpan> _running = [];
+    private DateTime? _lastCounted;
     private RemovalBrakeOptions _options;
 
     public RemovalGate(
@@ -126,14 +149,43 @@ public sealed class RemovalGate
     /// <summary>Raised after anything <see cref="Export"/> returns has changed, so that it can be saved.</summary>
     public event EventHandler? StateChanged;
 
-    /// <summary>The folder removals waiting for the user's answer.</summary>
+    /// <summary>The folder removals waiting for the user's answer: those the engine still asks for, and the user has not declined.</summary>
     public IReadOnlyCollection<HeldFolderRemoval> HeldFolderRemovals
     {
         get
         {
             lock (_lock)
             {
-                return [.. _heldFolders.Values];
+                var now = UtcNow();
+
+                return [.. _heldFolders.Values.Where(h => !h.Declined && now - h.LastAskedUtc <= RemovalBrake.ShownFor)];
+            }
+        }
+    }
+
+    /// <summary>Per sync folder, how many removals the user said no to the engine still asks for (those folders only).</summary>
+    public IReadOnlyDictionary<int, int> DeclinedRemovals
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var now = UtcNow();
+                var counts = new Dictionary<int, int>();
+                foreach (var brake in _brakes.Values)
+                {
+                    if (brake.DeclinedCount(now) is > 0 and var count)
+                    {
+                        counts[brake.FolderId] = counts.GetValueOrDefault(brake.FolderId) + count;
+                    }
+                }
+
+                foreach (var held in _heldFolders.Values.Where(h => h.Declined && now - h.LastAskedUtc <= RemovalBrake.ShownFor))
+                {
+                    counts[held.FolderId] = counts.GetValueOrDefault(held.FolderId) + 1;
+                }
+
+                return counts;
             }
         }
     }
@@ -178,7 +230,8 @@ public sealed class RemovalGate
             return new RemovalGateState(
                 [.. _brakes.Values.Where(b => !b.IsEmpty).OrderBy(b => b.FolderId).ThenBy(b => b.Direction).Select(b => b.Export())],
                 [.. _heldFolders.Values.OrderBy(h => h.HeldSinceUtc)],
-                [.. _confirmedFolders.Where(c => c.Value >= now).Select(c => new ConfirmedFolderRemoval(c.Key, c.Value))]);
+                [.. _confirmedFolders.Where(c => c.Value >= now).Select(c => new ConfirmedFolderRemoval(c.Key, c.Value))],
+                [.. _running.OrderBy(r => r.Key).Select(r => new FolderRunningTime(r.Key, r.Value))]);
         }
     }
 
@@ -204,6 +257,56 @@ public sealed class RemovalGate
             {
                 _confirmedFolders[confirmed.RemoteFolderId] = confirmed.ValidUntilUtc;
             }
+
+            _running.Clear();
+            foreach (var running in state.RunningTimes ?? [])
+            {
+                _running[running.FolderId] = running.Running;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Counts the time since the last count as running time for the sync folders whose engines run now (called every
+    /// minute or so), and forgets the held removals those engines have not asked for in a day of running. Time between
+    /// counts beyond a few minutes is not counted: the computer was asleep, or the service stopped.
+    /// </summary>
+    public void CountRunningTime(IReadOnlyCollection<int> runningFolders)
+    {
+        var changed = false;
+        lock (_lock)
+        {
+            var now = UtcNow();
+            var step = _lastCounted is { } last ? now - last : TimeSpan.Zero;
+            step = step < TimeSpan.Zero ? TimeSpan.Zero : step > LongestStep ? LongestStep : step;
+            _lastCounted = now;
+
+            foreach (var folderId in runningFolders)
+            {
+                var running = _running.GetValueOrDefault(folderId) + step;
+                _running[folderId] = running;
+
+                foreach (var direction in (RemovalDirection[])[RemovalDirection.ToDrive, RemovalDirection.ToLocal])
+                {
+                    if (_brakes.TryGetValue((direction, folderId), out var brake))
+                    {
+                        var version = brake.Version;
+                        brake.PruneHeld(running);
+                        changed |= brake.Version != version;
+                    }
+                }
+
+                foreach (var stale in _heldFolders.Values.Where(h => h.FolderId == folderId && running - h.AskedAtRunning > RemovalBrake.KeptFor).ToList())
+                {
+                    _heldFolders.Remove(stale.RemoteFolderId);
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -235,18 +338,24 @@ public sealed class RemovalGate
             _heldFolders.Clear();
             _confirmedFolders.Clear();
             _witnessedFolders.Clear();
+            _running.Clear();
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>A sync folder is no longer synced: what its brakes knew is forgotten.</summary>
+    /// <summary>A sync folder is no longer synced: what its brakes knew, and its held folder removals, are forgotten.</summary>
     public void ForgetFolder(int folderId)
     {
         lock (_lock)
         {
             _brakes.Remove((RemovalDirection.ToDrive, folderId));
             _brakes.Remove((RemovalDirection.ToLocal, folderId));
+            _running.Remove(folderId);
+            foreach (var held in _heldFolders.Values.Where(h => h.FolderId == folderId).ToList())
+            {
+                _heldFolders.Remove(held.RemoteFolderId);
+            }
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
@@ -262,16 +371,100 @@ public sealed class RemovalGate
         }
     }
 
-    /// <summary>Records the user's answer "yes, remove it from the Drive too" for a held folder.</summary>
-    public void ConfirmRemoval(string remoteFolderId)
+    /// <summary>
+    /// Records the user's answer "yes, remove it from the Drive too" for a held folder. Only for a folder held: an
+    /// answer is never given in advance (a banner left over from before is not one).
+    /// </summary>
+    /// <returns>False if that folder is not held.</returns>
+    public bool ConfirmRemoval(string remoteFolderId)
     {
         lock (_lock)
         {
+            if (!_heldFolders.Remove(remoteFolderId))
+            {
+                return false;
+            }
+
             _confirmedFolders[remoteFolderId] = UtcNow() + ConfirmationLifetime;
-            _heldFolders.Remove(remoteFolderId);
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Records the user's answer "keep it on the Drive" for a held folder: it stays held for as long as the engine asks
+    /// to remove it, and the user is not asked again.
+    /// </summary>
+    /// <returns>False if that folder is not held.</returns>
+    public bool DeclineFolderRemoval(string remoteFolderId)
+    {
+        lock (_lock)
+        {
+            if (!_heldFolders.TryGetValue(remoteFolderId, out var held))
+            {
+                return false;
+            }
+
+            _heldFolders[remoteFolderId] = held with { Declined = true };
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Records the user's answer "no, keep them" for the mass removal held in one direction and sync folder: at most
+    /// <paramref name="count"/> held removals (the number shown) stay held without asking again.
+    /// </summary>
+    /// <returns>How many were declined.</returns>
+    public int DeclineMassRemoval(RemovalDirection direction, int folderId, int count)
+    {
+        int declined;
+        lock (_lock)
+        {
+            declined = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Decline(UtcNow(), count) : 0;
+        }
+
+        if (declined > 0)
+        {
+            _logger.LogInformation("{Count} held removals in direction {Direction} declined by the user", declined, direction);
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        return declined;
+    }
+
+    /// <summary>Everything the user said no to in this sync folder is asked about again.</summary>
+    /// <returns>How many.</returns>
+    public int AskAgain(int folderId)
+    {
+        var count = 0;
+        lock (_lock)
+        {
+            foreach (var direction in (RemovalDirection[])[RemovalDirection.ToDrive, RemovalDirection.ToLocal])
+            {
+                if (_brakes.TryGetValue((direction, folderId), out var brake))
+                {
+                    count += brake.AskAgain();
+                }
+            }
+
+            foreach (var held in _heldFolders.Values.Where(h => h.FolderId == folderId && h.Declined).ToList())
+            {
+                _heldFolders[held.RemoteFolderId] = held with { Declined = false };
+                count++;
+            }
+        }
+
+        if (count > 0)
+        {
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        return count;
     }
 
     /// <summary>An item was removed from the Drive: the answer or sighting that let it through is used up.</summary>
@@ -340,7 +533,7 @@ public sealed class RemovalGate
 
         if (isFolder)
         {
-            var folderRefusal = CheckFolderWasSeenOrConfirmed(remoteId, name, out var confirmedByUser);
+            var folderRefusal = CheckFolderWasSeenOrConfirmed(folderId, remoteId, name, out var confirmedByUser);
             if (folderRefusal is not null)
             {
                 return folderRefusal;
@@ -399,13 +592,16 @@ public sealed class RemovalGate
         return brake;
     }
 
-    private string? CheckFolderWasSeenOrConfirmed(string remoteId, string name, out bool confirmedByUser)
+    private string? CheckFolderWasSeenOrConfirmed(int folderId, string remoteId, string name, out bool confirmedByUser)
     {
         HeldFolderRemoval? newlyHeld = null;
         confirmedByUser = false;
 
         lock (_lock)
         {
+            var now = UtcNow();
+            var running = _running.GetValueOrDefault(folderId);
+
             if (_confirmedFolders.TryGetValue(remoteId, out var confirmedUntil))
             {
                 if (UtcNow() <= confirmedUntil)
@@ -428,9 +624,14 @@ public sealed class RemovalGate
                 _witnessedFolders.Remove(remoteId);
             }
 
-            if (!_heldFolders.ContainsKey(remoteId))
+            if (_heldFolders.TryGetValue(remoteId, out var held))
             {
-                newlyHeld = new HeldFolderRemoval(remoteId, name, UtcNow());
+                // Still wanted: it stays held, and shown (unless declined). Not saved for this alone, as for the brakes.
+                _heldFolders[remoteId] = held with { FolderId = folderId, LastAskedUtc = now, AskedAtRunning = running };
+            }
+            else
+            {
+                newlyHeld = new HeldFolderRemoval(remoteId, name, now, folderId, now, running);
                 _heldFolders[remoteId] = newlyHeld;
             }
         }
@@ -463,7 +664,7 @@ public sealed class RemovalGate
             brake = BrakeFor(direction, folderId);
             var now = UtcNow();
             var (version, wasHeld) = (brake.Version, brake.Held(now) is not null);
-            decided = brake.TryDecideWithoutWeight(key, now);
+            decided = brake.TryDecideWithoutWeight(key, now, _running.GetValueOrDefault(folderId));
             changed = brake.Version != version;
             if (!wasHeld && brake.Held(now) is { } held)
             {
@@ -508,7 +709,7 @@ public sealed class RemovalGate
 
             var now = UtcNow();
             var (version, wasHeld) = (brake.Version, brake.Held(now) is not null);
-            admitted = brake.Admit(key, weight, now);
+            admitted = brake.Admit(key, weight, now, _running.GetValueOrDefault(folderId));
             changed |= brake.Version != version;
             if (!wasHeld && brake.Held(now) is { } held)
             {

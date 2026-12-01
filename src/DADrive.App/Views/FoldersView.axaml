@@ -124,6 +124,10 @@
                     </StackPanel>
                   </Grid>
                   <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
+                  <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasDeclined}">
+                    <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
+                    <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />
+                  </Grid>
                   <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
                     <Button Content="Open folder" Command="{Binding OpenCommand}" />
                     <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />

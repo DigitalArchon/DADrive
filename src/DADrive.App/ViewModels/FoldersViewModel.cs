@@ -22,6 +22,16 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public bool HasProblem => Info.Problem is not null;
 
+    /// <summary>The removals the user said no to that are still wanted, as a sentence; null if none.</summary>
+    public string? Declined => Info.Declined switch
+    {
+        0 => null,
+        1 => "You chose to keep 1 item that is gone from the other side. It is left as it is, and not synced, until you put it back or ask again.",
+        var count => $"You chose to keep {count} items that are gone from the other side. They are left as they are, and not synced, until you put them back or ask again.",
+    };
+
+    public bool HasDeclined => Info.Declined > 0;
+
     public string PauseLabel => Info.Paused ? "Resume" : "Pause";
 
     public string StatusText => Info.Status switch
@@ -60,6 +70,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     [RelayCommand]
     private Task RemoveAsync() => owner.RemoveAsync(Info.Id);
+
+    [RelayCommand]
+    private Task AskAgainAsync() => owner.AskAgainAsync(Info.Id);
 }
 
 /// <summary>The sync folders, and adding one: a local folder, a Drive folder, and a look at what will happen.</summary>
@@ -134,6 +147,8 @@ public sealed partial class FoldersViewModel : PageViewModel
 
         HasFolders = Folders.Count > 0;
     }
+
+    internal Task AskAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.AskAgain, new FolderIdRequest(id)));
 
     internal Task SetPausedAsync(int id, bool paused) => TryAsync(() => Service.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(id, paused)));
 

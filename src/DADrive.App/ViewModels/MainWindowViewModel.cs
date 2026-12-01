@@ -300,7 +300,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     "Remove it from the Drive too",
                     () => ConfirmAsync(Methods.ConfirmFolderRemoval, request),
                     $"Remove \"{held.Name}\" from your Drive as well? It goes to your Drive's trash, where it can be restored."),
-                null));
+                new BannerAction(
+                    "Keep it on the Drive",
+                    () => ConfirmAsync(Methods.DeclineFolderRemoval, request))));
         }
 
         foreach (var held in state.HeldMassRemovals)
@@ -333,7 +335,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     "Go ahead",
                     () => ConfirmAsync(Methods.ConfirmMassRemoval, request),
                     $"Let the {held.Files} files held so far go ahead? {(toDrive ? "What is removed goes to your Drive's trash." : "What is removed or replaced goes to this computer's Trash.")} Any held after this are asked about again."),
-                null));
+                new BannerAction(
+                    "Keep them",
+                    () => ConfirmAsync(Methods.DeclineMassRemoval, request))));
         }
 
         // One banner each for the first few damaged files; the rest are counted in one more, so that they cannot fill the window.
