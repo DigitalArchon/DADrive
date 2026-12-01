@@ -113,6 +113,7 @@ public sealed record TransferInfo(int Id, string Name, TransferDirection Directi
 /// <param name="Problem">Something that stops the service from working properly, in words for the user.</param>
 /// <param name="DamagedFiles">The first of the damaged files (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="DamagedFileCount"/> says how many there are.</param>
 /// <param name="HeldDriveItems">The first of the held Drive items (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="HeldDriveItemCount"/> says how many there are.</param>
+/// <param name="ServiceVersion">The service's build (<see cref="BuildInfo.Version"/>); the app restarts a service of another build.</param>
 public sealed record ServiceState(
     OverallStatus Status,
     AccountInfo Account,
@@ -127,7 +128,8 @@ public sealed record ServiceState(
     IReadOnlyList<HeldDriveItemInfo>? HeldDriveItems = null,
     DriveCheckInfo? DriveCheck = null,
     int DamagedFileCount = 0,
-    int HeldDriveItemCount = 0)
+    int HeldDriveItemCount = 0,
+    string? ServiceVersion = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a

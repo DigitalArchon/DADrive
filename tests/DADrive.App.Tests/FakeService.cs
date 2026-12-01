@@ -46,7 +46,8 @@ internal sealed class FakeService : IServiceClient
         [],
         [],
         new SettingsInfo(false, 90, 100, 10, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
-        null);
+        null,
+        ServiceVersion: BuildInfo.Version);
 
     public static ServiceState Busy() => new(
         OverallStatus.Syncing,
@@ -69,7 +70,8 @@ internal sealed class FakeService : IServiceClient
         [],
         [],
         new SettingsInfo(false, 90, 100, 10, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log"),
-        null);
+        null,
+        ServiceVersion: BuildInfo.Version);
 
     public static ServiceState NeedsAttention() => Busy() with
     {

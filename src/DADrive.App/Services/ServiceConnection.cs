@@ -55,6 +55,9 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private static readonly TimeSpan PingLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan QuitLimit = TimeSpan.FromSeconds(2);
 
+    /// <summary>How long a service of another build is given to quit before it is ended. Shorter in tests.</summary>
+    internal static TimeSpan ReplaceWait { get; set; } = TimeSpan.FromSeconds(10);
+
     private readonly string _socketPath;
     private readonly DaemonCommand? _daemon;
     private readonly SemaphoreSlim _connecting = new(1, 1);
@@ -63,6 +66,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     /// <summary>The service's process, as the kernel said when the app last connected: what Quit ends if it does not answer.</summary>
     private int? _servicePid;
     private volatile bool _quitting;
+    private bool _replacedForVersion;
     private readonly Action<Action> _onUiThread;
 
     /// <param name="onUiThread">Runs something on the window's thread, where everything the connection shows changes.</param>
@@ -141,51 +145,51 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
             SetStatus(ConnectionStatus.Connecting, null);
 
-            client = await TryConnectAsync().ConfigureAwait(false);
-            if (client is null)
+            ServiceState? state;
+            while (true)
             {
-                if (!StartDaemon())
-                {
-                    SetStatus(ConnectionStatus.Unavailable, "The sync service program was not found next to the app.");
-
-                    return;
-                }
-
-                var start = Stopwatch.GetTimestamp();
-                while (client is null && Stopwatch.GetElapsedTime(start) < StartupWait)
-                {
-                    await Task.Delay(250).ConfigureAwait(false);
-                    client = await TryConnectAsync().ConfigureAwait(false);
-                }
-
+                client = await ReachServiceAsync().ConfigureAwait(false);
                 if (client is null)
                 {
-                    SetStatus(ConnectionStatus.Unavailable, "The sync service did not start. Its log is in ~/.local/state/dadrive/daemon.log.");
-
                     return;
                 }
+
+                state = await client.CallAsync<ServiceState>(Methods.GetState).ConfigureAwait(false);
+                if (state?.ServiceVersion == BuildInfo.Version || _replacedForVersion || _daemon is null)
+                {
+                    break;
+                }
+
+                // A service of another build: the app was updated while the old one kept running. It is asked to quit,
+                // and the one that came with this app is started in its place, once: if that does not help, it is said.
+                _replacedForVersion = true;
+                _servicePid = client.PeerProcessId ?? _servicePid;
+                await ReplaceServiceAsync(client).ConfigureAwait(false);
+                client = null;
             }
 
             _servicePid = client.PeerProcessId ?? _servicePid;
             var connected = client;
-            connected.StateReceived += (_, state) => _onUiThread(() =>
+            connected.StateReceived += (_, received) => _onUiThread(() =>
             {
                 if (connected == _client)
                 {
-                    State = state;
+                    State = received;
                     Changed?.Invoke(this, EventArgs.Empty);
                 }
             });
             connected.Disconnected += (_, _) => OnDisconnected(connected);
 
-            var state = await connected.CallAsync<ServiceState>(Methods.GetState).ConfigureAwait(false);
             _client = connected;
             client = null;
+            var mismatch = state?.ServiceVersion == BuildInfo.Version
+                ? null
+                : $"The sync service running is of another build ({state?.ServiceVersion ?? "older"}) than this app ({BuildInfo.Version}). Quit DA Drive and start it again.";
 
             _onUiThread(() =>
             {
                 State = state;
-                SetStatus(ConnectionStatus.Connected, null);
+                SetStatus(ConnectionStatus.Connected, mismatch);
             });
 
             _ = WatchAsync(connected);
@@ -204,6 +208,67 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             }
 
             _connecting.Release();
+        }
+    }
+
+    /// <summary>Connects to the service, starting it first if it is not running; null (with the status set) if it cannot be.</summary>
+    private async Task<IpcClient?> ReachServiceAsync()
+    {
+        var client = await TryConnectAsync().ConfigureAwait(false);
+        if (client is not null)
+        {
+            return client;
+        }
+
+        if (!StartDaemon())
+        {
+            SetStatus(ConnectionStatus.Unavailable, "The sync service program was not found next to the app.");
+
+            return null;
+        }
+
+        var start = Stopwatch.GetTimestamp();
+        while (client is null && Stopwatch.GetElapsedTime(start) < StartupWait)
+        {
+            await Task.Delay(250).ConfigureAwait(false);
+            client = await TryConnectAsync().ConfigureAwait(false);
+        }
+
+        if (client is null)
+        {
+            SetStatus(ConnectionStatus.Unavailable, $"The sync service did not start. Its log is in ~/.local/state/{AppFolders.Name}/daemon.log.");
+        }
+
+        return client;
+    }
+
+    /// <summary>
+    /// Has a running service quit, and waits a few seconds for it to be gone, so that the next one can start (only one
+    /// runs at a time); one that does not go is ended.
+    /// </summary>
+    private async Task ReplaceServiceAsync(IpcClient client)
+    {
+        try
+        {
+            await client.CallAsync(Methods.Quit, timeout: QuitLimit).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ServiceUnavailableException or ServiceException)
+        {
+            // Not answered: ended below if it does not go.
+        }
+
+        await client.DisposeAsync().ConfigureAwait(false);
+
+        var start = Stopwatch.GetTimestamp();
+        while (_servicePid is { } pid && Directory.Exists($"/proc/{pid}") && Stopwatch.GetElapsedTime(start) < ReplaceWait)
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+
+        if (_servicePid is { } stuck && Directory.Exists($"/proc/{stuck}"))
+        {
+            EndService();
+            await Task.Delay(QuitLimit).ConfigureAwait(false);
         }
     }
 

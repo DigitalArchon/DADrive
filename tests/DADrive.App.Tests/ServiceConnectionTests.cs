@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using DADrive.App.Services;
 using DADrive.Ipc;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DADrive.App.Tests;
@@ -89,6 +90,52 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         }
 
         Assert.Contains("not answering", connection.Problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// After an update the old service can still be running. It is asked to quit, and the one of the app's own build is
+    /// started in its place (here the test plays both: the old one goes, and one of this build answers after it).
+    /// </summary>
+    [Fact]
+    public async Task A_service_of_another_build_is_asked_to_quit_and_one_of_the_apps_build_takes_its_place()
+    {
+        var wait = ServiceConnection.ReplaceWait;
+        ServiceConnection.ReplaceWait = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            var quit = 0;
+            Serve((method, ct) => Task.FromResult(method switch
+            {
+                Methods.GetState => Protocol.ToNode(FakeService.Busy() with { ServiceVersion = "0.0.1+an-older-build" }),
+                Methods.Quit => Quitting(),
+                _ => null,
+            }));
+
+            var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline);
+            await connection.ConnectAsync();
+
+            Assert.Equal(1, quit);
+            Assert.Equal(ConnectionStatus.Connected, connection.Status);
+            Assert.Equal(BuildInfo.Version, connection.State!.ServiceVersion);
+            Assert.Null(connection.Problem);
+
+            JsonNode? Quitting()
+            {
+                Interlocked.Increment(ref quit);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(100, Ct);
+                    await _server!.DisposeAsync();
+                    Serve((method, _) => Task.FromResult(method == Methods.GetState ? Protocol.ToNode(FakeService.Busy()) : null));
+                }, Ct);
+
+                return null;
+            }
+        }
+        finally
+        {
+            ServiceConnection.ReplaceWait = wait;
+        }
     }
 
     /// <summary>The window's thread, as far as these tests go: here and now.</summary>

@@ -434,7 +434,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 heldItems,
                 _driveCheckInfo,
                 _damaged.Count,
-                allHeldItems.Count);
+                allHeldItems.Count,
+                BuildInfo.Version);
         }
     }
 
