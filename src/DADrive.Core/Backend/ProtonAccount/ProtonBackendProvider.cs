@@ -99,13 +99,9 @@ public sealed class ProtonBackendProvider : IBackendProvider
             return;
         }
 
-        foreach (var name in new[] { "Session", "KeyPassphrases" })
-        {
-            vault.Delete(VaultRepositoryFactory.ItemPrefix + name);
-        }
-
-        vault.Delete(ProtonAccountRecord.ItemName);
-        SignatureTimes.Delete(vault);
+        // Every item of the account's: the session, keys, the record of the account, the signature times, and the client
+        // ID, which Proton sees on uploads and would link the next account signed in here to this one.
+        vault.DeleteAll(VaultRepositoryFactory.ItemPrefix);
     }
 
     private async Task<IDriveBackend> CompleteSignInAsync(ProtonApi api, HttpClient auth, ForkSignIn.Pending pending, SecretVault? vault, CancellationToken cancellationToken)

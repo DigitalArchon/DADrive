@@ -249,6 +249,29 @@ public sealed class SafetyStateTests : IDisposable
         }
     }
 
+    /// <summary>Signing out leaves nothing of the account: the journal's history and key, and any download for a restore.</summary>
+    [Fact]
+    public async Task Signing_out_removes_the_journal_its_key_and_any_restore_download()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
+        var key = Path.Combine(_drive.Paths.VaultDirectory, DADrive.Sync.Journal.ChangeJournal.KeyName + ".bin");
+        var oldKey = await File.ReadAllBytesAsync(key, Ct);
+        var history = Path.Combine(_drive.Paths.JournalDirectory, "2026-11-30.seg");
+        await File.WriteAllBytesAsync(history, [1, 2, 3], Ct);
+        Directory.CreateDirectory(_drive.Paths.RestoreDirectory);
+        await File.WriteAllTextAsync(Path.Combine(_drive.Paths.RestoreDirectory, "download"), "plain content", Ct);
+
+        await service.SignOutAsync(Ct);
+
+        Assert.False(File.Exists(history));
+        Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory));
+
+        // Still on, it starts afresh for whoever signs in next, under a key of its own.
+        var newKey = File.Exists(key) ? await File.ReadAllBytesAsync(key, Ct) : [];
+        Assert.NotEqual(oldKey, newKey);
+    }
+
     [Fact]
     public async Task The_journals_history_older_than_its_retention_is_dropped_while_the_service_runs()
     {

@@ -234,6 +234,23 @@ public sealed class SecretVault
         File.Delete(PathOf(name));
     }
 
+    /// <summary>Deletes every item whose name starts with <paramref name="prefix"/> (all of one kind, such as an account's).</summary>
+    public void DeleteAll(string prefix)
+    {
+        if (!Directory.Exists(_directory))
+        {
+            return;
+        }
+
+        foreach (var file in Directory.GetFiles(_directory, "*.bin"))
+        {
+            if (Path.GetFileNameWithoutExtension(file).StartsWith(prefix, StringComparison.Ordinal))
+            {
+                File.Delete(file);
+            }
+        }
+    }
+
     /// <summary>
     /// A 256-bit key of its own for one purpose (such as the change journal), kept in the vault and made on
     /// first use. Deleting the item (<see cref="Delete"/>) makes whatever was encrypted with it unreadable.

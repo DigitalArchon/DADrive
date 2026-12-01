@@ -600,6 +600,21 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 await backend.DisposeAsync().ConfigureAwait(false);
             }
+
+            // Nothing of the account is kept: the journal (names and history) and its key, any download for a restore,
+            // and the detailed log (names), which starts afresh if it is on.
+            if (_journal is not null)
+            {
+                await _journal.DisposeAsync().ConfigureAwait(false);
+                _journal = null;
+            }
+
+            ChangeJournal.Wipe(_paths.JournalDirectory);
+            _vault?.Delete(ChangeJournal.KeyName);
+            ApplyJournalSetting();
+            ClearRestoreDownloads();
+            _detailedLog?.Set(false);
+            _detailedLog?.Set(_settings.DetailedLog);
         }
         finally
         {

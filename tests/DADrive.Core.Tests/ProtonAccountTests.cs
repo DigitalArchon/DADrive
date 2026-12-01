@@ -385,6 +385,10 @@ public sealed class ProtonAccountTests : IDisposable
         var provider = Provider();
         await using var backend = await SignInAsync(provider, vault);
 
+        // The client ID is made the first time it is needed (the first upload); here as if it had been.
+        vault.WriteString("proton-client-id", Guid.NewGuid().ToString());
+        vault.WriteString("unrelated", "kept");
+
         await provider.SignOutAsync(backend, vault, TestContext.Current.CancellationToken);
 
         Assert.True(_proton.LoggedOut);
@@ -392,6 +396,10 @@ public sealed class ProtonAccountTests : IDisposable
         Assert.Null(vault.Read("proton-KeyPassphrases"));
         Assert.Null(vault.Read("proton-account"));
         Assert.Null(await Provider().RestoreAsync(vault, TestContext.Current.CancellationToken));
+
+        // Proton sees the client ID on uploads: the next account signed in here must not carry it too.
+        Assert.Null(vault.Read("proton-client-id"));
+        Assert.Equal("kept", vault.ReadString("unrelated"));
     }
 
     [Fact]
