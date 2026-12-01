@@ -39,7 +39,7 @@ public static class LocalTreeCounter
 
                     foreach (var name in names)
                     {
-                        if (!LinuxFs.TryDescribeAt(directory.Value, name, out var stat) || !SyncExclusions.IsSyncable(name, stat, device, inSyncRoot: false))
+                        if (!LinuxFs.TryDescribeAt(directory.Value, name, out var stat, idOnlyOnDevice: device) || !SyncExclusions.IsSyncable(name, stat, device, inSyncRoot: false))
                         {
                             continue;
                         }

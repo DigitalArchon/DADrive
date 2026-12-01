@@ -1108,7 +1108,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     {
         try
         {
-            return LinuxFs.TryDescribeAt(directory.Fd.Value, name, out stat) && SyncExclusions.IsSyncable(name, stat, _device, inSyncRoot: directory == _root);
+            return SyncExclusions.TryDescribeSyncable(directory.Fd.Value, name, _device, inSyncRoot: directory == _root, out stat, out _);
         }
         catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
         {

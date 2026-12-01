@@ -58,6 +58,56 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_that_cannot_be_read_and_a_name_that_is_not_text_are_left_out_and_told()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");
+        File.WriteAllText(In("a.txt"), "a");
+        Directory.CreateDirectory(In("locked"));
+        File.SetUnixFileMode(In("locked"), UnixFileMode.None);
+        Shell("touch \"$1/$(printf 'caf\\351.txt')\"", _root);
+        var skipped = new SkippedEntries(_root);
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), skipped: skipped);
+        try
+        {
+            // Left out as a link is: listed and failing, it would stop every deletion in the sync folder from going up.
+            var entries = await client.EnumerateAsync(Folder(_root), Ct).ToListAsync(Ct);
+            Assert.Equal(["a.txt"], entries.Select(e => e.Name));
+            await Assert.ThrowsAsync<FileSystemClientException<long>>(() => client.GetInfoAsync(Folder(In("locked")), Ct));
+
+            Assert.Equal(
+                "A folder here cannot be read, so it is not synced: locked. A name here is not valid text (UTF-8), so it is not synced: it is at the top of this folder.",
+                skipped.Describe());
+
+            // Put right, and listed again: nothing more to say.
+            File.SetUnixFileMode(In("locked"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Shell("rm \"$1/$(printf 'caf\\351.txt')\"", _root);
+            entries = await client.EnumerateAsync(Folder(_root), Ct).ToListAsync(Ct);
+            Assert.Equal(["a.txt", "locked"], entries.Select(e => e.Name).Order(StringComparer.Ordinal));
+            Assert.Null(skipped.Describe());
+        }
+        finally
+        {
+            File.SetUnixFileMode(In("locked"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public void An_entry_on_another_file_system_is_described_without_its_id()
+    {
+        // /proc gives no file handles, as FUSE, NFS and CIFS may not: reading its ID would fail, and fail the listing
+        // of the folder holding the mount point.
+        using var top = LinuxFs.OpenDirectory(Interop.Libc.AT_FDCWD, "/");
+        var device = LinuxFs.Describe(top).Device;
+
+        Assert.True(LinuxFs.TryDescribeAt(top.Value, "proc", out var proc, idOnlyOnDevice: device));
+        Assert.NotEqual(device, proc.Device);
+        Assert.Equal(0, proc.Id);
+        Assert.False(SyncExclusions.TryDescribeSyncable(top.Value, "proc", device, inSyncRoot: false, out _, out var unreadable));
+        Assert.False(unreadable);
+    }
+
+    [Fact]
     public async Task Below_the_top_of_the_sync_folder_a_folder_named_like_the_Trash_is_an_ordinary_folder()
     {
         // Such a name may come from the Drive. Left out here, it would be taken as removed and removed from the Drive.

@@ -104,7 +104,11 @@ internal static unsafe class LinuxFs
         return Describe(fd.Value);
     }
 
-    public static NodeStat Describe(int fd)
+    /// <param name="idOnlyOnDevice">
+    /// If given, the file ID is read only when the object is on this device; elsewhere it is left 0. Other file systems
+    /// (FUSE, NFS, CIFS) may give no usable ID, and what is on them is not synced anyway.
+    /// </param>
+    public static NodeStat Describe(int fd, ulong? idOnlyOnDevice = null)
     {
         Libc.StatxBuffer buffer;
         var emptyPath = stackalloc byte[1];
@@ -120,8 +124,9 @@ internal static unsafe class LinuxFs
             _ => NodeKind.Other,
         };
 
+        var device = ((ulong)buffer.DeviceMajor << 32) | buffer.DeviceMinor;
         long id = 0;
-        if (kind != NodeKind.Other && !TryGetId(fd, out id, out var errno))
+        if (kind != NodeKind.Other && (idOnlyOnDevice is null || idOnlyOnDevice == device) && !TryGetId(fd, out id, out var errno))
         {
             throw new LinuxIoException(errno, "name_to_handle_at");
         }
@@ -131,9 +136,28 @@ internal static unsafe class LinuxFs
             kind,
             kind == NodeKind.File ? (long)buffer.Size : 0,
             ToDateTime(buffer.ModificationTimeSeconds, buffer.ModificationTimeNanoseconds),
-            ((ulong)buffer.DeviceMajor << 32) | buffer.DeviceMinor,
+            device,
             buffer.Mode,
             buffer.LinkCount);
+    }
+
+    /// <summary>
+    /// Whether the folder <paramref name="name"/> in an open directory can be listed. False when that is refused (no
+    /// permission, as for lost+found at the top of a disk, or a folder of another user's); other errors are thrown.
+    /// </summary>
+    public static bool CanList(int dirFd, string name)
+    {
+        var fd = Libc.OpenAt(dirFd, name, Libc.O_RDONLY | Libc.O_DIRECTORY | Libc.O_NOFOLLOW | Libc.O_CLOEXEC, 0);
+        if (fd >= 0)
+        {
+            Libc.Close(fd);
+
+            return true;
+        }
+
+        var errno = Marshal.GetLastPInvokeError();
+
+        return errno is Libc.EACCES or Libc.EPERM ? false : throw new LinuxIoException(errno, "open");
     }
 
     /// <summary>Whether an open folder is the root of a mount; null if the kernel does not say (before Linux 5.8).</summary>
@@ -170,7 +194,8 @@ internal static unsafe class LinuxFs
     /// no such entry. The handle is opened first and everything is read from it, so the ID and the
     /// other values always belong to the same object.
     /// </summary>
-    public static bool TryDescribeAt(int dirFd, string name, out NodeStat stat)
+    /// <param name="idOnlyOnDevice">See <see cref="Describe(int, ulong?)"/>.</param>
+    public static bool TryDescribeAt(int dirFd, string name, out NodeStat stat, ulong? idOnlyOnDevice = null)
     {
         SafeFd fd;
         try
@@ -185,7 +210,7 @@ internal static unsafe class LinuxFs
 
         using (fd)
         {
-            stat = Describe(fd);
+            stat = Describe(fd.Value, idOnlyOnDevice);
             return true;
         }
     }

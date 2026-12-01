@@ -27,4 +27,31 @@ internal static class SyncExclusions
         // Not a link or special file, not the start of another file system or btrfs subvolume, not the Trash.
         return entry.Kind != NodeKind.Other && entry.Device == containingDevice && !(inSyncRoot && IsDesktopTrash(name));
     }
+
+    /// <summary>
+    /// Describes the entry <paramref name="name"/> of an open folder, if it takes part in sync. A folder that cannot be
+    /// listed (no permission: lost+found at the top of a disk, another user's folder) does not, as a link does not:
+    /// Proton's engine removes nothing from the Drive while any folder waits to be listed, so one such folder would stop
+    /// every deletion in the sync folder from going up. The start of another file system is left out before its file
+    /// ID is read, which FUSE, NFS and CIFS may not give.
+    /// </summary>
+    /// <param name="unreadable">Set when the entry is a folder left out because it cannot be listed.</param>
+    /// <returns>False if there is no such entry, or it does not take part in sync.</returns>
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable)
+    {
+        unreadable = false;
+        if (!LinuxFs.TryDescribeAt(dirFd, name, out stat, idOnlyOnDevice: containingDevice) || !IsSyncable(name, stat, containingDevice, inSyncRoot))
+        {
+            return false;
+        }
+
+        if (stat.Kind == NodeKind.Directory && !LinuxFs.CanList(dirFd, name))
+        {
+            unreadable = true;
+
+            return false;
+        }
+
+        return true;
+    }
 }

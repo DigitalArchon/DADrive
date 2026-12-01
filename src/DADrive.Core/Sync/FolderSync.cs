@@ -66,6 +66,7 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly Func<long, string, string?>? _uploadRefusal;
     private readonly ILogger _logger;
     private SyncAgent? _agent;
+    private SkippedEntries? _skipped;
 
     public FolderSync(
         SyncFolder folder,
@@ -103,7 +104,13 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     public event EventHandler<string?>? WatchingProblem;
 
+    /// <summary>Raised when what the folder's listings leave out, that the user would expect synced, changes.</summary>
+    public event EventHandler? SkippedChanged;
+
     public SyncFolder Folder => _folder;
+
+    /// <summary>What the folder's listings leave out that the user would expect synced, in words; null if nothing.</summary>
+    public string? Skipped => _skipped?.Describe();
 
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
 
@@ -125,6 +132,8 @@ public sealed class FolderSync : IAsyncDisposable
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
         var furtherNames = new FurtherNames();
+        _skipped = new SkippedEntries(_folder.LocalPath);
+        _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         var userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
@@ -146,7 +155,7 @@ public sealed class FolderSync : IAsyncDisposable
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
             new GuardedLocalFileSystemClientFactory(
-                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames),
+                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped),
                 _gate,
                 _folder.Id,
                 LocalTreeCounter.Count,

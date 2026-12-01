@@ -128,6 +128,35 @@ public sealed class LocalChangeTests
     }
 
     [Fact]
+    public async Task A_folder_that_cannot_be_read_does_not_stop_deletions_elsewhere_from_reaching_the_drive()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");
+
+        // As lost+found at the top of a disk is (root's, mode 700), or any folder of another user's.
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            x.WriteLocal("a.txt", "a");
+            x.WriteLocal("b.txt", "b");
+            Directory.CreateDirectory(x.Local("locked"));
+            x.WriteLocal("locked/inside.txt", "inside");
+            File.SetUnixFileMode(x.Local("locked"), UnixFileMode.None);
+        });
+        try
+        {
+            await h.WaitUntilAsync(() => h.Drive.Snapshot().ContainsKey("a.txt") && h.Drive.Snapshot().ContainsKey("b.txt"), "the readable files uploaded");
+
+            File.Delete(h.Local("a.txt"));
+
+            await h.WaitUntilAsync(() => h.Drive.TrashSnapshot().ContainsKey("a.txt"), "the deleted file in the Drive's trash");
+            Assert.DoesNotContain(h.Drive.Snapshot().Keys, k => k.StartsWith("locked", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.SetUnixFileMode(h.Local("locked"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
     public async Task Symbolic_links_stay_local_and_are_left_alone()
     {
         await using var h = await EngineHarness.StartAsync(x =>

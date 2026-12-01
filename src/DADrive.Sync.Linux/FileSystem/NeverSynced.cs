@@ -32,7 +32,7 @@ internal static class NeverSynced
 
         foreach (var name in names)
         {
-            if (!LinuxFs.TryDescribeAt(folder.Value, name, out var entry))
+            if (!LinuxFs.TryDescribeAt(folder.Value, name, out var entry, idOnlyOnDevice: device))
             {
                 // Gone since it was listed.
                 continue;
@@ -55,6 +55,11 @@ internal static class NeverSynced
 
             if (entry.Kind == NodeKind.Directory)
             {
+                if (!LinuxFs.CanList(folder.Value, name))
+                {
+                    return "a folder that cannot be read";
+                }
+
                 using var inner = LinuxFs.OpenDirectory(folder.Value, name);
                 if (FindIn(inner, device, cancellationToken) is { } below)
                 {

@@ -34,6 +34,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 {
     private const int MaxActivity = 300;
 
+    /// <summary>The most folders that failed to list kept track of, over all sync folders.</summary>
+    private const int ListingFailuresKept = 1000;
+
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
 
@@ -59,6 +62,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private readonly IDetailedLog? _detailedLog;
     private readonly Lock _lock = new();
     private readonly Dictionary<int, FolderSync> _engines = [];
+
+    /// <summary>Folders the engines could not list, since when and why; the most kept is <see cref="ListingFailuresKept"/>.</summary>
+    private readonly Dictionary<(int FolderId, string Path), (DateTime Since, string Reason)> _listingFailures = [];
 
     /// <summary>Each running folder's content record (what its files held when last seen whole).</summary>
     private readonly Dictionary<int, ContentRecords> _content = [];
@@ -165,6 +171,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>How long after the start the change journal's old history is first dropped. Shorter in tests.</summary>
     internal static TimeSpan JournalPruneDelay { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a folder must keep failing to be listed before the user is told.</summary>
+    internal static TimeSpan ListingFailureShownAfter { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>How often the time each sync folder's engine runs is counted (<see cref="RemovalGate.CountRunningTime"/>).</summary>
     internal static TimeSpan RunningTimeStep { get; set; } = TimeSpan.FromMinutes(1);
@@ -394,7 +403,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.Paused,
                     FolderStatusOf(f),
                     _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
-                    declined.GetValueOrDefault(f.Id)))
+                    declined.GetValueOrDefault(f.Id),
+                    NotSyncedIn(f.Id)))
                 .ToList();
 
             var heldFolders = Gate.HeldFolderRemovals.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
@@ -1687,6 +1697,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             (fileId, path) => UploadRefusal(folder.Id, fileId, path));
 
         engine.StatusChanged += (_, _) => OnChanged();
+        engine.SkippedChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
         engine.WatchingProblem += (_, problem) =>
         {
@@ -1784,6 +1795,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _engines.Remove(folderId, out engine);
             _folderProblems.Remove(folderId);
+            foreach (var failure in _listingFailures.Keys.Where(k => k.FolderId == folderId).ToList())
+            {
+                _listingFailures.Remove(failure);
+            }
         }
 
         var stopped = engine is null || await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
@@ -2342,6 +2357,59 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Keeps track of folders the engine could not list. Proton's engine removes nothing, in the whole sync folder, while
+    /// one waits to be listed, so one that keeps failing is worth telling the user about (a moment's failure is not).
+    /// </summary>
+    private void RecordListing(int folderId, SyncActivityItem<long> item)
+    {
+        var path = item.RelativeParentFolderPath is { Length: > 0 } parent ? Path.Combine(parent, item.Name) : item.Name;
+        var changed = false;
+        lock (_lock)
+        {
+            if (item.Status is SyncActivityItemStatus.Failed)
+            {
+                if (_listingFailures.Count < ListingFailuresKept)
+                {
+                    _listingFailures.TryAdd((folderId, path), (DateTime.UtcNow, Failures.Describe(item.ErrorCode, item.ErrorMessage)));
+                }
+            }
+            else if (item.Status is SyncActivityItemStatus.Succeeded or SyncActivityItemStatus.Skipped)
+            {
+                changed = _listingFailures.Remove((folderId, path));
+            }
+        }
+
+        if (changed)
+        {
+            OnChanged();
+        }
+    }
+
+    /// <summary>What a sync folder's engine cannot list or leaves out, in words for the user; null if nothing. Called under the lock.</summary>
+    private string? NotSyncedIn(int folderId)
+    {
+        var parts = new List<string>();
+        if (_engines.TryGetValue(folderId, out var engine) && engine.Skipped is { } skipped)
+        {
+            parts.Add(skipped);
+        }
+
+        var failing = _listingFailures
+            .Where(f => f.Key.FolderId == folderId && DateTime.UtcNow - f.Value.Since >= ListingFailureShownAfter)
+            .OrderBy(f => f.Key.Path, StringComparer.Ordinal)
+            .ToList();
+        if (failing.Count > 0)
+        {
+            var (path, reason) = (failing[0].Key.Path, failing[0].Value.Reason);
+            parts.Add(failing.Count == 1
+                ? $"A folder could not be read: {path} ({reason}). Until it can, nothing removed on one side is removed on the other, anywhere in this sync folder."
+                : $"{failing.Count} folders could not be read, {path} among them ({reason}). Until they can, nothing removed on one side is removed on the other, anywhere in this sync folder.");
+        }
+
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
     private async Task PruneJournalDailyAsync()
     {
         try
@@ -2374,6 +2442,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         if (item.ActivityType is SyncActivityType.FetchUpdates)
         {
+            RecordListing(folderId, item);
+
             return;
         }
 

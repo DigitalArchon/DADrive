@@ -47,10 +47,12 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly IContentWitness? _contentWitness;
     private readonly long _syncRootId;
     private readonly FurtherNames? _furtherNames;
+    private readonly SkippedEntries? _skipped;
 
     /// <param name="contentWitness">Told the hashes of every file read for an upload or written from a download.</param>
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only. 0 if not known.</param>
     /// <param name="furtherNames">The sync folder's further names (hard links), kept by its watcher: left out of listings.</param>
+    /// <param name="skipped">Told what each listing leaves out that the user would expect synced.</param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -59,11 +61,13 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         ILoggerFactory loggerFactory,
         IContentWitness? contentWitness = null,
         long syncRootId = 0,
-        FurtherNames? furtherNames = null)
+        FurtherNames? furtherNames = null,
+        SkippedEntries? skipped = null)
     {
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
         _furtherNames = furtherNames;
+        _skipped = skipped;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -111,15 +115,24 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         ThrowIfNot(NodeKind.Directory, directoryStat, info.Id);
         ThrowIfIdentityMismatch(directoryStat.Id, info.Id);
 
-        var names = Errors.Mapped(() => LinuxFs.ReadNames(directory), info.Id);
+        var badNames = 0;
+        var names = Errors.Mapped(() => LinuxFs.ReadNames(directory, () => badNames++), info.Id);
+        var unreadable = new List<string>();
+        var inSyncRoot = IsSyncRoot(directoryStat.Id);
 
         foreach (var name in names)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             NodeStat stat = default;
-            if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(directory.Value, name, out stat), info.Id) || !SyncExclusions.IsSyncable(name, stat, directoryStat.Device, IsSyncRoot(directoryStat.Id)))
+            var cannotList = false;
+            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList), info.Id))
             {
+                if (cannotList)
+                {
+                    unreadable.Add(name);
+                }
+
                 continue;
             }
 
@@ -131,6 +144,9 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
             yield return ToNodeInfo(stat, name).WithParentId(directoryStat.Id);
         }
+
+        // Listed whole: what it left out is told, replacing what the last listing of it said.
+        _skipped?.Listed(info.Path, unreadable, badNames);
     }
 
     public Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)
@@ -526,7 +542,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)
     {
         NodeStat stat = default;
-        if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(parent.Value, name, out stat), id) || !SyncExclusions.IsSyncable(name, stat, parentStat.Device, IsSyncRoot(parentStat.Id)))
+        if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(parent.Value, name, parentStat.Device, IsSyncRoot(parentStat.Id), out stat, out _), id))
         {
             throw new FileSystemClientException<long>("Could not find file system object at the provided path", FileSystemErrorCode.PathNotFound, id);
         }

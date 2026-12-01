@@ -105,7 +105,12 @@ are synced to the other. Some details:
   - at the top of a sync folder only: `.Trash` and `.Trash-` followed by anything, where the
     desktop Trash of a disk lives. Anywhere below, these are ordinary names.
   - symbolic links, special files, and other disks or btrfs subvolumes mounted inside a sync
-    folder.
+    folder (FUSE mounts such as Cryptomator or sshfs, and network shares, included).
+  - folders you cannot read, such as `lost+found` at the top of a disk, or another user's
+    folder; and names that are not valid text (UTF-8), common in old archives (Latin-1 or
+    Shift-JIS names). The folder's card says what of these it holds. Should a folder you can
+    read fail to be listed for more than two minutes, the card says that too: until it can be
+    listed, Proton's engine passes on no removal in that sync folder, in either direction.
 - A file with more than one name in a sync folder (a hard link) is synced under one of them,
   the first DA Drive came across; its other names are left alone, and a change made through
   one of them is synced as a change to the file. If the name it is synced under goes, the file

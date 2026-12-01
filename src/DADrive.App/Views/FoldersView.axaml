@@ -124,6 +124,7 @@
                     </StackPanel>
                   </Grid>
                   <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
+                  <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                   <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasDeclined}">
                     <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
                     <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />

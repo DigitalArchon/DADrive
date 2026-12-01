@@ -69,7 +69,8 @@ public sealed record FolderInfo(
     bool Paused,
     FolderStatus Status,
     string? Problem,
-    int Declined = 0);
+    int Declined = 0,
+    string? NotSynced = null);
 
 public sealed record ActivityInfo(
     int FolderId,

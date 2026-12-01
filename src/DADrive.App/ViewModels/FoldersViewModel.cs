@@ -32,6 +32,11 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public bool HasDeclined => Info.Declined > 0;
 
+    /// <summary>What in the folder is not synced (folders that cannot be read, names that are not valid text); null if nothing.</summary>
+    public string? NotSynced => Info.NotSynced;
+
+    public bool HasNotSynced => Info.NotSynced is not null;
+
     public string PauseLabel => Info.Paused ? "Resume" : "Pause";
 
     public string StatusText => Info.Status switch

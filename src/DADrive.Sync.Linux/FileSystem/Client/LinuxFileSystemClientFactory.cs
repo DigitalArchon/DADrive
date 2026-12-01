@@ -17,9 +17,11 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
     private readonly IContentWitness? _contentWitness;
     private readonly long _syncRootId;
     private readonly FurtherNames? _furtherNames;
+    private readonly SkippedEntries? _skipped;
 
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only.</param>
     /// <param name="furtherNames">The sync folder's further names, kept by its watcher: left out of listings.</param>
+    /// <param name="skipped">Told what listings leave out that the user would expect synced.</param>
     public LinuxFileSystemClientFactory(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -28,11 +30,13 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
         ILoggerFactory loggerFactory,
         IContentWitness? contentWitness = null,
         long syncRootId = 0,
-        FurtherNames? furtherNames = null)
+        FurtherNames? furtherNames = null,
+        SkippedEntries? skipped = null)
     {
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
         _furtherNames = furtherNames;
+        _skipped = skipped;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -42,7 +46,7 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
 
     public IFileSystemClient<long> CreateClassicClient()
     {
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped);
     }
 
     /// <summary>Files that exist only as placeholders until opened are a virtual drive by another name. DA Drive does not have one.</summary>
