@@ -295,12 +295,25 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         var id = Math.Max(from, 1);
         while (Directory.Exists(Path.Combine(_paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
-            || _vault?.Read(ContentRecords.ItemName(id)) is not null)
+            || HasContentRecord(id))
         {
             id++;
         }
 
         return id;
+
+        // A record that cannot be read is still there: the number stays taken.
+        bool HasContentRecord(int folderId)
+        {
+            try
+            {
+                return _vault?.Read(ContentRecords.ItemName(folderId)) is not null;
+            }
+            catch (Exception ex) when (ex is VaultItemUnreadableException or IOException)
+            {
+                return true;
+            }
+        }
     }
 
     /// <summary>What is held for the user's answer, as it is now, for saving.</summary>
