@@ -109,6 +109,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     private bool _backendReady;
     private string? _accountNotice;
     private CancellationTokenSource? _signIn;
+
+    /// <summary>
+    /// Whether <see cref="StartAsync"/> has ended. Until then the stored session may still be resumed (opening the keyring
+    /// can wait minutes for the user), so a sign-in is not taken: it would make a second session beside it.
+    /// </summary>
+    private volatile bool _startEnded;
     private string? _signInUrl;
     private string? _signInError;
     private bool _signInCancelled;
@@ -182,6 +188,19 @@ public sealed partial class DADriveService : IAsyncDisposable
     internal static TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
 
     public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _startEnded = true;
+            OnChanged();
+        }
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
         _paths.EnsureExist();
         ClearRestoreDownloads();
@@ -438,7 +457,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _signInUrl,
                     _signInError,
                     _storage?.UsedBytes,
-                    _storage?.TotalBytes),
+                    _storage?.TotalBytes,
+                    !_startEnded),
                 folders,
                 [.. _activity],
                 heldFolders,
@@ -491,6 +511,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     public Task BeginSignInAsync()
     {
+        if (!_startEnded)
+        {
+            throw new ServiceException("DA Drive is still starting: if your desktop asks to unlock its keyring, unlock it. Then sign in, if you still need to.");
+        }
+
         if (_backend is not null)
         {
             throw new ServiceException("Already signed in");
@@ -1401,13 +1426,23 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private async Task UseBackendAsync(IDriveBackend backend, CancellationToken cancellationToken)
     {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_backend is not null)
+        {
+            // Never two accounts' sessions at once: the engines of the one in use could no longer be stopped.
+            _changes.Release();
+            _logger.LogWarning("A second session was refused: one is already in use");
+            await backend.DisposeAsync().ConfigureAwait(false);
+
+            throw new ServiceException("Already signed in");
+        }
+
         backend.ConnectionChanged += OnBackendConnectionChanged;
         backend.HeldItemsChanged += OnHeldItemsChanged;
         backend.Ended += OnBackendEnded;
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
 
-        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             KeepFoldersToTheirAccount(backend);

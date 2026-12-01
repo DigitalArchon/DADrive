@@ -13,7 +13,15 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     private string? _openedUrl;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSignIn))]
     public partial bool SignInInProgress { get; set; }
+
+    /// <summary>The service is still starting (perhaps waiting for the keyring): a session stored may yet be resumed.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSignIn))]
+    public partial bool Starting { get; set; }
+
+    public bool CanSignIn => !SignInInProgress && !Starting;
 
     [ObservableProperty]
     public partial string? SignInUrl { get; set; }
@@ -30,6 +38,7 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     public void Update(ServiceState state)
     {
         SignInInProgress = state.Account.SignInInProgress;
+        Starting = state.Account.Starting;
         SignInUrl = state.Account.SignInUrl;
         SignInError = state.Account.SignInError;
         IsTestDrive = state.Account.BackendKind == "test";

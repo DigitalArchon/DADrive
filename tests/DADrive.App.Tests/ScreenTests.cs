@@ -28,6 +28,22 @@ public sealed class ScreenTests
         await Task.CompletedTask;
     });
 
+    [Fact]
+    public Task While_the_service_starts_there_is_no_sign_in_to_press() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { Starting = true } });
+        var (window, model) = Headless.Open(service);
+
+        Assert.True(model.ShowWelcome);
+        Assert.False(model.Welcome.CanSignIn);
+        Headless.Screenshot(window, "01b-starting");
+
+        service.Set(FakeService.SignedOut());
+        Assert.True(model.Welcome.CanSignIn);
+        await Task.CompletedTask;
+    });
+
     [Theory]
     [InlineData("light")]
     [InlineData("dark")]

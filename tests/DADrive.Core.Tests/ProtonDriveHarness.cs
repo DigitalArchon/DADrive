@@ -69,18 +69,7 @@ internal sealed class ProtonDriveHarness : IDisposable
     /// <summary>The whole service, signed in (or, when restarted, resuming the session it kept).</summary>
     public async Task<DADriveService> StartServiceAsync(bool signIn = true)
     {
-        var service = new DADriveService(
-            Paths,
-            new ProtonBackendProvider(Log.Factory(), Settings()),
-            Keyring,
-            Log.Factory(),
-            new FolderSyncOptions
-            {
-                Trash = new DesktopTrash(TrashPath),
-                MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
-                EventsPollingInterval = TimeSpan.FromSeconds(1),
-                Integrity = Integrity,
-            });
+        var service = CreateService();
 
         await service.StartAsync(Ct);
         if (!signIn)
@@ -96,6 +85,23 @@ internal sealed class ProtonDriveHarness : IDisposable
         await WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in");
 
         return service;
+    }
+
+    /// <summary>The whole service, not started.</summary>
+    public DADriveService CreateService()
+    {
+        return new DADriveService(
+            Paths,
+            new ProtonBackendProvider(Log.Factory(), Settings()),
+            Keyring,
+            Log.Factory(),
+            new FolderSyncOptions
+            {
+                Trash = new DesktopTrash(TrashPath),
+                MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
+                EventsPollingInterval = TimeSpan.FromSeconds(1),
+                Integrity = Integrity,
+            });
     }
 
     public Task WaitUntilAsync(Func<bool> condition, string what) => WaitUntilAsync(() => Task.FromResult(condition()), what);

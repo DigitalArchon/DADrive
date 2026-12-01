@@ -59,7 +59,8 @@ public sealed record AccountInfo(
     string? SignInUrl,
     string? SignInError,
     long? UsedBytes,
-    long? TotalBytes);
+    long? TotalBytes,
+    bool Starting = false);
 
 public sealed record FolderInfo(
     int Id,

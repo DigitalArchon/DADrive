@@ -17,7 +17,22 @@ internal sealed class MemoryKeyring : ISecretStore
 {
     private readonly Dictionary<string, string> _secrets = [];
 
-    public Task<string?> LookupAsync(string name, CancellationToken cancellationToken) => Task.FromResult(_secrets.GetValueOrDefault(name));
+    /// <summary>When set, a lookup waits for it, as a locked keyring waits for the user to unlock it.</summary>
+    public TaskCompletionSource? Locked { get; set; }
+
+    /// <summary>Completed once a lookup is waiting on <see cref="Locked"/>.</summary>
+    public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<string?> LookupAsync(string name, CancellationToken cancellationToken)
+    {
+        if (Locked is { } locked)
+        {
+            Asked.TrySetResult();
+            await locked.Task.WaitAsync(cancellationToken);
+        }
+
+        return _secrets.GetValueOrDefault(name);
+    }
 
     public Task StoreAsync(string name, string label, string secret, CancellationToken cancellationToken)
     {

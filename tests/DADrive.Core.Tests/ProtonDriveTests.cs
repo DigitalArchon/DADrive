@@ -50,6 +50,30 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task A_sign_in_is_refused_while_the_keyring_has_not_answered_and_the_stored_session_then_resumes()
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+
+        // At login, the wallet asks to be unlocked; the user clicks "Sign in" in the meantime.
+        _drive.Keyring.Locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var service = _drive.CreateService();
+        var starting = service.StartAsync(Ct);
+        await _drive.Keyring.Asked.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(service.GetState().Account.Starting);
+        Assert.False(service.GetState().Account.SignedIn);
+        await Assert.ThrowsAsync<ServiceException>(() => service.BeginSignInAsync());
+
+        // Unlocked: the session kept is resumed, the one and only.
+        _drive.Keyring.Locked.SetResult();
+        await starting;
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "the session resumed");
+        Assert.False(service.GetState().Account.Starting);
+        Assert.False(service.GetState().Account.SignInInProgress);
+        await Assert.ThrowsAsync<ServiceException>(() => service.BeginSignInAsync());
+    }
+
+    [Fact]
     public async Task A_sync_folder_goes_both_ways_through_Protons_engine()
     {
         await using var service = await _drive.StartServiceAsync();

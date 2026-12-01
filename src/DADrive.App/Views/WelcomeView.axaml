@@ -21,7 +21,13 @@
         <TextBlock Classes="wrap small" Text="Test Drive: signing in makes a small sample Drive on this computer, for trying DA Drive out. Nothing leaves this computer." />
       </Border>
 
-      <StackPanel Spacing="10" IsVisible="{Binding !SignInInProgress}">
+      <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding Starting}">
+        <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" Margin="10,0,0,0" Classes="wrap" VerticalAlignment="Center"
+                   Text="Starting… If your desktop asks to unlock its keyring (or wallet), unlock it." />
+      </Grid>
+
+      <StackPanel Spacing="10" IsVisible="{Binding CanSignIn}">
         <Button Classes="accent" Padding="18,10" Command="{Binding SignInCommand}">
           <TextBlock Text="Sign in with your browser" FontWeight="SemiBold" />
         </Button>
