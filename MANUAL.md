@@ -179,7 +179,9 @@ DA Drive's first rule is not to lose your files.
   removed on the Drive because you removed it locally goes to Proton's trash, and Proton keeps
   the old versions of a file replaced there. One of Proton's patches is changed so that a
   failed move to the Trash never falls back to deleting the file for good; if the Trash cannot
-  be used, the file stays as it is and the download waits. In a btrfs subvolume you made
+  be used, the file stays as it is and the download waits, and the folder's card says so.
+  What sync puts in the Trash stays there until you empty it: a large file changed often on
+  another device adds its old version each time. In a btrfs subvolume you made
   inside another (not mounted on its own), file managers show no Trash, so what is removed
   there is copied into your home Trash, quickly where btrfs can share the content, and only
   then removed.
@@ -542,6 +544,7 @@ to anyone.
   12. taking an item's time only from its signed attributes, never the server's own;
   13. telling DA Drive when a held item reads correctly, or is removed, so that it leaves the
       list;
+  14. telling names apart by case, as Linux and the Drive do;
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.

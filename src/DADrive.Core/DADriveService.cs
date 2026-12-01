@@ -66,6 +66,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Folders the engines could not list, since when and why; the most kept is <see cref="ListingFailuresKept"/>.</summary>
     private readonly Dictionary<(int FolderId, string Path), (DateTime Since, string Reason)> _listingFailures = [];
 
+    /// <summary>Sync folders for which no Trash can be used, with why (checked as each engine starts).</summary>
+    private readonly Dictionary<int, string> _trashProblems = [];
+
     /// <summary>Each running folder's content record (what its files held when last seen whole).</summary>
     private readonly Dictionary<int, ContentRecords> _content = [];
 
@@ -2031,8 +2034,18 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         // Looked at before taking the lock: the disk may be slow, or gone.
         var inPlace = started || new LinuxRootInspector().IsInPlace(folder.Root);
+        var trashProblem = started ? (_folderOptions.Trash ?? new DesktopTrash()).Check(folder.LocalPath) : null;
         lock (_lock)
         {
+            if (trashProblem is null)
+            {
+                _trashProblems.Remove(folder.Id);
+            }
+            else
+            {
+                _trashProblems[folder.Id] = trashProblem;
+            }
+
             if (started)
             {
                 _engines[folder.Id] = engine;
@@ -2695,6 +2708,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     private string? NotSyncedIn(int folderId)
     {
         var parts = new List<string>();
+        if (_trashProblems.TryGetValue(folderId, out var trashProblem))
+        {
+            parts.Add(trashProblem);
+        }
+
         if (_engines.TryGetValue(folderId, out var engine) && engine.Skipped is { } skipped)
         {
             parts.Add(skipped);

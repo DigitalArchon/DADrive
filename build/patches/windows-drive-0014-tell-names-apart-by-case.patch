@@ -1,0 +1,18 @@
+# Compares names as Linux and the Drive do, case included. Proton's engine, made for Windows, compared them without
+# regard to case: two local files differing only in case were a name clash, and one of them was renamed.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Trees/FileSystem/FileSystemTree.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Trees/FileSystem/FileSystemTree.cs
+index 1561c76..07bc910 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Trees/FileSystem/FileSystemTree.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Trees/FileSystem/FileSystemTree.cs
+@@ -35,7 +35,9 @@ public class FileSystemTree<TTree, TNode, TModel, TId>
+         Operations = new FileSystemTreeOperations<TTree, TNode, TModel, TId>((TTree)this);
+     }
+ 
+-    public IEqualityComparer<string> NameEqualityComparer { get; } = StringComparer.OrdinalIgnoreCase;
++    // DA Drive: names are told apart as Linux and the Drive tell them apart, case included. Compared without regard to
++    // case, "Makefile" beside "makefile" was a name clash, and one of the user's files was renamed.
++    public IEqualityComparer<string> NameEqualityComparer { get; } = StringComparer.Ordinal;
+ 
+     public FileSystemTreeOperations<TTree, TNode, TModel, TId> Operations { get; }
+ 

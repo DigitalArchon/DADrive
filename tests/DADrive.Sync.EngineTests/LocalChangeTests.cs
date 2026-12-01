@@ -128,6 +128,41 @@ public sealed class LocalChangeTests
     }
 
     [Fact]
+    public async Task Two_names_that_differ_only_in_case_are_two_files()
+    {
+        // Linux tells them apart, and so does the Drive; Proton's engine, made for Windows, did not.
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            x.WriteLocal("Makefile", "upper");
+            x.WriteLocal("makefile", "lower");
+        });
+        await h.ConvergeAsync();
+
+        Assert.Equal(["Makefile", "makefile"], h.Drive.Snapshot().Keys);
+        Assert.Equal(("upper", "lower"), (h.Drive.Snapshot()["Makefile"], h.Drive.Snapshot()["makefile"]));
+        Assert.Equal(["Makefile", "makefile"], h.LocalSnapshot().Keys);
+    }
+
+    [Fact]
+    public async Task A_file_made_beside_a_synced_one_of_the_same_name_in_another_case_is_a_new_file()
+    {
+        await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("Notes.txt", "the notes"));
+        await h.ConvergeAsync();
+        var notesId = h.Drive.IdOf("Notes.txt");
+
+        // Made while DA Drive is stopped: read first at the start, it must not be taken for an edit of the other.
+        await h.StopAgentAsync();
+        h.WriteLocal("notes.txt", "other notes");
+        await h.StartAgentAsync();
+        await h.ConvergeAsync();
+
+        Assert.Equal(notesId, h.Drive.IdOf("Notes.txt"));
+        Assert.Equal("the notes", h.Drive.Snapshot()["Notes.txt"]);
+        Assert.Equal("other notes", h.Drive.Snapshot()["notes.txt"]);
+        Assert.Equal(1, h.Drive.RevisionCountOf("Notes.txt"));
+    }
+
+    [Fact]
     public async Task A_folder_that_cannot_be_read_does_not_stop_deletions_elsewhere_from_reaching_the_drive()
     {
         Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");

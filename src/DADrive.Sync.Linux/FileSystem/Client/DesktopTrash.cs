@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using DADrive.Sync.Linux.Interop;
 
@@ -33,6 +34,9 @@ public sealed unsafe class DesktopTrash
 {
     private const uint StickyBit = 0x200;
     private const int MaxNameAttempts = 1000;
+
+    /// <summary>How many names in the Trash are numbered (".2" to ".10") before the rest take a random part.</summary>
+    private const int NumberedNames = 10;
     private const string InfoSuffix = ".trashinfo";
 
     private readonly string _homeTrashPath;
@@ -257,11 +261,13 @@ public sealed unsafe class DesktopTrash
             return name;
         }
 
-        // "report.pdf" becomes "report.2.pdf", as file managers do.
+        // "report.pdf" becomes "report.2.pdf", as file managers do; past the tenth, "report.3f9a2c71.pdf". A file replaced
+        // often (each old version goes to the Trash) would otherwise run out of names, and every download of it fail.
+        var part = attempt < NumberedNames ? (attempt + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
         var extension = Path.GetExtension(name);
-        var candidate = $"{Path.GetFileNameWithoutExtension(name)}.{attempt + 1}{extension}";
+        var candidate = $"{Path.GetFileNameWithoutExtension(name)}.{part}{extension}";
 
-        return Encoding.UTF8.GetByteCount(candidate) + InfoSuffix.Length <= NameValidator.MaxNameBytes ? candidate : $"trashed.{attempt + 1}";
+        return Encoding.UTF8.GetByteCount(candidate) + InfoSuffix.Length <= NameValidator.MaxNameBytes ? candidate : $"trashed.{part}";
     }
 
     /// <summary>Percent-encodes a path the way the specification asks: everything but unreserved characters and "/".</summary>
@@ -347,6 +353,34 @@ public sealed unsafe class DesktopTrash
     /// <summary>Opens the Trash folder for the item, creating it if needed.</summary>
     /// <param name="topDirectoryPath">Null for the home Trash; otherwise the path of the top folder the Trash belongs to.</param>
     /// <param name="byCopy">The item is to be copied there, then removed: it cannot be renamed into a Trash file managers show.</param>
+    /// <summary>
+    /// Whether what sync removes or replaces in a folder can go to a Trash: the Trash it would use is found (made, if
+    /// need be, as a file manager would) and a record written to it and removed. Null if it can; otherwise why not, in
+    /// words for the user.
+    /// </summary>
+    public string? Check(string folderPath)
+    {
+        try
+        {
+            using var folder = LinuxFs.OpenDirectory(Libc.AT_FDCWD, folderPath);
+            var device = LinuxFs.StatRaw(folder).Device;
+            using var trash = OpenTrashFor(folder, device, out _, out _);
+            using var info = LinuxFs.Open(trash.Value, "info", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
+            var probe = $".dadrive-check-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6))}";
+            using (LinuxFs.Open(info.Value, probe, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "trash", mode: 0x180))
+            {
+            }
+
+            _ = Libc.UnlinkAt(info.Value, probe, 0);
+
+            return null;
+        }
+        catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
+        {
+            return "No Trash can be used for this folder (one cannot be made or written at the top of its disk, or in your home folder), so sync removes and replaces nothing here: changes from your Drive to files here wait.";
+        }
+    }
+
     private SafeFd OpenTrashFor(SafeFd parent, ulong device, out string? topDirectoryPath, out bool byCopy)
     {
         topDirectoryPath = null;

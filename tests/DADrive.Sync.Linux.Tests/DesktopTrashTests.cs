@@ -77,6 +77,39 @@ public sealed class DesktopTrashTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(subvolume, $".Trash-{Libc.GetUid()}")));
     }
 
+    [Fact]
+    public void A_name_can_go_to_the_Trash_any_number_of_times()
+    {
+        // Each old version of a file that changes often goes to the Trash under its name: the names never run out.
+        var homeTrash = _folder.Combine("Trash");
+        var trash = new DesktopTrash(homeTrash);
+        var path = _folder.Combine("report.pdf");
+        for (var i = 0; i < 30; i++)
+        {
+            File.WriteAllText(path, $"version {i}");
+            MoveToTrash(trash, path);
+        }
+
+        var names = Directory.GetFiles(Path.Combine(homeTrash, "files")).Select(Path.GetFileName).ToList();
+        Assert.Equal(30, names.Count);
+        Assert.Contains("report.pdf", names);
+        Assert.Contains("report.10.pdf", names);
+        Assert.Equal(20, names.Count(n => System.Text.RegularExpressions.Regex.IsMatch(n!, @"^report\.[0-9a-f]{8}\.pdf$")));
+        Assert.Equal(30, Directory.GetFiles(Path.Combine(homeTrash, "info"), "*.trashinfo").Length);
+    }
+
+    [Fact]
+    public void A_folder_whose_Trash_can_be_used_checks_out_and_the_check_leaves_nothing_behind()
+    {
+        var homeTrash = _folder.Combine("Trash");
+        var folder = Directory.CreateDirectory(_folder.Combine("Sync here")).FullName;
+
+        Assert.Null(new DesktopTrash(homeTrash).Check(folder));
+        Assert.Empty(Directory.GetFiles(Path.Combine(homeTrash, "info")));
+
+        Assert.NotNull(new DesktopTrash(homeTrash).Check(_folder.Combine("not there")));
+    }
+
     private static void MoveToTrash(DesktopTrash trash, string path)
     {
         using var parent = LinuxFs.OpenDirectory(Libc.AT_FDCWD, Path.GetDirectoryName(path)!);
