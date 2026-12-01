@@ -26,7 +26,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Directory.CreateDirectory(_root);
 
         var nothing = new NoExtras();
-        _client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance);
+        _client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root));
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -54,6 +54,19 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(SomeTime, file.LastWriteTimeUtc);
         Assert.False(file.Attributes.HasFlag(FileAttributes.Directory));
         Assert.True(entries.Single(e => e.Name == "sub").Attributes.HasFlag(FileAttributes.Directory));
+    }
+
+    [Fact]
+    public async Task Below_the_top_of_the_sync_folder_a_folder_named_like_the_Trash_is_an_ordinary_folder()
+    {
+        // Such a name may come from the Drive. Left out here, it would be taken as removed and removed from the Drive.
+        Directory.CreateDirectory(In("sub", ".Trash-1000"));
+        Directory.CreateDirectory(In("sub", ".Trash"));
+        var sub = await _client.GetInfoAsync(Folder(In("sub")), Ct);
+
+        var entries = await _client.EnumerateAsync(Known(sub, In("sub")), Ct).ToListAsync(Ct);
+
+        Assert.Equal([".Trash", ".Trash-1000"], entries.Select(e => e.Name).Order(StringComparer.Ordinal));
     }
 
     [Fact]

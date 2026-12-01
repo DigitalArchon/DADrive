@@ -42,17 +42,21 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly DesktopTrash _trash;
     private readonly ILoggerFactory _loggerFactory;
     private readonly IContentWitness? _contentWitness;
+    private readonly long _syncRootId;
 
     /// <param name="contentWitness">Told the hashes of every file read for an upload or written from a download.</param>
+    /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only. 0 if not known.</param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
         IPhotoTagsGenerator photoTagsGenerator,
         DesktopTrash trash,
         ILoggerFactory loggerFactory,
-        IContentWitness? contentWitness = null)
+        IContentWitness? contentWitness = null,
+        long syncRootId = 0)
     {
         _contentWitness = contentWitness;
+        _syncRootId = syncRootId;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -107,7 +111,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             cancellationToken.ThrowIfCancellationRequested();
 
             NodeStat stat = default;
-            if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(directory.Value, name, out stat), info.Id) || !SyncExclusions.IsSyncable(name, stat, directoryStat.Device))
+            if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(directory.Value, name, out stat), info.Id) || !SyncExclusions.IsSyncable(name, stat, directoryStat.Device, IsSyncRoot(directoryStat.Id)))
             {
                 continue;
             }
@@ -444,11 +448,13 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
     }
 
+    private bool IsSyncRoot(long folderId) => _syncRootId != 0 && folderId == _syncRootId;
+
     /// <summary>Looks at an entry of an open folder. Anything that is not synced counts as not being there.</summary>
-    private static NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)
+    private NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)
     {
         NodeStat stat = default;
-        if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(parent.Value, name, out stat), id) || !SyncExclusions.IsSyncable(name, stat, parentStat.Device))
+        if (!Errors.Mapped(() => LinuxFs.TryDescribeAt(parent.Value, name, out stat), id) || !SyncExclusions.IsSyncable(name, stat, parentStat.Device, IsSyncRoot(parentStat.Id)))
         {
             throw new FileSystemClientException<long>("Could not find file system object at the provided path", FileSystemErrorCode.PathNotFound, id);
         }
@@ -456,7 +462,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         return stat;
     }
 
-    private static NodeStat CheckBeforeRemoval(SafeFd parent, NodeStat parentStat, string name, NodeInfo<long> info)
+    private NodeStat CheckBeforeRemoval(SafeFd parent, NodeStat parentStat, string name, NodeInfo<long> info)
     {
         var stat = DescribeEntry(parent, parentStat, name, info.Id);
 

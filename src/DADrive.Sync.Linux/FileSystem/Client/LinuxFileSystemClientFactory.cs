@@ -15,16 +15,20 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
     private readonly DesktopTrash _trash;
     private readonly ILoggerFactory _loggerFactory;
     private readonly IContentWitness? _contentWitness;
+    private readonly long _syncRootId;
 
+    /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only.</param>
     public LinuxFileSystemClientFactory(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
         IPhotoTagsGenerator photoTagsGenerator,
         DesktopTrash trash,
         ILoggerFactory loggerFactory,
-        IContentWitness? contentWitness = null)
+        IContentWitness? contentWitness = null,
+        long syncRootId = 0)
     {
         _contentWitness = contentWitness;
+        _syncRootId = syncRootId;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -34,7 +38,7 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
 
     public IFileSystemClient<long> CreateClassicClient()
     {
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId);
     }
 
     /// <summary>Files that exist only as placeholders until opened are a virtual drive by another name. DA Drive does not have one.</summary>

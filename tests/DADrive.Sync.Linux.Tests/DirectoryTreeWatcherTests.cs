@@ -229,6 +229,19 @@ public sealed class DirectoryTreeWatcherTests
     }
 
     [Fact]
+    public async Task Below_the_top_a_folder_named_like_the_Trash_is_watched_as_any_other()
+    {
+        using var h = await WatcherHarness.StartAsync(x => Directory.CreateDirectory(x.InRoot("docs")));
+
+        Directory.CreateDirectory(h.InRoot("docs", ".Trash"));
+        await h.SettleAsync();
+        File.WriteAllText(h.InRoot("docs", ".Trash", "kept.txt"), "x");
+
+        var events = await h.SettleAsync();
+        Assert.Contains(events, e => (e.Change, e.Name) == (WatcherChange.CreatedOrMovedTo, "kept.txt"));
+    }
+
+    [Fact]
     public async Task New_folders_are_watched_as_deep_as_they_go()
     {
         using var h = await WatcherHarness.StartAsync();

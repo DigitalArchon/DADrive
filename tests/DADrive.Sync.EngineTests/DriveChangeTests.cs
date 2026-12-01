@@ -42,5 +42,33 @@ public sealed class DriveChangeTests
         Assert.DoesNotContain(h.Drive.EngineActions, a => a.StartsWith("upload", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Drive_items_named_like_the_Trash_are_left_alone_at_the_top_and_synced_below_it()
+    {
+        await using var h = await EngineHarness.StartAsync();
+        await h.ConvergeAsync();
+
+        // Below the top of the sync folder: ordinary names.
+        h.Drive.CreateFolder("docs");
+        h.Drive.CreateFolder("docs/.Trash");
+        h.Drive.PutFile("docs/.Trash/kept.txt", "kept");
+        await h.ConvergeAsync();
+        Assert.Equal("kept", File.ReadAllText(h.Local("docs", ".Trash", "kept.txt")));
+
+        // At the top, where the desktop Trash can live: left out on both sides. Another change after it shows that the
+        // engine has seen it.
+        h.Drive.CreateFolder(".Trash-1000");
+        h.Drive.PutFile(".Trash-1000/old.txt", "old");
+        h.Drive.PutFile("docs/later.txt", "later");
+        await h.WaitUntilAsync(() => File.Exists(h.Local("docs", "later.txt")), "the later file");
+        await h.SettleAsync();
+
+        Assert.False(Directory.Exists(h.Local(".Trash-1000")));
+
+        // And nothing on the Drive was taken as removed here.
+        Assert.Empty(h.Drive.TrashSnapshot());
+        Assert.Equal("old", System.Text.Encoding.UTF8.GetString(h.Drive.ReadContent(h.Drive.IdOf(".Trash-1000/old.txt")!)));
+    }
+
     private static long TestFolderId(string path) => DADrive.Sync.Linux.Tests.TestFolder.IdOf(path);
 }

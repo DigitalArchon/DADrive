@@ -1,0 +1,23 @@
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+index da0bda4..c5b0e22 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/ItemExclusionFilter.cs
+@@ -38,7 +38,17 @@ internal sealed class ItemExclusionFilter : IItemExclusionFilter
+         bool ShouldBeIgnoredOnSyncRoot()
+         {
+             // Special Proton Drive folders on the replica root are ignored
+-            return _specialFolderNames.Contains(name, StringComparer.OrdinalIgnoreCase);
++            return _specialFolderNames.Contains(name, StringComparer.OrdinalIgnoreCase)
++                || IsDesktopTrash();
++        }
++
++        // DA Drive: on Linux the desktop Trash of a file system is a folder at its top (".Trash", or ".Trash-" and the user's
++        // number), and a sync folder can be the top of a file system. It is left out there, on both sides alike: synced,
++        // everything sync moves to the Trash would go straight back up, and an item of that name coming from the Drive,
++        // not seen locally, would be taken as removed here and removed from the Drive.
++        bool IsDesktopTrash()
++        {
++            return name == ".Trash" || name.StartsWith(".Trash-", StringComparison.Ordinal);
+         }
+     }
+ 

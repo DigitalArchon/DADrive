@@ -77,8 +77,16 @@ are synced to the other. Some details:
 
 - A file being written is left alone until it has not changed for a few seconds, then
   uploaded. The app shows it as waiting.
-- Files and folders whose names start with `.~` are the sync engine's own temporary files
-  and are never synced.
+- Some things are never synced, on either side:
+  - temporary files, as Proton's own app leaves them out: files whose names start with `.~`
+    (also the sync engine's own temporary files), `~$` or `~` and end in `.tmp`, and files
+    ending in `.tmp`, `.temp`, `.~tmp`, `.part`, `.partial`, `.download` or `.crdownload`;
+    folders called `.tmp.driveupload` or `.tmp.drivedownload`. Renaming a synced file to such a
+    name counts as removing it.
+  - at the top of a sync folder only: `.Trash` and `.Trash-` followed by anything, where the
+    desktop Trash of a disk lives. Anywhere below, these are ordinary names.
+  - symbolic links, special files, and other disks or btrfs subvolumes mounted inside a sync
+    folder.
 - If a sync folder is missing when DA Drive starts (an unplugged disk, a folder renamed
   while DA Drive was not running), that folder's syncing stops and you are asked. It is never
   taken as "everything in it was deleted".
@@ -428,6 +436,9 @@ to anyone.
   6. only address keys that unlock and carry a signed token;
   7. holding items that cannot be read, instead of stopping a folder or the change feed;
   8. holding items whose signatures fail;
+  9. trusting only signed metadata: the SHA-1 check always on, and no file type the server
+     sets renaming a file;
+  10. leaving out the desktop Trash at the top of a sync folder, on both sides;
   and one to Proton's SDK: refusing items, and shares, whose signatures fail.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
