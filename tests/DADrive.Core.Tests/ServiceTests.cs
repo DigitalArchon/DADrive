@@ -252,6 +252,45 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task A_large_drive_folder_comes_in_pages_and_a_listing_can_be_stopped()
+    {
+        await using var f = await ServiceFixture.StartAsync();
+        await f.SignInAsync();
+        var root = (await f.Client.CallAsync<string>(Methods.DriveRoot, cancellationToken: Ct))!;
+        var big = (await f.Client.CallAsync<string>(Methods.CreateDriveFolder, new CreateFolderRequest(root, "Big"), cancellationToken: Ct))!;
+        for (var i = 0; i < 1_200; i++)
+        {
+            await f.Service.CreateDriveFolderAsync(big, $"Folder {i:D4}", Ct);
+        }
+
+        // Every call answers at once; the items come in pages of at most 500, all of them in the end.
+        var listing = await f.Client.CallAsync<int>(Methods.StartListing, new RemoteIdRequest(big), cancellationToken: Ct);
+        var items = new List<DriveItemInfo>();
+        var pages = 0;
+        while (true)
+        {
+            var page = (await f.Client.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, items.Count), cancellationToken: Ct))!;
+            Assert.InRange(page.Items.Count, 0, 500);
+            items.AddRange(page.Items);
+            pages += page.Items.Count > 0 ? 1 : 0;
+            if (page.Done)
+            {
+                Assert.Null(page.Problem);
+                break;
+            }
+
+            await Task.Delay(50, Ct);
+        }
+
+        Assert.Equal(1_200, items.Select(i => i.Name).Distinct().Count());
+        Assert.True(pages >= 3, $"{pages} pages");
+
+        // Stopped, it is gone.
+        await f.Client.CallAsync(Methods.StopListing, new ListingIdRequest(listing), cancellationToken: Ct);
+        await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, 0), cancellationToken: Ct));
+    }
+
+    [Fact]
     public async Task A_service_that_does_not_answer_is_given_up_on_in_time()
     {
         var path = Path.Combine(Path.GetTempPath(), "stw-" + Guid.NewGuid().ToString("N")[..10] + ".sock");

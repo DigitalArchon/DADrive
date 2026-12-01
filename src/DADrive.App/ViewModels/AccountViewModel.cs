@@ -46,6 +46,10 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial string NotCheckedText { get; set; } = string.Empty;
 
+    /// <summary>Says how many held items are not listed (the state lists the first ones only); empty if none.</summary>
+    [ObservableProperty]
+    public partial string MoreHeldText { get; set; } = string.Empty;
+
     /// <summary>The items on the Drive that are held: found while checking it, or while syncing.</summary>
     public ObservableCollection<HeldItemRow> HeldItems { get; } = [];
 
@@ -60,8 +64,10 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         }
 
         var held = state.HeldDriveItems ?? [];
+        var heldCount = Math.Max(state.HeldDriveItemCount, held.Count);
         IsChecking = state.DriveCheck?.Running == true;
-        CheckStatus = DescribeCheck(state.DriveCheck, held.Count);
+        CheckStatus = DescribeCheck(state.DriveCheck, heldCount);
+        MoreHeldText = heldCount > held.Count ? $"And {heldCount - held.Count} more, not listed here." : string.Empty;
         NotCheckedText = DescribeNotChecked(state.DriveCheck?.NotChecked);
 
         var rows = held.Select(HeldItemRow.From).ToList();

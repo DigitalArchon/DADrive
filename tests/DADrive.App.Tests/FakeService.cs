@@ -98,12 +98,31 @@ internal sealed class FakeService : IServiceClient
         {
             Methods.DriveRoot => "root",
             Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
+            Methods.StartListing => StartListing(((RemoteIdRequest)parameters!).Id),
+            Methods.ListingPage => Page((ListingPageRequest)parameters!),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",
             _ => null,
         };
 
         return Task.FromResult((T?)result);
+    }
+
+    private readonly List<string> _listings = [];
+
+    /// <summary>A listing reads the folder whole, in one page.</summary>
+    private int StartListing(string folderId)
+    {
+        _listings.Add(folderId);
+
+        return _listings.Count;
+    }
+
+    private ListingPage Page(ListingPageRequest request)
+    {
+        var items = Drive.GetValueOrDefault(_listings[request.ListingId - 1], []);
+
+        return new ListingPage([.. items.Skip(request.From)], Done: true, Problem: null);
     }
 
     public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null)

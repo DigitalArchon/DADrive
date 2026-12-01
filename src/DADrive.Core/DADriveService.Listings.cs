@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using DADrive.Core.Backend;
+using DADrive.Ipc;
+using Microsoft.Extensions.Logging;
+
+namespace DADrive.Core;
+
+/// <summary>
+/// Drive folders listed for the Drive page and the folder pickers: read in the background, item by item, and fetched by
+/// the app in pages, so that a folder of any size opens, shows how far it has got, and can be stopped. One reply is never
+/// a whole folder, and no call waits for the reading.
+/// </summary>
+public sealed partial class DADriveService
+{
+    /// <summary>The most items one page carries.</summary>
+    private const int ListingPageSize = 500;
+
+    /// <summary>The most listings kept at once; the oldest goes when another starts.</summary>
+    private const int MaxListings = 8;
+
+    /// <summary>A listing the app has not asked about for this long is stopped and forgotten (the page was left).</summary>
+    private static readonly TimeSpan ListingUnwantedAfter = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long the reading waits for the next item before it gives the folder up.</summary>
+    internal static TimeSpan ListingStallLimit { get; set; } = TimeSpan.FromMinutes(2);
+
+    private readonly Dictionary<int, Listing> _listings = [];
+    private int _nextListingId = 1;
+
+    /// <summary>Starts reading a Drive folder and returns at once; its items come with <see cref="ListingPage"/>.</summary>
+    public int StartListing(string folderId)
+    {
+        var browser = Browser();
+        Listing listing;
+        lock (_lock)
+        {
+            ForgetUnwantedListings();
+            listing = new Listing(_nextListingId++, CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token));
+            _listings[listing.Id] = listing;
+        }
+
+        _ = Task.Run(() => ReadListingAsync(browser, folderId, listing));
+
+        return listing.Id;
+    }
+
+    /// <summary>The items read since <paramref name="from"/> (at most a page), and whether that is all.</summary>
+    public ListingPage ListingPage(int listingId, int from)
+    {
+        Listing listing;
+        lock (_lock)
+        {
+            listing = _listings.GetValueOrDefault(listingId) ?? throw new ServiceException("That listing has ended. Open the folder again.");
+        }
+
+        lock (listing.Gate)
+        {
+            listing.LastAsked = Stopwatch.GetTimestamp();
+            var start = Math.Clamp(from, 0, listing.Items.Count);
+            var count = Math.Min(ListingPageSize, listing.Items.Count - start);
+            var done = listing.Finished && start + count == listing.Items.Count;
+
+            return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null);
+        }
+    }
+
+    /// <summary>Stops a listing (the folder was left) and forgets it.</summary>
+    public void StopListing(int listingId)
+    {
+        Listing? listing;
+        lock (_lock)
+        {
+            _listings.Remove(listingId, out listing);
+        }
+
+        listing?.Cancel.Cancel();
+    }
+
+    /// <summary>Called under the lock.</summary>
+    private void ForgetUnwantedListings()
+    {
+        var now = Stopwatch.GetTimestamp();
+        var unwanted = _listings.Values
+            .Where(l => Stopwatch.GetElapsedTime(Volatile.Read(ref l.LastAsked), now) > ListingUnwantedAfter)
+            .Concat(_listings.Values.OrderBy(l => l.Id).SkipLast(MaxListings - 1))
+            .Distinct()
+            .ToList();
+
+        foreach (var listing in unwanted)
+        {
+            _listings.Remove(listing.Id);
+            listing.Cancel.Cancel();
+        }
+    }
+
+    private async Task ReadListingAsync(IDriveBrowser browser, string folderId, Listing listing)
+    {
+        string? problem = null;
+        var token = listing.Cancel.Token;
+        var enumerator = browser.EnumerateAsync(folderId, token).GetAsyncEnumerator(token);
+        var stuck = false;
+        try
+        {
+            while (true)
+            {
+                bool more;
+                try
+                {
+                    more = await enumerator.MoveNextAsync().AsTask().WaitAsync(ListingStallLimit, token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    stuck = true;
+                    problem = "The Drive stopped sending this folder's items. What came is shown; try again later for the rest.";
+
+                    break;
+                }
+
+                if (!more)
+                {
+                    break;
+                }
+
+                var item = enumerator.Current;
+                lock (listing.Gate)
+                {
+                    listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held));
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Stopped: nobody is waiting for it.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Listing a Drive folder failed: {ExceptionType}", ex.GetType().Name);
+            problem = ex is ServiceException ? ex.Message : "The Drive folder could not be read.";
+        }
+        finally
+        {
+            lock (listing.Gate)
+            {
+                listing.Finished = true;
+                listing.Problem = problem;
+            }
+
+            // A read stuck on the network is let go of, not waited for.
+            if (!stuck)
+            {
+                try
+                {
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>One Drive folder being read for the app. Its items and state are guarded by locking it.</summary>
+    private sealed class Listing(int id, CancellationTokenSource cancel)
+    {
+        public int Id { get; } = id;
+
+        public Lock Gate { get; } = new();
+
+        public CancellationTokenSource Cancel { get; } = cancel;
+
+        public List<DriveItemInfo> Items { get; } = [];
+
+        public bool Finished { get; set; }
+
+        public string? Problem { get; set; }
+
+        public long LastAsked = Stopwatch.GetTimestamp();
+    }
+}

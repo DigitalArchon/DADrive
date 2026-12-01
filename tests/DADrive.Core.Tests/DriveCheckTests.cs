@@ -123,6 +123,50 @@ public sealed class DriveCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task A_listing_for_the_drive_page_that_stalls_ends_with_what_came_and_why()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var slow = await service.CreateDriveFolderAsync(service.DriveRoot(), "Slow", Ct);
+        _drive.Proton.DelayFor = path => path.Contains($"/folders/{slow}/children", StringComparison.Ordinal) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero;
+        var limit = DADriveService.ListingStallLimit;
+        DADriveService.ListingStallLimit = TimeSpan.FromSeconds(1);
+        try
+        {
+            var listing = service.StartListing(slow);
+            await _drive.WaitUntilAsync(() => service.ListingPage(listing, 0).Done, "the listing given up");
+
+            var page = service.ListingPage(listing, 0);
+            Assert.Empty(page.Items);
+            Assert.StartsWith("The Drive stopped sending this folder's items.", page.Problem, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DADriveService.ListingStallLimit = limit;
+            _drive.Proton.DelayFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task However_many_items_are_held_the_state_lists_the_first_hundred_and_says_how_many_there_are()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        for (var i = 0; i < 150; i++)
+        {
+            ServerCrypto.PlantFolder(Server, root, $"Planted {i}", serverKey, FakeProton.Email, out var plantedKey);
+            plantedKey.Dispose();
+        }
+
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false, FinishedUtc: not null }, "the check finished");
+
+        var state = service.GetState();
+        Assert.Equal(150, state.HeldDriveItemCount);
+        Assert.Equal(ServiceState.ListedAtMost, state.HeldDriveItems!.Count);
+    }
+
+    [Fact]
     public async Task A_check_can_be_stopped_and_says_it_did_not_finish()
     {
         await using var service = await _drive.StartServiceAsync();

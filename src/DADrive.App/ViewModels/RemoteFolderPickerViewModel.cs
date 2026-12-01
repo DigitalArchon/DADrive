@@ -74,7 +74,7 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
         try
         {
-            var id = await service.CallAsync<string>(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name));
+            var id = await service.CallAsync<string>(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name), DriveViewModel.ChangeLimit);
             NewFolderName = string.Empty;
             Path.Add(new Crumb(id!, name));
             await LoadAsync();
@@ -85,29 +85,71 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
         }
     }
 
+    private CancellationTokenSource? _loading;
+
+    /// <summary>Lists the folders in the folder shown, as they come; a folder left before it is read is let go of.</summary>
     private async Task LoadAsync()
     {
+        _loading?.Cancel();
+        var loading = _loading = new CancellationTokenSource();
+
         IsLoading = true;
         OnPropertyChanged(nameof(CurrentId));
         OnPropertyChanged(nameof(CurrentName));
         OnPropertyChanged(nameof(IsAtTop));
+        Folders.Clear();
 
         try
         {
-            var items = await service.CallAsync<List<DriveItemInfo>>(Methods.ListDrive, new RemoteIdRequest(CurrentId));
-            Folders.Clear();
-            foreach (var item in items!.Where(i => i.IsFolder))
+            var problem = await DriveListing.ReadAsync(
+                service,
+                CurrentId,
+                items =>
+                {
+                    if (loading != _loading)
+                    {
+                        return;
+                    }
+
+                    foreach (var item in items.Where(i => i.IsFolder && !i.Held))
+                    {
+                        Folders.Add(item);
+                    }
+                },
+                loading.Token);
+
+            if (loading == _loading)
             {
-                Folders.Add(item);
+                var sorted = Folders.OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                Folders.Clear();
+                foreach (var folder in sorted)
+                {
+                    Folders.Add(folder);
+                }
+
+                if (problem is not null)
+                {
+                    report(problem);
+                }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // Left for another folder.
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
         {
-            report(ex.Message);
+            if (loading == _loading)
+            {
+                report(ex.Message);
+            }
         }
         finally
         {
-            IsLoading = false;
+            if (loading == _loading)
+            {
+                IsLoading = false;
+            }
         }
     }
 }

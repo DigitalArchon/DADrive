@@ -257,7 +257,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 details));
         }
 
-        foreach (var damaged in state.DamagedFiles ?? [])
+        // One banner each for the first few damaged files; the rest are counted in one more, so that they cannot fill the window.
+        const int DamagedBanners = 5;
+        var damagedFiles = state.DamagedFiles ?? [];
+        var damagedCount = Math.Max(state.DamagedFileCount, damagedFiles.Count);
+        foreach (var damaged in damagedFiles.Take(DamagedBanners))
         {
             var request = new DamagedFileRequest(damaged.FolderId, damaged.Path);
             Banners.Add(new BannerViewModel(
@@ -269,10 +273,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 new AsyncRelayCommand(() => ConfirmAsync(Methods.KeepDamagedFile, request))));
         }
 
-        if (state.HeldDriveItems is { Count: > 0 } heldItems)
+        if (damagedCount > DamagedBanners)
         {
             Banners.Add(new BannerViewModel(
-                heldItems.Count == 1 ? "An item on your Drive could not be read or verified, and is held." : $"{heldItems.Count} items on your Drive could not be read or verified, and are held.",
+                $"{damagedCount - DamagedBanners} more files are damaged on this computer.",
+                null,
+                null,
+                "Each is held, not uploaded, until you choose for it; they are shown here as you deal with those above. The copies on your Drive are not affected."));
+        }
+
+        var heldCount = Math.Max(state.HeldDriveItemCount, state.HeldDriveItems?.Count ?? 0);
+        if (heldCount > 0)
+        {
+            Banners.Add(new BannerViewModel(
+                heldCount == 1 ? "An item on your Drive could not be read or verified, and is held." : $"{heldCount} items on your Drive could not be read or verified, and are held.",
                 null,
                 null,
                 "DA Drive does not sync them, and nothing on this computer was changed. They may be old items signed with a key you no longer have, or Proton's server may be misbehaving. They are listed on the Account page and marked on the Drive page."));

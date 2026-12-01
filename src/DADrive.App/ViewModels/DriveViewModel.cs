@@ -47,6 +47,12 @@ public sealed class TransferItemViewModel(TransferInfo info)
 /// </summary>
 public sealed partial class DriveViewModel : PageViewModel
 {
+    /// <summary>
+    /// How long a change on the Drive is waited for: longer than the service gives it (a minute), so that one taking a
+    /// while is never reported as failed and then done.
+    /// </summary>
+    internal static readonly TimeSpan ChangeLimit = TimeSpan.FromSeconds(75);
+
     public DriveViewModel(IServiceClient service, Action<string> report)
         : base(service, report)
     {
@@ -71,6 +77,10 @@ public sealed partial class DriveViewModel : PageViewModel
 
     [ObservableProperty]
     public partial bool IsLoading { get; set; }
+
+    /// <summary>How far reading the folder has got, while it is read.</summary>
+    [ObservableProperty]
+    public partial string LoadingText { get; set; } = string.Empty;
 
     [ObservableProperty]
     public partial bool IsEmpty { get; set; }
@@ -217,8 +227,8 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         var ok = Mode == "new-folder"
-            ? await TryAsync(() => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name)))
-            : Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name)));
+            ? await TryAsync(() => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name), ChangeLimit))
+            : Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit));
 
         if (ok)
         {
@@ -230,7 +240,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task ConfirmTrashAsync()
     {
-        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id))))
+        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
         {
             Mode = string.Empty;
             await LoadAsync();
@@ -240,13 +250,27 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task ConfirmMoveAsync()
     {
-        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId))))
+        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId), ChangeLimit)))
         {
             Mode = string.Empty;
             await LoadAsync();
         }
     }
 
+    /// <summary>Stops reading the folder shown; what came so far stays.</summary>
+    [RelayCommand]
+    private void StopLoading()
+    {
+        _loading?.Cancel();
+        IsLoading = false;
+    }
+
+    private CancellationTokenSource? _loading;
+
+    /// <summary>
+    /// Reads the folder shown, showing items as they come. A folder left before it is read is let go of, and nothing it
+    /// sends after that is shown.
+    /// </summary>
     private async Task LoadAsync()
     {
         if (Path.Count == 0)
@@ -254,27 +278,73 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
+        _loading?.Cancel();
+        var loading = _loading = new CancellationTokenSource();
+
         IsLoading = true;
+        IsEmpty = false;
+        LoadingText = "Reading the folder…";
         OnPropertyChanged(nameof(CurrentId));
+        Items.Clear();
+        Selected = null;
+
         try
         {
-            var items = await Service.CallAsync<List<DriveItemInfo>>(Methods.ListDrive, new RemoteIdRequest(CurrentId));
-            Items.Clear();
-            foreach (var item in items!)
+            var problem = await DriveListing.ReadAsync(
+                Service,
+                CurrentId,
+                items =>
+                {
+                    if (loading != _loading)
+                    {
+                        return;
+                    }
+
+                    foreach (var item in items)
+                    {
+                        Items.Add(new DriveItemViewModel(item));
+                    }
+
+                    LoadingText = $"Reading the folder… {Items.Count} items so far";
+                },
+                loading.Token);
+
+            if (loading != _loading)
             {
-                Items.Add(new DriveItemViewModel(item));
+                return;
             }
 
-            IsEmpty = Items.Count == 0;
-            Selected = null;
+            // Folders first, then by name, once all has come: sorting as items come would move the list under the pointer.
+            var sorted = Items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            Items.Clear();
+            foreach (var item in sorted)
+            {
+                Items.Add(item);
+            }
+
+            IsEmpty = Items.Count == 0 && problem is null;
+            if (problem is not null)
+            {
+                Report(problem);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Left, or stopped.
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
         {
-            Report(ex.Message);
+            if (loading == _loading)
+            {
+                Report(ex.Message);
+            }
         }
         finally
         {
-            IsLoading = false;
+            if (loading == _loading)
+            {
+                IsLoading = false;
+            }
         }
     }
 }

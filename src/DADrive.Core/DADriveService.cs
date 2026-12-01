@@ -39,6 +39,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private static readonly TimeSpan EngineStopLimit = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan BrowserCallLimit = TimeSpan.FromSeconds(60);
 
+    /// <summary>How long the preview of a new sync folder counts the Drive folder's items.</summary>
+    private static readonly TimeSpan PreviewReadLimit = TimeSpan.FromSeconds(20);
+
     /// <summary>
     /// How long a file the engine held back (it had only just changed) counts as still to go up. Proton's engine
     /// tries such files again a minute after its pass; one with no news for longer than this went some other way
@@ -348,7 +351,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null))
                 .ToList();
 
-            var heldFolders = Gate.HeldFolderRemovals.Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
+            var heldFolders = Gate.HeldFolderRemovals.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
             var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
 
             var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
@@ -359,12 +362,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             string?[] problems = [_foldersNotice, _settingsNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
+            // The first few only, with how many there are: the state's size must not depend on what a server can cause.
             var damaged = _damaged
+                .OrderBy(d => d.Value.FoundUtc)
+                .Take(ServiceState.ListedAtMost)
                 .Select(d => new DamagedFileInfo(d.Key.FolderId, d.Value.Path, Describe(d.Value.Problem), d.Value.FoundUtc))
-                .OrderBy(d => d.SinceUtc)
                 .ToList();
 
-            var heldItems = (_backend?.HeldItems ?? _heldItems?.Items ?? []).Select(DescribeHeldItem).ToList();
+            var allHeldItems = _backend?.HeldItems ?? _heldItems?.Items ?? [];
+            var heldItems = allHeldItems.Take(ServiceState.ListedAtMost).Select(DescribeHeldItem).ToList();
 
             return new ServiceState(
                 OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count > 0, connectionProblem is not null, signedOutWithFolders),
@@ -392,7 +398,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                 problem,
                 damaged,
                 heldItems,
-                _driveCheckInfo);
+                _driveCheckInfo,
+                _damaged.Count,
+                allHeldItems.Count);
         }
     }
 
@@ -551,17 +559,37 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         var local = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, cancellationToken), cancellationToken).ConfigureAwait(false);
 
-        int remote;
+        // Counted as the items come, up to the limit and for a while at most: a large folder takes long to read whole.
+        var remote = 0;
+        var capped = false;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(PreviewReadLimit);
         try
         {
-            remote = (await Browser().ListAsync(remoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false)).Count;
+            await foreach (var _ in Browser().EnumerateAsync(remoteFolderId, limit.Token).ConfigureAwait(false))
+            {
+                if (++remote >= PreviewCountLimit)
+                {
+                    capped = true;
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (remote == 0)
+            {
+                return new FolderPreview("The Drive folder could not be read in time", local, local >= PreviewCountLimit, 0);
+            }
+
+            capped = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new FolderPreview("The Drive folder could not be read", local, local >= PreviewCountLimit, 0);
         }
 
-        return new FolderPreview(null, local, local >= PreviewCountLimit, remote);
+        return new FolderPreview(null, local, local >= PreviewCountLimit, remote, capped);
     }
 
     public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
@@ -576,9 +604,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException(problem);
             }
 
+            // The folder itself is read, not what is in it: a large folder takes long to read whole.
             try
             {
-                await Browser().ListAsync(remoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+                await Browser().AncestryAsync(remoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -110,6 +110,8 @@ public sealed record TransferInfo(int Id, string Name, TransferDirection Directi
 
 /// <summary>Everything the app shows, sent whenever it changes.</summary>
 /// <param name="Problem">Something that stops the service from working properly, in words for the user.</param>
+/// <param name="DamagedFiles">The first of the damaged files (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="DamagedFileCount"/> says how many there are.</param>
+/// <param name="HeldDriveItems">The first of the held Drive items (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="HeldDriveItemCount"/> says how many there are.</param>
 public sealed record ServiceState(
     OverallStatus Status,
     AccountInfo Account,
@@ -122,7 +124,16 @@ public sealed record ServiceState(
     string? Problem,
     IReadOnlyList<DamagedFileInfo>? DamagedFiles = null,
     IReadOnlyList<HeldDriveItemInfo>? HeldDriveItems = null,
-    DriveCheckInfo? DriveCheck = null);
+    DriveCheckInfo? DriveCheck = null,
+    int DamagedFileCount = 0,
+    int HeldDriveItemCount = 0)
+{
+    /// <summary>
+    /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
+    /// server able to make thousands of items held must not be able to make the app unable to hear its own service.
+    /// </summary>
+    public const int ListedAtMost = 100;
+}
 
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
@@ -150,7 +161,7 @@ public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTi
 /// <param name="Problem">Why the folder cannot be added, if it cannot.</param>
 /// <param name="LocalItems">Files and folders in the local folder, counted up to a limit.</param>
 /// <param name="RemoteItems">Items directly in the Drive folder.</param>
-public sealed record FolderPreview(string? Problem, int LocalItems, bool LocalCountCapped, int RemoteItems);
+public sealed record FolderPreview(string? Problem, int LocalItems, bool LocalCountCapped, int RemoteItems, bool RemoteCountCapped = false);
 
 /// <summary>Method names, kept in one place so both ends agree.</summary>
 public static class Methods
@@ -159,6 +170,15 @@ public static class Methods
 
     /// <summary>Answers at once: the app asks now and then to see that the service is still there.</summary>
     public const string Ping = "ping";
+
+    /// <summary>Starts reading a Drive folder (<see cref="RemoteIdRequest"/>); answers with the listing's number at once.</summary>
+    public const string StartListing = "startListing";
+
+    /// <summary>What a listing has read since a given item (<see cref="ListingPageRequest"/>): a <see cref="ListingPage"/>.</summary>
+    public const string ListingPage = "listingPage";
+
+    /// <summary>Stops a listing (<see cref="ListingIdRequest"/>).</summary>
+    public const string StopListing = "stopListing";
     public const string SignIn = "signIn";
     public const string CancelSignIn = "cancelSignIn";
     public const string SignOut = "signOut";
@@ -198,6 +218,14 @@ public sealed record DamagedFileRequest(int FolderId, string Path);
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
+
+public sealed record ListingPageRequest(int ListingId, int From);
+
+public sealed record ListingIdRequest(int ListingId);
+
+/// <summary>Items of a Drive folder being read, in the order they came.</summary>
+/// <param name="Done">Everything has been read (or the reading stopped, and <paramref name="Problem"/> says why).</param>
+public sealed record ListingPage(IReadOnlyList<DriveItemInfo> Items, bool Done, string? Problem);
 
 /// <summary>The user's "go ahead" for the mass removal they were shown: its direction, its sync folder, and how many items it held.</summary>
 public sealed record MassRemovalRequest(string Direction, int FolderId, int Items);

@@ -124,7 +124,15 @@
 
     <Border Classes="card" Padding="0">
       <Panel>
-        <ProgressBar IsIndeterminate="True" VerticalAlignment="Top" IsVisible="{Binding IsLoading}" />
+        <StackPanel VerticalAlignment="Top" IsVisible="{Binding IsLoading}" ZIndex="1">
+          <ProgressBar IsIndeterminate="True" />
+          <Border Classes="notice" Margin="12" HorizontalAlignment="Left">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <TextBlock Classes="small" Text="{Binding LoadingText}" VerticalAlignment="Center" />
+              <Button Classes="link" Content="Stop" Command="{Binding StopLoadingCommand}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
         <TextBlock Classes="muted" Text="This folder is empty." Margin="16" IsVisible="{Binding IsEmpty}" />
         <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OpenItem" Background="Transparent">
           <ListBox.ItemTemplate>

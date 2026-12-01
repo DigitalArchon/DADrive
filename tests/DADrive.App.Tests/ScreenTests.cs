@@ -130,7 +130,7 @@ public sealed class ScreenTests
 
         await model.Folders.NextCommand.ExecuteAsync(null);
         Assert.True(model.Folders.IsStep2);
-        Assert.Equal(["Documents", "Photos", "Music"], model.Folders.Picker.Folders.Select(f => f.Name));
+        Assert.Equal(["Documents", "Music", "Photos"], model.Folders.Picker.Folders.Select(f => f.Name));
         await model.Folders.Picker.OpenCommand.ExecuteAsync(model.Folders.Picker.Folders[0]);
         Assert.Equal("Documents", model.Folders.Picker.CurrentName);
         Headless.Screenshot(window, "07-add-folder-step2");

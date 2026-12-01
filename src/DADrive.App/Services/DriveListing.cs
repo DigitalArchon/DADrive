@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Ipc;
+
+namespace DADrive.App.Services;
+
+/// <summary>
+/// Reads a Drive folder through the service a page at a time, as its items come: a folder of any size opens, shows how far
+/// it has got, and can be stopped. No call waits for the reading itself.
+/// </summary>
+public static class DriveListing
+{
+    /// <summary>How long to wait before asking again when nothing new had come.</summary>
+    private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(300);
+
+    /// <param name="onItems">Given each batch of items as it comes, on the caller's thread.</param>
+    /// <returns>Why the reading stopped short, or null if the whole folder was read.</returns>
+    /// <exception cref="OperationCanceledException">Stopped through <paramref name="cancellationToken"/>.</exception>
+    public static async Task<string?> ReadAsync(IServiceClient service, string folderId, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken)
+    {
+        var listing = await service.CallAsync<int>(Methods.StartListing, new RemoteIdRequest(folderId));
+        var finished = false;
+        try
+        {
+            var from = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var page = await service.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, from))
+                    ?? throw new ServiceException("The listing was not understood");
+
+                if (page.Items.Count > 0)
+                {
+                    from += page.Items.Count;
+                    onItems(page.Items);
+                }
+
+                if (page.Done)
+                {
+                    finished = true;
+
+                    return page.Problem;
+                }
+
+                if (page.Items.Count == 0)
+                {
+                    await Task.Delay(Idle, cancellationToken);
+                }
+            }
+        }
+        finally
+        {
+            if (!finished)
+            {
+                // The folder was left: the service stops reading it. Nothing waits for that.
+                _ = StopAsync(service, listing);
+            }
+        }
+    }
+
+    private static async Task StopAsync(IServiceClient service, int listing)
+    {
+        try
+        {
+            await service.CallAsync(Methods.StopListing, new ListingIdRequest(listing), TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            // It ends on its own once nobody asks about it.
+        }
+    }
+}

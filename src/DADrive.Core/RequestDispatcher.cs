@@ -27,6 +27,19 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.Ping:
                 return null;
 
+            case Methods.StartListing:
+                return Protocol.ToNode(service.StartListing(Params<RemoteIdRequest>().Id));
+
+            case Methods.ListingPage:
+            {
+                var request = Params<ListingPageRequest>();
+                return Protocol.ToNode(service.ListingPage(request.ListingId, request.From));
+            }
+
+            case Methods.StopListing:
+                service.StopListing(Params<ListingIdRequest>().ListingId);
+                return null;
+
             case Methods.SignIn:
                 await service.BeginSignInAsync();
                 return null;

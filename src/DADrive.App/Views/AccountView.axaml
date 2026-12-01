@@ -63,6 +63,7 @@
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
+        <TextBlock Classes="wrap small muted" Text="{Binding MoreHeldText}" IsVisible="{Binding MoreHeldText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
       </StackPanel>
     </Border>
   </StackPanel>
