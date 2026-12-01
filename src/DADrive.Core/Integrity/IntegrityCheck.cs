@@ -64,9 +64,19 @@ internal sealed class IntegrityCheck(
     Func<bool> folderBusy,
     Action<IntegrityFinding> found,
     ILogger logger,
-    Func<IReadOnlySet<long>, IReadOnlySet<long>>? passEnded = null) : IAsyncDisposable
+    Func<IReadOnlySet<long>, IReadOnlySet<long>>? passEnded = null,
+    long rootId = 0,
+    ReadRate? rate = null) : IAsyncDisposable
 {
     private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>Below this many records, a pass that sees few of them still prunes the rest: a small folder can empty.</summary>
+    private const int ManyRecords = 20;
+
+    private readonly ReadRate _rate = rate ?? new ReadRate(options.BytesPerSecond);
+
+    /// <summary>The last pass found most files gone, and kept their records; if the next one finds the same, it is real.</summary>
+    private bool _lossWithheld;
 
     private readonly CancellationTokenSource _stopping = new();
     private Task _running = Task.CompletedTask;
@@ -87,8 +97,6 @@ internal sealed class IntegrityCheck(
         }
     }
 
-    private static bool IsEngineTemporary(string path) => Path.GetFileName(path).StartsWith(".~", StringComparison.Ordinal);
-
     private async Task RunAsync(CancellationToken cancellationToken)
     {
         try
@@ -103,7 +111,16 @@ internal sealed class IntegrityCheck(
 
                 if (due)
                 {
-                    await RunPassAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await RunPassAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // Never the end of checking: the pass is tried again later, from where it was.
+                        logger.LogWarning("An integrity check pass failed ({ExceptionType}); it is tried again later", ex.GetType().Name);
+                        await Task.Delay(options.Recheck, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
@@ -115,33 +132,27 @@ internal sealed class IntegrityCheck(
         {
             // Stopped.
         }
-        catch (Exception ex)
-        {
-            logger.LogWarning("The integrity check stopped: {ExceptionType}", ex.GetType().Name);
-        }
     }
 
     private async Task RunPassAsync(CancellationToken cancellationToken)
     {
+        // The folder must be the one synced, before and after: an unplugged disk leaves an empty folder in its place, and
+        // a pass over that must not be taken as "every file is gone".
+        if (RootDevice() is not { } device)
+        {
+            logger.LogInformation("The integrity check waits: the sync folder is not in its place");
+            await Task.Delay(options.Recheck, cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
         var passStarted = records.BeginPass();
         var seen = new HashSet<long>();
-        var files = Directory.EnumerateFiles(root, "*", new EnumerationOptions
-        {
-            RecurseSubdirectories = true,
+        var errors = 0;
 
-            // Not into links; hidden files are synced, so they are checked too.
-            AttributesToSkip = FileAttributes.ReparsePoint,
-            IgnoreInaccessible = true,
-        });
-
-        foreach (var path in files)
+        foreach (var (path, stat) in FilesToCheck(device, () => errors++))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (IsEngineTemporary(path) || !LinuxFs.TryDescribeAt(Libc.AT_FDCWD, path, out var stat) || stat.Kind != NodeKind.File)
-            {
-                continue;
-            }
-
             seen.Add(stat.Id);
             if (records.TryGet(stat.Id, out var known) && known.CheckedUtc >= passStarted && Same(known, stat))
             {
@@ -150,11 +161,32 @@ internal sealed class IntegrityCheck(
             }
 
             await WaitWhileBusyAsync(cancellationToken).ConfigureAwait(false);
-            Check(path, cancellationToken);
+            if (!Check(path, cancellationToken))
+            {
+                errors++;
+            }
         }
 
         if (_stopping.IsCancellationRequested)
         {
+            return;
+        }
+
+        // Records of files not seen are dropped only after a pass that saw everything it looked at, in the folder that
+        // was synced, and did not lose most of the files at once (a folder emptied by mistake, or not all there).
+        var recorded = records.Count;
+        var lossy = recorded >= ManyRecords && seen.Count < recorded / 2;
+        var whole = errors == 0 && RootDevice() == device && (!lossy || _lossWithheld);
+        _lossWithheld = errors == 0 && lossy && !whole;
+        if (!whole)
+        {
+            logger.LogWarning(
+                "An integrity check pass ended without dropping any record: {Errors} errors, {Seen} files seen of {Known} recorded",
+                errors,
+                seen.Count,
+                recorded);
+            records.EndPass(seen, prune: false);
+
             return;
         }
 
@@ -163,30 +195,104 @@ internal sealed class IntegrityCheck(
         records.EndPass(keep is { Count: > 0 } ? [.. seen, .. keep] : seen);
     }
 
-    private void Check(string path, CancellationToken cancellationToken)
+    /// <summary>The device the sync folder is on, if the folder in its place is the one synced; null if not.</summary>
+    private ulong? RootDevice()
+    {
+        try
+        {
+            using var folder = LinuxFs.OpenDirectory(Libc.AT_FDCWD, root);
+            var stat = LinuxFs.Describe(folder);
+
+            return rootId == 0 || stat.Id == rootId ? stat.Device : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The files sync carries, found as sync finds them: not through links, not into another file system or btrfs
+    /// subvolume, not the desktop Trash at the top, not the engine's temporary files. An entry that cannot be looked at
+    /// is counted as an error and passed over; the rest of the folder is still checked.
+    /// </summary>
+    private IEnumerable<(string Path, NodeStat Stat)> FilesToCheck(ulong device, Action error)
+    {
+        var folders = new Stack<string>([root]);
+        while (folders.TryPop(out var folder))
+        {
+            List<(string Name, NodeStat Stat)> entries = [];
+            try
+            {
+                using var open = LinuxFs.OpenDirectory(Libc.AT_FDCWD, folder);
+                foreach (var name in LinuxFs.ReadNames(open))
+                {
+                    try
+                    {
+                        if (LinuxFs.TryDescribeAt(open.Value, name, out var stat))
+                        {
+                            entries.Add((name, stat));
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        error();
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                error();
+
+                continue;
+            }
+
+            var isRoot = ReferenceEquals(folder, root);
+            foreach (var (name, stat) in entries)
+            {
+                if (!SyncExclusions.IsSyncable(name, stat, device, isRoot) || NeverSynced.IsLeftOutByTheEngine(name, stat.Kind == NodeKind.Directory))
+                {
+                    continue;
+                }
+
+                var path = Path.Combine(folder, name);
+                if (stat.Kind == NodeKind.Directory)
+                {
+                    folders.Push(path);
+                }
+                else
+                {
+                    yield return (path, stat);
+                }
+            }
+        }
+    }
+
+    /// <summary>Checks one file; false if it could not be looked at.</summary>
+    private bool Check(string path, CancellationToken cancellationToken)
     {
         ContentReading reading;
         try
         {
-            reading = ContentReader.Read(path, options.BytesPerSecond, cancellationToken);
+            reading = ContentReader.Read(path, _rate, cancellationToken);
         }
         catch (IOException ex)
         {
             logger.LogInformation("A file could not be checked: {Message}", ex.Message);
 
-            return;
+            return false;
         }
 
         var stat = reading.Stat;
         switch (reading.Outcome)
         {
             case ReadOutcome.NotAFile or ReadOutcome.Changed:
-                return;
+                return true;
 
             case ReadOutcome.Unreadable:
                 Report(stat.Id, path, IntegrityProblem.Unreadable);
 
-                return;
+                return true;
         }
 
         var hashes = reading.Hashes!;
@@ -195,17 +301,19 @@ internal sealed class IntegrityCheck(
             // No record yet, or an edit since the last one (which the engine uploads as usual): this is now the record.
             records.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
 
-            return;
+            return true;
         }
 
         if (record.Sha256.AsSpan().SequenceEqual(hashes.Sha256))
         {
             records.Checked(stat.Id);
 
-            return;
+            return true;
         }
 
         Report(stat.Id, path, IntegrityProblem.ContentChanged);
+
+        return true;
     }
 
     private static bool Same(ContentRecord record, NodeStat stat) => record.Size == stat.Size && record.LastWriteTimeUtc == stat.LastWriteTimeUtc;
@@ -235,21 +343,21 @@ internal static class PowerSupply
 {
     private const string Root = "/sys/class/power_supply";
 
-    public static bool OnBattery()
+    public static bool OnBattery() => OnBattery(Root);
+
+    /// <param name="root">Where the kernel lists the power supplies; another folder in tests.</param>
+    internal static bool OnBattery(string root)
     {
         try
         {
-            if (!Directory.Exists(Root))
+            if (!Directory.Exists(root))
             {
                 return false;
             }
 
-            var supplies = Directory.GetDirectories(Root);
-            var mains = supplies.Where(s => Read(s, "type") == "Mains").ToList();
-            var hasBattery = supplies.Any(s => Read(s, "type") == "Battery");
-
-            // A desktop has no battery; a laptop is on battery when no mains supply is online.
-            return hasBattery && mains.Count > 0 && mains.All(s => Read(s, "online") != "1");
+            // A battery that is discharging: nothing else powers the computer. That holds however it is charged (a
+            // laptop charged over USB-C has no "Mains" supply), and a desktop has no battery.
+            return Directory.GetDirectories(root).Any(s => Read(s, "type") == "Battery" && Read(s, "status") == "Discharging");
         }
         catch (IOException)
         {

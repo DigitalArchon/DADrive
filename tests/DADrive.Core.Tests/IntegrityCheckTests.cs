@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using DADrive.Core.Integrity;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.Tests;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// The background check on its own, on a folder of plain files: it must keep checking whatever it meets, and never
+/// take a folder it cannot see properly as one whose files are gone.
+/// </summary>
+public sealed class IntegrityCheckTests : IAsyncDisposable
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+
+    private readonly TestFolder _folder = new();
+    private readonly ContentRecords _records = ContentRecords.Open(null, 1, NullLogger.Instance);
+    private IntegrityCheck? _check;
+
+    private string Root => _folder.Combine("Sync here");
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_check is not null)
+        {
+            await _check.DisposeAsync();
+        }
+
+        foreach (var locked in Directory.EnumerateDirectories(_folder.Path, "*", SearchOption.AllDirectories))
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        _folder.Dispose();
+    }
+
+    [Fact]
+    public async Task A_folder_it_cannot_read_is_passed_over_and_no_record_is_dropped()
+    {
+        Files("a", 10);
+        Files("locked", 15);
+        await StartAndWaitForRecordsAsync(25);
+
+        File.SetUnixFileMode(Path.Combine(Root, "locked"), UnixFileMode.None);
+        await NextPassAsync();
+        await NextPassAsync();
+
+        Assert.Equal(25, _records.Count);
+    }
+
+    [Fact]
+    public async Task An_empty_folder_in_the_sync_folders_place_drops_nothing_and_checking_resumes_when_it_is_back()
+    {
+        Files("a", 25);
+        await StartAndWaitForRecordsAsync(25);
+
+        // As an unplugged disk leaves it: another, empty folder where the synced one was.
+        var away = _folder.Combine("away");
+        Directory.Move(Root, away);
+        Directory.CreateDirectory(Root);
+        var finished = _records.LastPassFinishedUtc;
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Equal(finished, _records.LastPassFinishedUtc);
+        Assert.Equal(25, _records.Count);
+
+        Directory.Delete(Root);
+        Directory.Move(away, Root);
+        await NextPassAsync();
+        Assert.Equal(25, _records.Count);
+    }
+
+    [Fact]
+    public async Task Most_files_gone_at_once_are_forgotten_only_when_the_next_pass_finds_the_same()
+    {
+        Files("a", 25);
+        await StartAndWaitForRecordsAsync(25);
+
+        foreach (var file in Directory.GetFiles(Path.Combine(Root, "a")).Order().Take(20))
+        {
+            File.Delete(file);
+        }
+
+        await NextPassAsync();
+        Assert.Equal(25, _records.Count);
+
+        await NextPassAsync();
+        Assert.Equal(5, _records.Count);
+    }
+
+    [Fact]
+    public async Task Links_and_the_engines_temporary_files_are_not_checked()
+    {
+        Files("a", 3);
+        var outside = _folder.Combine("outside.txt");
+        await File.WriteAllTextAsync(outside, "not in the sync folder", Ct);
+        File.CreateSymbolicLink(Path.Combine(Root, "a", "link.txt"), outside);
+        await File.WriteAllTextAsync(Path.Combine(Root, "a", ".~lock.doc#"), "lock", Ct);
+        await File.WriteAllTextAsync(Path.Combine(Root, "a", "film.part"), "partial", Ct);
+
+        await StartAndWaitForRecordsAsync(3);
+        await NextPassAsync();
+
+        Assert.Equal(3, _records.Count);
+        Assert.False(_records.TryGet(TestFolder.IdOf(outside), out _));
+    }
+
+    [Fact]
+    public async Task One_rate_holds_for_every_folder_together()
+    {
+        var rate = new ReadRate(100L * 1024 * 1024);
+        var stopwatch = Stopwatch.StartNew();
+
+        // Two readers of 150 MB each, in 1 MB steps: 300 MB at 100 MB a second, less the second saved up at the start.
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
+        {
+            for (var i = 0; i < 150; i++)
+            {
+                rate.Take(1024 * 1024, Ct);
+            }
+        }, Ct)));
+
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.FromSeconds(1.8), TimeSpan.FromSeconds(10));
+    }
+
+    [Theory]
+    [InlineData("Discharging", "Mains", "0", true)]
+    [InlineData("Charging", "Mains", "1", false)]
+    [InlineData("Full", "Mains", "1", false)]
+    [InlineData("Charging", "USB", "1", false)]
+    [InlineData("Not charging", "USB", "1", false)]
+    [InlineData(null, "Mains", "1", false)]
+    public void On_battery_means_a_battery_that_is_discharging(string? batteryStatus, string supplyType, string supplyOnline, bool onBattery)
+    {
+        var supplies = Directory.CreateDirectory(_folder.Combine("power_supply")).FullName;
+        Supply("AC", ("type", supplyType), ("online", supplyOnline));
+        if (batteryStatus is not null)
+        {
+            Supply("BAT0", ("type", "Battery"), ("status", batteryStatus));
+        }
+
+        Assert.Equal(onBattery, PowerSupply.OnBattery(supplies));
+
+        void Supply(string name, params (string File, string Value)[] values)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(supplies, name)).FullName;
+            foreach (var (file, value) in values)
+            {
+                File.WriteAllText(Path.Combine(folder, file), value + "\n");
+            }
+        }
+    }
+
+    private void Files(string folder, int count)
+    {
+        var path = Directory.CreateDirectory(Path.Combine(Root, folder)).FullName;
+        for (var i = 0; i < count; i++)
+        {
+            File.WriteAllText(Path.Combine(path, $"file {i:D2}.txt"), $"content {folder} {i}");
+        }
+    }
+
+    private async Task StartAndWaitForRecordsAsync(int count)
+    {
+        _check = new IntegrityCheck(
+            Root,
+            _records,
+            new IntegrityCheckOptions
+            {
+                StartDelay = TimeSpan.Zero,
+                Interval = TimeSpan.FromMilliseconds(300),
+                Recheck = TimeSpan.FromMilliseconds(100),
+                BytesPerSecond = 0,
+                OnBattery = () => false,
+            },
+            () => false,
+            _ => { },
+            NullLogger.Instance,
+            rootId: TestFolder.IdOf(Root));
+        _check.Start();
+
+        var start = Stopwatch.StartNew();
+        while (_records.Count < count || _records.LastPassFinishedUtc is null)
+        {
+            Assert.True(start.Elapsed < Wait, $"{_records.Count} records of {count}");
+            await Task.Delay(50, Ct);
+        }
+    }
+
+    private async Task NextPassAsync()
+    {
+        var finished = _records.LastPassFinishedUtc;
+        var start = Stopwatch.StartNew();
+        while (_records.LastPassFinishedUtc == finished || _records.PassStartedUtc is not null)
+        {
+            Assert.True(start.Elapsed < Wait, "no pass finished");
+            await Task.Delay(50, Ct);
+        }
+    }
+}

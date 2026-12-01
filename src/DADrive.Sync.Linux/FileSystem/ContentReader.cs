@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using DADrive.Sync.Linux.FileSystem.Client;
@@ -33,9 +32,9 @@ internal static class ContentReader
 
     /// <summary>
     /// Opens the file without following a link and without waiting on a special file, reads it whole at most
-    /// <paramref name="bytesPerSecond"/>, and says whether it stayed the same file, unchanged, while it was read.
+    /// <paramref name="rate"/> allows, and says whether it stayed the same file, unchanged, while it was read.
     /// </summary>
-    public static unsafe ContentReading Read(string path, long bytesPerSecond, CancellationToken cancellationToken)
+    public static unsafe ContentReading Read(string path, ReadRate rate, CancellationToken cancellationToken)
     {
         SafeFd file;
         try
@@ -60,7 +59,6 @@ internal static class ContentReader
             {
                 using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-                var started = Stopwatch.GetTimestamp();
                 long offset = 0;
 
                 while (true)
@@ -98,7 +96,7 @@ internal static class ContentReader
                     sha1.AppendData(buffer, 0, (int)read);
                     offset += read;
 
-                    Pace(offset, started, bytesPerSecond, cancellationToken);
+                    rate.Take(read, cancellationToken);
                 }
 
                 var after = LinuxFs.Describe(file);
@@ -116,19 +114,4 @@ internal static class ContentReader
         }
     }
 
-    /// <summary>Waits as long as it takes to keep the average rate under the limit.</summary>
-    private static void Pace(long bytes, long started, long bytesPerSecond, CancellationToken cancellationToken)
-    {
-        if (bytesPerSecond <= 0)
-        {
-            return;
-        }
-
-        var due = TimeSpan.FromSeconds((double)bytes / bytesPerSecond) - Stopwatch.GetElapsedTime(started);
-        if (due > TimeSpan.Zero)
-        {
-            cancellationToken.WaitHandle.WaitOne(due);
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-    }
 }

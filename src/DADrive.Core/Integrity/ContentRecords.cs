@@ -171,12 +171,15 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
-    /// <summary>Ends a check pass that looked at every file: records of files no longer there are dropped.</summary>
-    public void EndPass(IReadOnlySet<long> seen)
+    /// <summary>
+    /// Ends a check pass. With <paramref name="prune"/> (a pass that looked at every file), records of files no longer
+    /// there are dropped.
+    /// </summary>
+    public void EndPass(IReadOnlySet<long> seen, bool prune = true)
     {
         lock (_lock)
         {
-            foreach (var gone in _records.Keys.Where(id => !seen.Contains(id)).ToList())
+            foreach (var gone in prune ? _records.Keys.Where(id => !seen.Contains(id)).ToList() : [])
             {
                 _records.Remove(gone);
             }

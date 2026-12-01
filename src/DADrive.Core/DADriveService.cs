@@ -69,6 +69,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Files found damaged, by folder and file ID.</summary>
     private readonly Dictionary<(int FolderId, long FileId), IntegrityFinding> _damaged = [];
 
+    /// <summary>The one limit on how fast every sync folder's check reads, together.</summary>
+    private ReadRate? _checkRate;
+
     /// <summary>Damaged files whose Drive copy is being put back, by folder and file ID.</summary>
     private readonly HashSet<(int FolderId, long FileId)> _restoring = [];
     /// <summary>
@@ -1569,14 +1572,18 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _engines[folder.Id] = engine;
                 _folderProblems.Remove(folder.Id);
 
+                var integrity = _folderOptions.Integrity ?? new IntegrityCheckOptions();
+                _checkRate ??= new ReadRate(integrity.BytesPerSecond);
                 var check = new IntegrityCheck(
                     folder.LocalPath,
                     content,
-                    _folderOptions.Integrity ?? new IntegrityCheckOptions(),
+                    integrity,
                     () => engine.Status is not SyncStatus.Idle,
                     finding => OnDamagedFile(folder.Id, finding),
                     _loggerFactory.CreateLogger<IntegrityCheck>(),
-                    seen => ForgetDamagedFilesGone(folder.Id, seen));
+                    seen => ForgetDamagedFilesGone(folder.Id, seen),
+                    folder.LocalFolderId,
+                    _checkRate);
                 _checks[folder.Id] = check;
                 check.Start();
             }

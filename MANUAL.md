@@ -204,8 +204,16 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   checked. The record is kept by file ID, never by name, and is encrypted in DA Drive's vault.
 - **It checks them again, slowly.** In the background, every file in every sync folder is read
   again about once every 30 days and compared with its record. It reads at most 10 MB a
-  second, starts 10 minutes after syncing starts, waits while a folder is busy syncing or the
-  computer is on battery, and picks up where it left off after a restart.
+  second for all sync folders together, starts 10 minutes after syncing starts, waits while a
+  folder is busy syncing or the computer is on battery (a battery that is discharging, however
+  the computer is charged), and picks up where it left off after a restart. It looks at what
+  sync looks at: not through links, not into other disks or btrfs subvolumes, not at
+  temporary files.
+- **It never takes a folder it cannot see properly as one whose files are gone.** If the sync
+  folder is not in its place (an unplugged disk leaves an empty folder), it waits. A folder or
+  file it cannot read is passed over, and records are kept: they are only dropped after a
+  pass that looked at everything, and when most of a folder's files are gone at once, only
+  after the next pass finds the same. A pass that fails is tried again later.
 - **A file whose size and time are as recorded, but whose content is not, is reported.** So is
   a file the disk cannot read. The app shows a banner with two choices:
   - **Restore from Drive**: DA Drive downloads the Drive's copy, checks it against the
@@ -228,6 +236,10 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 - Damage that happened before a file was first recorded cannot be told from an edit.
 - A file edited by a tool that restores the old modification time looks like damage. Choose
   Keep for it.
+- A file changed through a long-lived memory map (some databases and virtual machine disk
+  images) can keep its size and time while its content changes, and look damaged. Choose Keep
+  for it, and better, keep such files out of sync folders while they are in use: Restore would
+  put back an older content under a program that has the file open.
 - Settings for the check (reading rate, how often, deleting the record) and a progress
   display are not built yet.
 - The Drive's own copies are checked each time they are downloaded, but there is no
