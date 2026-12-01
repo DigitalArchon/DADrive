@@ -220,6 +220,62 @@ public sealed class SafetyStateTests : IDisposable
         }
     }
 
+    /// <summary>The change journal is a convenience: a damaged one is said, and stops nothing.</summary>
+    [Fact]
+    public async Task A_journal_whose_key_is_damaged_is_said_and_the_service_starts_and_syncs_all_the_same()
+    {
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
+        }
+
+        var key = Path.Combine(_drive.Paths.VaultDirectory, DADrive.Sync.Journal.ChangeJournal.KeyName + ".bin");
+        Assert.True(File.Exists(key));
+        await File.WriteAllBytesAsync(key, [1, 2, 3, 4, 5], Ct);
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.Contains("The change journal could not be opened", service.GetState().Problem, StringComparison.Ordinal);
+
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "still syncs");
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+            await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "notes.txt"), "the file uploaded");
+
+            // Wiped, it starts afresh, and the notice goes.
+            await service.WipeJournalAsync(Ct);
+            Assert.DoesNotContain("change journal", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task The_journals_history_older_than_its_retention_is_dropped_while_the_service_runs()
+    {
+        var delay = DADriveService.JournalPruneDelay;
+        DADriveService.JournalPruneDelay = TimeSpan.FromMilliseconds(500);
+        try
+        {
+            await using (var service = await _drive.StartServiceAsync())
+            {
+                await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
+            }
+
+            // A day long past the 90 days kept.
+            var old = Path.Combine(_drive.Paths.JournalDirectory, DateTime.UtcNow.AddDays(-200).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ".seg");
+            await File.WriteAllBytesAsync(old, [], Ct);
+
+            await using (var service = await _drive.StartServiceAsync(signIn: false))
+            {
+                await _drive.WaitUntilAsync(() => !File.Exists(old), "the old day dropped");
+            }
+        }
+        finally
+        {
+            DADriveService.JournalPruneDelay = delay;
+        }
+    }
+
     [Fact]
     public async Task Settings_that_cannot_be_read_are_set_aside_and_said_and_the_defaults_used()
     {

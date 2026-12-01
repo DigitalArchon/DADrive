@@ -182,8 +182,10 @@ an attack that touched many files, there is no "put everything back as it was on
 The change journal is the groundwork for that. When it is on, it records which version of
 each item was where, from moment to moment, for 90 days (adjustable). The record holds the
 names of your files and folders and when they changed, which is private in itself, so it is
-encrypted, stays on your computer and is off unless you turn it on. Putting the Drive back to
-an earlier time from it is not built yet.
+encrypted, stays on your computer and is off unless you turn it on. History older than the
+period kept is dropped once a day. If the journal cannot be opened (its key or files
+damaged), it stops recording and the app says so; nothing else is affected, and wiping it in
+Settings starts it afresh. Putting the Drive back to an earlier time from it is not built yet.
 
 ## Silent corruption
 

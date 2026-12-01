@@ -108,6 +108,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>The settings could not be read at start; until they are saved again.</summary>
     private string? _settingsNotice;
+
+    /// <summary>Why the change journal is not recording though it is on; null when it is, or is off.</summary>
+    private string? _journalNotice;
     private int _nextTransferId = 1;
 
     /// <summary>Keeps what is held for the user's answer across restarts; from <see cref="StartAsync"/> on.</summary>
@@ -154,6 +157,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How every report of a folder no longer being watched begins.</summary>
     private const string WatchingStoppedPrefix = "Changes in this folder are not being noticed";
 
+    /// <summary>How long after the start the change journal's old history is first dropped. Shorter in tests.</summary>
+    internal static TimeSpan JournalPruneDelay { get; set; } = TimeSpan.FromMinutes(5);
+
     /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
     internal static TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -178,6 +184,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         Gate.SetBrakeOptions(BrakeOptions(_settings));
         TakeUpSafetyRecord();
+        _ = PruneJournalDailyAsync();
 
         if (_provider.Kind != "test")
         {
@@ -373,7 +380,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
             // the user signs in again, and the reason is the problem to show.
             var signedOutWithFolders = _backend is null && folders.Count > 0;
-            string?[] problems = [_foldersNotice, _settingsNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem()];
+            string?[] problems = [_foldersNotice, _settingsNotice, _journalNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem()];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
             // The first few only, with how many there are: the state's size must not depend on what a server can cause.
@@ -2102,32 +2109,84 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Opens the change journal if it is on and not open. A journal that cannot be opened (its key or files damaged)
+    /// stays off, with a notice: it never stops the service from starting or a setting from being saved.
+    /// </summary>
     private void ApplyJournalSetting()
     {
-        if (!_settings.JournalEnabled || _journal is not null)
+        if (!_settings.JournalEnabled)
+        {
+            _journalNotice = null;
+
+            return;
+        }
+
+        if (_journal is not null)
         {
             return;
         }
 
-        var key = _vault?.GetOrCreateKey(ChangeJournal.KeyName);
-        if (key is null)
+        try
         {
-            // Without the vault there is nowhere safe for the journal's key, so no journal.
-            if (_provider.Kind != "test")
+            var key = _vault?.GetOrCreateKey(ChangeJournal.KeyName);
+            if (key is null)
             {
-                _logger.LogWarning("The change journal is on but cannot record without the keyring");
+                // Without the vault there is nowhere safe for the journal's key, so no journal.
+                if (_provider.Kind != "test")
+                {
+                    _logger.LogWarning("The change journal is on but cannot record without the keyring");
 
-                return;
+                    return;
+                }
+
+                key = SHA256.HashData("dadrive-test-journal"u8);
             }
 
-            key = System.Security.Cryptography.SHA256.HashData("dadrive-test-journal"u8);
+            _journal = new ChangeJournal(
+                _paths.JournalDirectory,
+                key,
+                new ChangeJournalOptions { Retention = TimeSpan.FromDays(_settings.JournalRetentionDays) },
+                _loggerFactory.CreateLogger<ChangeJournal>());
+            _journalNotice = null;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("The change journal could not be opened ({ExceptionType}); it is off for now", ex.GetType().Name);
+            _journalNotice = "The change journal could not be opened (its key or files are damaged), so it is not recording. Wipe it in Settings to start it afresh.";
+        }
+    }
 
-        _journal = new ChangeJournal(
-            _paths.JournalDirectory,
-            key,
-            new ChangeJournalOptions { Retention = TimeSpan.FromDays(_settings.JournalRetentionDays) },
-            _loggerFactory.CreateLogger<ChangeJournal>());
+    /// <summary>
+    /// Drops the journal's detail older than its retention, a few minutes after the start and then once a day, for as
+    /// long as the service runs.
+    /// </summary>
+    private async Task PruneJournalDailyAsync()
+    {
+        try
+        {
+            await Task.Delay(JournalPruneDelay, _stopping.Token).ConfigureAwait(false);
+            while (true)
+            {
+                if (_journal is { } journal)
+                {
+                    try
+                    {
+                        await journal.PruneAsync(_stopping.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning("The change journal's old history could not be dropped ({ExceptionType}); it is tried again tomorrow", ex.GetType().Name);
+                    }
+                }
+
+                await Task.Delay(TimeSpan.FromDays(1), _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
     }
 
     private void RecordActivity(int folderId, SyncActivityItem<long> item)
