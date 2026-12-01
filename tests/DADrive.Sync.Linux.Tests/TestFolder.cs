@@ -28,6 +28,16 @@ internal sealed class TestFolder : IDisposable
 
     public string Combine(params string[] parts) => System.IO.Path.Combine([Path, .. parts]);
 
+    /// <summary>Gives a file a second name (a hard link), as <c>ln</c> does.</summary>
+    public static void HardLink(string existing, string newName)
+    {
+        using var ln = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ln", [existing, newName]) { UseShellExecute = false })!;
+        if (!ln.WaitForExit(10_000) || ln.ExitCode != 0)
+        {
+            throw new IOException($"ln failed for {newName}");
+        }
+    }
+
     public static long IdOf(string path)
     {
         using var fd = LinuxFs.OpenPath(Libc.AT_FDCWD, path);

@@ -36,6 +36,9 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// </remarks>
 internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 {
+    /// <summary>How long a listing waits for the watcher to have looked through the whole folder.</summary>
+    private static readonly TimeSpan FurtherNamesWait = TimeSpan.FromSeconds(30);
+
     private readonly IThumbnailGenerator _thumbnailGenerator;
     private readonly IFileMetadataGenerator _fileMetadataGenerator;
     private readonly IPhotoTagsGenerator _photoTagsGenerator;
@@ -43,9 +46,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly ILoggerFactory _loggerFactory;
     private readonly IContentWitness? _contentWitness;
     private readonly long _syncRootId;
+    private readonly FurtherNames? _furtherNames;
 
     /// <param name="contentWitness">Told the hashes of every file read for an upload or written from a download.</param>
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only. 0 if not known.</param>
+    /// <param name="furtherNames">The sync folder's further names (hard links), kept by its watcher: left out of listings.</param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -53,10 +58,12 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         DesktopTrash trash,
         ILoggerFactory loggerFactory,
         IContentWitness? contentWitness = null,
-        long syncRootId = 0)
+        long syncRootId = 0,
+        FurtherNames? furtherNames = null)
     {
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
+        _furtherNames = furtherNames;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -116,10 +123,14 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 continue;
             }
 
+            if (stat.Kind == NodeKind.File && stat.LinkCount > 1 && await IsFurtherNameAsync(directoryStat.Id, name, stat.Id, cancellationToken).ConfigureAwait(false))
+            {
+                // The file is listed under its own name; under this one, the engine would take it to have moved here.
+                continue;
+            }
+
             yield return ToNodeInfo(stat, name).WithParentId(directoryStat.Id);
         }
-
-        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     public Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)
@@ -449,6 +460,29 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     }
 
     private bool IsSyncRoot(long folderId) => _syncRootId != 0 && folderId == _syncRootId;
+
+    /// <summary>
+    /// Whether a name of a file with several is a further name. Which is which is known once the watcher has looked
+    /// through the whole folder; that is waited for, for a while at most.
+    /// </summary>
+    private async Task<bool> IsFurtherNameAsync(long directoryId, string name, long id, CancellationToken cancellationToken)
+    {
+        if (_furtherNames is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            await _furtherNames.Scanned.WaitAsync(FurtherNamesWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Not known yet: listed. Should it be a further name, the engine takes it for a move, as before.
+        }
+
+        return _furtherNames.Contains(directoryId, name, id);
+    }
 
     /// <summary>Looks at an entry of an open folder. Anything that is not synced counts as not being there.</summary>
     private NodeStat DescribeEntry(SafeFd parent, NodeStat parentStat, string name, long id)

@@ -15,14 +15,17 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
 {
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILocalFolderRemovalWitness? _removalWitness;
+    private readonly FurtherNames? _furtherNames;
     private readonly Lock _lock = new();
     private DirectoryTreeWatcher? _watcher;
     private string _rootPath = string.Empty;
 
-    public LinuxEventLogClient(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null)
+    /// <param name="furtherNames">Shared with the folder's file client, which leaves further names out of its listings.</param>
+    public LinuxEventLogClient(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null, FurtherNames? furtherNames = null)
     {
         _loggerFactory = loggerFactory;
         _removalWitness = removalWitness;
+        _furtherNames = furtherNames;
     }
 
     public event EventHandler<EventLogEntriesReceivedEventArgs<long>>? LogEntriesReceived;
@@ -38,7 +41,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
 
             // The watcher is told which folder it should find at the path. If another folder is there (an empty
             // mount point, a replacement), it refuses, and with it the engine refuses to start syncing that folder.
-            var watcher = new DirectoryTreeWatcher(rootDirectory.Path, OnEvents, _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id);
+            var watcher = new DirectoryTreeWatcher(rootDirectory.Path, OnEvents, _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames);
             try
             {
                 watcher.Start();

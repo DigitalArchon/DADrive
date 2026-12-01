@@ -82,6 +82,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly Dictionary<long, WatchedDirectory> _directories = [];
     private readonly Dictionary<long, RecentChange> _recentChanges = [];
     private readonly Dictionary<long, NewFile> _newFiles = [];
+
+    /// <summary>
+    /// Further names of files already known under a name of their own (hard links): never reported, as Proton's engine
+    /// would take a second name for a move. A change made through one is reported under the file's own name, and if the
+    /// own name goes, the file is reported as moved to the further one. Shared with the folder's file client.
+    /// </summary>
+    private readonly FurtherNames _furtherNames;
     private readonly HashSet<long> _touchedDirectories = [];
     private readonly List<WatcherEvent> _batch = [];
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -98,12 +105,14 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// The file ID the folder at <paramref name="rootPath"/> must have, or zero to accept whatever folder is there.
     /// With an ID given, <see cref="Start"/> fails with ESTALE if the path leads to another folder.
     /// </param>
-    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger, long expectedRootId = 0)
+    /// <param name="furtherNames">Where the further names of files with several are kept, for the file client too.</param>
+    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger, long expectedRootId = 0, FurtherNames? furtherNames = null)
     {
         _rootPath = rootPath;
         _onEvents = onEvents;
         _logger = logger;
         _expectedRootId = expectedRootId;
+        _furtherNames = furtherNames ?? new FurtherNames();
     }
 
     /// <summary>
@@ -202,6 +211,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         _stopping = true;
         _ready.TrySetCanceled();
+        _furtherNames.ScanFinished();
 
         var wake = _wake;
         if (wake is not null)
@@ -244,6 +254,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         try
         {
             ScanTree(_root!);
+            _furtherNames.ScanFinished();
 
             if (_stopping)
             {
@@ -264,6 +275,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             }
 
             _logger.LogError("The folder watcher failed: {ExceptionType} {ErrorCode}", ex.GetType().Name, (ex as LinuxIoException)?.Errno);
+            _furtherNames.ScanFinished();
             _ready.TrySetException(ex);
             _batch.Clear();
             Emit(new WatcherEvent(WatcherChange.Failed));
@@ -491,6 +503,18 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             string? oldPath = null;
             var knownAtOldPlace = false;
 
+            if (oldDirectory is not null && IsFurtherName(oldDirectory, raw.OldLocation.Name!, raw.TargetId))
+            {
+                _furtherNames.Remove(oldDirectory.Id, raw.OldLocation.Name!);
+                if (newDirectory is not null)
+                {
+                    Displace(newDirectory, raw.NewLocation.Name!, raw.TargetId);
+                    _furtherNames.Add(newDirectory.Id, raw.NewLocation.Name!, raw.TargetId);
+                }
+
+                return true;
+            }
+
             if (oldDirectory is not null)
             {
                 var oldName = raw.OldLocation.Name!;
@@ -542,10 +566,29 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         {
             var known = directory.Children.TryGetValue(name, out var child) && child.Id == raw.TargetId;
 
-            if (_newFiles.TryGetValue(raw.TargetId, out var newFile))
+            if (!isDirectory && IsFurtherName(directory, name, raw.TargetId))
             {
-                // Still being held back: note that it is still being worked on.
+                // A change made through a further name is reported under the file's own.
+                if ((raw.Mask & ContentMask) != 0 && OwnNameOf(raw.TargetId, directory, name) is { } own)
+                {
+                    Change(own.Directory, own.Name, raw.TargetId, stat, final: (raw.Mask & (Libc.FAN_CLOSE_WRITE | Libc.FAN_ATTRIB)) != 0);
+                }
+            }
+            else if (_newFiles.TryGetValue(raw.TargetId, out var newFile))
+            {
+                // Still being held back: note that it is still being worked on, under the name it was last given. A save
+                // may give it a second name and then take away the first (as git does), so a new name is noted too.
+                if (!known && (raw.Mask & Libc.FAN_CREATE) != 0)
+                {
+                    directory.Children[name] = new Child(raw.TargetId, IsDirectory: false);
+                }
+
                 _newFiles[raw.TargetId] = newFile with { DirectoryId = directory.Id, Name = name, LastActivity = Stopwatch.GetTimestamp() };
+            }
+            else if (!isDirectory && !known && stat.LinkCount > 1 && OwnNameOf(raw.TargetId, directory, name) is not null)
+            {
+                // Another name for a file already known (a hard link): not a new file, and not a move.
+                _furtherNames.Add(directory.Id, name, raw.TargetId);
             }
             else if (!isDirectory && !known && (raw.Mask & Libc.FAN_CREATE) != 0)
             {
@@ -613,6 +656,14 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// <summary>What was at <paramref name="name"/> in <paramref name="directory"/> is no longer there.</summary>
     private void Depart(WatchedDirectory directory, string name, long id, bool isDirectory)
     {
+        if (!isDirectory && IsFurtherName(directory, name, id))
+        {
+            // A further name went; the file is still there under its own.
+            _furtherNames.Remove(directory.Id, name);
+
+            return;
+        }
+
         if (directory.Children.TryGetValue(name, out var child) && child.Id == id)
         {
             directory.Children.Remove(name);
@@ -621,9 +672,32 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _recentChanges.Remove(id);
         _touchedDirectories.Add(directory.Id);
 
-        if (_newFiles.Remove(id))
+        if (_newFiles.TryGetValue(id, out var held))
         {
-            // It came and went without ever being reported.
+            if (held.DirectoryId == directory.Id && held.Name == name)
+            {
+                // The name it was held under went. Saved by "link, then unlink", it is still there under another.
+                if (OwnNameOf(id, directory, name) is { } other)
+                {
+                    _newFiles[id] = held with { DirectoryId = other.Directory.Id, Name = other.Name };
+                }
+                else
+                {
+                    // It came and went without ever being reported.
+                    _newFiles.Remove(id);
+                }
+            }
+
+            // Nothing about it was reported yet, under any name.
+            return;
+        }
+
+        if (!isDirectory && FurtherNameOf(id) is { } further)
+        {
+            // Its own name went but the file lives on under a further one: for the engine, it moved there.
+            _furtherNames.Remove(further.Directory.Id, further.Name);
+            Arrive(further.Directory, further.Name, id, isDirectory: false, WatcherChange.Moved, RelativePath(directory, name), knownStat: null);
+
             return;
         }
 
@@ -633,6 +707,46 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, id, directory.Id, name, isDirectory, Path: RelativePath(directory, name)));
+    }
+
+    private void ForgetFurtherNamesIn(long directoryId) => _furtherNames.RemoveIn(directoryId);
+
+    private bool IsFurtherName(WatchedDirectory directory, string name, long id) => _furtherNames.Contains(directory.Id, name, id);
+
+    /// <summary>
+    /// Another name the file <paramref name="id"/> is known under (not a further name), other than the one given, that
+    /// is still there; null if none. Looks through everything watched, so it is asked only for files with more than one
+    /// name, or one held back whose name went.
+    /// </summary>
+    private (WatchedDirectory Directory, string Name)? OwnNameOf(long id, WatchedDirectory exceptDirectory, string exceptName)
+    {
+        foreach (var directory in _directories.Values)
+        {
+            foreach (var (name, child) in directory.Children)
+            {
+                if (child.Id == id && !child.IsDirectory && !(directory == exceptDirectory && name == exceptName)
+                    && TryDescribe(directory, name, out var stat) && stat.Id == id)
+                {
+                    return (directory, name);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A further name of the file <paramref name="id"/> that is still there; null if none.</summary>
+    private (WatchedDirectory Directory, string Name)? FurtherNameOf(long id)
+    {
+        foreach (var (directoryId, name) in _furtherNames.Of(id))
+        {
+            if (_directories.TryGetValue(directoryId, out var directory) && TryDescribe(directory, name, out var stat) && stat.Id == id)
+            {
+                return (directory, name);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -822,6 +936,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             }
 
             directory.Children.Clear();
+            ForgetFurtherNamesIn(directory.Id);
 
             foreach (var name in names)
             {
@@ -831,6 +946,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
 
                 var isDirectory = stat.Kind == NodeKind.Directory;
+                if (!isDirectory && stat.LinkCount > 1 && OwnNameOf(stat.Id, directory, name) is not null)
+                {
+                    _furtherNames.Add(directory.Id, name, stat.Id);
+
+                    continue;
+                }
+
                 directory.Children[name] = new Child(stat.Id, isDirectory);
 
                 if (isDirectory)
@@ -904,6 +1026,8 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
             }
 
+            ForgetFurtherNamesIn(id);
+
             // It may live on outside the tree (moved out): stop its events and give the mark back.
             _ = Libc.FanotifyMark(_fanotify!.Value, Libc.FAN_MARK_REMOVE, DirectoryMask, directory.Fd.Value, ".");
             directory.Fd.Dispose();
@@ -923,11 +1047,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _directories.Clear();
         _recentChanges.Clear();
         _newFiles.Clear();
+        _furtherNames.ScanStarting();
         _touchedDirectories.Clear();
         _root!.Children.Clear();
         _directories[_root.Id] = _root;
 
         ScanTree(_root);
+        _furtherNames.ScanFinished();
         Emit(new WatcherEvent(WatcherChange.Skipped));
     }
 

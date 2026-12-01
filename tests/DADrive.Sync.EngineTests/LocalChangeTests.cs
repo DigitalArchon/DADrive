@@ -34,6 +34,46 @@ public sealed class LocalChangeTests
     }
 
     [Fact]
+    public async Task A_file_saved_the_way_git_saves_its_objects_reaches_the_drive()
+    {
+        await using var h = await EngineHarness.StartAsync(x => Directory.CreateDirectory(x.Local("objects", "ab")));
+        await h.ConvergeAsync();
+
+        h.WriteLocal("objects/tmp_obj_1", "object");
+        Linux.Tests.TestFolder.HardLink(h.Local("objects", "tmp_obj_1"), h.Local("objects", "ab", "cdef"));
+        File.Delete(h.Local("objects", "tmp_obj_1"));
+        await h.ConvergeAsync();
+
+        Assert.Equal("object", h.Drive.Snapshot()["objects/ab/cdef"]);
+    }
+
+    [Fact]
+    public async Task A_second_name_for_a_synced_file_does_not_move_it_on_the_drive_even_after_a_restart()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("docs"));
+            x.WriteLocal("a.txt", "a");
+        });
+        await h.ConvergeAsync();
+        var id = h.Drive.IdOf("a.txt");
+
+        Linux.Tests.TestFolder.HardLink(h.Local("a.txt"), h.Local("docs", "b.txt"));
+        await h.SettleAsync();
+        Assert.Equal(id, h.Drive.IdOf("a.txt"));
+        Assert.Null(h.Drive.IdOf("docs/b.txt"));
+
+        // A restart lists the whole folder, both names included.
+        await h.StopAgentAsync();
+        await h.StartAgentAsync();
+        await h.SettleAsync();
+
+        Assert.Equal(id, h.Drive.IdOf("a.txt"));
+        Assert.DoesNotContain(h.Drive.EngineActions, a => a.Contains("b.txt", StringComparison.Ordinal));
+        Assert.Empty(h.Drive.TrashSnapshot());
+    }
+
+    [Fact]
     public async Task Saving_a_file_the_way_editors_do_becomes_a_new_version_of_the_same_remote_file()
     {
         await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("notes.md", "version 1"));

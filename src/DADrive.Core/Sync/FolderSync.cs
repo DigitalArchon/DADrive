@@ -117,6 +117,9 @@ public sealed class FolderSync : IAsyncDisposable
         var journalingEvents = new JournalingRemoteEventLogClientFactory(_backend.EventLogClients, _journal);
         var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingFiles, _gate, _folder.Id);
 
+        // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
+        var furtherNames = new FurtherNames();
+
         var userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
         var rootDeletion = new RootDeletionReporter(_ => RootGone?.Invoke(this, EventArgs.Empty));
@@ -137,12 +140,12 @@ public sealed class FolderSync : IAsyncDisposable
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
             new GuardedLocalFileSystemClientFactory(
-                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId),
+                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames),
                 _gate,
                 _folder.Id,
                 LocalTreeCounter.Count,
                 _uploadRefusal),
-            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this)),
+            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames),
             rootDeletion,
             new NoFolderProtection(),
             new NoFileConsistencyGuard(),

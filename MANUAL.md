@@ -87,6 +87,11 @@ are synced to the other. Some details:
     desktop Trash of a disk lives. Anywhere below, these are ordinary names.
   - symbolic links, special files, and other disks or btrfs subvolumes mounted inside a sync
     folder.
+- A file with more than one name in a sync folder (a hard link) is synced under one of them,
+  the first DA Drive came across; its other names are left alone, and a change made through
+  one of them is synced as a change to the file. If the name it is synced under goes, the file
+  is moved on the Drive to another of its names. Saves that give a file its final name as a
+  second name and then remove the first, as git does, sync as usual.
 - If a sync folder is missing when DA Drive starts (an unplugged disk, a folder renamed
   while DA Drive was not running), that folder's syncing stops and you are asked. It is never
   taken as "everything in it was deleted".

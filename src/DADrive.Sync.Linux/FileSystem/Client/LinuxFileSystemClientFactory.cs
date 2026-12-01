@@ -16,8 +16,10 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
     private readonly ILoggerFactory _loggerFactory;
     private readonly IContentWitness? _contentWitness;
     private readonly long _syncRootId;
+    private readonly FurtherNames? _furtherNames;
 
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only.</param>
+    /// <param name="furtherNames">The sync folder's further names, kept by its watcher: left out of listings.</param>
     public LinuxFileSystemClientFactory(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -25,10 +27,12 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
         DesktopTrash trash,
         ILoggerFactory loggerFactory,
         IContentWitness? contentWitness = null,
-        long syncRootId = 0)
+        long syncRootId = 0,
+        FurtherNames? furtherNames = null)
     {
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
+        _furtherNames = furtherNames;
         _thumbnailGenerator = thumbnailGenerator;
         _fileMetadataGenerator = fileMetadataGenerator;
         _photoTagsGenerator = photoTagsGenerator;
@@ -38,7 +42,7 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
 
     public IFileSystemClient<long> CreateClassicClient()
     {
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames);
     }
 
     /// <summary>Files that exist only as placeholders until opened are a virtual drive by another name. DA Drive does not have one.</summary>
@@ -57,12 +61,15 @@ internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
 {
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILocalFolderRemovalWitness? _removalWitness;
+    private readonly FurtherNames? _furtherNames;
 
-    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null)
+    /// <param name="furtherNames">The sync folder's further names, shared with its file client factory.</param>
+    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null, FurtherNames? furtherNames = null)
     {
         _loggerFactory = loggerFactory;
         _removalWitness = removalWitness;
+        _furtherNames = furtherNames;
     }
 
-    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness);
+    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames);
 }

@@ -183,6 +183,53 @@ public sealed class DirectoryTreeWatcherTests
     }
 
     [Fact]
+    public async Task A_file_saved_by_linking_it_into_place_and_unlinking_its_first_name_is_reported_under_the_new_name()
+    {
+        // As git writes its objects: a temporary file in one folder, linked into place in another, then unlinked.
+        using var h = await WatcherHarness.StartAsync(x => Directory.CreateDirectory(x.InRoot("objects", "ab")));
+
+        File.WriteAllText(h.InRoot("objects", "tmp_obj_1"), "object");
+        TestFolder.HardLink(h.InRoot("objects", "tmp_obj_1"), h.InRoot("objects", "ab", "cdef"));
+        File.Delete(h.InRoot("objects", "tmp_obj_1"));
+
+        // The same, within one folder.
+        File.WriteAllText(h.InRoot("objects", "tmp_pack"), "pack");
+        TestFolder.HardLink(h.InRoot("objects", "tmp_pack"), h.InRoot("objects", "pack-1"));
+        File.Delete(h.InRoot("objects", "tmp_pack"));
+
+        // The kernel may fold the temporary name's coming and going into one event, which then reads as a removal of a
+        // file nobody was told of (and the engine ignores). What matters is that the saved files are reported.
+        var events = (await h.SettleAsync()).Where(e => !e.IsDirectory && e.Name?.StartsWith("tmp_", StringComparison.Ordinal) != true).ToList();
+        Assert.Equal(
+            [(WatcherChange.CreatedOrMovedTo, "cdef", TestFolder.IdOf(h.InRoot("objects", "ab"))), (WatcherChange.CreatedOrMovedTo, "pack-1", TestFolder.IdOf(h.InRoot("objects")))],
+            events.Select(e => (e.Change, e.Name, e.ParentId)).OrderBy(e => e.Name, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_second_name_for_a_known_file_is_never_a_move_and_its_changes_are_reported_under_the_first()
+    {
+        using var h = await WatcherHarness.StartAsync(x =>
+        {
+            File.WriteAllText(x.InRoot("a.txt"), "a");
+            Directory.CreateDirectory(x.InRoot("docs"));
+        });
+        var id = TestFolder.IdOf(h.InRoot("a.txt"));
+
+        TestFolder.HardLink(h.InRoot("a.txt"), h.InRoot("docs", "b.txt"));
+        Assert.DoesNotContain(await h.SettleAsync(), e => !e.IsDirectory);
+
+        File.AppendAllText(h.InRoot("docs", "b.txt"), "+");
+        var changed = (await h.SettleAsync()).Where(e => !e.IsDirectory).ToList();
+        Assert.NotEmpty(changed);
+        Assert.All(changed, e => Assert.Equal((WatcherChange.Changed, id, "a.txt", 2L), (e.Change, e.Id, e.Name, e.Size)));
+
+        // Its first name gone, it lives on under the second: for the engine, it moved.
+        File.Delete(h.InRoot("a.txt"));
+        var moved = Assert.Single(await h.SettleAsync(), e => !e.IsDirectory);
+        Assert.Equal((WatcherChange.Moved, id, "b.txt", "a.txt"), (moved.Change, moved.Id, moved.Name, moved.OldPath));
+    }
+
+    [Fact]
     public async Task A_change_inside_a_folder_is_followed_by_the_folders_own_new_time()
     {
         using var h = await WatcherHarness.StartAsync(x =>
