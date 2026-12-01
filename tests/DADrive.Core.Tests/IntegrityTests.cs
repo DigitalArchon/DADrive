@@ -204,7 +204,7 @@ public sealed class IntegrityTests : IDisposable
     {
         var name = $"download {++_downloads}.bin";
         var transfer = service.StartDownload(id, name, folder);
-        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status is not ActivityStatus.InProgress), "a download");
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "a download");
 
         return File.Exists(Path.Combine(folder, name)) ? await File.ReadAllBytesAsync(Path.Combine(folder, name), Ct) : [];
     }
@@ -367,7 +367,7 @@ public sealed class IntegrityTests : IDisposable
     {
         var id = service.StartRestoreDamagedFile(folderId, path);
         Assert.True(service.GetState().DamagedFiles!.Single(d => d.Path == path).Restoring);
-        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == id && t.Status is not ActivityStatus.InProgress), "the restore to end");
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == id && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the restore to end");
 
         return service.GetState().Transfers.Single(t => t.Id == id);
     }
