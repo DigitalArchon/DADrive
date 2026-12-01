@@ -105,20 +105,27 @@
 
     <!-- Uploads and downloads started here. -->
     <Border DockPanel.Dock="Bottom" Classes="card" Margin="0,12,0,0" Padding="12" IsVisible="{Binding HasTransfers}">
-      <ItemsControl ItemsSource="{Binding Transfers}">
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:TransferItemViewModel">
-            <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
-              <PathIcon Data="{Binding Icon, Converter={x:Static app:IconConverter.Instance}}" Width="14" Height="14" Margin="0,0,10,0" />
-              <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                <ProgressBar Width="120" Value="{Binding Progress}" Maximum="100" IsVisible="{Binding InProgress}" VerticalAlignment="Center" />
-                <TextBlock Classes="small muted" Text="{Binding What}" VerticalAlignment="Center" />
-              </StackPanel>
-            </Grid>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <StackPanel Spacing="4">
+        <ItemsControl ItemsSource="{Binding Transfers}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:TransferItemViewModel">
+              <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
+                <PathIcon Data="{Binding Icon, Converter={x:Static app:IconConverter.Instance}}" Width="14" Height="14" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                  <ProgressBar Width="120" Value="{Binding Progress}" Maximum="100" IsVisible="{Binding InProgress}" VerticalAlignment="Center" />
+                  <TextBlock Classes="small" Classes.muted="{Binding !Failed}" Text="{Binding What, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
+                  <Button Classes="link" Content="Cancel" Command="{Binding Cancel}" IsVisible="{Binding CanCancel}" />
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
+          <TextBlock Classes="small muted" Text="{Binding MoreTransfers}" IsVisible="{Binding MoreTransfers, Converter={x:Static ObjectConverters.IsNotNull}}" VerticalAlignment="Center" />
+          <Button Classes="link" Content="Clear finished" Command="{Binding ClearTransfersCommand}" IsVisible="{Binding CanClearTransfers}" />
+        </StackPanel>
+      </StackPanel>
     </Border>
 
     <Border Classes="card" Padding="0">

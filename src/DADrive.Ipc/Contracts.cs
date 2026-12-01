@@ -202,6 +202,12 @@ public static class Methods
     public const string TrashDriveItem = "trashDriveItem";
     public const string Upload = "upload";
     public const string Download = "download";
+
+    /// <summary>Stops a transfer from the Drive page, running or waiting (<see cref="TransferIdRequest"/>).</summary>
+    public const string CancelTransfer = "cancelTransfer";
+
+    /// <summary>Takes finished transfers, failed ones included, off the list.</summary>
+    public const string ClearTransfers = "clearTransfers";
     public const string Quit = "quit";
     public const string RestoreDamagedFile = "restoreDamagedFile";
     public const string KeepDamagedFile = "keepDamagedFile";
@@ -214,6 +220,8 @@ public static class Methods
 public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName);
 
 public sealed record FolderIdRequest(int FolderId);
+
+public sealed record TransferIdRequest(int Id);
 
 /// <summary>A damaged file, as listed in <see cref="ServiceState.DamagedFiles"/>.</summary>
 public sealed record DamagedFileRequest(int FolderId, string Path);

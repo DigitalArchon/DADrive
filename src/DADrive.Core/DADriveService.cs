@@ -84,6 +84,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Files the engine has held back because they had only just changed, and when it said so.</summary>
     private readonly Dictionary<(int FolderId, string Folder, string Name), DateTime> _heldBack = [];
     private readonly Dictionary<int, TransferInfo> _transfers = [];
+
+    /// <summary>How to stop each transfer still running or waiting.</summary>
+    private readonly Dictionary<int, CancellationTokenSource> _transferCancels = [];
+
+    /// <summary>How many transfers from the Drive page run at once; the rest wait.</summary>
+    private readonly SemaphoreSlim _transferSlots = new(3, 3);
     private readonly SemaphoreSlim _changes = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
 
@@ -570,6 +576,13 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _activity.Clear();
                 _heldBack.Clear();
                 _transfers.Clear();
+
+                // Signed out: nothing more goes to or comes from that account.
+                foreach (var cancel in _transferCancels.Values)
+                {
+                    cancel.Cancel();
+                }
+
                 _heldItems = null;
                 ForgetDriveCheck();
             }
@@ -1160,33 +1173,99 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Starts a transfer from the Drive page. A few run at once and the rest wait their turn; each can be stopped
+    /// (<see cref="CancelTransfer"/>). A failure stays on the list until it is cleared, so it cannot go unseen.
+    /// </summary>
     private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run)
     {
         int id;
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
         lock (_lock)
         {
             id = _nextTransferId++;
-            _transfers[id] = new TransferInfo(id, name, direction, ActivityStatus.InProgress, 0, null);
+            _transfers[id] = new TransferInfo(id, name, direction, ActivityStatus.Waiting, 0, null);
+            _transferCancels[id] = cancel;
         }
 
         OnChanged();
 
-        var progress = new Progress<double>(value => UpdateTransfer(id, t => t with { Progress = value }));
+        var progress = new Progress<double>(value => UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value } : t));
         _ = Task.Run(async () =>
         {
+            var hasSlot = false;
             try
             {
-                await run(progress, CancellationToken.None).ConfigureAwait(false);
-                UpdateTransfer(id, t => t with { Status = ActivityStatus.Done, Progress = 1 });
+                await _transferSlots.WaitAsync(cancel.Token).ConfigureAwait(false);
+                hasSlot = true;
+                UpdateTransfer(id, t => t.Status == ActivityStatus.Waiting ? t with { Status = ActivityStatus.InProgress } : t);
+                await run(progress, cancel.Token).ConfigureAwait(false);
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Done, Progress = 1 } : t);
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled } : t);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
-                UpdateTransfer(id, t => t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex) });
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex) } : t);
+            }
+            finally
+            {
+                if (hasSlot)
+                {
+                    _transferSlots.Release();
+                }
+
+                lock (_lock)
+                {
+                    _transferCancels.Remove(id);
+                }
+
+                cancel.Dispose();
             }
         });
 
         return id;
+    }
+
+    /// <summary>
+    /// Stops a transfer, running or waiting. It shows as stopped at once; a request stuck on the network is let go of,
+    /// and what it does later is not shown.
+    /// </summary>
+    public void CancelTransfer(int id)
+    {
+        CancellationTokenSource? cancel;
+        lock (_lock)
+        {
+            _transferCancels.TryGetValue(id, out cancel);
+        }
+
+        try
+        {
+            cancel?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Over already.
+        }
+
+        UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled } : t);
+    }
+
+    /// <summary>Takes every finished transfer off the list, failed ones included (they have been seen).</summary>
+    public void ClearTransfers()
+    {
+        lock (_lock)
+        {
+            foreach (var done in _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)).ToList())
+            {
+                _transfers.Remove(done.Id);
+            }
+        }
+
+        OnChanged();
     }
 
     private void UpdateTransfer(int id, Func<TransferInfo, TransferInfo> change)
@@ -1198,8 +1277,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _transfers[id] = change(transfer);
             }
 
-            // Only the latest few finished ones are kept.
-            foreach (var old in _transfers.Values.Where(t => t.Status is not ActivityStatus.InProgress).OrderByDescending(t => t.Id).Skip(20).ToList())
+            // Of those finished, the latest few are kept, and failures until they are cleared (the most recent hundred).
+            var finished = _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)).OrderByDescending(t => t.Id).ToList();
+            var dropped = finished.Where(t => t.Status != ActivityStatus.Failed).Skip(20)
+                .Concat(finished.Where(t => t.Status == ActivityStatus.Failed).Skip(ServiceState.ListedAtMost));
+            foreach (var old in dropped.ToList())
             {
                 _transfers.Remove(old.Id);
             }

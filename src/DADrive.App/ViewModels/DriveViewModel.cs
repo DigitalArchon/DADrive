@@ -23,8 +23,10 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
     public string ModifiedText => Info.ModifiedUtc is { } modified ? modified.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
 }
 
-public sealed class TransferItemViewModel(TransferInfo info)
+public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand cancel)
 {
+    public int Id { get; } = info.Id;
+
     public string Name { get; } = info.Name;
 
     public string Icon { get; } = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
@@ -33,12 +35,21 @@ public sealed class TransferItemViewModel(TransferInfo info)
     {
         ActivityStatus.Done => info.Direction == TransferDirection.Upload ? "Uploaded" : "Downloaded",
         ActivityStatus.Failed => "Failed: " + info.Error,
+        ActivityStatus.Cancelled => "Stopped",
+        ActivityStatus.Waiting => "Waiting",
         _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
     };
 
     public double Progress { get; } = info.Progress * 100;
 
     public bool InProgress { get; } = info.Status == ActivityStatus.InProgress;
+
+    public bool Failed { get; } = info.Status == ActivityStatus.Failed;
+
+    /// <summary>Running or waiting: it can still be stopped.</summary>
+    public bool CanCancel { get; } = info.Status is ActivityStatus.InProgress or ActivityStatus.Waiting;
+
+    public IAsyncRelayCommand Cancel { get; } = cancel;
 }
 
 /// <summary>
@@ -155,14 +166,34 @@ public sealed partial class DriveViewModel : PageViewModel
             Items.Clear();
         }
 
+        // Running and failed ones first, so that a failure is never pushed out of sight by those after it.
+        var shown = state.Transfers
+            .OrderBy(t => t.Status switch { ActivityStatus.InProgress => 0, ActivityStatus.Waiting => 1, ActivityStatus.Failed => 2, _ => 3 })
+            .ThenByDescending(t => t.Id)
+            .Take(TransfersShown)
+            .ToList();
         Transfers.Clear();
-        foreach (var transfer in state.Transfers.Take(8))
+        foreach (var transfer in shown)
         {
-            Transfers.Add(new TransferItemViewModel(transfer));
+            var id = transfer.Id;
+            Transfers.Add(new TransferItemViewModel(transfer, new AsyncRelayCommand(() => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))))));
         }
 
         HasTransfers = Transfers.Count > 0;
+        MoreTransfers = state.Transfers.Count > TransfersShown ? $"and {state.Transfers.Count - TransfersShown} more" : null;
+        CanClearTransfers = state.Transfers.Any(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting));
     }
+
+    private const int TransfersShown = 8;
+
+    [ObservableProperty]
+    public partial string? MoreTransfers { get; set; }
+
+    [ObservableProperty]
+    public partial bool CanClearTransfers { get; set; }
+
+    [RelayCommand]
+    private Task ClearTransfersAsync() => TryAsync(() => Service.CallAsync(Methods.ClearTransfers));
 
     /// <summary>Uploads a file chosen in the file dialog into the folder shown.</summary>
     public Task UploadAsync(string localPath) =>

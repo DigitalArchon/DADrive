@@ -138,6 +138,14 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
             }
 
+            case Methods.CancelTransfer:
+                service.CancelTransfer(Params<TransferIdRequest>().Id);
+                return null;
+
+            case Methods.ClearTransfers:
+                service.ClearTransfers();
+                return null;
+
             case Methods.StartDriveCheck:
                 service.StartDriveCheck();
                 return null;

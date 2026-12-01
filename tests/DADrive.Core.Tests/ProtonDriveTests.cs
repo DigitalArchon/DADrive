@@ -71,6 +71,49 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    [Fact]
+    public async Task Transfers_from_the_drive_page_run_a_few_at_a_time_and_can_be_stopped_and_failures_stay_until_cleared()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot()!;
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+
+        // Storage slow to answer: each upload takes a while.
+        _drive.Proton.DelayFor = path => path.StartsWith("/storage/", StringComparison.Ordinal) ? TimeSpan.FromSeconds(3) : TimeSpan.Zero;
+        var ids = new List<int>();
+        for (var i = 0; i < 5; i++)
+        {
+            var source = Path.Combine(sources, $"file {i}.bin");
+            await ProtonDriveHarness.WriteOldAsync(source, RandomNumberGenerator.GetBytes(1000));
+            ids.Add(service.StartUpload(source, root));
+        }
+
+        TransferInfo Transfer(int id) => service.GetState().Transfers.Single(t => t.Id == id);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.InProgress) == 3, "three running");
+        Assert.Equal(2, service.GetState().Transfers.Count(t => t.Status == ActivityStatus.Waiting));
+
+        // One waiting and one running are stopped: at once, as far as the user can see, and neither reaches the Drive.
+        var waiting = service.GetState().Transfers.First(t => t.Status == ActivityStatus.Waiting).Id;
+        var running = service.GetState().Transfers.First(t => t.Status == ActivityStatus.InProgress).Id;
+        service.CancelTransfer(waiting);
+        service.CancelTransfer(running);
+        Assert.Equal(ActivityStatus.Cancelled, Transfer(waiting).Status);
+        Assert.Equal(ActivityStatus.Cancelled, Transfer(running).Status);
+
+        await _drive.WaitUntilAsync(() => ids.All(id => Transfer(id).Status is ActivityStatus.Done or ActivityStatus.Cancelled), "the rest done");
+        _drive.Proton.DelayFor = null;
+        var names = (await service.ListDriveAsync(root, Ct)).Select(i => i.Name).ToList();
+        Assert.Equal(3, names.Count(n => n.StartsWith("file ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(Transfer(waiting).Name, names);
+        Assert.DoesNotContain(Transfer(running).Name, names);
+
+        // A failure stays on the list until it is cleared.
+        var failed = service.StartDownload("no-such-item", "x.bin", sources);
+        await _drive.WaitUntilAsync(() => Transfer(failed).Status == ActivityStatus.Failed, "the failure");
+        service.ClearTransfers();
+        Assert.Empty(service.GetState().Transfers);
+    }
+
     /// <summary>A long name in a script of three bytes a character syncs down: the engine's temporary name for it would not fit.</summary>
     [Fact]
     public async Task A_file_with_a_long_chinese_name_reaches_the_sync_folder()
