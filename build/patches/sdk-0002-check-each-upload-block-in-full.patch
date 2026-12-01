@@ -1,0 +1,55 @@
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
+index c4ae9bf..b53a641 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
+@@ -60,6 +60,12 @@ internal static class ContentEncryptionOperations
+                     var plainDataPrefixLength = (int)Math.Min(BlockVerifierBase.MaxPlainDataVerificationLength, plainData.Stream.Length);
+                     var verificationToken = blockVerifier.VerifyBlock(dataPacketPrefix, plainData.PrefixForVerification.AsSpan()[..plainDataPrefixLength]);
+ 
++                    // DA Drive: the check above compares the first 16 bytes only, which proves the right key was used, not
++                    // that the block is whole. Each block is also decrypted in full and compared with what was read, as
++                    // Proton's JavaScript SDK does; a block that differs is encrypted again, like one that fails above.
++                    await VerifyWholeBlockAsync(contentKey, encryptionResult.EncryptedContentStream, plainData.Stream, cancellationToken)
++                        .ConfigureAwait(false);
++
+                     if (integrityErrorEncountered)
+                     {
+                         await onVerificationError(true).ConfigureAwait(false);
+@@ -177,4 +183,37 @@ internal static class ContentEncryptionOperations
+             throw;
+         }
+     }
++
++    /// <summary>
++    /// DA Drive: decrypts a whole encrypted block with its content key and compares a SHA-256 of the result with one of the
++    /// plaintext it was made from. Both streams are left open and rewound.
++    /// </summary>
++    /// <exception cref="SessionKeyAndDataPacketMismatchException">They differ.</exception>
++    private static async ValueTask VerifyWholeBlockAsync(PgpSessionKey contentKey, Stream encrypted, Stream plain, CancellationToken cancellationToken)
++    {
++        plain.Seek(0, SeekOrigin.Begin);
++        var expected = await SHA256.HashDataAsync(plain, cancellationToken).ConfigureAwait(false);
++
++        encrypted.Seek(0, SeekOrigin.Begin);
++        byte[] actual;
++        try
++        {
++            using var decrypting = contentKey.OpenDecryptingStream(new Http.NonDisposingStreamWrapper(encrypted));
++            actual = await SHA256.HashDataAsync(decrypting, cancellationToken).ConfigureAwait(false);
++        }
++        catch (Exception e) when (e is not OperationCanceledException)
++        {
++            throw new SessionKeyAndDataPacketMismatchException(e);
++        }
++        finally
++        {
++            encrypted.Seek(0, SeekOrigin.Begin);
++            plain.Seek(0, SeekOrigin.Begin);
++        }
++
++        if (!CryptographicOperations.FixedTimeEquals(expected, actual))
++        {
++            throw new SessionKeyAndDataPacketMismatchException("The encrypted block does not decrypt to what was read");
++        }
++    }
+ }

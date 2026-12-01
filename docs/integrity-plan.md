@@ -98,8 +98,9 @@ limits and stops at the first sign of throttling.
   and time did not. So rot is not spread on its own; the danger was the next edit, which the hold now covers.
 - **Still to do:** a Settings section (the reading rate, how often, deleting the record), showing in the app when
   the last full check finished and how far the current one is, and the optional check of the Drive's copies (4).
-- **Added 2026-11-30:** check each encrypted block in full before it is uploaded: decrypt it and compare a hash of the
-  result with a hash of the plaintext block taken when it was read (an SDK patch; measure the cost per GB first).
+- **Added 2026-11-30, done 2026-12-01:** check each encrypted block in full before it is uploaded: decrypt it and
+  compare a hash of the result with a hash of the plaintext block (SDK patch 0002). Measured on one core: 2.3 s per GiB
+  to check, against 5.3 s per GiB to encrypt; a block that differs goes through the SDK's own retry, encrypted again.
   Proton's JavaScript SDK has a whole-Drive diagnostic that can download files and compare them with their signed
   SHA-1 and size (`diagnostic/sdkDiagnosticBase.ts:115-330`); its content mode is a model for (4).
 

@@ -216,9 +216,10 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 - The Drive's own copies are checked each time they are downloaded, but there is no
   periodic check of all of them yet (it would mean downloading everything; it is planned as an
   optional, capped setting).
-- On upload, Proton's SDK checks that each encrypted block's first bytes decrypt back to the
-  file's content. That proves the right key was used, not that the whole block is intact; a
-  full check of each block is planned.
+- On upload, each encrypted block is decrypted in full and compared with what was read from
+  the file before it is sent (Proton's SDK alone checks only the first 16 bytes, which proves
+  the right key was used, not that the block is whole). A block that differs is encrypted
+  again. It costs about a third as much again as encrypting.
 
 ## Assuming a compromised server
 
@@ -454,7 +455,10 @@ to anyone.
   9. trusting only signed metadata: the SHA-1 check always on, and no file type the server
      sets renaming a file;
   10. leaving out the desktop Trash at the top of a sync folder, on both sides;
-  and one to Proton's SDK: refusing items, and shares, whose signatures fail.
+  11. holding names and versions older than ones seen before;
+  and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
+  upload block in full. One to its cryptography library binds the signature details (their
+  times) its native code already gives.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
   the trusted-key provider and the network rule.
