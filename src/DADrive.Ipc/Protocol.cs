@@ -30,6 +30,12 @@ public static class Protocol
 
     public const string StateEvent = "state";
 
+    /// <summary>
+    /// A line from the app holding only this, with a request's ID: the app no longer waits for that request (its time
+    /// limit passed, or the user cancelled), and the service is to give it up if it has not been carried out yet.
+    /// </summary>
+    public const string GivenUp = "givenUp";
+
     public static readonly JsonSerializerOptions Json = CreateOptions();
 
     public static byte[] Encode(JsonObject message)

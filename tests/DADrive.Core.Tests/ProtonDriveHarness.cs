@@ -48,6 +48,9 @@ internal sealed class ProtonDriveHarness : IDisposable
     /// <summary>The integrity check's timings; by default it never starts during a test.</summary>
     public Integrity.IntegrityCheckOptions Integrity { get; set; } = new() { StartDelay = TimeSpan.FromDays(1) };
 
+    /// <summary>Changes the service's options for a test (a start limit, a disk that does not answer).</summary>
+    public Func<FolderSyncOptions, FolderSyncOptions>? Options { get; init; }
+
     /// <summary>The change records' timings; the service's own by default.</summary>
     public Sync.RecordsTimings? Records { get; init; }
 
@@ -105,14 +108,14 @@ internal sealed class ProtonDriveHarness : IDisposable
             new ProtonBackendProvider(Log.Factory(), Settings()),
             Keyring,
             Log.Factory(),
-            new FolderSyncOptions
+            (Options ?? (options => options))(new FolderSyncOptions
             {
                 Trash = new DesktopTrash(TrashPath),
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
                 EventsPollingInterval = TimeSpan.FromSeconds(1),
                 Integrity = Integrity,
                 Records = Records,
-            });
+            }));
     }
 
     public Task WaitUntilAsync(Func<bool> condition, string what) => WaitUntilAsync(() => Task.FromResult(condition()), what);

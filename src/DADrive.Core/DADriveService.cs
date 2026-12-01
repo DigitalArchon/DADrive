@@ -44,6 +44,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     internal static TimeSpan EngineStopLimit { get; set; } = TimeSpan.FromSeconds(10);
 
     private const string StillStoppingProblem = "Syncing this folder is still stopping from before; it starts again once that is done.";
+    private const string StillStartingProblem = "This folder's disk did not answer in time, so it is not synced. Syncing starts once it answers.";
+
+    /// <summary>How long a sync folder's disk is given to answer while its engine starts; every other change waits meanwhile.</summary>
+    private static readonly TimeSpan FolderStartLimit = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan BrowserCallLimit = TimeSpan.FromSeconds(60);
 
     /// <summary>How long the preview of a new sync folder counts the Drive folder's items.</summary>
@@ -51,6 +55,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>How long the folder chosen to sync may take to be looked at: a share that has not answered by then is gone.</summary>
     private static readonly TimeSpan LocalCheckLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long a cancelled transfer is given to stop by itself before its place goes to the next one.</summary>
+    private static readonly TimeSpan TransferLetGoAfter = TimeSpan.FromSeconds(3);
 
     /// <summary>How long the Drive may take, in all, to answer what is checked before a folder is added (the app waits 90 s).</summary>
     private static readonly TimeSpan DriveChecksLimit = TimeSpan.FromSeconds(45);
@@ -74,6 +81,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>Engines that did not stop within the limit and are still stopping, by sync folder.</summary>
     private readonly Dictionary<int, FolderSync> _stillStopping = [];
+
+    /// <summary>Engine starts that overran their time and have not come back from the disk yet, by sync folder.</summary>
+    private readonly Dictionary<int, Task<PreparedEngine>> _stillStarting = [];
 
     /// <summary>Folders the engines could not list, since when and why; the most kept is <see cref="ListingFailuresKept"/>.</summary>
     private readonly Dictionary<(int FolderId, string Path), (DateTime Since, string Reason)> _listingFailures = [];
@@ -933,11 +943,24 @@ public sealed partial class DADriveService : IAsyncDisposable
             return new FolderPreview(problem, 0, false, 0);
         }
 
-        var local = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, cancellationToken), cancellationToken).ConfigureAwait(false);
+        int local;
+        HashSet<string> localNames;
+        try
+        {
+            // Within a limit, like the check above, and left to finish on its own past it: the folder may have stopped
+            // answering since.
+            local = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, cancellationToken), CancellationToken.None)
+                .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
 
-        // Names at the top of the local folder, to find those the Drive folder has too: Proton's engine takes two files of
-        // the same name that it has not synced before for different files, however alike, and keeps both.
-        var localNames = await Task.Run(() => TopNames(localPath), cancellationToken).ConfigureAwait(false);
+            // Names at the top of the local folder, to find those the Drive folder has too: Proton's engine takes two files of
+            // the same name that it has not synced before for different files, however alike, and keeps both.
+            localNames = await Task.Run(() => TopNames(localPath), CancellationToken.None)
+                .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return new FolderPreview("That folder did not answer in time (is it on a network share that is gone?).", 0, false, 0);
+        }
 
         // Counted as the items come, up to the limit and for a while at most: a large folder takes long to read whole.
         var remote = 0;
@@ -1123,7 +1146,20 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             var removed = _folders.Folders.SingleOrDefault(f => f.Id == folderId);
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
-            DeleteEngineState(folderId);
+
+            // A folder whose engine start has not come back from its disk can be removed all the same (the disk may
+            // never answer). Its records are then deleted when the start does come back, not under it.
+            bool stillStarting;
+            lock (_lock)
+            {
+                stillStarting = _stillStarting.TryGetValue(folderId, out var starting) && !starting.IsCompleted;
+            }
+
+            if (!stillStarting)
+            {
+                DeleteEngineState(folderId);
+            }
+
             Gate.ForgetFolder(folderId);
             if (_records is { } records && removed is not null)
             {
@@ -1402,35 +1438,44 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Starts an upload; its progress shows in the state's transfers.</summary>
     public int StartUpload(string localPath, string parentId)
     {
-        if (!File.Exists(localPath))
-        {
-            throw new ServiceException("The file to upload is not there");
-        }
-
         ThrowIfClockHeld();
         var browser = Browser();
 
-        return StartTransfer(Path.GetFileName(localPath), TransferDirection.Upload, (progress, ct) => browser.UploadAsync(localPath, parentId, progress, ct));
+        // The file is looked at by the transfer, not here: it may be on a share that does not answer, and the app is
+        // waiting for this call to return. A file that is not there shows as a transfer that failed.
+        return StartTransfer(Path.GetFileName(localPath), TransferDirection.Upload, (progress, ct) =>
+        {
+            if (!File.Exists(localPath))
+            {
+                throw new ServiceException("The file to upload is not there");
+            }
+
+            return browser.UploadAsync(localPath, parentId, progress, ct);
+        });
     }
 
     /// <summary>Starts a download into a local folder; the file appears there under its name once complete.</summary>
     public int StartDownload(string id, string name, string localFolder)
     {
         ThrowIfBadName(name);
-        if (!Directory.Exists(localFolder))
-        {
-            throw new ServiceException("The folder to download into is not there");
-        }
-
         var target = Path.Combine(localFolder, name);
-        if (File.Exists(target) || Directory.Exists(target))
-        {
-            throw new ServiceException($"There is already something called \"{name}\" in that folder");
-        }
-
         var browser = Browser();
 
-        return StartTransfer(name, TransferDirection.Download, (progress, ct) => browser.DownloadAsync(id, target, progress, ct));
+        // Looked at by the transfer, as for an upload.
+        return StartTransfer(name, TransferDirection.Download, (progress, ct) =>
+        {
+            if (!Directory.Exists(localFolder))
+            {
+                throw new ServiceException("The folder to download into is not there");
+            }
+
+            if (File.Exists(target) || Directory.Exists(target))
+            {
+                throw new ServiceException($"There is already something called \"{name}\" in that folder");
+            }
+
+            return browser.DownloadAsync(id, target, progress, ct);
+        });
     }
 
     private static RemovalBrakeOptions BrakeOptions(AppSettings settings) => new()
@@ -1694,7 +1739,27 @@ public sealed partial class DADriveService : IAsyncDisposable
                 await _transferSlots.WaitAsync(cancel.Token).ConfigureAwait(false);
                 hasSlot = true;
                 UpdateTransfer(id, t => t.Status == ActivityStatus.Waiting ? t with { Status = ActivityStatus.InProgress } : t);
-                await run(progress, cancel.Token).ConfigureAwait(false);
+
+                // On a thread of its own, and not waited for past a cancel: the file may be on a share that no longer
+                // answers, and a transfer stuck there must not keep its place from the transfers after it for good.
+                var running = Task.Run(() => run(progress, cancel.Token), CancellationToken.None);
+                try
+                {
+                    await running.WaitAsync(cancel.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested && !running.IsCompleted)
+                {
+                    // Given a moment to end by itself, then let go of: what it does later is neither shown nor waited for.
+                    _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                    await Task.WhenAny(running, Task.Delay(TransferLetGoAfter)).ConfigureAwait(false);
+                    if (!running.IsCompleted)
+                    {
+                        _logger.LogWarning("A cancelled transfer did not stop in time and was let go of");
+                    }
+
+                    throw;
+                }
+
                 UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Done, Progress = 1 } : t);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -2194,6 +2259,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Starts a sync folder's engine. Called holding <see cref="_changes"/>, so every other change waits for it: the
+    /// folder's disk is given a limited time to answer. One that does not is let go of: the folder's card says so,
+    /// the change in hand goes on, and the engine is taken up when (and if) its start comes back.
+    /// </summary>
     private async Task StartEngineAsync(SyncFolder folder, CancellationToken cancellationToken)
     {
         var backend = _backend;
@@ -2213,19 +2283,67 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 return;
             }
+
+            if (_stillStarting.TryGetValue(folder.Id, out var earlier) && !earlier.IsCompleted)
+            {
+                // The same: its start from before has not come back from the disk yet (TakeUpWhenStartedAsync).
+                _folderProblems[folder.Id] = (StillStartingProblem, Missing: false);
+
+                return;
+            }
         }
 
-        folder = RecordFileSystemOf(folder);
-        if (!new LinuxRootInspector().IsInPlace(folder.Root))
+        var preparing = Task.Run(() => PrepareEngineAsync(folder, backend, cancellationToken), CancellationToken.None);
+        PreparedEngine prepared;
+        try
+        {
+            prepared = await preparing.WaitAsync(_folderOptions.StartLimit ?? FolderStartLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException || (ex is OperationCanceledException && !preparing.IsCompleted))
         {
             lock (_lock)
             {
-                _folderProblems[folder.Id] = (NotInPlace, Missing: true);
+                _stillStarting[folder.Id] = preparing;
+                _folderProblems[folder.Id] = (StillStartingProblem, Missing: false);
             }
 
-            _logger.LogWarning("Sync folder {FolderId} is not the folder that was set up; it is not synced", folder.Id);
+            _logger.LogWarning("Sync folder {FolderId} did not answer in time while its engine was starting; it is not synced until it does", folder.Id);
+            _ = TakeUpWhenStartedAsync(folder.Id, backend, preparing);
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
 
             return;
+        }
+
+        TakeUp(prepared);
+    }
+
+    /// <summary>A sync folder's engine as far as its disk has to answer for it: started, or why not.</summary>
+    private sealed record PreparedEngine(SyncFolder Folder, FolderSync? Engine, ContentRecords? Content, bool Started, bool InPlace, string? TrashProblem);
+
+    /// <summary>
+    /// Everything about starting a folder's engine that waits on the folder's disk. Changes nothing that is shared (but
+    /// the folder's content record, opened once and kept): <see cref="TakeUp"/> does that, when the result is used.
+    /// </summary>
+    private async Task<PreparedEngine> PrepareEngineAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        if (_folderOptions.BeforeEngineStart is { } before)
+        {
+            await before(folder.LocalPath).ConfigureAwait(false);
+        }
+
+        // A folder set up before its file system was recorded gets it recorded, if it is still the folder that was set
+        // up by its ID (saved by TakeUp).
+        if (folder.LocalFileSystemId == 0 && LinuxRootInspector.TryIdentify(folder.LocalPath, out var now) && now.FolderId == folder.LocalFolderId)
+        {
+            folder = folder with { LocalFileSystemId = now.FileSystemId };
+        }
+
+        if (!new LinuxRootInspector().IsInPlace(folder.Root))
+        {
+            return new PreparedEngine(folder, null, null, Started: false, InPlace: false, null);
         }
 
         // Read and decrypted outside the lock, which the state is read under (called holding _changes, so no other
@@ -2312,6 +2430,32 @@ public sealed partial class DADriveService : IAsyncDisposable
         // Looked at before taking the lock: the disk may be slow, or gone.
         var inPlace = started || new LinuxRootInspector().IsInPlace(folder.Root);
         var trashProblem = started ? (_folderOptions.Trash ?? new DesktopTrash()).Check(folder.LocalPath) : null;
+
+        return new PreparedEngine(folder, engine, content, started, inPlace, trashProblem);
+    }
+
+    /// <summary>Takes a prepared engine into use, or says on the folder's card why it is not syncing. Called holding <see cref="_changes"/>.</summary>
+    private void TakeUp(PreparedEngine prepared)
+    {
+        var (folder, engine, content, started, inPlace, trashProblem) = prepared;
+        if (_folders.Folders.FirstOrDefault(f => f.Id == folder.Id) is { LocalFileSystemId: 0 } listed && folder.LocalFileSystemId != 0)
+        {
+            SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? listed with { LocalFileSystemId = folder.LocalFileSystemId } : f)] });
+            _logger.LogInformation("Recorded the file system of sync folder {FolderId}", folder.Id);
+        }
+
+        if (engine is null)
+        {
+            lock (_lock)
+            {
+                _folderProblems[folder.Id] = (NotInPlace, Missing: true);
+            }
+
+            _logger.LogWarning("Sync folder {FolderId} is not the folder that was set up; it is not synced", folder.Id);
+
+            return;
+        }
+
         lock (_lock)
         {
             if (trashProblem is null)
@@ -2332,7 +2476,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _checkRate ??= new ReadRate(integrity.BytesPerSecond);
                 var check = new IntegrityCheck(
                     folder.LocalPath,
-                    content,
+                    content!,
                     integrity,
                     () => engine.Status is not SyncStatus.Idle,
                     finding => OnDamagedFile(folder.Id, finding),
@@ -2350,24 +2494,96 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+
     /// <summary>
-    /// A folder set up before its file system was recorded gets it recorded now, if it is still the folder that was set
-    /// up by its ID. Called holding <see cref="_changes"/>.
+    /// Waits for an engine start that overran its time to come back from the disk. If the folder should still be syncing
+    /// with the same account and nothing else has started it, the engine is taken up then; otherwise it is stopped.
     /// </summary>
-    private SyncFolder RecordFileSystemOf(SyncFolder folder)
+    private async Task TakeUpWhenStartedAsync(int folderId, IDriveBackend backend, Task<PreparedEngine> preparing)
     {
-        if (folder.LocalFileSystemId != 0
-            || !LinuxRootInspector.TryIdentify(folder.LocalPath, out var now)
-            || now.FolderId != folder.LocalFolderId)
+        PreparedEngine? prepared = null;
+        try
         {
-            return folder;
+            prepared = await preparing.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("The late start of sync folder {FolderId} failed: {ExceptionType}", folderId, ex.GetType().Name);
         }
 
-        var recorded = folder with { LocalFileSystemId = now.FileSystemId };
-        SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? recorded : f)] });
-        _logger.LogInformation("Recorded the file system of sync folder {FolderId}", folder.Id);
+        lock (_lock)
+        {
+            if (_stillStarting.GetValueOrDefault(folderId) == preparing)
+            {
+                _stillStarting.Remove(folderId);
+            }
 
-        return recorded;
+            if (_folderProblems.TryGetValue(folderId, out var problem) && problem.Message.StartsWith(StillStartingProblem, StringComparison.Ordinal))
+            {
+                _folderProblems.Remove(folderId);
+            }
+        }
+
+        var taken = false;
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            try
+            {
+                var wanted = _backend == backend && _backendReady && !_clockHeld
+                    && _folders.Folders.Any(f => f.Id == folderId && !f.Paused)
+                    && !_engines.ContainsKey(folderId);
+                if (wanted && prepared is not null)
+                {
+                    TakeUp(prepared);
+                    taken = true;
+                }
+                else if (wanted)
+                {
+                    await StartEngineAsync(_folders.Folders.First(f => f.Id == folderId), _stopping.Token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _changes.Release();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+
+        if (!taken && prepared is { Started: true, Engine: { } unwanted })
+        {
+            // Not wanted any more (the folder was removed or paused, or the account changed meanwhile): nothing of it is used.
+            if (!await unwanted.StopAsync(EngineStopLimit).ConfigureAwait(false))
+            {
+                lock (_lock)
+                {
+                    _stillStopping[folderId] = unwanted;
+                }
+
+                _ = ForgetWhenStoppedAsync(folderId, unwanted);
+            }
+        }
+
+        if (!taken && !_folders.Folders.Any(f => f.Id == folderId))
+        {
+            // Removed while its start was out: what was kept for it goes now.
+            await CloseContentRecordsAsync([folderId]).ConfigureAwait(false);
+            bool stopped;
+            lock (_lock)
+            {
+                stopped = !IsStillStopping(folderId);
+            }
+
+            if (stopped)
+            {
+                DeleteEngineState(folderId);
+            }
+        }
+
+        OnChanged();
     }
 
     /// <summary>Stops a folder's engine and check; false if the engine did not stop in time and was let go of.</summary>

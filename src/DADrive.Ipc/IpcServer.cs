@@ -161,6 +161,9 @@ public sealed partial class IpcServer : IAsyncDisposable
         private readonly NetworkStream _stream = new(socket, ownsSocket: true);
         private readonly SemaphoreSlim _sending = new(1, 1);
 
+        /// <summary>The requests being handled, by ID, each with what gives it up.</summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource> _handling = new(StringComparer.Ordinal);
+
         public async Task RunAsync(CancellationToken cancellationToken)
         {
             var reader = new LineReader(_stream);
@@ -171,8 +174,7 @@ public sealed partial class IpcServer : IAsyncDisposable
             {
                 while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
                 {
-                    // Requests are handled side by side: a long one (an upload) does not hold up the rest.
-                    _ = Task.Run(() => HandleAsync(line, open.Token), open.Token);
+                    Dispatch(line, open.Token);
                 }
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException)
@@ -212,7 +214,66 @@ public sealed partial class IpcServer : IAsyncDisposable
             _stream.Dispose();
         }
 
-        private async Task HandleAsync(byte[] line, CancellationToken cancellationToken)
+        /// <summary>
+        /// Takes a line from the app: a request, which is handled beside the others (a long one, an upload say, does not
+        /// hold up the rest), or word that the app has given a request up. A request is known by its ID before it starts
+        /// to be handled, so that giving it up cannot arrive first and be lost.
+        /// </summary>
+        private void Dispatch(byte[] line, CancellationToken open)
+        {
+            JsonObject? request = null;
+            try
+            {
+                request = JsonNode.Parse(line)?.AsObject();
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                // Answered as not understood, below.
+            }
+
+            if (request?[Protocol.GivenUp] is { } givenUp)
+            {
+                if (_handling.TryGetValue(givenUp.ToJsonString(), out var handled))
+                {
+                    try
+                    {
+                        handled.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Answered meanwhile.
+                    }
+                }
+
+                return;
+            }
+
+            var given = CancellationTokenSource.CreateLinkedTokenSource(open);
+            var key = request?["id"]?.ToJsonString();
+            if (key is not null && !_handling.TryAdd(key, given))
+            {
+                key = null;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await HandleAsync(request, given.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (key is not null)
+                    {
+                        _handling.TryRemove(key, out _);
+                    }
+
+                    given.Dispose();
+                }
+            });
+        }
+
+        private async Task HandleAsync(JsonObject? request, CancellationToken cancellationToken)
         {
             JsonNode? id = null;
             JsonObject reply;
@@ -221,8 +282,7 @@ public sealed partial class IpcServer : IAsyncDisposable
             JsonNode? parameters;
             try
             {
-                var request = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException("Empty request");
-                id = request["id"]?.DeepClone();
+                id = (request ?? throw new InvalidDataException("Empty request"))["id"]?.DeepClone();
                 method = request["method"]?.GetValue<string>() ?? throw new InvalidDataException("No method");
                 parameters = request["params"];
             }
@@ -249,7 +309,7 @@ public sealed partial class IpcServer : IAsyncDisposable
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // The connection is gone: there is nobody to answer.
+                // The connection is gone, or the app gave this request up: nobody waits for the answer.
                 return;
             }
             catch (OperationCanceledException)

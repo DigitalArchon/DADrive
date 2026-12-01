@@ -157,6 +157,10 @@ internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSyste
                 File.SetLastWriteTimeUtc(temporary, current.LastWriteTimeUtc);
             }
 
+            // Cancelled while the last of it was being written (the write itself cannot be interrupted): the user was
+            // told it stopped, so the file does not turn up after all.
+            cancellationToken.ThrowIfCancellationRequested();
+
             // Never over an existing file: the name must still be free when the download is complete.
             File.Move(temporary, localFilePath, overwrite: false);
         }

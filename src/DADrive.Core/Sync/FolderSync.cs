@@ -41,6 +41,12 @@ public sealed record FolderSyncOptions
 
     /// <summary>The change records' timings; their defaults if not given (tests shorten them).</summary>
     public RecordsTimings? Records { get; init; }
+
+    /// <summary>How long a sync folder's disk is given to answer while its engine starts; half a minute if not given.</summary>
+    public TimeSpan? StartLimit { get; init; }
+
+    /// <summary>Runs before a folder's engine starts, given the folder's path: tests put a disk that does not answer here.</summary>
+    internal Func<string, Task>? BeforeEngineStart { get; init; }
 }
 
 /// <summary>

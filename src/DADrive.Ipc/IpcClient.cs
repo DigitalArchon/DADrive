@@ -145,8 +145,16 @@ public sealed class IpcClient : IAsyncDisposable
 
                 return await reply.Task.WaitAsync(limit.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
+                // Given up here: the service is told, so that it gives the request up too. Without that, a request the
+                // user was told had failed would be carried out later, once whatever held it up was over.
+                _ = TellGivenUpAsync(id);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+
                 throw new ServiceUnavailableException("The sync service did not answer in time");
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -160,6 +168,28 @@ public sealed class IpcClient : IAsyncDisposable
         finally
         {
             _pending.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>Tells the service a request is no longer waited for. Briefly, and never an error: the connection may be gone.</summary>
+    private async Task TellGivenUpAsync(long id)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await _sending.WaitAsync(limit.Token).ConfigureAwait(false);
+            try
+            {
+                await _stream.WriteAsync(Protocol.Encode(new JsonObject { [Protocol.GivenUp] = id }), limit.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sending.Release();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            // Nothing to tell it by: with the connection gone, it gives up everything asked over it anyway.
         }
     }
 
