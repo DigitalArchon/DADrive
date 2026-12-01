@@ -53,7 +53,9 @@ without being asked; it is where trust in the server matters most.
 
 DA Drive is two programs: a background service that does the syncing, and the app window
 that shows what it is doing. Closing the window leaves the service running. Quitting from
-the app ends both.
+the app ends both: a service that does not answer is made to stop within a few seconds, even
+one still starting. One that keeps stopping by itself is started again three times at most
+in five minutes; the app then says so, with **Try again**.
 
 **The system tray.** Where the desktop has a tray (KDE Plasma, Cinnamon, Xfce, MATE and
 others; on GNOME, with the AppIndicator extension), DA Drive puts an icon there while it

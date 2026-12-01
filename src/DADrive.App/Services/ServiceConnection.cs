@@ -52,6 +52,13 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan StartupWait = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(10);
+
+    /// <summary>How many times in <see cref="RestartWindow"/> a service that went away is started again by itself.</summary>
+    private const int RestartsAllowed = 3;
+
+    private static readonly TimeSpan RestartWindow = TimeSpan.FromMinutes(5);
+
+    private readonly List<long> _restarts = [];
     private static readonly TimeSpan PingLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan QuitLimit = TimeSpan.FromSeconds(2);
 
@@ -64,7 +71,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private IpcClient? _client;
 
     /// <summary>The service's process, as the kernel said when the app last connected: what Quit ends if it does not answer.</summary>
-    private int? _servicePid;
+    private ServiceProcess? _service;
     private volatile bool _quitting;
     private bool _replacedForVersion;
     private ServiceState? _pendingState;
@@ -175,12 +182,12 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
                 // A service of another build: the app was updated while the old one kept running. It is asked to quit,
                 // and the one that came with this app is started in its place, once: if that does not help, it is said.
                 _replacedForVersion = true;
-                _servicePid = client.PeerProcessId ?? _servicePid;
+                _service = ServiceProcess.Identify(client.PeerProcessId) ?? _service;
                 await ReplaceServiceAsync(client).ConfigureAwait(false);
                 client = null;
             }
 
-            _servicePid = client.PeerProcessId ?? _servicePid;
+            _service = ServiceProcess.Identify(client.PeerProcessId) ?? _service;
             var connected = client;
             // Only the latest state counts: if the window is busy when states come in quick succession, those in between
             // are dropped rather than each shown in turn.
@@ -282,16 +289,14 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
         await client.DisposeAsync().ConfigureAwait(false);
 
-        var start = Stopwatch.GetTimestamp();
-        while (_servicePid is { } pid && Directory.Exists($"/proc/{pid}") && Stopwatch.GetElapsedTime(start) < ReplaceWait)
+        if (_service is not { } old)
         {
-            await Task.Delay(100).ConfigureAwait(false);
+            // Not known for what it is: given the time to go all the same.
+            await Task.Delay(ReplaceWait).ConfigureAwait(false);
         }
-
-        if (_servicePid is { } stuck && Directory.Exists($"/proc/{stuck}"))
+        else if (!await old.GoneAsync(ReplaceWait).ConfigureAwait(false))
         {
-            EndService();
-            await Task.Delay(QuitLimit).ConfigureAwait(false);
+            await EndServiceAsync(old).ConfigureAwait(false);
         }
     }
 
@@ -309,9 +314,16 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         await client.CallAsync(method, parameters, timeout).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Quits the service. One that answers stops by itself, within limits of its own; one that does not (or has not
+    /// started answering yet) is ended before this returns, so that nothing is left running when the app is gone.
+    /// </summary>
     public async Task QuitServiceAsync()
     {
         _quitting = true;
+
+        // Known before the call, from the connection or, before the service answers, from the file it writes at start.
+        var service = _service is { } known && known.IsAlive ? known : ServiceProcess.FromFile(Path.Combine(Path.GetDirectoryName(_socketPath)!, "daemon.pid"));
         try
         {
             if (_client is { IsConnected: true } client)
@@ -330,29 +342,31 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             return;
         }
 
-        EndService();
+        if (service is not null)
+        {
+            await EndServiceAsync(service).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
-    /// Ends a service that does not answer: asked to stop (SIGTERM), then made to (SIGKILL) if it is still there a moment
-    /// later. Never waits long: one stuck on a dead disk cannot even be killed until the disk lets go, and is left.
+    /// Ends a service that does not answer: asked to stop (SIGTERM), then made to (SIGKILL) if it is still there a few
+    /// seconds later. Never waits long: one stuck on a dead disk cannot even be killed until the disk lets go, and is left.
     /// </summary>
-    private void EndService()
+    private static async Task EndServiceAsync(ServiceProcess service)
     {
-        if (_servicePid is not { } pid || !IsOurService(pid))
+        if (!service.IsAlive)
         {
             return;
         }
 
-        Signal(pid, "TERM");
-        _ = Task.Run(async () =>
+        Signal(service.Pid, "TERM");
+        if (await service.GoneAsync(KillAfter).ConfigureAwait(false))
         {
-            await Task.Delay(QuitLimit).ConfigureAwait(false);
-            if (IsOurService(pid))
-            {
-                Signal(pid, "KILL");
-            }
-        });
+            return;
+        }
+
+        Signal(service.Pid, "KILL");
+        await service.GoneAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
     }
 
     /// <summary>Sends a signal with <c>kill</c>, waiting a second at most for it to run.</summary>
@@ -369,20 +383,8 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         }
     }
 
-    /// <summary>Whether the process is still there and is DA Drive's service (its number may have been reused).</summary>
-    private static bool IsOurService(int pid)
-    {
-        try
-        {
-            var commandLine = File.ReadAllText($"/proc/{pid}/cmdline");
-
-            return commandLine.Contains("dadrive-daemon", StringComparison.Ordinal) || commandLine.Contains("--daemon", StringComparison.Ordinal);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
+    /// <summary>How long a service asked to stop (SIGTERM) is given before it is made to.</summary>
+    internal static TimeSpan KillAfter { get; set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>
     /// Asks the service now and then whether it is still there. One that stops answering is shown as not answering, with
@@ -483,6 +485,17 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
         _client = null;
 
+        // A service that keeps stopping is not started again and again: after a few times it is said, with Try again.
+        var now = Stopwatch.GetTimestamp();
+        _restarts.RemoveAll(t => Stopwatch.GetElapsedTime(t, now) > RestartWindow);
+        _restarts.Add(now);
+        if (_restarts.Count > RestartsAllowed)
+        {
+            SetStatus(ConnectionStatus.Unavailable, $"The sync service keeps stopping. Its log is in ~/.local/state/{AppFolders.Name}/daemon.log.");
+
+            return;
+        }
+
         SetStatus(ConnectionStatus.Connecting, "The connection to the sync service was lost; reconnecting…");
 
         // The service went away: start it again, as on startup.
@@ -501,5 +514,74 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             Problem = problem;
             Changed?.Invoke(this, EventArgs.Empty);
         });
+    }
+}
+
+/// <summary>
+/// DA Drive's service as one process: its ID and when it started, so that a process given the same ID since is never
+/// taken for it.
+/// </summary>
+internal sealed record ServiceProcess(int Pid, string StartTime)
+{
+    /// <summary>Whether the process is still there and is the same one.</summary>
+    public bool IsAlive => Identify(Pid) is { } now && now.StartTime == StartTime;
+
+    /// <summary>The process with this ID if it is DA Drive's service; null if it is not, or is gone.</summary>
+    public static ServiceProcess? Identify(int? pid)
+    {
+        if (pid is not { } id)
+        {
+            return null;
+        }
+
+        try
+        {
+            var commandLine = File.ReadAllText($"/proc/{id}/cmdline");
+            if (!commandLine.Contains("dadrive-daemon", StringComparison.Ordinal) && !commandLine.Contains("--daemon", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            // The start time is the 22nd field; the name before it (in brackets) may hold spaces, so counting starts after.
+            var stat = File.ReadAllText($"/proc/{id}/stat");
+            var fields = stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
+
+            return fields.Length > 19 ? new ServiceProcess(id, fields[19]) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The service whose ID is in the file it writes as it starts; null if there is none, or it is gone.</summary>
+    public static ServiceProcess? FromFile(string path)
+    {
+        try
+        {
+            return int.TryParse(File.ReadAllText(path).Trim(), System.Globalization.CultureInfo.InvariantCulture, out var pid) ? Identify(pid) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Waits for the process to be gone, up to <paramref name="limit"/>.</summary>
+    /// <returns>Whether it is gone.</returns>
+    public async Task<bool> GoneAsync(TimeSpan limit)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (IsAlive)
+        {
+            if (Stopwatch.GetElapsedTime(start) >= limit)
+            {
+                return false;
+            }
+
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+
+        return true;
     }
 }

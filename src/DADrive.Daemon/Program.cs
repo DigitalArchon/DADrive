@@ -36,6 +36,9 @@ if (instance is null)
     return 0;
 }
 
+// Before anything that can take long (the keyring): Quit in the app can then end this even before it answers.
+File.WriteAllText(paths.ProcessIdFile, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
 var stateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
 if (string.IsNullOrEmpty(stateHome) || !Path.IsPathRooted(stateHome))
 {
@@ -126,6 +129,7 @@ catch (TimeoutException)
 }
 
 logger.LogInformation("Stopped");
+File.Delete(paths.ProcessIdFile);
 
 return 0;
 

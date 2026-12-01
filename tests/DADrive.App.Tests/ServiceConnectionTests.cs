@@ -97,6 +97,58 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
     /// started in its place (here the test plays both: the old one goes, and one of this build answers after it).
     /// </summary>
     [Fact]
+    public async Task Quit_ends_a_service_that_has_not_answered_yet_and_ignores_being_asked_to_stop()
+    {
+        var killAfter = ServiceConnection.KillAfter;
+        ServiceConnection.KillAfter = TimeSpan.FromMilliseconds(500);
+        Directory.CreateDirectory(_folder);
+
+        // A service still starting (no socket yet), stuck so that it ignores SIGTERM; known only by the ID it wrote.
+        using var stuck = Process.Start(new ProcessStartInfo("bash", ["-c", "trap '' TERM; exec -a dadrive-daemon sleep 120"]) { UseShellExecute = false })!;
+        await Task.Delay(300, Ct);
+        await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), stuck.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
+        try
+        {
+            var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline);
+            var quitting = Stopwatch.StartNew();
+
+            await connection.QuitServiceAsync();
+
+            // Ended before Quit returned, as the app is gone right after: within a few seconds, killed in the end.
+            Assert.True(stuck.HasExited);
+            Assert.True(quitting.Elapsed < TimeSpan.FromSeconds(5), $"Quit took {quitting.Elapsed}");
+        }
+        finally
+        {
+            ServiceConnection.KillAfter = killAfter;
+            if (!stuck.HasExited)
+            {
+                stuck.Kill();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Quit_leaves_alone_a_process_that_took_a_services_id_since()
+    {
+        Directory.CreateDirectory(_folder);
+
+        // The file names a process that is not the service: its ID was given to another since.
+        using var other = Process.Start(new ProcessStartInfo("sleep", ["30"]) { UseShellExecute = false })!;
+        await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), other.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
+        try
+        {
+            await new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline).QuitServiceAsync();
+
+            Assert.False(other.HasExited);
+        }
+        finally
+        {
+            other.Kill();
+        }
+    }
+
+    [Fact]
     public async Task A_service_of_another_build_is_asked_to_quit_and_one_of_the_apps_build_takes_its_place()
     {
         var wait = ServiceConnection.ReplaceWait;

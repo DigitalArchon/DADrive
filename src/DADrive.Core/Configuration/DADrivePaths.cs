@@ -28,6 +28,9 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>The socket the app talks to the sync service through.</summary>
     public string SocketPath => Path.Combine(RuntimeDirectory, "daemon.sock");
 
+    /// <summary>The running service's process ID, written as it starts: so the app can end it before it answers.</summary>
+    public string ProcessIdFile => Path.Combine(RuntimeDirectory, "daemon.pid");
+
     public static DADrivePaths FromEnvironment()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
