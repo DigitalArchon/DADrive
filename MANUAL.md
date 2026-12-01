@@ -146,7 +146,10 @@ DA Drive's first rule is not to lose your files.
   removed on the Drive because you removed it locally goes to Proton's trash, and Proton keeps
   the old versions of a file replaced there. One of Proton's patches is changed so that a
   failed move to the Trash never falls back to deleting the file for good; if the Trash cannot
-  be used, the file stays as it is and the download waits.
+  be used, the file stays as it is and the download waits. In a btrfs subvolume you made
+  inside another (not mounted on its own), file managers show no Trash, so what is removed
+  there is copied into your home Trash, quickly where btrfs can share the content, and only
+  then removed.
 - **A folder removed on the Drive takes nothing along that was never on it.** It goes to the
   Trash whole, so it is looked through first. If it holds anything sync does not carry
   (another disk or btrfs subvolume, a link, a special file, a name that is not valid text, or a

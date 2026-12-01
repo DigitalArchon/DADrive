@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using DADrive.Sync.Linux.FileSystem;
+using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
+
+namespace DADrive.Sync.Linux.Tests;
+
+/// <summary>Where removed items go when they cannot simply be renamed into a Trash that file managers show.</summary>
+public sealed class DesktopTrashTests : IDisposable
+{
+    private const long BtrfsMagic = 0x9123683E;
+
+    private readonly TestFolder _folder = new();
+    private readonly string _shm = Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N")[..10]);
+
+    public void Dispose()
+    {
+        _folder.Dispose();
+        if (Directory.Exists(_shm))
+        {
+            Directory.Delete(_shm, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The top of a btrfs subvolume made inside another is not a mount, so no file manager shows a Trash there: the
+    /// item is copied into the home Trash, whole, and only then removed. Here the home Trash is on another device and
+    /// the folder is said not to be a mount, as for such a subvolume.
+    /// </summary>
+    [Fact]
+    public void An_item_whose_own_Trash_no_file_manager_would_show_is_copied_into_the_home_Trash()
+    {
+        var album = Directory.CreateDirectory(_folder.Combine("album", "inner")).Parent!.FullName;
+        File.WriteAllText(Path.Combine(album, "inner", "p.jpg"), "photo");
+        File.WriteAllText(Path.Combine(album, "notes.txt"), "notes");
+        File.SetUnixFileMode(Path.Combine(album, "notes.txt"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        var homeTrash = Path.Combine(_shm, "Trash");
+        var trash = new DesktopTrash(homeTrash, _ => false);
+
+        MoveToTrash(trash, album);
+
+        Assert.False(Directory.Exists(album));
+        Assert.Equal("photo", File.ReadAllText(Path.Combine(homeTrash, "files", "album", "inner", "p.jpg")));
+        Assert.Equal("notes", File.ReadAllText(Path.Combine(homeTrash, "files", "album", "notes.txt")));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, File.GetUnixFileMode(Path.Combine(homeTrash, "files", "album", "notes.txt")));
+        Assert.Contains($"Path={album}\n", Uri.UnescapeDataString(File.ReadAllText(Path.Combine(homeTrash, "info", "album.trashinfo"))), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_item_in_a_real_btrfs_subvolume_inside_another_goes_to_the_home_Trash()
+    {
+        using (var root = LinuxFs.OpenDirectory(Libc.AT_FDCWD, _folder.Path))
+        {
+            if (LinuxFs.GetFileSystemType(root, out _) != BtrfsMagic || !File.Exists("/usr/bin/btrfs"))
+            {
+                Assert.Skip("Needs a btrfs file system and the btrfs tool");
+            }
+        }
+
+        var subvolume = _folder.Combine("Photos");
+        using (var create = Process.Start(new ProcessStartInfo("btrfs", ["subvolume", "create", subvolume]) { RedirectStandardOutput = true })!)
+        {
+            Assert.True(create.WaitForExit(10_000));
+            Assert.Equal(0, create.ExitCode);
+        }
+
+        var file = Path.Combine(subvolume, "beach.jpg");
+        File.WriteAllText(file, "photo");
+        var homeTrash = _folder.Combine("home", "Trash");
+
+        MoveToTrash(new DesktopTrash(homeTrash), file);
+
+        Assert.False(File.Exists(file));
+        Assert.Equal("photo", File.ReadAllText(Path.Combine(homeTrash, "files", "beach.jpg")));
+        Assert.False(Directory.Exists(Path.Combine(subvolume, $".Trash-{Libc.GetUid()}")));
+    }
+
+    private static void MoveToTrash(DesktopTrash trash, string path)
+    {
+        using var parent = LinuxFs.OpenDirectory(Libc.AT_FDCWD, Path.GetDirectoryName(path)!);
+        Assert.True(LinuxFs.TryDescribeAt(parent.Value, Path.GetFileName(path), out var stat));
+        trash.MoveToTrash(parent, Path.GetFileName(path), path, stat.Device);
+    }
+}

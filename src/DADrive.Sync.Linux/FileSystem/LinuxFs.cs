@@ -136,6 +136,19 @@ internal static unsafe class LinuxFs
             buffer.LinkCount);
     }
 
+    /// <summary>Whether an open folder is the root of a mount; null if the kernel does not say (before Linux 5.8).</summary>
+    public static bool? IsMountRoot(SafeFd fd)
+    {
+        Libc.StatxBuffer buffer;
+        var emptyPath = stackalloc byte[1];
+        if (Libc.Statx(fd.Value, emptyPath, Libc.AT_EMPTY_PATH | Libc.AT_SYMLINK_NOFOLLOW | Libc.AT_NO_AUTOMOUNT, Libc.STATX_BASIC_STATS, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
+        }
+
+        return (buffer.AttributesMask & Libc.STATX_ATTR_MOUNT_ROOT) == 0 ? null : (buffer.Attributes & Libc.STATX_ATTR_MOUNT_ROOT) != 0;
+    }
+
     /// <summary>
     /// Device, inode number and mode of an open descriptor, without a file ID. Unlike <see cref="Describe(SafeFd)"/>
     /// this works on every file system, so it is what is used when walking up towards the root.

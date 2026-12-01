@@ -35,6 +35,12 @@ internal static unsafe partial class Libc
 
     public const uint STATX_BASIC_STATS = 0x7ff;
 
+    /// <summary>In <c>stx_attributes</c>: the object is the root of a mount.</summary>
+    public const ulong STATX_ATTR_MOUNT_ROOT = 0x2000;
+
+    /// <summary><c>ioctl(dest, FICLONE, src)</c>: makes the destination share the source's content (a reflink).</summary>
+    public const ulong FICLONE = 0x40049409;
+
     public const uint S_IFMT = 0xF000;
     public const uint S_IFDIR = 0x4000;
     public const uint S_IFREG = 0x8000;
@@ -73,6 +79,7 @@ internal static unsafe partial class Libc
     public const int ELOOP = 40;
     public const int EOVERFLOW = 75;
     public const int EOPNOTSUPP = 95;
+    public const int EILSEQ = 84;
     public const int ESTALE = 116;
     public const int EDQUOT = 122;
 
@@ -180,6 +187,9 @@ internal static unsafe partial class Libc
     [LibraryImport(LibraryName, EntryPoint = "fchmod", SetLastError = true)]
     public static partial int FChmod(int fd, uint mode);
 
+    [LibraryImport(LibraryName, EntryPoint = "ioctl", SetLastError = true)]
+    public static partial int Ioctl(int fd, ulong request, int argument);
+
     [LibraryImport(LibraryName, EntryPoint = "fdopendir", SetLastError = true)]
     public static partial nint FdOpenDir(int fd);
 
@@ -215,12 +225,14 @@ internal static unsafe partial class Libc
     public struct StatxBuffer
     {
         [FieldOffset(0)] public uint Mask;
+        [FieldOffset(8)] public ulong Attributes;
         [FieldOffset(16)] public uint LinkCount;
         [FieldOffset(20)] public uint Uid;
         [FieldOffset(28)] public ushort Mode;
         [FieldOffset(32)] public ulong Inode;
         [FieldOffset(40)] public ulong Size;
         [FieldOffset(48)] public ulong Blocks;
+        [FieldOffset(56)] public ulong AttributesMask;
         [FieldOffset(112)] public long ModificationTimeSeconds;
         [FieldOffset(120)] public uint ModificationTimeNanoseconds;
         [FieldOffset(136)] public uint DeviceMajor;

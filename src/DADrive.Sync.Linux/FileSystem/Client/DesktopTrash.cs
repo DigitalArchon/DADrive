@@ -13,10 +13,17 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Trashing is a rename, never a copy, so it is instant and cannot half-finish. A rename only works
-/// inside one file system (and one btrfs subvolume), which decides where the item goes: the home
-/// Trash if it is on the same one, otherwise the Trash at the top of the item's own file system
-/// (<c>.Trash/$uid</c> if an administrator set one up, else <c>.Trash-$uid</c>).
+/// Trashing is a rename, so it is instant and cannot half-finish. A rename only works inside one file
+/// system (and one btrfs subvolume), which decides where the item goes: the home Trash if it is on the
+/// same one, otherwise the Trash at the top of the item's own file system (<c>.Trash/$uid</c> if an
+/// administrator set one up, else <c>.Trash-$uid</c>).
+/// </para>
+/// <para>
+/// One exception: an item in a btrfs subvolume that is not mounted on its own (made inside another, as
+/// users do for snapshots). The top of the subvolume is not a mount, so file managers never show a Trash
+/// there, and nothing put in it could be found or emptied. Such an item is copied into the home Trash
+/// (a reflink where the file system allows it, so as quick as a rename), and removed only once the copy
+/// is complete: if anything fails, the original is still there.
 /// </para>
 /// <para>
 /// If none of these can be used, trashing fails. It never falls back to deleting.
@@ -29,6 +36,7 @@ public sealed unsafe class DesktopTrash
     private const string InfoSuffix = ".trashinfo";
 
     private readonly string _homeTrashPath;
+    private readonly Func<SafeFd, bool?> _isMountRoot;
 
     public DesktopTrash()
         : this(DefaultHomeTrashPath())
@@ -37,8 +45,15 @@ public sealed unsafe class DesktopTrash
 
     /// <param name="homeTrashPath">The home Trash folder; given explicitly by tests.</param>
     public DesktopTrash(string homeTrashPath)
+        : this(homeTrashPath, LinuxFs.IsMountRoot)
+    {
+    }
+
+    /// <param name="isMountRoot">Whether a folder is the root of a mount; a stand-in in tests.</param>
+    internal DesktopTrash(string homeTrashPath, Func<SafeFd, bool?> isMountRoot)
     {
         _homeTrashPath = homeTrashPath;
+        _isMountRoot = isMountRoot;
     }
 
     /// <summary>
@@ -50,7 +65,7 @@ public sealed unsafe class DesktopTrash
     /// <exception cref="LinuxIoException">No usable Trash, or the move failed. The entry is then still in place.</exception>
     internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device, string? trashedAs = null)
     {
-        using var trash = OpenTrashFor(parent, device, out var topDirectoryPath);
+        using var trash = OpenTrashFor(parent, device, out var topDirectoryPath, out var byCopy);
         using var files = LinuxFs.Open(trash.Value, "files", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
         using var info = LinuxFs.Open(trash.Value, "info", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
 
@@ -86,6 +101,13 @@ public sealed unsafe class DesktopTrash
                     WriteAll(infoFile, record);
                 }
 
+                if (byCopy)
+                {
+                    CopyThenRemove(parent, name, files, trashedName);
+
+                    return;
+                }
+
                 if (Libc.RenameAt2(parent.Value, name, files.Value, trashedName, Libc.RENAME_NOREPLACE) == 0)
                 {
                     return;
@@ -108,6 +130,113 @@ public sealed unsafe class DesktopTrash
         }
 
         throw new LinuxIoException(Libc.EEXIST, "trash");
+    }
+
+    /// <summary>
+    /// Copies an entry into the Trash's files folder, whole, then removes the original. A copy that fails is removed
+    /// again, and the original left; a removal that fails part-way leaves the rest of the original, and the whole
+    /// copy in the Trash.
+    /// </summary>
+    private static void CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName)
+    {
+        try
+        {
+            Copy(parent, name, files, trashedName);
+        }
+        catch
+        {
+            TryRemove(files, trashedName);
+            throw;
+        }
+
+        Remove(parent, name);
+    }
+
+    private static void Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName)
+    {
+        using var source = LinuxFs.Open(fromFolder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
+        var stat = LinuxFs.Describe(source);
+        switch (stat.Kind)
+        {
+            case NodeKind.Directory:
+            {
+                if (Libc.MkdirAt(toFolder.Value, newName, 0x1C0) != 0)
+                {
+                    throw new LinuxIoException(Marshal.GetLastPInvokeError(), "trash");
+                }
+
+                using var target = LinuxFs.OpenDirectory(toFolder.Value, newName);
+                foreach (var entry in LinuxFs.ReadNames(source, () => throw new LinuxIoException(Libc.EILSEQ, "trash")))
+                {
+                    Copy(source, entry, target, entry);
+                }
+
+                _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
+                SetTime(target, stat.LastWriteTimeUtc);
+
+                break;
+            }
+
+            case NodeKind.File:
+            {
+                using var target = LinuxFs.Open(toFolder.Value, newName, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "trash", 0x180);
+
+                // A reflink shares the content, so nothing is read or written; otherwise it is copied.
+                if (Libc.Ioctl(target.Value, Libc.FICLONE, source.Value) != 0)
+                {
+                    using var from = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(source.DangerousGetHandle(), ownsHandle: false), FileAccess.Read);
+                    using var to = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(target.DangerousGetHandle(), ownsHandle: false), FileAccess.Write);
+                    from.CopyTo(to);
+                    to.Flush(flushToDisk: true);
+                }
+
+                _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
+                SetTime(target, stat.LastWriteTimeUtc);
+
+                break;
+            }
+
+            default:
+                // Links and special files are never synced, and a folder holding one is never removed by sync.
+                throw new LinuxIoException(Libc.EOPNOTSUPP, "trash");
+        }
+    }
+
+    private static void SetTime(SafeFd file, DateTime lastWriteTimeUtc)
+    {
+        var times = stackalloc Libc.Timespec[2];
+        times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+        times[1] = LinuxFs.ToTimespec(lastWriteTimeUtc);
+        _ = Libc.FUtimeNs(file.Value, times);
+    }
+
+    private static void Remove(SafeFd folder, string name)
+    {
+        if (LinuxFs.TryDescribeAt(folder.Value, name, out var stat) && stat.Kind == NodeKind.Directory)
+        {
+            using var inner = LinuxFs.OpenDirectory(folder.Value, name);
+            foreach (var entry in LinuxFs.ReadNames(inner))
+            {
+                Remove(inner, entry);
+            }
+        }
+
+        if (Libc.UnlinkAt(folder.Value, name, stat.Kind == NodeKind.Directory ? Libc.AT_REMOVEDIR : 0) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "trash");
+        }
+    }
+
+    private static void TryRemove(SafeFd folder, string name)
+    {
+        try
+        {
+            Remove(folder, name);
+        }
+        catch (LinuxIoException)
+        {
+            // A partial copy left in the Trash: nothing of the user's is lost by it.
+        }
     }
 
     private static string DefaultHomeTrashPath()
@@ -215,29 +344,55 @@ public sealed unsafe class DesktopTrash
         }
     }
 
-    /// <summary>Opens the Trash folder that is on the same file system as the item, creating it if needed.</summary>
+    /// <summary>Opens the Trash folder for the item, creating it if needed.</summary>
     /// <param name="topDirectoryPath">Null for the home Trash; otherwise the path of the top folder the Trash belongs to.</param>
-    private SafeFd OpenTrashFor(SafeFd parent, ulong device, out string? topDirectoryPath)
+    /// <param name="byCopy">The item is to be copied there, then removed: it cannot be renamed into a Trash file managers show.</param>
+    private SafeFd OpenTrashFor(SafeFd parent, ulong device, out string? topDirectoryPath, out bool byCopy)
     {
         topDirectoryPath = null;
+        byCopy = false;
 
+        SafeFd? homeTrash = null;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_homeTrashPath)!);
-            var homeTrash = EnsureTrashLayout(Libc.AT_FDCWD, _homeTrashPath);
+            homeTrash = EnsureTrashLayout(Libc.AT_FDCWD, _homeTrashPath);
             if (LinuxFs.StatRaw(homeTrash).Device == device)
             {
                 return homeTrash;
             }
-
-            homeTrash.Dispose();
         }
         catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
         {
             // No usable home Trash: the one at the top of the item's file system may still do.
+            homeTrash?.Dispose();
+            homeTrash = null;
         }
 
-        using var top = OpenTopDirectory(parent, device, out topDirectoryPath);
+        SafeFd top;
+        string topPath;
+        try
+        {
+            top = OpenTopDirectory(parent, device, out topPath);
+        }
+        catch
+        {
+            homeTrash?.Dispose();
+            throw;
+        }
+
+        using var _ = top;
+
+        // The top of a btrfs subvolume made inside another is not a mount: no file manager looks for a Trash there.
+        if (homeTrash is not null && _isMountRoot(top) == false)
+        {
+            byCopy = true;
+
+            return homeTrash;
+        }
+
+        homeTrash?.Dispose();
+        topDirectoryPath = topPath;
         var uid = Libc.GetUid().ToString(CultureInfo.InvariantCulture);
 
         // An administrator-provided ".Trash" counts only if it is a real folder with the sticky bit set.
