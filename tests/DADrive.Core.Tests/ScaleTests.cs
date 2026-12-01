@@ -40,6 +40,7 @@ public sealed class ScaleTests : IDisposable
         Note($"wrote {files} files ({written / 1e9:0.0} GB) in {folders} folders");
 
         long driveFiles;
+        TimeSpan stopping;
         await using (var service = await _drive.StartServiceAsync())
         {
             var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
@@ -59,7 +60,11 @@ public sealed class ScaleTests : IDisposable
             Note($"state message: {Protocol.ToNode(state)!.ToJsonString().Length / 1024} KB");
             driveFiles = DriveFileCount();
             Assert.Equal(files, driveFiles);
+            Note($"the service's largest files: {LargestFiles()}");
+            stopping = _clock.Elapsed;
         }
+
+        Note($"stop: {(_clock.Elapsed - stopping).TotalSeconds:0.0} s");
 
         // Started again: the whole folder is looked over, and nothing goes up a second time.
         var restarted = _clock.Elapsed;
@@ -74,6 +79,15 @@ public sealed class ScaleTests : IDisposable
 
         Note($"peak memory of the test process (service and stand-in Drive): {Process.GetCurrentProcess().PeakWorkingSet64 / 1e6:0} MB");
     }
+
+    /// <summary>The five largest files the service keeps (records, databases), with their sizes.</summary>
+    private string LargestFiles() => string.Join(", ",
+        new[] { _drive.Paths.ConfigDirectory, _drive.Paths.DataDirectory }
+            .Where(Directory.Exists)
+            .SelectMany(d => new DirectoryInfo(d).EnumerateFiles("*", SearchOption.AllDirectories))
+            .OrderByDescending(f => f.Length)
+            .Take(5)
+            .Select(f => $"{f.Name} {f.Length / 1e6:0.0} MB"));
 
     /// <summary>The files on the stand-in Drive, counted again if the service changed its list while it was counted.</summary>
     private long DriveFileCount()
