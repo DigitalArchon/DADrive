@@ -52,5 +52,59 @@ public sealed class ClockTests : IDisposable
         Assert.Equal(1, Files());
     }
 
+    [Fact]
+    public async Task A_time_written_with_an_offset_is_the_same_file_time_in_any_time_zone_and_moving_zones_changes_nothing()
+    {
+        var zone = Environment.GetEnvironmentVariable("TZ");
+        try
+        {
+            // Synced on the west coast of America...
+            SetTimeZone("America/Los_Angeles");
+            var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+            var copy = Path.Combine(local, "Plan.txt");
+            await using (var service = await _drive.StartServiceAsync())
+            {
+                var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+
+                // Another app wrote the file's time with its own offset (India), as an app may.
+                using var addressKey = _drive.Proton.UnlockedAddressKey();
+                ServerCrypto.PlantFile(_drive.Proton.Drive, remote, "Plan.txt", "the plan"u8.ToArray(), addressKey, FakeProton.Email, modificationTime: "2026-07-01T12:00:00+05:30");
+
+                await service.AddFolderAsync(local, remote, "Sync", Ct);
+                await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+                await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+                Assert.Equal(new DateTime(2026, 7, 1, 6, 30, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(copy));
+            }
+
+            // ...then the computer moves a day's worth of zones away (daylight saving is the same, smaller): nothing
+            // changes, on either side.
+            SetTimeZone("Pacific/Kiritimati");
+            var revisions = Revisions();
+            await using (var restarted = await _drive.StartServiceAsync(signIn: false))
+            {
+                await _drive.WaitUntilAsync(() => restarted.GetState().Status == OverallStatus.UpToDate, "up to date in the new zone");
+                await Task.Delay(TimeSpan.FromSeconds(5), Ct);
+
+                Assert.Equal(new DateTime(2026, 7, 1, 6, 30, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(copy));
+                Assert.Equal("the plan", await File.ReadAllTextAsync(copy, Ct));
+                Assert.Equal(revisions, Revisions());
+                Assert.False(Directory.Exists(Path.Combine(_drive.TrashPath, "files")) && Directory.EnumerateFileSystemEntries(Path.Combine(_drive.TrashPath, "files")).Any());
+            }
+        }
+        finally
+        {
+            SetTimeZone(zone);
+        }
+    }
+
+    /// <summary>This computer's time zone, as if changed in its settings (the process reads TZ when it next needs the zone).</summary>
+    private static void SetTimeZone(string? zone)
+    {
+        Environment.SetEnvironmentVariable("TZ", zone);
+        TimeZoneInfo.ClearCachedData();
+    }
+
+    private int Revisions() => _drive.Proton.Drive.Nodes.Where(n => n.Type == FakeDrive.LinkType.File).Sum(n => n.Revisions.Count);
+
     private int Files() => _drive.Proton.Drive.Nodes.Count(n => n.Type == FakeDrive.LinkType.File && n.State == FakeDrive.LinkState.Active);
 }

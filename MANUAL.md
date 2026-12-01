@@ -229,6 +229,26 @@ DA Drive's first rule is not to lose your files.
   for you until you answer, as what was held before cannot be known. Signing out forgets it,
   along with the sync folders.
 
+### Time zones and clocks
+
+Syncing does not depend on any time zone, so moving between zones, a change for daylight
+saving, or a device elsewhere in the world changes nothing:
+
+- Every time DA Drive keeps or compares is in UTC, and so are the file times of ext4 and btrfs
+  (the only file systems it syncs). The local time is used only to show times, and to name a
+  conflict copy.
+- Signatures, yours and other devices', are dated by Proton's servers' clock, as Proton's own
+  apps date them: neither a device's zone nor its own clock comes into it.
+- A file's time, as the app that uploaded it wrote it, is read as the instant it names, with
+  or without an offset ("+05:30"), and given to the file here as that instant.
+
+What does matter is this computer's clock itself. If it is more than ten minutes from Proton's,
+nothing is synced until it is right again (see [What no client can fix](#what-no-client-can-fix)), and
+syncing then starts by itself; a clock set automatically never gets there. An app on another
+device that dates signatures by its own clock, unlike Proton's, and has it more than an hour
+slow, makes its changes look older than what came before them: they are held, shown, and not
+lost, and the next change from a device with the right time goes through.
+
 ### The change journal
 
 Proton keeps old versions of each file, but not of the Drive as a whole: after a mistake or
@@ -563,6 +583,7 @@ to anyone.
   13. telling DA Drive when a held item reads correctly, or is removed, so that it leaves the
       list;
   14. telling names apart by case, as Linux and the Drive do;
+  15. reading a file's time as the instant it names, in UTC, whatever this computer's zone;
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.

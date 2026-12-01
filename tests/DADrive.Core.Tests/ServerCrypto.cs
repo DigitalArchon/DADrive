@@ -95,7 +95,8 @@ internal static class ServerCrypto
     /// manifest and attributes signed by <paramref name="signer"/> under <paramref name="signatureEmail"/>. With the
     /// user's own key as the signer, it is a file like any other.
     /// </summary>
-    public static FakeDrive.Node PlantFile(FakeDrive drive, string parentId, string name, byte[] content, PgpPrivateKey signer, string? signatureEmail)
+    /// <param name="modificationTime">The file's time in its signed details, written as the uploading app wrote it; none if null.</param>
+    public static FakeDrive.Node PlantFile(FakeDrive drive, string parentId, string name, byte[] content, PgpPrivateKey signer, string? signatureEmail, string? modificationTime = null)
     {
         var parent = drive.Find(parentId)!;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -126,7 +127,10 @@ internal static class ServerCrypto
             CreateTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             VerificationCode = RandomNumberGenerator.GetBytes(32),
             SignatureEmail = signatureEmail,
-            XAttr = EncryptToLocked(file.NodeKey, Encoding.UTF8.GetBytes("{\"Common\":{\"Size\":" + content.Length + "}}"), signer),
+            XAttr = EncryptToLocked(
+                file.NodeKey,
+                Encoding.UTF8.GetBytes("{\"Common\":{\"Size\":" + content.Length + (modificationTime is null ? string.Empty : ",\"ModificationTime\":\"" + modificationTime + "\"") + "}}"),
+                signer),
         };
         revision.Blocks[1] = new FakeDrive.Block { Index = 1, BlobId = blobId };
         revision.EncryptedSize = drive.Blob(blobId).Length;
