@@ -11,4 +11,5 @@ DOTNET_FILES_SHA256=412e79f438380419db7b54a210ab73bba1a3f8d157a6c66ed29ee14f56e5
 # records each when it downloads it: the SHA-512 of the package, base64. One per line: id/version=hash.
 RUNTIME_PACKS="
 microsoft.netcore.app.runtime.linux-x64/10.0.15=Ak6y3EEqwNT/ZL5WEAoGbjxju8MisXpnRxYRynRifotaKEadhhWk5/z2KTvNbnRyAvMqrbN21TSnJY4NxZShxQ==
+microsoft.aspnetcore.app.runtime.linux-x64/10.0.15=OY9hawrAFEnh1F0lbKMAcXRATMTPOoMDWwa2S23E0MPptyLgGcBVQeFEh3Xa2B3SMHlBDYpjKJAbokrJXamfow==
 "
