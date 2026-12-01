@@ -207,7 +207,7 @@ public sealed class SafetyStateTests : IDisposable
         {
             var state = service.GetState();
             Assert.Empty(state.Folders);
-            Assert.Contains("The list of sync folders could not be read, so nothing is synced.", state.Problem, StringComparison.Ordinal);
+            Assert.Contains("The list of sync folders was damaged, so nothing is synced.", state.Problem, StringComparison.Ordinal);
             var aside = Assert.Single(Directory.GetFiles(_drive.Paths.ConfigDirectory, "folders.json.damaged-*"));
             Assert.Contains(Path.GetFileName(aside), state.Problem, StringComparison.Ordinal);
 
@@ -215,8 +215,54 @@ public sealed class SafetyStateTests : IDisposable
             var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Again", Ct);
             var again = await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Again here")).FullName, remote, "Again", Ct);
             Assert.NotEqual(first, again.Id);
-            Assert.DoesNotContain("could not be read", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("was damaged", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
             Assert.Equal("{ \"NextId\": 2, \"Folders\": [ cut short", await File.ReadAllTextAsync(aside, Ct));
+        }
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("null")]
+    public async Task A_folder_list_that_reads_but_is_not_a_list_is_taken_as_damaged(string written)
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+        await File.WriteAllTextAsync(_drive.Paths.FoldersFile, written, Ct);
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        Assert.Contains("The list of sync folders was damaged", service.GetState().Problem, StringComparison.Ordinal);
+        Assert.Single(Directory.GetFiles(_drive.Paths.ConfigDirectory, "folders.json.damaged-*"));
+    }
+
+    [Fact]
+    public async Task A_folder_list_the_disk_will_not_give_is_left_as_it_is_and_never_written_over()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every file");
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName, remote, "Sync", Ct);
+        }
+
+        var kept = await File.ReadAllTextAsync(_drive.Paths.FoldersFile, Ct);
+        File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.None);
+        DADriveService.ReadRetryDelay = TimeSpan.FromMilliseconds(10);
+        try
+        {
+            await using var service = await _drive.StartServiceAsync(signIn: false);
+            Assert.Empty(service.GetState().Folders);
+            Assert.Contains("could not be read from the disk", service.GetState().Problem, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFiles(_drive.Paths.ConfigDirectory, "folders.json.damaged-*"));
+
+            // Adding one would write over it: refused, and the list is as it was.
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Again", Ct);
+            await Assert.ThrowsAsync<ServiceException>(() => service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Again here")).FullName, remote, "Again", Ct));
+            File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            Assert.Equal(kept, await File.ReadAllTextAsync(_drive.Paths.FoldersFile, Ct));
+        }
+        finally
+        {
+            File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            DADriveService.ReadRetryDelay = TimeSpan.FromSeconds(1);
         }
     }
 

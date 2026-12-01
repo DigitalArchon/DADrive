@@ -167,7 +167,8 @@ public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTi
 /// <param name="Problem">Why the folder cannot be added, if it cannot.</param>
 /// <param name="LocalItems">Files and folders in the local folder, counted up to a limit.</param>
 /// <param name="RemoteItems">Items directly in the Drive folder.</param>
-public sealed record FolderPreview(string? Problem, int LocalItems, bool LocalCountCapped, int RemoteItems, bool RemoteCountCapped = false);
+/// <param name="SameNames">How many names at the Drive folder's top level the local folder has at its top too.</param>
+public sealed record FolderPreview(string? Problem, int LocalItems, bool LocalCountCapped, int RemoteItems, bool RemoteCountCapped = false, int SameNames = 0);
 
 /// <summary>Method names, kept in one place so both ends agree.</summary>
 public static class Methods

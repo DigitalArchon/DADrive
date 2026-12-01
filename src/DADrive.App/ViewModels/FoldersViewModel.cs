@@ -232,7 +232,10 @@ public sealed partial class FoldersViewModel : PageViewModel
             PreviewText = $"The local folder {local}, and \"{Picker.CurrentName}\" on your Drive {remote}. "
                 + (preview.LocalItems > 0 && preview.RemoteItems > 0
                     ? "They will be merged: nothing is deleted on either side, and where both have a file of the same name, both versions are kept."
-                    : "Whatever is on one side will be copied to the other.");
+                    : "Whatever is on one side will be copied to the other.")
+                + (preview.SameNames > 0
+                    ? $"\n\n{preview.SameNames} name{(preview.SameNames == 1 ? " is" : "s are")} on both sides already. A file in both places is taken for two different files even when it is the same one: the copy here is renamed, with \"Name clash\" in its name, and uploaded, and the Drive's is downloaded beside it. To sync files that are already on your Drive, start from an empty folder here (they are downloaded), or from an empty folder on your Drive (they are uploaded)."
+                    : string.Empty);
             CanAdd = true;
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)

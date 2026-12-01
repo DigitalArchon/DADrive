@@ -116,6 +116,15 @@ are synced to the other. Some details:
   one of them is synced as a change to the file. If the name it is synced under goes, the file
   is moved on the Drive to another of its names. Saves that give a file its final name as a
   second name and then remove the first, as git does, sync as usual.
+- **Start a sync folder with one side empty.** Proton's engine knows two files are the same
+  only once it has synced them. Where the folder here and its Drive folder already hold a file
+  of the same name, it keeps both: the one here is renamed (with "Name clash" in its name) and
+  uploaded, and the Drive's is downloaded, even when the two are identical. With an archive
+  already on both sides, that is everything renamed and sent twice. So to sync files that are
+  already on your Drive, add an empty folder here and let them download; to sync files that
+  are already here, choose an empty Drive folder. The preview before adding says how many
+  names are on both sides. This also applies when you add a folder again: after signing out
+  and in, after removing it from the list, or after moving it to another disk.
 - If a sync folder is missing when DA Drive starts (an unplugged disk, a folder renamed
   while DA Drive was not running), that folder's syncing stops and you are asked. It is never
   taken as "everything in it was deleted".

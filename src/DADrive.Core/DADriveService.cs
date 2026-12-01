@@ -124,6 +124,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>The list of sync folders could not be read at start; until a folder is added again.</summary>
     private string? _foldersNotice;
 
+    /// <summary>The list of sync folders could not be read from the disk: it is not written over until it has been.</summary>
+    private bool _foldersUnreadable;
+
     /// <summary>The settings could not be read at start; until they are saved again.</summary>
     private string? _settingsNotice;
 
@@ -178,6 +181,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long after the start the change journal's old history is first dropped. Shorter in tests.</summary>
     internal static TimeSpan JournalPruneDelay { get; set; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>How many times one of the service's own files is read before a read error is taken as lasting.</summary>
+    private const int ReadAttempts = 3;
+
+    /// <summary>How long between those reads.</summary>
+    internal static TimeSpan ReadRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
     /// <summary>How long a folder must keep failing to be listed before the user is told.</summary>
     internal static TimeSpan ListingFailureShownAfter { get; set; } = TimeSpan.FromMinutes(2);
 
@@ -204,15 +213,24 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         _paths.EnsureExist();
         ClearRestoreDownloads();
-        _settings = (ReadOwnFile<AppSettings>(_paths.SettingsFile, out var settingsAside) ?? new AppSettings()).Validated();
+        var (settings, settingsAside, _) = await ReadOwnFileAsync<AppSettings>(_paths.SettingsFile, _ => true, cancellationToken).ConfigureAwait(false);
+        _settings = (settings ?? new AppSettings()).Validated();
         _detailedLog?.Set(_settings.DetailedLog);
-        _folders = ReadOwnFile<SyncFolderList>(_paths.FoldersFile, out var foldersAside) ?? SyncFolderList.Empty;
+        var (folders, foldersAside, foldersUnreadable) = await ReadOwnFileAsync<SyncFolderList>(_paths.FoldersFile, f => f.Folders is not null, cancellationToken).ConfigureAwait(false);
+        _folders = folders ?? SyncFolderList.Empty;
 
-        if (foldersAside is not null)
+        if (foldersUnreadable)
+        {
+            // The disk would not give it: it is left as it is, and not written over, until a restart reads it.
+            _foldersUnreadable = true;
+            _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
+            _foldersNotice = "The list of sync folders could not be read from the disk, so nothing is synced. It is left as it is: restart DA Drive to try again. Until then no folder can be added, as that would write over it.";
+        }
+        else if (foldersAside is not null)
         {
             // Which sync folders there were is not known, so none is synced; their numbers are not given out again.
             _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
-            _foldersNotice = $"The list of sync folders could not be read, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Add your sync folders again: nothing in them is lost.";
+            _foldersNotice = $"The list of sync folders was damaged, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Nothing in your folders is lost. Before adding a folder again, see what its preview says: where both it and its Drive folder hold the same files, both copies of each are kept.";
         }
 
         if (settingsAside is not null)
@@ -297,31 +315,58 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Reads a file of DA Drive's own. One that cannot be read is set aside under another name (it is never overwritten,
     /// so nothing in it is lost), and <paramref name="setAsideAs"/> says where.
     /// </summary>
-    private T? ReadOwnFile<T>(string path, out string? setAsideAs)
+    /// <summary>
+    /// Reads one of the service's own files. A file the disk will not give (a passing error is tried again) is left as it
+    /// is and said to be unreadable; one that reads but is not what it should be (damaged, or not valid) is set aside
+    /// under another name, so that it is kept, and nothing is read from it.
+    /// </summary>
+    private async Task<(T? Value, string? SetAsideAs, bool Unreadable)> ReadOwnFileAsync<T>(string path, Func<T, bool> isValid, CancellationToken cancellationToken)
+        where T : class
     {
-        setAsideAs = null;
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            return JsonFile.Read<T>(path);
-        }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning("{File} could not be read ({ExceptionType})", Path.GetFileName(path), ex.GetType().Name);
-
-            var aside = path + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
             try
             {
-                File.Move(path, aside);
-                setAsideAs = aside;
-            }
-            catch (Exception moveException) when (moveException is IOException or UnauthorizedAccessException)
-            {
-                // It stays where it is; it is not written over, as nothing is saved until the user changes something.
-                _logger.LogWarning("{File} could not be set aside ({ExceptionType})", Path.GetFileName(path), moveException.GetType().Name);
-                setAsideAs = path;
-            }
+                var value = JsonFile.Read<T>(path);
+                if (value is null ? File.Exists(path) : !isValid(value))
+                {
+                    throw new System.Text.Json.JsonException("Not a valid record");
+                }
 
-            return default;
+                return (value, null, false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt < ReadAttempts)
+                {
+                    await Task.Delay(ReadRetryDelay, cancellationToken).ConfigureAwait(false);
+
+                    continue;
+                }
+
+                _logger.LogWarning("{File} could not be read from the disk ({ExceptionType}); it is left as it is", Path.GetFileName(path), ex.GetType().Name);
+
+                return (null, null, true);
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException)
+            {
+                _logger.LogWarning("{File} is damaged ({ExceptionType})", Path.GetFileName(path), ex.GetType().Name);
+
+                var aside = path + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                try
+                {
+                    File.Move(path, aside);
+
+                    return (null, aside, false);
+                }
+                catch (Exception moveException) when (moveException is IOException or UnauthorizedAccessException)
+                {
+                    // It stays where it is; it is not written over, as nothing is saved until the user changes something.
+                    _logger.LogWarning("{File} could not be set aside ({ExceptionType})", Path.GetFileName(path), moveException.GetType().Name);
+
+                    return (null, path, false);
+                }
+            }
         }
     }
 
@@ -606,6 +651,21 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DeleteEngineState(folder.Id);
             }
 
+            if (_foldersUnreadable)
+            {
+                // Nothing of the account is kept, the list that could not be read included.
+                try
+                {
+                    File.Delete(_paths.FoldersFile);
+                    _foldersUnreadable = false;
+                    _foldersNotice = null;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("The list of sync folders that could not be read could not be deleted either ({ExceptionType})", ex.GetType().Name);
+                }
+            }
+
             SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId });
 
             lock (_lock)
@@ -678,15 +738,25 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         var local = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, cancellationToken), cancellationToken).ConfigureAwait(false);
 
+        // Names at the top of the local folder, to find those the Drive folder has too: Proton's engine takes two files of
+        // the same name that it has not synced before for different files, however alike, and keeps both.
+        var localNames = await Task.Run(() => TopNames(localPath), cancellationToken).ConfigureAwait(false);
+
         // Counted as the items come, up to the limit and for a while at most: a large folder takes long to read whole.
         var remote = 0;
+        var sameNames = 0;
         var capped = false;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(PreviewReadLimit);
         try
         {
-            await foreach (var _ in Browser().EnumerateAsync(remoteFolderId, limit.Token).ConfigureAwait(false))
+            await foreach (var item in Browser().EnumerateAsync(remoteFolderId, limit.Token).ConfigureAwait(false))
             {
+                if (localNames.Contains(item.Name))
+                {
+                    sameNames++;
+                }
+
                 if (++remote >= PreviewCountLimit)
                 {
                     capped = true;
@@ -708,7 +778,20 @@ public sealed partial class DADriveService : IAsyncDisposable
             return new FolderPreview("The Drive folder could not be read", local, local >= PreviewCountLimit, 0);
         }
 
-        return new FolderPreview(null, local, local >= PreviewCountLimit, remote, capped);
+        return new FolderPreview(null, local, local >= PreviewCountLimit, remote, capped, sameNames);
+    }
+
+    /// <summary>The names at the top of a local folder, up to the preview's limit.</summary>
+    private static HashSet<string> TopNames(string path)
+    {
+        try
+        {
+            return [.. new DirectoryInfo(path).EnumerateFileSystemInfos().Take(PreviewCountLimit).Select(i => i.Name)];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
@@ -716,6 +799,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_foldersUnreadable)
+            {
+                throw new ServiceException("The list of sync folders could not be read, and adding one would write over it. Restart DA Drive to try reading it again.");
+            }
+
             var problem = CheckNewFolder(localPath, remoteFolderId, out var root)
                 ?? await CheckDriveFolderOverlapAsync(remoteFolderId, cancellationToken).ConfigureAwait(false);
             if (problem is not null)
@@ -2307,6 +2395,18 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private void SaveFolders(SyncFolderList folders)
     {
+        if (_foldersUnreadable)
+        {
+            // Not written over: what it holds is not known.
+            _logger.LogWarning("The list of sync folders is not saved: it could not be read");
+            lock (_lock)
+            {
+                _folders = folders;
+            }
+
+            return;
+        }
+
         JsonFile.Write(_paths.FoldersFile, folders);
         lock (_lock)
         {

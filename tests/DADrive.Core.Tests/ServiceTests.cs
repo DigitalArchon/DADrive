@@ -37,6 +37,13 @@ public sealed class ServiceTests
         var preview = await f.Client.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
         Assert.Equal(new FolderPreview(null, 1, false, 2), preview);
 
+        // A copy of the Drive folder here already: its names are on both sides, which the preview warns of.
+        var copy = Path.Combine(f.Home, "Copy");
+        Directory.CreateDirectory(Path.Combine(copy, "Taxes"));
+        File.WriteAllText(Path.Combine(copy, "Welcome.txt"), "x");
+        var both = await f.Client.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest(copy, documents.Id, "Documents"), cancellationToken: Ct);
+        Assert.Equal(2, both!.SameNames);
+
         var folder = await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
         Assert.Equal(local, folder!.LocalPath);
 
