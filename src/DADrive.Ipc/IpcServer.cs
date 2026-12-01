@@ -165,12 +165,14 @@ public sealed partial class IpcServer : IAsyncDisposable
         {
             var reader = new LineReader(_stream);
 
+            // A request is given up when its connection closes (the app quit or lost it): nobody is waiting for the answer.
+            var open = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
                 while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
                 {
                     // Requests are handled side by side: a long one (an upload) does not hold up the rest.
-                    _ = Task.Run(() => HandleAsync(line, cancellationToken), cancellationToken);
+                    _ = Task.Run(() => HandleAsync(line, open.Token), open.Token);
                 }
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException)
@@ -178,6 +180,7 @@ public sealed partial class IpcServer : IAsyncDisposable
             }
             finally
             {
+                await open.CancelAsync().ConfigureAwait(false);
                 Close();
             }
         }

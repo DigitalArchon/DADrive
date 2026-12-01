@@ -49,6 +49,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long the preview of a new sync folder counts the Drive folder's items.</summary>
     private static readonly TimeSpan PreviewReadLimit = TimeSpan.FromSeconds(20);
 
+    /// <summary>How long the Drive may take, in all, to answer what is checked before a folder is added (the app waits 90 s).</summary>
+    private static readonly TimeSpan DriveChecksLimit = TimeSpan.FromSeconds(45);
+
     /// <summary>
     /// How long a file the engine held back (it had only just changed) counts as still to go up. Proton's engine
     /// tries such files again a minute after its pass; one with no news for longer than this went some other way
@@ -836,8 +839,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException("The list of sync folders could not be read, and adding one would write over it. Restart DA Drive to try reading it again.");
             }
 
+            // Every question to the Drive within one limit, well inside what the app waits.
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(DriveChecksLimit);
             var problem = CheckNewFolder(localPath, remoteFolderId, out var root)
-                ?? await CheckDriveFolderOverlapAsync(remoteFolderId, cancellationToken).ConfigureAwait(false);
+                ?? await CheckDriveFolderOverlapAsync(remoteFolderId, budget.Token).ConfigureAwait(false);
             if (problem is not null)
             {
                 throw new ServiceException(problem);
@@ -846,7 +852,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             // The folder itself is read, not what is in it: a large folder takes long to read whole.
             try
             {
-                await Browser().AncestryAsync(remoteFolderId, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+                await Browser().AncestryAsync(remoteFolderId, budget.Token).WaitAsync(BrowserCallLimit, budget.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new ServiceException("The Drive did not answer in time. Try again.");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -858,7 +868,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
             _foldersNotice = null;
 
-            await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
+            // Saved: it starts, whether the app that asked is still waiting or not.
+            await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
             OnChanged();
 
             return GetState().Folders.Single(f => f.Id == folder.Id);
@@ -881,6 +892,23 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             return null;
         }
+
+        // All of it within one limit, well inside what the app waits: one folder after another, each with a limit of
+        // its own, could take longer than the app waits, and the app would say it failed while it went on.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(DriveChecksLimit);
+        try
+        {
+            return await CheckDriveFolderOverlapWithinAsync(remoteFolderId, others, budget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return "The Drive did not answer in time. Try again.";
+        }
+    }
+
+    private async Task<string?> CheckDriveFolderOverlapWithinAsync(string remoteFolderId, IReadOnlyList<SyncFolder> others, CancellationToken cancellationToken)
+    {
 
         try
         {
@@ -961,7 +989,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             else
             {
-                await StartEngineAsync(updated, cancellationToken).ConfigureAwait(false);
+                // Saved as resumed: it starts, whether the app that asked is still waiting or not.
+                await StartEngineAsync(updated, _stopping.Token).ConfigureAwait(false);
             }
         }
         finally

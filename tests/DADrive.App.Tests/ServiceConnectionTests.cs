@@ -97,6 +97,33 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
     /// started in its place (here the test plays both: the old one goes, and one of this build answers after it).
     /// </summary>
     [Fact]
+    public async Task A_request_is_given_up_when_its_connection_closes()
+    {
+        var givenUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Serve(async (method, ct) =>
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                givenUp.TrySetResult();
+            }
+
+            return null;
+        });
+
+        var client = await IpcClient.ConnectAsync(SocketPath, TimeSpan.FromSeconds(5), Ct);
+        _ = client.CallAsync<object>("slow", timeout: TimeSpan.FromSeconds(30), cancellationToken: Ct).ContinueWith(_ => { }, Ct, TaskContinuationOptions.None, TaskScheduler.Default);
+        await Task.Delay(300, Ct);
+
+        // The app quit, or lost the connection: nobody waits for the answer, so the service stops working on it.
+        await client.DisposeAsync();
+        await givenUp.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+    }
+
+    [Fact]
     public async Task Quit_ends_a_service_that_has_not_answered_yet_and_ignores_being_asked_to_stop()
     {
         var killAfter = ServiceConnection.KillAfter;
