@@ -85,8 +85,10 @@ never used Drive gets one made, as Proton's own apps would.
 **Signing out** ends the session at Proton and removes everything DA Drive stored for the
 account: the session and keys, the sync folders' records, what was held for your answer, the
 client ID Proton sees on uploads (so that another account signed in later is not linked to
-this one), the change journal and its key, any download for a restore, and the detailed log.
-The normal log stays; it names no files and no account. Ending the session from Proton's web
+this one), the change journal and its key, any download for a restore, the detailed log, and
+files set aside as damaged. The normal log stays; it names no files and no account. If Proton
+does not answer within ten seconds, DA Drive signs out here all the same and says so: the
+session may then still be valid at Proton until you end it in Proton's web settings. Ending the session from Proton's web
 settings has the same effect on DA Drive: it stops, says so, and asks you to sign in again.
 
 ### Sync folders

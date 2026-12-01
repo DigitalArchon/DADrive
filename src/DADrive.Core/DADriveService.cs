@@ -667,6 +667,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DeleteEngineState(folder.Id);
             }
 
+            ForgetLeftovers();
+
             if (_foldersUnreadable)
             {
                 // Nothing of the account is kept, the list that could not be read included.
@@ -711,7 +713,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Signing out needs the backend (it ends the session at Proton), so it goes before the backend is closed.
             try
             {
-                await _provider.SignOutAsync(backend, _vault, cancellationToken).ConfigureAwait(false);
+                if (!await _provider.SignOutAsync(backend, _vault, cancellationToken).ConfigureAwait(false))
+                {
+                    lock (_lock)
+                    {
+                        _signInError = "Signed out on this computer, but Proton did not confirm in time that the session has ended. To be sure, end it in Proton's web settings (Security, Sessions).";
+                    }
+                }
             }
             finally
             {
@@ -2537,6 +2545,35 @@ public sealed partial class DADriveService : IAsyncDisposable
         await Task.WhenAll(engines.Select(e => e.StopAsync(EngineStopLimit))).ConfigureAwait(false);
         await StopChecksAsync(folderIds).ConfigureAwait(false);
         await CloseContentRecordsAsync(folderIds).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What signing out must also take, besides the folders on the list: files set aside as damaged (they hold paths,
+    /// Drive folder names and the account ID), and the records of sync folders no longer on the list (one set aside).
+    /// </summary>
+    private void ForgetLeftovers()
+    {
+        try
+        {
+            foreach (var aside in ((string[])[_paths.ConfigDirectory, _paths.DataDirectory]).Where(Directory.Exists).SelectMany(d => Directory.GetFiles(d, "*.damaged-*")))
+            {
+                File.Delete(aside);
+            }
+
+            if (Directory.Exists(_paths.EngineStateDirectory))
+            {
+                foreach (var records in Directory.GetDirectories(_paths.EngineStateDirectory))
+                {
+                    Directory.Delete(records, recursive: true);
+                }
+            }
+
+            _vault?.DeleteAll("content-");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("Not everything left from earlier could be deleted at sign-out ({ExceptionType})", ex.GetType().Name);
+        }
     }
 
     private void DeleteEngineState(int folderId)

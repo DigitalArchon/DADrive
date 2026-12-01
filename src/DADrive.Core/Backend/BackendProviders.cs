@@ -23,7 +23,8 @@ public interface IBackendProvider
     Task<SignInStart> BeginSignInAsync(SecretVault? vault, CancellationToken cancellationToken);
 
     /// <summary>The user signs out: everything stored for the account goes.</summary>
-    Task SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken);
+    /// <returns>Whether the session was ended at the Drive's end too (it answered in time).</returns>
+    Task<bool> SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken);
 
     /// <summary>
     /// The session ended without the user signing out (the server ended it, or it could not be resumed): the session
@@ -87,11 +88,11 @@ public sealed class TestBackendProvider : IBackendProvider
         return Task.FromResult(new SignInStart(null, CompleteAsync()));
     }
 
-    public Task SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)
+    public Task<bool> SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)
     {
         File.Delete(_statePath);
 
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 
     /// <summary>The stand-in, saved to disk a few seconds after it changes, and when it is closed.</summary>

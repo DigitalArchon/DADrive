@@ -82,16 +82,19 @@ public sealed class ProtonBackendProvider : IBackendProvider
         }
     }
 
-    public async Task SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)
+    public async Task<bool> SignOutAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)
     {
+        var ended = true;
         if (backend is ProtonDriveBackend proton)
         {
             // Before the vault is cleared: closing the backend afterwards would otherwise save the record again.
             proton.Api.SignatureTimes.Discard();
-            await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
+            ended = await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
         }
 
         Forget(vault);
+
+        return ended;
     }
 
     public async Task SessionEndedAsync(IDriveBackend backend, SecretVault? vault, CancellationToken cancellationToken)

@@ -176,15 +176,20 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     }
 
     /// <summary>Ends the session on Proton's side and forgets it here. Gives up waiting for Proton after the limit.</summary>
-    public async Task SignOutAsync(TimeSpan limit)
+    /// <returns>Whether Proton answered in time: if not, the session may still be valid there.</returns>
+    public async Task<bool> SignOutAsync(TimeSpan limit)
     {
         try
         {
             await _authentication.EndSessionAsync().WaitAsync(limit).ConfigureAwait(false);
+
+            return true;
         }
         catch (TimeoutException)
         {
             _logger.LogWarning("Proton did not answer the sign-out in time; the session is forgotten here regardless");
+
+            return false;
         }
     }
 

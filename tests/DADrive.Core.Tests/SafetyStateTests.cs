@@ -295,7 +295,10 @@ public sealed class SafetyStateTests : IDisposable
         }
     }
 
-    /// <summary>Signing out leaves nothing of the account: the journal's history and key, and any download for a restore.</summary>
+    /// <summary>
+    /// Signing out leaves nothing of the account: the journal's history and key, any download for a restore, and what was
+    /// left from earlier.
+    /// </summary>
     [Fact]
     public async Task Signing_out_removes_the_journal_its_key_and_any_restore_download()
     {
@@ -308,10 +311,18 @@ public sealed class SafetyStateTests : IDisposable
         Directory.CreateDirectory(_drive.Paths.RestoreDirectory);
         await File.WriteAllTextAsync(Path.Combine(_drive.Paths.RestoreDirectory, "download"), "plain content", Ct);
 
+        // Left from earlier: a folder list set aside as damaged (paths, Drive names), and the records of the sync
+        // folder it listed.
+        var aside = _drive.Paths.FoldersFile + ".damaged-20261130T120000Z";
+        await File.WriteAllTextAsync(aside, "{ \"Folders\": [ { \"LocalPath\": \"/home/someone/Tax\" ", Ct);
+        var orphan = Directory.CreateDirectory(Path.Combine(_drive.Paths.EngineStateDirectory, "7")).FullName;
+
         await service.SignOutAsync(Ct);
 
         Assert.False(File.Exists(history));
         Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory));
+        Assert.False(File.Exists(aside));
+        Assert.False(Directory.Exists(orphan));
 
         // Still on, it starts afresh for whoever signs in next, under a key of its own.
         var newKey = File.Exists(key) ? await File.ReadAllBytesAsync(key, Ct) : [];
