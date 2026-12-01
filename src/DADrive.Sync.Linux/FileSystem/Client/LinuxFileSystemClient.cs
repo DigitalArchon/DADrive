@@ -171,6 +171,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), "mkdir"), 0);
         }
 
+        WriteThrough(parent);
         var stat = DescribeEntry(parent, parentStat, name, 0);
 
         return Task.FromResult(ToNodeInfo(stat, name).WithParentId(parentStat.Id));
@@ -278,7 +279,33 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), "rename"), info.Id);
         }
 
+        WriteThrough(parent);
+        if (newParent is not null)
+        {
+            WriteThrough(newParent);
+        }
+
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Writes a folder's entries through to the disk, so that a new name, a move or a removal done for the engine
+    /// survives a crash as the engine records it. A failure is logged: the change itself is done.
+    /// </summary>
+    private void WriteThrough(SafeFd folder)
+    {
+        try
+        {
+            using var directory = LinuxFs.Open(folder.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open");
+            if (Libc.FSync(directory.Value) != 0)
+            {
+                throw new LinuxIoException(Marshal.GetLastPInvokeError(), "fsync");
+            }
+        }
+        catch (LinuxIoException ex)
+        {
+            _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("Could not write a folder through to disk: error {ErrorCode}", ex.Errno);
+        }
     }
 
     public Task MoveAsync(IReadOnlyList<NodeInfo<long>> sourceNodes, NodeInfo<long> destinationInfo, CancellationToken cancellationToken)
@@ -308,6 +335,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
 
         Errors.Mapped(() => _trash.MoveToTrash(parent, name, info.Path, stat.Device), info.Id);
+        WriteThrough(parent);
 
         return Task.CompletedTask;
     }

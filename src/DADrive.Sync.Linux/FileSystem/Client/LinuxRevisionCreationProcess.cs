@@ -220,6 +220,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         var original = DescribeOriginal(_finalName);
         ThrowIfNotExpected(original, _initialInfo);
 
+        // The new version gets the permissions the file had (a new file's are narrowed by the user's umask): a file
+        // shared with the group, or made executable, stays so.
+        Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
+
         if (!BackupInfo.IsEmpty)
         {
             // The engine wants the existing file kept under another name. Nothing is destroyed on this path.

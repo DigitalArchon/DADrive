@@ -260,11 +260,15 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(["late.txt", "taken.txt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName).Order());
     }
 
-    [Fact]
-    public async Task A_new_version_replaces_the_file_keeps_its_permissions_and_puts_the_old_one_in_the_Trash()
+    /// <summary>Shared with the group, made executable, or private: the new version is as the file was.</summary>
+    [Theory]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute)]
+    public async Task A_new_version_replaces_the_file_keeps_its_permissions_and_puts_the_old_one_in_the_Trash(UnixFileMode mode)
     {
         File.WriteAllText(In("notes.txt"), "old");
-        File.SetUnixFileMode(In("notes.txt"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.SetUnixFileMode(In("notes.txt"), mode);
         var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
 
         NodeInfo<long> result;
@@ -277,7 +281,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         Assert.Equal("new version", File.ReadAllText(In("notes.txt")));
         Assert.Equal(SomeTime, File.GetLastWriteTimeUtc(In("notes.txt")));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(In("notes.txt")));
+        Assert.Equal(mode, File.GetUnixFileMode(In("notes.txt")));
         Assert.Equal(["notes.txt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
         Assert.Equal(TestFolder.IdOf(In("notes.txt")), result.Id);
         Assert.NotEqual(before.Id, result.Id);
