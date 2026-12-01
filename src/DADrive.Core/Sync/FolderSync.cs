@@ -97,6 +97,12 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>The engine reported that the sync folder itself is gone (deleted, moved, or replaced).</summary>
     public event EventHandler? RootGone;
 
+    /// <summary>
+    /// Raised when changes in the folder stop being noticed (watching it failed), with why; and with null when
+    /// watching it has started again.
+    /// </summary>
+    public event EventHandler<string?>? WatchingProblem;
+
     public SyncFolder Folder => _folder;
 
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
@@ -145,7 +151,7 @@ public sealed class FolderSync : IAsyncDisposable
                 _folder.Id,
                 LocalTreeCounter.Count,
                 _uploadRefusal),
-            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames),
+            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this)),
             rootDeletion,
             new NoFolderProtection(),
             new NoFileConsistencyGuard(),
@@ -270,6 +276,13 @@ public sealed class FolderSync : IAsyncDisposable
             ?? throw new InvalidOperationException("The engine settings could not be read");
 
         return (app, driveApi);
+    }
+
+    private sealed class WatchingReporter(FolderSync owner) : IWatchingObserver
+    {
+        public void WatchingStopped(string problem) => owner.WatchingProblem?.Invoke(owner, problem);
+
+        public void WatchingResumed() => owner.WatchingProblem?.Invoke(owner, null);
     }
 
     /// <summary>

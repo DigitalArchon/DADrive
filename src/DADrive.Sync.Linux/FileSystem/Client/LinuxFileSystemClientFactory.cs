@@ -62,14 +62,17 @@ internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILocalFolderRemovalWitness? _removalWitness;
     private readonly FurtherNames? _furtherNames;
+    private readonly IWatchingObserver? _watchingObserver;
 
     /// <param name="furtherNames">The sync folder's further names, shared with its file client factory.</param>
-    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null, FurtherNames? furtherNames = null)
+    /// <param name="watchingObserver">Told when watching the folder stops and when it starts again.</param>
+    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null, FurtherNames? furtherNames = null, IWatchingObserver? watchingObserver = null)
     {
         _loggerFactory = loggerFactory;
         _removalWitness = removalWitness;
         _furtherNames = furtherNames;
+        _watchingObserver = watchingObserver;
     }
 
-    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames);
+    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames, _watchingObserver);
 }

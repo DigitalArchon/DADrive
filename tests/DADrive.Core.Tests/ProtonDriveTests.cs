@@ -71,6 +71,38 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    /// <summary>
+    /// Watching a folder can fail after it started, most often on the system's limit on watched folders. That is
+    /// shown on the folder, watching is tried again, and what changed meanwhile still goes up.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_whose_watching_fails_says_so_and_is_watched_again()
+    {
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        var failures = 0;
+        var delays = DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays;
+        DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = root => root == local && Interlocked.Increment(ref failures) == 1 ? 28 /* ENOSPC */ : null;
+        DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = [TimeSpan.FromSeconds(3)];
+        try
+        {
+            await using var service = await _drive.StartServiceAsync();
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem?.Contains("limit on watched folders", StringComparison.Ordinal) == true, "the failure shown");
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "made meanwhile.txt"), "not missed");
+
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem is null, "watching again");
+            await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "made meanwhile.txt"), "what changed meanwhile uploaded");
+            Assert.Equal(2, failures);
+        }
+        finally
+        {
+            DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = null;
+            DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = delays;
+        }
+    }
+
     [Fact]
     public async Task A_drive_folder_inside_or_around_a_synced_one_is_refused()
     {

@@ -95,6 +95,11 @@ are synced to the other. Some details:
 - If a sync folder is missing when DA Drive starts (an unplugged disk, a folder renamed
   while DA Drive was not running), that folder's syncing stops and you are asked. It is never
   taken as "everything in it was deleted".
+- DA Drive notices changes by watching each folder inside a sync folder, and Linux limits how
+  many folders one user can watch (`fs.fanotify.max_user_marks`, shared by all sync folders).
+  If watching a sync folder fails, on that limit or otherwise, the folder says so, and DA
+  Drive tries again after 10 seconds, then less and less often, up to every 15 minutes. When
+  it is watching again, it reads the whole folder, so nothing changed meanwhile is missed.
 
 ### The Drive page
 

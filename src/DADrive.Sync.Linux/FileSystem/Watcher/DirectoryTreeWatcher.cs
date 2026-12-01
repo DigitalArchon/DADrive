@@ -125,6 +125,15 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     public int WatchedDirectoryCount => _directories.Count;
 
     /// <summary>
+    /// Why watching failed (see <see cref="WatcherChange.Failed"/>): the error number, or 0 for another cause. Set
+    /// before the failure is reported.
+    /// </summary>
+    public int FailureErrno { get; private set; }
+
+    /// <summary>For tests: an error number to fail with once the tree has been read, by root path; null for none.</summary>
+    internal static Func<string, int?>? FailAfterScan { get; set; }
+
+    /// <summary>
     /// Starts watching. Returns as soon as the root folder is being watched; the rest of the tree is
     /// read in the background, and <see cref="WatcherChange.Skipped"/> is reported once all of it is covered.
     /// </summary>
@@ -261,6 +270,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 return;
             }
 
+            if (FailAfterScan?.Invoke(_rootPath) is { } injected)
+            {
+                throw new LinuxIoException(injected, "fanotify_mark");
+            }
+
             Emit(new WatcherEvent(WatcherChange.Skipped));
             Flush();
             _ready.TrySetResult();
@@ -275,6 +289,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             }
 
             _logger.LogError("The folder watcher failed: {ExceptionType} {ErrorCode}", ex.GetType().Name, (ex as LinuxIoException)?.Errno);
+            FailureErrno = (ex as LinuxIoException)?.Errno ?? 0;
             _furtherNames.ScanFinished();
             _ready.TrySetException(ex);
             _batch.Clear();

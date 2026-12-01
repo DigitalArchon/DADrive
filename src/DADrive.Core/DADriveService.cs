@@ -148,6 +148,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     public RemovalGate Gate { get; }
 
     /// <summary>Loads the settings and folders, opens the vault, restores the last session and starts syncing.</summary>
+    /// <summary>How every report of a folder no longer being watched begins.</summary>
+    private const string WatchingStoppedPrefix = "Changes in this folder are not being noticed";
+
     /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
     internal static TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -1520,6 +1523,22 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
+        engine.WatchingProblem += (_, problem) =>
+        {
+            lock (_lock)
+            {
+                if (problem is not null)
+                {
+                    _folderProblems.TryAdd(folder.Id, (problem, Missing: false));
+                }
+                else if (_folderProblems.TryGetValue(folder.Id, out var shown) && shown.Message.StartsWith(WatchingStoppedPrefix, StringComparison.Ordinal))
+                {
+                    _folderProblems.Remove(folder.Id);
+                }
+            }
+
+            OnChanged();
+        };
         engine.RootGone += (_, _) =>
         {
             lock (_lock)
