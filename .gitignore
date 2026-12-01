@@ -11,7 +11,7 @@ TestResults/
 target/
 
 # Local toolchains and caches
-.dotnet/
+.dotnet
 .nuget/
 .cargo-home/
 

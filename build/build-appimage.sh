@@ -49,7 +49,14 @@ export SOURCE_DATE_EPOCH
 # Which of Proton's sources went in, for the About page: the pins, every patch, and the Rust crates' lock.
 source_digest=$(cat "$root/build/upstream.lock" "$root"/build/patches/*.patch "$root/build/proton-crypto-ffi.Cargo.lock" | sha256sum | cut -c1-16)
 
-if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
+# The result must be that of a commit: what is changed or added and not committed is refused, not built with a note.
+# (DADRIVE_ALLOW_DIRTY=1 builds anyway, for trying a change out; such a file is not a release.)
+if [ -n "$(git -C "$root" status --porcelain)" ]; then
+    if [ "${DADRIVE_ALLOW_DIRTY:-}" != 1 ]; then
+        echo "error: the working tree has uncommitted or untracked files; commit them, or set DADRIVE_ALLOW_DIRTY=1 for a trial build:" >&2
+        git -C "$root" status --short >&2
+        exit 1
+    fi
     echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
 fi
 
@@ -86,11 +93,20 @@ lib="$appdir/usr/lib/dadrive"
 publish() {
     "$dotnet" publish "$root/src/$1/$1.csproj" -c Release -r linux-x64 --self-contained \
         -p:ContinuousIntegrationBuild=true -p:DebugType=none -p:DebugSymbols=false \
-        "-p:PathMap=$root=/dadrive" "-p:SourceDigest=$source_digest" -o "$2" -v q -nologo
+        "-p:PathMap=$root=/dadrive" "-p:SourceDigest=$source_digest" \
+        "-p:CustomAfterDirectoryBuildTargets=$root/build/msbuild/dadrive-build.targets" \
+        -p:RestoreLockedMode=true -o "$2" -v q -nologo
 }
 
 publish DADrive.App "$lib/app"
 publish DADrive.Daemon "$lib/daemon"
+
+# Not needed to run: the crypto library's static copy (the shared one is used) and .NET's crash dump writer.
+rm -f "$lib"/*/libproton_crypto.a "$lib"/*/createdump
+
+# Every other component's licence and notices, from what was published and what went into the crypto library.
+"$dotnet" run "$root/build/notices.cs" -- "$work/THIRD-PARTY-NOTICES.txt" "$root/upstream/proton-crypto-ffi.metadata.json" \
+    "${NUGET_PACKAGES:-$HOME/.nuget/packages}" "$lib/app/dadrive.deps.json" "$lib/daemon/dadrive-daemon.deps.json"
 
 install -D -m 755 "$root/build/appimage/AppRun" "$appdir/AppRun"
 install -D -m 644 "$root/build/appimage/dadrive.desktop" "$appdir/dadrive.desktop"
@@ -102,10 +118,18 @@ ln -s dadrive.png "$appdir/.DirIcon"
 # Licences: DA Drive's own, and those of Proton's code it is built on.
 doc="$appdir/usr/share/doc/dadrive"
 install -D -m 644 "$root/LICENSE" "$doc/LICENSE"
+install -D -m 644 "$work/THIRD-PARTY-NOTICES.txt" "$doc/THIRD-PARTY-NOTICES.txt"
 install -D -m 644 "$root/upstream/windows-drive/LICENSE.md" "$doc/windows-drive/LICENSE.md"
 install -D -m 644 "$root/upstream/windows-drive/LICENSE-MIT.md" "$doc/windows-drive/LICENSE-MIT.md"
 install -D -m 644 "$root/upstream/sdk/LICENSE.md" "$doc/sdk/LICENSE.md"
 install -D -m 644 "$root/upstream/dotnet-crypto/LICENSE.txt" "$doc/dotnet-crypto/LICENSE.txt"
+
+# Nothing shipped may say where or by whom it was built: the same commit must give the same file anywhere.
+if leaks=$(grep -rlaF -e "$HOME/" -e "$root" "$appdir"); then
+    echo "error: these files hold the builder's home or project path:" >&2
+    echo "$leaks" | sed "s|$appdir/||" >&2
+    exit 1
+fi
 
 # --- Normalise what mksquashfs does not: permissions and times. Programs and native libraries keep their
 # execute bit; everything else is read-only data.

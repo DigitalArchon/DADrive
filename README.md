@@ -98,8 +98,9 @@ To try the app on the stand-in Drive (nothing leaves the computer; it keeps its 
 records in folders of its own, `dadrive-test`, apart from a real setup's):
 
 ```
-build/publish-dev.sh /tmp/dadrive
-DADRIVE_BACKEND=test /tmp/dadrive/app/dadrive
+out=$(mktemp -d)    # a folder of your own: another user could make /tmp/dadrive first
+build/publish-dev.sh "$out"
+DADRIVE_BACKEND=test "$out/app/dadrive"
 ```
 
 ## Read more

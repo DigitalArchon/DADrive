@@ -30,8 +30,22 @@ cd "$root"
 ffi="$up/dotnet-crypto/src/rust/proton-crypto-ffi"
 
 echo "== 1/4 Rust crypto library"
+# The toolchain is pinned (rustup picks it), and the build paths are mapped away (cargo joins these flags to the crate's
+# own): the library is shipped, and must hold neither the builder's home folder nor a compiler that differs per machine.
+rust_toolchain=1.99.0
+export RUSTUP_TOOLCHAIN=$rust_toolchain
+case "$(rustc --version)" in
+    "rustc $rust_toolchain "*) ;;
+    *) echo "Rust $rust_toolchain is needed (rustup toolchain install $rust_toolchain), found: $(rustc --version)" >&2; exit 1 ;;
+esac
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
 cargo build --release --locked --target x86_64-unknown-linux-gnu \
-    --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml"
+    --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml" \
+    --config "build.rustflags=['--remap-path-prefix=$cargo_home/registry/src=/cargo/registry/src', '--remap-path-prefix=$root=/dadrive']"
+
+# Which crates went into it, with their licences: the AppImage's third-party notices are made from this.
+cargo metadata --format-version 1 --locked --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml" \
+    --filter-platform x86_64-unknown-linux-gnu > "$up/proton-crypto-ffi.metadata.json"
 
 native="$up/dotnet-crypto/bin/runtimes/linux-x64/native"
 mkdir -p "$native"
@@ -52,7 +66,7 @@ for project in \
     incubating/account/cs/src/Proton.Drive.Sdk.Account/Proton.Drive.Sdk.Account.csproj; do
     "$dotnet" pack "$up/sdk/$project" \
         -c Release -p:Version=0.32.1-rust -p:CryptoBackend=rust -p:ContinuousIntegrationBuild=true \
-        --output "$feed" -v q
+        "-p:CustomAfterDirectoryBuildTargets=$root/build/msbuild/dadrive-build.targets" --output "$feed" -v q
 done
 
 # The same build must give the same packages, or the lock files (which pin each package's hash) refuse them: build paths

@@ -1,20 +1,58 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Checks that the AppImage build is reproducible: builds twice, each time from clean, and compares the
-# SHA-256 of the results. Arguments are passed on to build-appimage.sh (for example --image-only).
+# Checks that the AppImage build is reproducible, and compares the SHA-256 of two builds of the committed tree:
+#   - the first here, from clean;
+#   - the second from a fresh clone of the same commit, at another path and with another home folder: its own NuGet,
+#     cargo and AppImage-runtime caches, and Proton's sources fetched and built from nothing (build/fetch-upstream.sh,
+#     build/build-upstream.sh). Only the pinned .NET SDK (./.dotnet) and the Rust toolchains (rustup, pinned by version)
+#     are shared.
+# Equal hashes then show that the result depends neither on where it is built nor on anything left from before.
 #
-#   build/check-appimage.sh [--image-only]
+#   build/check-appimage.sh [--quick] [--image-only]
+#
+#   --quick   build the second copy here too (minutes rather than half an hour; catches less)
+#
+# Other arguments are passed on to build-appimage.sh. The full check needs the network (Proton's sources, packages).
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+quick=false
+if [ "${1:-}" = --quick ]; then
+    quick=true
+    shift
+fi
+
 first=$(mktemp -d)
 second=$(mktemp -d)
-trap 'rm -rf "$first" "$second"' EXIT
+elsewhere=$(mktemp -d)
+trap 'rm -rf "$first" "$second" "$elsewhere"' EXIT
 
 "$root/build/build-appimage.sh" --clean "$@" "$first" >/dev/null
-"$root/build/build-appimage.sh" --clean "$@" "$second" >/dev/null
+
+if $quick; then
+    "$root/build/build-appimage.sh" --clean "$@" "$second" >/dev/null
+else
+    clone="$elsewhere/another place/DADrive"
+    home="$elsewhere/home"
+    mkdir -p "$home"
+    git clone --quiet --no-local "$root" "$clone"
+    git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
+    ln -s "$root/.dotnet" "$clone/.dotnet"
+
+    rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+    (
+        export HOME="$home" CARGO_HOME="$home/.cargo" NUGET_PACKAGES="$home/.nuget/packages" RUSTUP_HOME="$rustup_home"
+        "$clone/build/fetch-upstream.sh"
+        "$clone/build/build-upstream.sh"
+        "$clone/build/build-appimage.sh" --clean "$@" "$second"
+    ) > "$elsewhere/second-build.log" 2>&1 || {
+        echo "the second build, elsewhere, failed:" >&2
+        tail -20 "$elsewhere/second-build.log" >&2
+        exit 1
+    }
+fi
 
 a=$(cd "$first" && sha256sum -- *)
 b=$(cd "$second" && sha256sum -- *)
@@ -26,4 +64,4 @@ if [ "$a" != "$b" ]; then
     exit 1
 fi
 
-echo "reproducible: both builds are identical"
+echo "reproducible: both builds are identical$($quick && echo " (built in the same place)" || echo ", the second from a fresh clone elsewhere")"

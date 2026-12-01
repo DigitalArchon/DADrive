@@ -1,0 +1,22 @@
+<Project>
+  <!--
+    Imported into every project of DA Drive's builds, Proton's included: build/build-appimage.sh and
+    build/build-upstream.sh pass it as CustomAfterDirectoryBuildTargets, which comes after the packages' own targets, so
+    that a target defined here replaces theirs.
+  -->
+
+  <!--
+    Sentry's package, which Proton's sync agent references, writes the folder each project was built in into its
+    assembly as metadata ("Sentry.ProjectDirectory"): the builder's home path, in a file that is shipped. DA Drive sends
+    no crash reports, so the attribute is not written at all.
+  -->
+  <Target Name="WriteSentryAttributes" />
+
+  <!--
+    Proton's code is built here with DA Drive's patches applied (build/patches), and its assemblies still name Proton AG
+    as their maker. Each one built from a patched checkout says that it was changed, as the GPL asks of changed files.
+  -->
+  <ItemGroup Condition="$(MSBuildProjectFullPath.Contains('/upstream/windows-drive/')) or $(MSBuildProjectFullPath.Contains('/upstream/sdk/'))">
+    <AssemblyMetadata Include="Modified" Value="Changed by DA Drive: see build/patches in its sources" />
+  </ItemGroup>
+</Project>

@@ -521,5 +521,12 @@ to anyone.
 - **Tests:** the file layer, the engine on top of it, the vault, the service with the stand-in
   Drive and its attack tests, and the app's screens. Every change has to pass all of them on
   ext4 and on btrfs before it is merged.
-- **A reproducible AppImage:** every tool pinned, file times from the commit, no build paths
-  in the output; building the same commit twice gives the same file, byte for byte.
+- **A reproducible AppImage:** every tool pinned (the Rust toolchain included), file times
+  from the commit, packages restored only as the lock files pin them, no build paths in the
+  output (the build fails if any file holds the builder's home or project folder), and only a
+  committed tree is built; building the same commit twice gives the same file, byte for byte.
+  Proton's sources are checked first to be exactly the pinned commits with every patch, and
+  the assemblies built from them say that DA Drive changed them.
+- **Third-party notices:** `usr/share/doc/dadrive/THIRD-PARTY-NOTICES.txt` in the AppImage lists
+  every other component that went in (the .NET runtime and packages, and each Rust crate of
+  the crypto library) with its licence and the licence and notice texts it carries.
