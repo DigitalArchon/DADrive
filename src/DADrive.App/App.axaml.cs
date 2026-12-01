@@ -6,6 +6,7 @@ using Avalonia.Markup.Xaml;
 using DADrive.App.Services;
 using DADrive.App.ViewModels;
 using DADrive.App.Views;
+using DADrive.Ipc;
 
 namespace DADrive.App;
 
@@ -47,9 +48,9 @@ public sealed class App : Application
                 dataHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
             }
 
-            return Path.Combine(dataHome, "dadrive", "run", "daemon.sock");
+            return Path.Combine(dataHome, AppFolders.Name, "run", "daemon.sock");
         }
 
-        return Path.Combine(runtime, "dadrive", "daemon.sock");
+        return Path.Combine(runtime, AppFolders.Name, "daemon.sock");
     }
 }

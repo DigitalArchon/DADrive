@@ -14,7 +14,8 @@ using DADrive.Secrets;
 // The sync service: runs in the background from login, so syncing goes on with the window closed. The app
 // talks to it over a private socket. Quitting the app quits this too.
 //
-// DADRIVE_BACKEND=test runs it against the in-memory stand-in Drive, for development; nothing leaves the computer.
+// DADRIVE_BACKEND=test runs it against the in-memory stand-in Drive, for development; nothing leaves the computer. It
+// then keeps to folders of its own ("dadrive-test"), so it can never touch a real setup.
 
 var paths = DADrivePaths.FromEnvironment();
 paths.EnsureExist();
@@ -34,7 +35,7 @@ if (string.IsNullOrEmpty(stateHome) || !Path.IsPathRooted(stateHome))
 }
 
 // The detailed log (Settings) goes to a file of its own, deleted when it is turned off.
-using var log = new FileLoggerProvider(Path.Combine(stateHome, "dadrive", "daemon.log"), Path.Combine(stateHome, "dadrive", "daemon-detailed.log"));
+using var log = new FileLoggerProvider(Path.Combine(stateHome, AppFolders.Name, "daemon.log"), Path.Combine(stateHome, AppFolders.Name, "daemon-detailed.log"));
 var logger = log.CreateLogger("Daemon");
 
 var backendKind = Environment.GetEnvironmentVariable("DADRIVE_BACKEND") ?? "proton";

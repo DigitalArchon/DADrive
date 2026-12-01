@@ -15,7 +15,10 @@ public sealed class DaemonProcessTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private string SocketPath => Path.Combine(_runtime, "dadrive", "daemon.sock");
+    /// <summary>The stand-in Drive's service keeps to folders of its own; the real one's are "dadrive".</summary>
+    private string SocketPath => Path.Combine(_runtime, _backend == "test" ? "dadrive-test" : "dadrive", "daemon.sock");
+
+    private string _backend = "test";
 
     public void Dispose()
     {
@@ -39,6 +42,11 @@ public sealed class DaemonProcessTests : IDisposable
 
         var state = await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct);
         Assert.Equal("test", state!.Account.BackendKind);
+
+        // The stand-in Drive keeps to folders of its own: a real setup's are never touched.
+        Assert.True(Directory.Exists(_folder.Combine("config", "dadrive-test")));
+        Assert.True(Directory.Exists(_folder.Combine("data", "dadrive-test")));
+        Assert.All((string[])["config", "data", "state"], root => Assert.False(Directory.Exists(_folder.Combine(root, "dadrive"))));
 
         // A second one sees the first and leaves at once.
         var second = Start();
@@ -166,6 +174,7 @@ public sealed class DaemonProcessTests : IDisposable
     /// <param name="sessionBus">The session bus to give it; by default one that is not there.</param>
     private Process Start(string backend = "test", string? sessionBus = null)
     {
+        _backend = backend;
         var info = new ProcessStartInfo(DaemonPath())
         {
             UseShellExecute = false,

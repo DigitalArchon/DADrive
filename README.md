@@ -94,7 +94,8 @@ Not there yet: the rest of the hostile-server work (the
 [manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, starting at login, sharing,
 long runs on real accounts.
 
-To try the app on the stand-in Drive (nothing leaves the computer):
+To try the app on the stand-in Drive (nothing leaves the computer; it keeps its settings and
+records in folders of its own, `dadrive-test`, apart from a real setup's):
 
 ```
 build/publish-dev.sh /tmp/dadrive

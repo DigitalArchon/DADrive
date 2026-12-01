@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Ipc;
+
 namespace DADrive.Core.Configuration;
 
 /// <summary>Where DA Drive keeps things, following the XDG base directory conventions.</summary>
@@ -41,16 +43,16 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
         if (string.IsNullOrEmpty(runtime) || !Path.IsPathRooted(runtime))
         {
             // Without a runtime directory there is no private place for the socket; one is made in the data directory.
-            runtime = Path.Combine(Base("XDG_DATA_HOME", Path.Combine(home, ".local", "share")), "dadrive", "run");
+            runtime = Path.Combine(Base("XDG_DATA_HOME", Path.Combine(home, ".local", "share")), AppFolders.Name, "run");
         }
         else
         {
-            runtime = Path.Combine(runtime, "dadrive");
+            runtime = Path.Combine(runtime, AppFolders.Name);
         }
 
         return new DADrivePaths(
-            Path.Combine(Base("XDG_CONFIG_HOME", Path.Combine(home, ".config")), "dadrive"),
-            Path.Combine(Base("XDG_DATA_HOME", Path.Combine(home, ".local", "share")), "dadrive"),
+            Path.Combine(Base("XDG_CONFIG_HOME", Path.Combine(home, ".config")), AppFolders.Name),
+            Path.Combine(Base("XDG_DATA_HOME", Path.Combine(home, ".local", "share")), AppFolders.Name),
             runtime);
     }
 
