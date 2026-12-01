@@ -774,6 +774,40 @@ public sealed class HostileServerTests : IDisposable
         Assert.DoesNotContain(Files(local), f => new FileInfo(f).Length == planted.Length && File.ReadAllBytes(f).AsSpan().SequenceEqual(planted));
     }
 
+    /// <summary>
+    /// A server that holds the user's keys can sign any name, including one made to lead out of the sync folder. Such a
+    /// name is never used as a path: nothing lands outside the sync folder or in a folder of the name's making, and the
+    /// rest of the folder syncs.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Names")]
+    public async Task A_signed_name_made_to_lead_out_of_the_sync_folder_writes_nothing_anywhere()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        using var addressKey = _drive.Proton.UnlockedAddressKey();
+        var mark = Guid.NewGuid().ToString("N");
+        string[] names = [$"../escape-{mark}.txt", $"../../escape-{mark}.txt", $"../../Documents/escape-{mark}.txt", $"inside/escape-{mark}.txt", "..", "."];
+        foreach (var name in names)
+        {
+            ServerCrypto.PlantFile(Server, remote, name, Encoding.UTF8.GetBytes("planted"), addressKey, FakeProton.Email);
+        }
+
+        ServerCrypto.PlantFile(Server, remote, "after.txt", Encoding.UTF8.GetBytes("genuine"), addressKey, FakeProton.Email);
+
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "after.txt")), "the genuine file synced");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Equal(["after.txt"], Directory.EnumerateFileSystemEntries(local).Select(Path.GetFileName));
+        for (var folder = Path.GetDirectoryName(local); folder is not null; folder = Path.GetDirectoryName(folder))
+        {
+            Assert.Empty(Directory.EnumerateFiles(folder, $"escape-{mark}.txt"));
+            if (Directory.Exists(Path.Combine(folder, "Documents")))
+            {
+                Assert.Empty(Directory.EnumerateFiles(Path.Combine(folder, "Documents"), $"escape-{mark}.txt"));
+            }
+        }
+    }
+
     [Fact]
     [Trait("Attack", "B3")]
     public async Task B3_a_folder_the_server_planted_is_held_and_nothing_goes_into_it()

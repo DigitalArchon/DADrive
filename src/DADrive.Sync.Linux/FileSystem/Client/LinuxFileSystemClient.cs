@@ -46,6 +46,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly ILoggerFactory _loggerFactory;
     private readonly IContentWitness? _contentWitness;
     private readonly long _syncRootId;
+    private readonly string? _syncRootPath;
     private readonly FurtherNames? _furtherNames;
     private readonly SkippedEntries? _skipped;
 
@@ -53,6 +54,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only. 0 if not known.</param>
     /// <param name="furtherNames">The sync folder's further names (hard links), kept by its watcher: left out of listings.</param>
     /// <param name="skipped">Told what each listing leaves out that the user would expect synced.</param>
+    /// <param name="syncRootPath">The sync folder's path: every path is then followed from it down, never through a link.</param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -62,10 +64,17 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         IContentWitness? contentWitness = null,
         long syncRootId = 0,
         FurtherNames? furtherNames = null,
-        SkippedEntries? skipped = null)
+        SkippedEntries? skipped = null,
+        string? syncRootPath = null)
     {
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
+        _syncRootPath = syncRootPath is null ? null : Path.TrimEndingDirectorySeparator(syncRootPath);
+        if (_syncRootPath is not null && (_syncRootPath.Length < 2 || !Path.IsPathRooted(_syncRootPath)))
+        {
+            throw new ArgumentException("A sync folder's path must be a full path below the file system root", nameof(syncRootPath));
+        }
+
         _furtherNames = furtherNames;
         _skipped = skipped;
         _thumbnailGenerator = thumbnailGenerator;
@@ -481,13 +490,76 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         return Errors.Mapped(() => LinuxFs.Describe(fd), id);
     }
 
-    private static SafeFd OpenDirectory(string path, long id, int accessFlags, Errors.Target target = Errors.Target.Object)
+    /// <summary>
+    /// Opens a folder at a path the engine gave. Inside a sync folder whose path is known, the path is followed from the
+    /// sync folder down, one folder at a time, and a symbolic link at any step fails the open: a link the user made
+    /// inside a sync folder (to their Documents, say) can never lead a write or a removal out of it, whatever name or
+    /// folder ID it comes with. A path outside the sync folder is refused.
+    /// </summary>
+    private SafeFd OpenDirectory(string path, long id, int accessFlags, Errors.Target target = Errors.Target.Object)
     {
-        return Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, path, accessFlags | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open"), id, target);
+        var flags = accessFlags | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
+        if (_syncRootPath is null)
+        {
+            return Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, path, flags, "open"), id, target);
+        }
+
+        var below = PathBelowSyncRoot(path);
+        if (below is null)
+        {
+            throw new FileSystemClientException<long>("The path is not inside the sync folder", FileSystemErrorCode.InvalidName, id);
+        }
+
+        if (below.Length == 0)
+        {
+            return Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, _syncRootPath, flags, "open"), id, target);
+        }
+
+        var current = Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, _syncRootPath, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open"), id, target);
+        try
+        {
+            var names = below.Split('/');
+            for (var i = 0; i < names.Length; i++)
+            {
+                var name = names[i];
+                if (!NameValidator.IsValid(name))
+                {
+                    throw new FileSystemClientException<long>("The path is not acceptable", FileSystemErrorCode.InvalidName, id);
+                }
+
+                var stepFlags = i == names.Length - 1 ? flags : Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
+                var folder = current;
+                var next = Errors.Mapped(() => LinuxFs.Open(folder.Value, name, stepFlags, "open"), id, target);
+                current.Dispose();
+                current = next;
+            }
+
+            return current;
+        }
+        catch
+        {
+            current.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The part of <paramref name="path"/> below the sync folder ("" for the sync folder itself), or null if it is not inside it.</summary>
+    private string? PathBelowSyncRoot(string path)
+    {
+        var root = _syncRootPath!;
+        var trimmed = Path.TrimEndingDirectorySeparator(path);
+        if (trimmed == root)
+        {
+            return string.Empty;
+        }
+
+        return trimmed.Length > root.Length + 1 && trimmed.StartsWith(root, StringComparison.Ordinal) && trimmed[root.Length] == '/'
+            ? trimmed[(root.Length + 1)..]
+            : null;
     }
 
     /// <summary>Opens the folder that contains <paramref name="info"/> and checks it is the one the engine means.</summary>
-    private static SafeFd OpenParent(NodeInfo<long> info, out NodeStat parentStat)
+    private SafeFd OpenParent(NodeInfo<long> info, out NodeStat parentStat)
     {
         ThrowIfPathIsUnsafe(info.Path);
 

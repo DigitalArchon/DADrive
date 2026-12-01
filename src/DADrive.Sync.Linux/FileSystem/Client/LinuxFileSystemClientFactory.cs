@@ -18,10 +18,12 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
     private readonly long _syncRootId;
     private readonly FurtherNames? _furtherNames;
     private readonly SkippedEntries? _skipped;
+    private readonly string? _syncRootPath;
 
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only.</param>
     /// <param name="furtherNames">The sync folder's further names, kept by its watcher: left out of listings.</param>
     /// <param name="skipped">Told what listings leave out that the user would expect synced.</param>
+    /// <param name="syncRootPath">The sync folder's path: every path is followed from it down, never through a link.</param>
     public LinuxFileSystemClientFactory(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -31,8 +33,10 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
         IContentWitness? contentWitness = null,
         long syncRootId = 0,
         FurtherNames? furtherNames = null,
-        SkippedEntries? skipped = null)
+        SkippedEntries? skipped = null,
+        string? syncRootPath = null)
     {
+        _syncRootPath = syncRootPath;
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
         _furtherNames = furtherNames;
@@ -46,7 +50,7 @@ internal sealed class LinuxFileSystemClientFactory : ILocalFileSystemClientFacto
 
     public IFileSystemClient<long> CreateClassicClient()
     {
-        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped);
+        return new LinuxFileSystemClient(_thumbnailGenerator, _fileMetadataGenerator, _photoTagsGenerator, _trash, _loggerFactory, _contentWitness, _syncRootId, _furtherNames, _skipped, _syncRootPath);
     }
 
     /// <summary>Files that exist only as placeholders until opened are a virtual drive by another name. DA Drive does not have one.</summary>

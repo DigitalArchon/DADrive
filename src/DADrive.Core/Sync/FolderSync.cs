@@ -155,7 +155,7 @@ public sealed class FolderSync : IAsyncDisposable
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
             new GuardedLocalFileSystemClientFactory(
-                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped),
+                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath),
                 _gate,
                 _folder.Id,
                 LocalTreeCounter.Count,

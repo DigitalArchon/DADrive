@@ -27,7 +27,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Directory.CreateDirectory(_root);
 
         var nothing = new NoExtras();
-        _client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root));
+        _client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -67,7 +67,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Shell("touch \"$1/$(printf 'caf\\351.txt')\"", _root);
         var skipped = new SkippedEntries(_root);
         var nothing = new NoExtras();
-        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), skipped: skipped);
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), skipped: skipped, syncRootPath: _root);
         try
         {
             // Left out as a link is: listed and failing, it would stop every deletion in the sync folder from going up.
@@ -185,6 +185,45 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         Assert.Equal(["a", "f"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName).Order());
         Assert.Empty(Directory.EnumerateFileSystemEntries(_folder.Combine("outside")));
+    }
+
+    /// <summary>
+    /// A link made inside a sync folder (here to the user's Documents) is never followed on the way to an item: not by a
+    /// create, a move, a removal, a look-up or a listing, and not even when the engine names, by its file ID, the folder
+    /// the link leads to as the one it means. A path outside the sync folder is refused outright.
+    /// </summary>
+    [Fact]
+    public async Task A_link_on_the_way_to_an_item_is_never_followed()
+    {
+        var documents = _folder.Combine("Documents");
+        Directory.CreateDirectory(Path.Combine(documents, "inner"));
+        File.WriteAllText(Path.Combine(documents, "inner", "letter.txt"), "mine");
+        File.CreateSymbolicLink(In("Docs"), documents);
+        File.WriteAllText(In("f"), "x");
+        var f = Known(await _client.GetInfoAsync(FileAt(In("f")), Ct), In("f"));
+
+        foreach (var parentId in (long[])[0, TestFolder.IdOf(Path.Combine(documents, "inner"))])
+        {
+            await AssertFailsAsNotThere(() => _client.CreateFileAsync(FileAt(In("Docs", "inner", "planted.txt")).WithName("planted.txt").WithParentId(parentId), ".~t.tmp", null!, null!, null, Ct));
+            await AssertFailsAsNotThere(() => _client.CreateDirectoryAsync(Folder(In("Docs", "inner", "planted")).WithName("planted").WithParentId(parentId), Ct));
+            await AssertFailsAsNotThere(() => _client.MoveAsync(f, FileAt(In("Docs", "inner", "f")).WithName("f").WithParentId(parentId), Ct));
+            await AssertFailsAsNotThere(() => _client.DeleteAsync(FileAt(In("Docs", "inner", "letter.txt")).WithParentId(parentId), Ct));
+            await AssertFailsAsNotThere(() => _client.GetInfoAsync(FileAt(In("Docs", "inner", "letter.txt")).WithParentId(parentId), Ct));
+            await AssertFailsAsNotThere(async () => await _client.EnumerateAsync(Folder(In("Docs", "inner")).WithId(parentId), Ct).ToListAsync(Ct));
+        }
+
+        await AssertFails(FileSystemErrorCode.InvalidName, () => _client.GetInfoAsync(FileAt(Path.Combine(documents, "inner", "letter.txt")), Ct));
+        await AssertFails(FileSystemErrorCode.InvalidName, () => _client.CreateFileAsync(FileAt(_root + "-elsewhere/x.txt").WithName("x.txt"), ".~t.tmp", null!, null!, null, Ct));
+
+        Assert.Equal(["letter.txt"], Directory.EnumerateFileSystemEntries(Path.Combine(documents, "inner")).Select(Path.GetFileName));
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(documents, "inner", "letter.txt")));
+        Assert.Equal("x", File.ReadAllText(In("f")));
+
+        static async Task AssertFailsAsNotThere(Func<Task> action)
+        {
+            var error = await Assert.ThrowsAsync<FileSystemClientException<long>>(action);
+            Assert.Contains(error.ErrorCode, (FileSystemErrorCode[])[FileSystemErrorCode.DirectoryNotFound, FileSystemErrorCode.PathNotFound]);
+        }
     }
 
     [Fact]
