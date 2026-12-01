@@ -71,6 +71,24 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    /// <summary>A long name in a script of three bytes a character syncs down: the engine's temporary name for it would not fit.</summary>
+    [Fact]
+    public async Task A_file_with_a_long_chinese_name_reaches_the_sync_folder()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+
+        var name = new string('文', 80) + ".txt";
+        var elsewhere = Path.Combine(Directory.CreateDirectory(_drive.Folder.Combine("elsewhere")).FullName, name);
+        await ProtonDriveHarness.WriteOldAsync(elsewhere, "made elsewhere");
+        service.StartUpload(elsewhere, remote);
+
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, name)), "the file downloaded");
+        Assert.Equal("made elsewhere", await File.ReadAllTextAsync(Path.Combine(local, name), Ct));
+    }
+
     /// <summary>
     /// Watching a folder can fail after it started, most often on the system's limit on watched folders. That is
     /// shown on the folder, watching is tried again, and what changed meanwhile still goes up.

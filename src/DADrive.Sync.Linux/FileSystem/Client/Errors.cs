@@ -94,6 +94,34 @@ internal static class NameValidator
         }
     }
 
+    /// <summary>
+    /// A name Proton's engine made up (for a backup) that is too long in bytes, though not in characters, as names in
+    /// scripts that take two or three bytes a character can be: cut, at the end of the part before the extension, until
+    /// it fits. Any other problem with the name is left for <see cref="ThrowIfInvalid"/>.
+    /// </summary>
+    public static string ShortenToFit(string name)
+    {
+        if (IsValid(name) || string.IsNullOrEmpty(name) || name.AsSpan().ContainsAny('/', '\0'))
+        {
+            return name;
+        }
+
+        var extension = Path.GetExtension(name);
+        if (extension.Length > 16)
+        {
+            extension = string.Empty;
+        }
+
+        var stem = new System.Globalization.StringInfo(name[..^extension.Length]);
+        var keep = stem.LengthInTextElements;
+        while (keep > 1 && Encoding.UTF8.GetByteCount(stem.SubstringByTextElements(0, keep) + "…" + extension) > MaxNameBytes)
+        {
+            keep--;
+        }
+
+        return stem.SubstringByTextElements(0, keep) + "…" + extension;
+    }
+
     public static void ThrowIfInvalid(string? name)
     {
         if (!IsValid(name))

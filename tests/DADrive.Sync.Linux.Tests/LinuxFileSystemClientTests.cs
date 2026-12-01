@@ -169,6 +169,51 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal((TestFolder.IdOf(In("photo.jpg")), "photo.jpg", TestFolder.IdOf(_root), (long)content.Length, SomeTime), (result.Id, result.Name, result.ParentId, result.Size, result.LastWriteTimeUtc));
     }
 
+    /// <summary>
+    /// 80 characters of Chinese are 240 bytes, a valid name. The engine's temporary name for it adds 18 characters and
+    /// is limited to 255 characters, not bytes, so it is too long: the client uses a short one of its own instead.
+    /// </summary>
+    [Fact]
+    public async Task A_long_name_in_a_script_of_three_bytes_a_character_downloads()
+    {
+        var name = new string('文', 76) + ".txt";
+        Assert.Equal(232, Encoding.UTF8.GetByteCount(name));
+        var engineTemp = $".~{name}-Temp-abc123def456.tmp";
+        Assert.True(Encoding.UTF8.GetByteCount(engineTemp) > 255);
+
+        await using (var revision = await _client.CreateFileAsync(FileAt(In(name)).WithName(name).WithLastWriteTimeUtc(SomeTime), engineTemp, null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("content"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await revision.FinishAsync(FileContentChecksum.Empty, Ct);
+        }
+
+        Assert.Equal("content", File.ReadAllText(In(name)));
+        Assert.Equal([name], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task A_backup_name_too_long_in_bytes_is_shortened_and_keeps_its_extension()
+    {
+        var name = new string('文', 80) + ".txt";
+        File.WriteAllText(In(name), "local edits");
+        var before = await _client.GetInfoAsync(FileAt(In(name)), Ct);
+        var backupName = new string('文', 80) + " (Conflict 2026-12-01).txt";
+
+        await using (var revision = await _client.CreateRevisionAsync(Known(before, In(name)), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
+        {
+            revision.BackupInfo = FileAt(In(backupName)).WithName(backupName);
+            await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await revision.FinishAsync(FileContentChecksum.Empty, Ct);
+        }
+
+        Assert.Equal("remote", File.ReadAllText(In(name)));
+        var backup = Assert.Single(Directory.EnumerateFiles(_root), f => f != In(name));
+        Assert.Equal("local edits", File.ReadAllText(backup));
+        Assert.Equal(before.Id, TestFolder.IdOf(backup));
+        Assert.InRange(Encoding.UTF8.GetByteCount(Path.GetFileName(backup)), 240, 255);
+        Assert.EndsWith("….txt", backup, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_download_that_fails_its_checksum_never_gets_the_real_name()
     {

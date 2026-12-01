@@ -223,7 +223,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         if (!BackupInfo.IsEmpty)
         {
             // The engine wants the existing file kept under another name. Nothing is destroyed on this path.
-            var backupName = !string.IsNullOrEmpty(BackupInfo.Name) ? BackupInfo.Name : Path.GetFileName(BackupInfo.Path);
+            var backupName = NameValidator.ShortenToFit(!string.IsNullOrEmpty(BackupInfo.Name) ? BackupInfo.Name : Path.GetFileName(BackupInfo.Path));
             NameValidator.ThrowIfInvalid(backupName);
 
             Check(Libc.RenameAt2(_parent.Value, _finalName, _parent.Value, backupName, Libc.RENAME_NOREPLACE), "rename");

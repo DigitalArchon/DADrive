@@ -390,15 +390,12 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
     private static string GetTempName(string? tempFileName)
     {
-        if (string.IsNullOrEmpty(tempFileName))
-        {
-            // The engine normally supplies one; this follows its pattern, which its own filter recognises as temporary.
-            return $".~dadrive-Temp-{RandomNumberGenerator.GetHexString(12, lowercase: true)}.tmp";
-        }
-
-        NameValidator.ThrowIfInvalid(tempFileName);
-
-        return tempFileName;
+        // The engine normally supplies one, made from the file's name and limited in characters, so a long name in a
+        // script of two or three bytes a character makes one too long in bytes. Then this one is used: it follows the
+        // engine's pattern, which its own filter recognises as temporary.
+        return NameValidator.IsValid(tempFileName)
+            ? tempFileName!
+            : $".~dadrive-Temp-{RandomNumberGenerator.GetHexString(12, lowercase: true)}.tmp";
     }
 
     private static void ThrowIfPathIsUnsafe(string path)
