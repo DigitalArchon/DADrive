@@ -326,11 +326,12 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
 
         _saveScheduled = true;
+        var delay = SaveDelay + RecordSaves.Growth(_records.Count);
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(SaveDelay, _closing.Token).ConfigureAwait(false);
+                await Task.Delay(delay, _closing.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

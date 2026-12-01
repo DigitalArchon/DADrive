@@ -295,11 +295,12 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
         }
 
         _saveScheduled = true;
+        var delay = SaveDelay + Integrity.RecordSaves.Growth(_seen.Count);
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(SaveDelay, _closing.Token).ConfigureAwait(false);
+                await Task.Delay(delay, _closing.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
