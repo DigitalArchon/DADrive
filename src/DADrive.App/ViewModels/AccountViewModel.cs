@@ -160,8 +160,11 @@ public sealed record HeldItemRow(string Title, string Problem, string Detail)
         };
 
         var title = item.Location is { } location ? $"{what} in {location}" : $"{what} on your Drive";
+        var problem = item.Problem ?? (item.Reason == "unverified"
+            ? "It is not signed by any of your keys."
+            : "It could not be decrypted.");
 
-        return new HeldItemRow(title, item.Problem ?? item.Reason, item.Reason);
+        return new HeldItemRow(title, problem, $"Held since {item.SinceUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.");
     }
 }
 

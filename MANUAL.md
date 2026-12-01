@@ -113,7 +113,9 @@ any time. It checks each item's keys, name, content key and signed details; a fi
 blocks is checked only when the file is downloaded.
 
 Held items are listed without their names: a name that does not check out cannot be trusted,
-and showing it would let a server put words in front of you.
+and showing it would let a server put words in front of you. For the same reason no text the
+server sends is ever shown, not with an error, nor at sign-in: DA Drive words every message
+itself, and shows at most Proton's numeric code.
 
 ### Conflicts
 

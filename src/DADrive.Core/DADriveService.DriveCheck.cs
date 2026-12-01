@@ -75,11 +75,16 @@ public sealed partial class DADriveService
         _heldPlaces.Clear();
     }
 
+    /// <summary>
+    /// A held item as the app shows it. Why it is held goes as a code with DA Drive's own words: the reason Proton's code
+    /// gave carries the item's ID, which the server chooses, so it is never shown.
+    /// </summary>
     private HeldDriveItemInfo DescribeHeldItem(HeldDriveItem item)
     {
         var place = _heldPlaces.TryGetValue(item.Id, out var known) ? known : ((string Location, bool IsFolder)?)null;
+        var code = item.Reason.Contains("could not be verified", StringComparison.Ordinal) ? "unverified" : "unreadable";
 
-        return new HeldDriveItemInfo(item.Id, item.Reason, item.SinceUtc, DescribeHeld(item.Reason), place?.Location, place?.IsFolder);
+        return new HeldDriveItemInfo(item.Id, code, item.SinceUtc, DescribeHeld(item.Reason), place?.Location, place?.IsFolder);
     }
 
     private async Task RunDriveCheckAsync(IDriveBrowser browser, string root, CancellationTokenSource check)
@@ -110,7 +115,7 @@ public sealed partial class DADriveService
                     {
                         // Proton's client says only "Unknown"; the reason is underneath. Nothing can be read below the top.
                         _logger.LogWarning("The check of the Drive stopped: \"My files\" could not be read or verified");
-                        problem = $"Stopped: \"My files\" could not be read or verified, so nothing in it could be checked ({cause.Message}).";
+                        problem = $"Stopped: \"My files\" could not be read or verified, so nothing in it could be checked ({Failures.WhatFailed(cause)}).";
 
                         return;
                     }

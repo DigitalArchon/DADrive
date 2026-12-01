@@ -243,7 +243,7 @@ public sealed class ScreenTests
 
         var held = new HeldDriveItemInfo(
             "link-9",
-            "The passphrase of link link-9 could not be verified (NoVerifier)",
+            "unverified",
             DateTime.UtcNow,
             "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything.",
             "My files/Photos/2019",
@@ -259,6 +259,10 @@ public sealed class ScreenTests
         Assert.EndsWith(": 1,234 items in 57 folders; 1 item is held (below).", model.Account.CheckStatus, StringComparison.Ordinal);
         var row = Assert.Single(model.Account.HeldItems);
         Assert.Equal("A folder in My files/Photos/2019", row.Title);
+
+        // Nothing from the server is shown: not its reason, nor the item's ID.
+        Assert.DoesNotContain("link-9", row.Problem + row.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("Held since ", row.Detail, StringComparison.Ordinal);
         Assert.Equal("An item on your Drive could not be read or verified, and is held.", Assert.Single(model.Banners).Message);
         Headless.Screenshot(window, "13b-account-drive-check");
 

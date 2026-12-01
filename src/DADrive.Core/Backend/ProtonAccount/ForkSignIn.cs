@@ -161,18 +161,20 @@ internal static class ForkSignIn
             return;
         }
 
-        string? error = null;
+        // Proton's own words are never shown: at the sign-in prompt above all, a server's "sign in again at ..." must not
+        // reach the user. Its code is, as a number.
+        int? code = null;
         try
         {
             using var json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-            error = json.RootElement.TryGetProperty("Error", out var e) ? e.GetString() : null;
+            code = json.RootElement.TryGetProperty("Code", out var c) && c.TryGetInt32(out var value) ? value : null;
         }
         catch (JsonException)
         {
             // No JSON body; the status code is all there is.
         }
 
-        throw new SignInException(error is { Length: > 0 } ? $"{what}: {error}" : $"{what} ({(int)response.StatusCode})");
+        throw new SignInException($"{what} (Proton's answer: {code ?? (int)response.StatusCode})");
     }
 
     private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, CancellationToken cancellationToken)

@@ -182,9 +182,8 @@ public sealed class ProtonBackendProvider : IBackendProvider
         var started = await authentication.StartSessionAsync(cancellationToken).ConfigureAwait(false);
         if (!started.IsSuccess)
         {
-            throw new SignInException(started.Response.Error is { Length: > 0 } error
-                ? $"Proton did not accept the new session: {error}"
-                : "Proton did not accept the new session");
+            // Proton's own words are not shown at sign-in; its code is, as a number.
+            throw new SignInException($"Proton did not accept the new session (its answer: {(int)started.Response.Code})");
         }
 
         var user = await api.Services.GetRequiredService<IUserClient>().GetUserAsync(cancellationToken).ConfigureAwait(false);

@@ -344,6 +344,43 @@ public sealed class HostileServerTests : IDisposable
     }
 
     [Fact]
+    public async Task Words_the_server_sends_with_an_error_are_never_shown()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot(), "Taxes", Ct);
+        var source = Path.Combine(Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName, "return.pdf");
+        await ProtonDriveHarness.WriteOldAsync(source, "figures");
+
+        // Any error answer may carry text: here, the kind that would send the user somewhere.
+        const string Lure = "Your session expired: sign in again at https://proton-login.example";
+        _drive.Proton.AnswerWith = request => request.Method == HttpMethod.Put || request.Method == HttpMethod.Post
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                Content = new StringContent(new System.Text.Json.Nodes.JsonObject { ["Code"] = 2001, ["Error"] = Lure }.ToJsonString(), Encoding.UTF8, "application/json"),
+            }
+            : null;
+
+        try
+        {
+            // The Drive page, both ways Proton's code reaches the server: a rename, and an upload.
+            var renamed = await Assert.ThrowsAsync<ServiceException>(() => service.RenameDriveItemAsync(folder, "Taxes 2026", Ct));
+            service.StartUpload(source, folder);
+            await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Status == ActivityStatus.Failed), "the upload refused");
+            var uploaded = service.GetState().Transfers.Single(t => t.Status == ActivityStatus.Failed).Error!;
+
+            foreach (var shown in new[] { renamed.Message, uploaded })
+            {
+                Assert.DoesNotContain("sign in", shown, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("example", shown, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            _drive.Proton.AnswerWith = null;
+        }
+    }
+
+    [Fact]
     [Trait("Attack", "R1")]
     public async Task R1_one_change_that_cannot_be_read_does_not_stop_the_change_feed()
     {

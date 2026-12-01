@@ -457,7 +457,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             var message = ex is OperationCanceledException ? null
                 : ex is ServiceException or SignInException ? ex.Message
-                : $"Signing in could not start: {ex.Message}";
+                : $"Signing in could not start: {Failures.Describe(ex)}";
             _logger.LogWarning("Signing in could not start: {ExceptionType}", ex.GetType().Name);
             EndSignIn(cancel, message);
 
@@ -1106,7 +1106,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _logger.LogWarning("A Drive browser request failed: {ExceptionType}", ex.GetType().Name);
 
-            throw new ServiceException(ex.Message);
+            throw new ServiceException(Failures.Describe(ex));
         }
     }
 
@@ -1132,7 +1132,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
-                UpdateTransfer(id, t => t with { Status = ActivityStatus.Failed, Error = ex.Message });
+                UpdateTransfer(id, t => t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex) });
             }
         });
 
@@ -1173,7 +1173,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogWarning("Signing in failed: {ExceptionType}", ex.GetType().Name);
-            EndSignIn(cancel, ex is SignInException ? ex.Message : $"Signing in failed: {ex.Message}");
+            EndSignIn(cancel, ex is SignInException ? ex.Message : $"Signing in failed: {Failures.Describe(ex)}");
         }
     }
 
@@ -1245,7 +1245,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // The session ended before it could be resumed. That may have happened before anyone was listening
             // for it, so it is dealt with here too (whichever comes first does it).
             _logger.LogInformation("The Drive did not become ready: {ExceptionType}", ex.GetType().Name);
-            OnBackendEnded(backend, ex.Message);
+            OnBackendEnded(backend, ex is SignInException ? ex.Message : Failures.Describe(ex));
 
             return;
         }
@@ -1924,7 +1924,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             StatusOf(item),
             item.Progress.Maximum > 0 ? item.Progress.Value / item.Progress.Maximum : 0,
             item.Size,
-            item.Status is SyncActivityItemStatus.Failed ? item.ErrorMessage ?? item.ErrorCode.ToString() : null,
+            item.Status is SyncActivityItemStatus.Failed ? Failures.Describe(item.ErrorCode, item.ErrorMessage) : null,
             DateTime.UtcNow,
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
 

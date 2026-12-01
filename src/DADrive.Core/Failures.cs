@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Security.Cryptography;
+using DADrive.Core.Backend.ProtonAccount;
+using DADrive.Ipc;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+
+namespace DADrive.Core;
+
+/// <summary>
+/// What went wrong, in DA Drive's own words. Text that comes with an error can carry what the server sent (names, IDs,
+/// whole sentences), and a server that wants to can put words in front of the user that way ("sign in again at ...").
+/// So nothing an error says is shown as it is: it is worded here from its kind, and the text goes to the detailed log
+/// only. DA Drive's own refusals, which say what the user can do, are kept.
+/// </summary>
+internal static class Failures
+{
+    /// <summary>The refusals DA Drive itself makes; recognised wherever they come back, with whatever was put around them.</summary>
+    private static readonly string[] OwnRefusals =
+    [
+        "Held: this file changed on the disk without being edited. Choose Restore or Keep in DA Drive.",
+        "Many items are being removed or replaced on the Drive at once; they stay as they are until the user lets this go ahead",
+        "Many items are being removed or replaced on this computer at once; they stay as they are until the user lets this go ahead",
+        "A local sync folder is missing or has been replaced; nothing is removed from the Drive until that is resolved",
+        "The folder is missing locally but was not seen being removed; it stays on the Drive until the user confirms",
+        "Could not tell how much the removal would take away; it is tried again later",
+    ];
+
+    /// <summary>An exception from a request the app made (the Drive page, a transfer), in words for the user.</summary>
+    public static string Describe(Exception exception) => exception switch
+    {
+        ServiceException or HeldItemException => exception.Message,
+        FileSystemClientException failure => OwnRefusal(failure.Message) ?? Describe(failure.ErrorCode),
+        CryptographicException => "It could not be read or verified, so DA Drive leaves it as it is.",
+        HttpRequestException => "Proton could not be reached. Try again in a moment.",
+        TimeoutException => "The Drive did not answer in time.",
+        UnauthorizedAccessException => "That is not allowed here: the file or folder on this computer cannot be read or written.",
+        IOException => "A file on this computer could not be read or written.",
+        _ => $"It did not work ({exception.GetType().Name}).",
+    };
+
+    /// <summary>
+    /// Which part of an item did not check out ("its hash key is not verified (NoVerifier)"), from the words DA Drive's
+    /// patches put in the error. The rest of that text (the item's ID) comes from the server and is left out.
+    /// </summary>
+    public static string WhatFailed(CryptographicException exception)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            exception.Message,
+            @"^The (?<what>[a-z ]{1,40}) of [a-z]{1,10} \S{1,200} could not be verified \((?<status>[A-Za-z]{1,30})\)$");
+
+        return match.Success ? $"its {match.Groups["what"].Value} is not verified: {match.Groups["status"].Value}" : "it could not be decrypted or verified";
+    }
+
+    /// <summary>Why the sync engine could not do something, from what it reported.</summary>
+    public static string Describe(FileSystemErrorCode code, string? message) => OwnRefusal(message) ?? Describe(code);
+
+    private static string? OwnRefusal(string? message) =>
+        message is null ? null : OwnRefusals.FirstOrDefault(refusal => message.Contains(refusal, StringComparison.Ordinal));
+
+    private static string Describe(FileSystemErrorCode code) => code switch
+    {
+        FileSystemErrorCode.PathNotFound or FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.DirectoryNotFound => "It is no longer there.",
+        FileSystemErrorCode.SharingViolation => "It is in use; it is tried again later.",
+        FileSystemErrorCode.UnauthorizedAccess => "Not allowed, or held for your answer; it is tried again later.",
+        FileSystemErrorCode.DuplicateName => "Something of the same name is already there.",
+        FileSystemErrorCode.InvalidName => "The name cannot be used.",
+        FileSystemErrorCode.IdentityMismatch or FileSystemErrorCode.MetadataMismatch or FileSystemErrorCode.TransferAbortedDueToFileChange =>
+            "It changed while it was being synced; it is tried again.",
+        FileSystemErrorCode.TooManyChildren => "The folder holds too many items.",
+        FileSystemErrorCode.TimedOut => "It took too long; it is tried again later.",
+        FileSystemErrorCode.Offline or FileSystemErrorCode.NetworkError => "Proton could not be reached; it is tried again later.",
+        FileSystemErrorCode.FreeSpaceExceeded => "There is not enough space.",
+        FileSystemErrorCode.Cancelled => "It was stopped.",
+        FileSystemErrorCode.IntegrityFailure or FileSystemErrorCode.CyclicRedundancyCheck =>
+            "Its content did not check out, so it was not used.",
+        FileSystemErrorCode.LastWriteTimeTooRecent => "It changed moments ago; it goes up shortly.",
+        FileSystemErrorCode.ReadOnlyRoot or FileSystemErrorCode.ReadOnlyFile => "It cannot be changed here.",
+        FileSystemErrorCode.RateLimited => "Proton asked to slow down; it is tried again later.",
+        FileSystemErrorCode.ServerError => "Proton's servers had a problem; it is tried again later.",
+        FileSystemErrorCode.LocalStorageError => "A file on this computer could not be read or written.",
+        _ => "It did not work; it is tried again later.",
+    };
+}

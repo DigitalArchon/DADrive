@@ -197,8 +197,9 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 return;
             }
 
-            SetConnectionProblem(result?.Response is { Code: not ResponseCode.Success } response && !string.IsNullOrEmpty(response.Error)
-                ? $"Proton could not be reached ({response.Error}); trying again."
+            // Proton's own words are not shown (a server could say anything there); its code is, as a number.
+            SetConnectionProblem(result?.Response is { Code: not ResponseCode.Success } response
+                ? $"Proton could not be reached (its answer: {(int)response.Code}); trying again."
                 : "Proton could not be reached; trying again.");
 
             try

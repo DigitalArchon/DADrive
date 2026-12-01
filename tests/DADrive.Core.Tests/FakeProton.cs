@@ -90,6 +90,9 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>A longer wait for some requests, by path (one slow folder, say).</summary>
     public Func<string, TimeSpan>? DelayFor { get; set; }
 
+    /// <summary>An answer of the test's own for a request, instead of the usual one; null to answer as usual.</summary>
+    public Func<HttpRequestMessage, HttpResponseMessage?>? AnswerWith { get; set; }
+
     /// <summary>Every request for the volume's changes: the place in the feed it asked from.</summary>
     public ConcurrentQueue<string> FeedRequests { get; } = new();
 
@@ -124,6 +127,11 @@ internal sealed class FakeProton : HttpMessageHandler
         if (delay > TimeSpan.Zero)
         {
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (AnswerWith?.Invoke(request) is { } own)
+        {
+            return own;
         }
 
         HttpResponseMessage response;
