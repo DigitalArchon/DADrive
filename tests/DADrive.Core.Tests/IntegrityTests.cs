@@ -394,6 +394,11 @@ public sealed class IntegrityTests : IDisposable
         {
             file.Position = 1_000;
             file.WriteByte(flipped);
+            file.Flush();
+
+            // Its time put back at once, on the open file: the sync engine, told of the write, must find the time it
+            // knew when it looks, or this is an edit to it and goes up as a new version.
+            File.SetLastWriteTimeUtc(file.SafeFileHandle, time);
         }
 
         File.SetLastWriteTimeUtc(path, time);

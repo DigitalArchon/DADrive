@@ -132,7 +132,16 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
 
         // A service still starting (no socket yet), stuck so that it ignores SIGTERM; known only by the ID it wrote.
         using var stuck = Process.Start(new ProcessStartInfo("bash", ["-c", "trap '' TERM; exec -a dadrive-daemon sleep 120"]) { UseShellExecute = false })!;
-        await Task.Delay(300, Ct);
+
+        // Once it has become the "service" (the shell has set its trap and put the other program in its place): on a
+        // busy machine that takes longer than any fixed wait, and until then it is not a process Quit would end.
+        var became = Stopwatch.StartNew();
+        while (!File.ReadAllText($"/proc/{stuck.Id}/cmdline").StartsWith("dadrive-daemon", StringComparison.Ordinal))
+        {
+            Assert.True(became.Elapsed < TimeSpan.FromSeconds(20), "the stand-in service did not start");
+            await Task.Delay(20, Ct);
+        }
+
         await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), stuck.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
         try
         {
