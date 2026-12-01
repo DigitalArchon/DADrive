@@ -497,10 +497,14 @@ Only the requests the work needs, to Proton, over HTTPS:
 
 ### What DA Drive keeps on your computer
 
-- **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the record
-  of your sync folders' content, and the change journal's key, each in a file encrypted with
-  AES-256-GCM. The key is in your desktop keyring. There is no fallback to anything readable:
-  without the keyring, DA Drive cannot keep you signed in, and says so.
+- **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the account
+  (its ID, name and Drive), the client ID Proton sees on uploads, when each Drive item was last
+  seen signed, the record of your sync folders' content, and the change journal's key, each in
+  a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to
+  anything readable: without the keyring, DA Drive cannot keep you signed in, and says so.
+- **A restore under way** (`~/.local/share/dadrive/restore`): the Drive's copy of a file being
+  put back, while it downloads; in a folder only your user account can open, and emptied when
+  DA Drive starts.
 - **What is held for your answer** (`~/.local/share/dadrive/safety.json`): removals waiting
   for you, damaged files and held Drive items, with the names of the folders and files
   concerned. Readable only by your user account and not encrypted, like the engine's database
@@ -509,8 +513,11 @@ Only the requests the work needs, to Proton, over HTTPS:
   (`~/.local/share/dadrive/engine`): the folder's tree, file names included, readable only by
   your user account. It is not encrypted, as the synced files themselves are not.
 - **The change journal**, if you turn it on: encrypted, on this computer only.
-- **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files cannot
-  be read, it is set aside under a new name (never written over), and the app says so.
+- **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files is
+  damaged, it is set aside under a new name (never written over), and the app says so; if the
+  disk will not give it, it is left as it is until a restart reads it.
+- All of these folders can be opened only by your user account. The sync service's memory is
+  closed to other programs you run, and is never written to a crash dump.
 
 ### Logs
 

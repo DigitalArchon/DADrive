@@ -75,8 +75,10 @@ edited it holds the file and offers to restore the good copy from your Drive.
   work itself.
 - Signing in happens on Proton's own web page in your browser. DA Drive never sees your
   password.
-- The session and everything private it keeps are encrypted on disk, with the key in your
-  desktop keyring (GNOME Keyring, KDE Wallet). There is no plain-text fallback.
+- The session, your keys and what DA Drive has learnt about your files are encrypted on disk,
+  with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text
+  fallback. The rest (the sync engine's records, with file names, as the files themselves are
+  not encrypted either) is kept in folders only your user account can open.
 - The log names no files and not your account.
 
 **You can check the app itself.** It is open source (GPLv3), built on Proton's own sync

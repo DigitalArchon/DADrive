@@ -48,6 +48,13 @@ public sealed class DaemonProcessTests : IDisposable
         Assert.True(Directory.Exists(_folder.Combine("data", "dadrive-test")));
         Assert.All((string[])["config", "data", "state"], root => Assert.False(Directory.Exists(_folder.Combine(root, "dadrive"))));
 
+        // Its memory is its own: not dumped on a crash, and closed to other processes of the user's, so this one cannot
+        // read even its environment.
+        if (Environment.UserName != "root")
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllBytes($"/proc/{daemon.Id}/environ"));
+        }
+
         // A second one sees the first and leaves at once.
         var second = Start();
         Assert.True(second.WaitForExit(10_000));

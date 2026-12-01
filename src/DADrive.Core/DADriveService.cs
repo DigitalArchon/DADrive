@@ -2290,7 +2290,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ?? throw new ServiceException("This file is not on your Drive, so there is no good copy to put back. Keep this version, or restore it from a backup.");
 
         var download = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_paths.RestoreDirectory);
+        Directory.CreateDirectory(_paths.RestoreDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         try
         {
             var downloading = new StallWatch(stalled, RestoreStallLimit, value => progress.Report(value * 0.9));

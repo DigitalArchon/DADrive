@@ -17,6 +17,14 @@ using DADrive.Secrets;
 // DADRIVE_BACKEND=test runs it against the in-memory stand-in Drive, for development; nothing leaves the computer. It
 // then keeps to folders of its own ("dadrive-test"), so it can never touch a real setup.
 
+// It holds the session, the key password and the unlocked keys in memory: a crash must not write them to a core file
+// (systemd-coredump keeps those by default on several distributions), and no other process of the user's may read its
+// memory. Not dumpable does both.
+if (ProcessGuard.SetNotDumpable() != 0)
+{
+    Console.Error.WriteLine("dadrive-daemon: could not keep its memory out of crash dumps");
+}
+
 var paths = DADrivePaths.FromEnvironment();
 paths.EnsureExist();
 
@@ -120,3 +128,16 @@ catch (TimeoutException)
 logger.LogInformation("Stopped");
 
 return 0;
+
+/// <summary>Keeps the service's memory to itself.</summary>
+internal static partial class ProcessGuard
+{
+    private const int PR_SET_DUMPABLE = 4;
+
+    /// <summary>No core file is written for the process, and other processes of the user's cannot attach to it.</summary>
+    /// <returns>0, or -1 if it could not be set.</returns>
+    public static int SetNotDumpable() => Prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+
+    [LibraryImport("libc", EntryPoint = "prctl", SetLastError = true)]
+    private static partial int Prctl(int option, ulong arg2, ulong arg3, ulong arg4, ulong arg5);
+}
