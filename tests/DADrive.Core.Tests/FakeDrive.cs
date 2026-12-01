@@ -31,7 +31,7 @@ internal sealed class FakeDrive
     private readonly Dictionary<string, Node> _nodes = [];
     private readonly List<Node> _order = [];
     private readonly Dictionary<string, PendingUpload> _uploads = [];
-    private readonly Dictionary<string, byte[]> _blobs = [];
+    private readonly BlobStore _blobs = new();
     private readonly Dictionary<string, Node> _sdkView = [];
     private int _next = 1;
 
@@ -69,6 +69,16 @@ internal sealed class FakeDrive
 
     /// <summary>The stored bytes of a block or thumbnail, as uploaded.</summary>
     public byte[] Blob(string blobId) => _blobs[blobId];
+
+    /// <summary>
+    /// Keeps stored blocks in files in this folder instead of in memory: a test at the size of a real Drive would not
+    /// fit. Set before anything is stored.
+    /// </summary>
+    public string? BlobDirectory
+    {
+        get => _blobs.Directory;
+        set => _blobs.Directory = value;
+    }
 
     public void ReplaceBlob(string blobId, byte[] bytes) => _blobs[blobId] = bytes;
 
@@ -604,7 +614,7 @@ internal sealed class FakeDrive
                     {
                         ["ThumbnailID"] = t.Id,
                         ["Type"] = t.Type,
-                        ["Hash"] = Convert.ToBase64String(SHA256.HashData(_blobs[t.BlobId!])),
+                        ["Hash"] = Convert.ToBase64String(_blobs.Hash(t.BlobId!)),
                         ["EncryptedSize"] = t.EncryptedSize,
                     })]),
                 },
@@ -823,7 +833,7 @@ internal sealed class FakeDrive
         revision.SignatureEmail = Text(json, "SignatureAddress");
         revision.XAttr = Text(json, "XAttr");
         revision.ChecksumVerified = json["ChecksumVerified"]?.GetValue<bool>() ?? false;
-        revision.EncryptedSize = revision.Blocks.Values.Sum(b => (long)_blobs[b.BlobId].Length) + revision.Thumbnails.Values.Sum(t => (long)t.EncryptedSize);
+        revision.EncryptedSize = revision.Blocks.Values.Sum(b => _blobs.Length(b.BlobId)) + revision.Thumbnails.Values.Sum(t => (long)t.EncryptedSize);
         file.ActiveRevisionId = revision.Id;
         file.State = LinkState.Active;
         file.ModifyTime = Now();
@@ -860,7 +870,7 @@ internal sealed class FakeDrive
                 {
                     ["ThumbnailID"] = t.Id,
                     ["Type"] = t.Type,
-                    ["Hash"] = Convert.ToBase64String(SHA256.HashData(_blobs[t.BlobId!])),
+                    ["Hash"] = Convert.ToBase64String(_blobs.Hash(t.BlobId!)),
                     ["Size"] = t.EncryptedSize,
                 })]),
                 ["Blocks"] = new JsonArray([.. blocks.Select(b => (JsonNode)new JsonObject
@@ -868,7 +878,7 @@ internal sealed class FakeDrive
                     ["Index"] = b.Index,
                     ["BareURL"] = $"https://{StorageHost}/storage/blobs/{b.BlobId}",
                     ["Token"] = $"download-{b.BlobId}",
-                    ["Hash"] = Convert.ToBase64String(SHA256.HashData(_blobs[b.BlobId])),
+                    ["Hash"] = Convert.ToBase64String(_blobs.Hash(b.BlobId)),
                     ["EncSignature"] = b.EncSignature,
                 })]),
             },
@@ -1087,4 +1097,52 @@ internal sealed class FakeDrive
             return index < 0 ? throw new InvalidOperationException("Malformed multipart body") : from + index;
         }
     }
+}
+
+/// <summary>The stand-in Drive's stored blocks: in memory, or in files in a folder; each one's length and hash kept on the side.</summary>
+internal sealed class BlobStore
+{
+    private readonly Dictionary<string, byte[]> _inMemory = [];
+    private readonly Dictionary<string, (long Length, byte[] Hash)> _known = [];
+
+    public string? Directory { get; set; }
+
+    public byte[] this[string blobId]
+    {
+        get => Directory is null ? _inMemory[blobId] : File.ReadAllBytes(PathOf(blobId));
+        set
+        {
+            if (Directory is null)
+            {
+                _inMemory[blobId] = value;
+            }
+            else
+            {
+                System.IO.Directory.CreateDirectory(Directory);
+                File.WriteAllBytes(PathOf(blobId), value);
+            }
+
+            _known[blobId] = (value.Length, SHA256.HashData(value));
+        }
+    }
+
+    public bool TryGetValue(string blobId, out byte[] bytes)
+    {
+        if (!_known.ContainsKey(blobId))
+        {
+            bytes = [];
+
+            return false;
+        }
+
+        bytes = this[blobId];
+
+        return true;
+    }
+
+    public long Length(string blobId) => _known[blobId].Length;
+
+    public byte[] Hash(string blobId) => _known[blobId].Hash;
+
+    private string PathOf(string blobId) => Path.Combine(Directory!, blobId);
 }
