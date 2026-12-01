@@ -125,11 +125,11 @@ public sealed class ServiceWaitsTests
                 using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 try
                 {
-                    await Task.Run(() => File.Open(pipe, FileMode.Open, FileAccess.Write).Dispose(), CancellationToken.None).WaitAsync(release.Token);
+                    await Task.Run(() => new FileStream(pipe, FileMode.Open, FileAccess.Write, FileShare.ReadWrite).Dispose(), CancellationToken.None).WaitAsync(release.Token);
                 }
-                catch (OperationCanceledException)
+                catch (Exception ex) when (ex is OperationCanceledException or IOException)
                 {
-                    // Nothing was reading it.
+                    // Nothing was reading it, or its reader has it now: either way no open is left waiting.
                 }
             }
         }

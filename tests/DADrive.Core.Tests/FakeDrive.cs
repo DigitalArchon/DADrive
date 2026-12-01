@@ -152,6 +152,14 @@ internal sealed class FakeDrive
         return node;
     }
 
+    /// <summary>As a server can: puts an item into the Drive without a word of it in the change feed.</summary>
+    public Node PlantQuietly(Node node)
+    {
+        Add(node);
+
+        return node;
+    }
+
     /// <summary>Records a change to an item, as the server does when anything about it changes.</summary>
     public void Changed(Node node, int type)
     {

@@ -242,8 +242,13 @@ public sealed class ServiceTests
         await f.WaitUntilAsync(() => File.Exists(Path.Combine(downloads, "holiday.jpg")), "download done", 30);
         Assert.Equal("pixels", File.ReadAllText(Path.Combine(downloads, "holiday.jpg")));
 
-        var error = await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.Download, new DownloadRequest(uploaded.Id, "holiday.jpg", downloads), cancellationToken: Ct));
-        Assert.Contains("already", error.Message);
+        // A second download under the same name never replaces the file: the transfer fails, and says why. (The
+        // transfer looks at the folder, not the request: the folder may be on a share that does not answer.)
+        var again = await f.Client.CallAsync<int>(Methods.Download, new DownloadRequest(uploaded.Id, "holiday.jpg", downloads), cancellationToken: Ct);
+        var refused = await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Id == again && t.Status == ActivityStatus.Failed), "the second download refused", 30);
+        Assert.Contains("already", refused.Transfers.Single(t => t.Id == again).Error, StringComparison.Ordinal);
+        Assert.Equal("pixels", File.ReadAllText(Path.Combine(downloads, "holiday.jpg")));
+        Assert.Equal(["holiday.jpg"], Directory.GetFileSystemEntries(downloads).Select(Path.GetFileName));
 
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.Download, new DownloadRequest(uploaded.Id, "../escape.jpg", downloads), cancellationToken: Ct));
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(photos.Id, "a/b"), cancellationToken: Ct));

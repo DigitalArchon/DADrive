@@ -367,6 +367,36 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
     }
 
     [Fact]
+    public async Task A_change_held_before_its_record_was_read_goes_through_when_the_record_is_there_though_nothing_said_so()
+    {
+        var (a, _, remote) = await FirstComputerAsync();
+        await using var _a = a;
+        var code = RecordsCode.Parse(a.ShowRecordsCode())!;
+        var aBase = (await RecordFilesAsync(a)).Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal));
+        var computerA = Guid.ParseExact(aBase.Name[..32], "N");
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var _b = b;
+        await A.WaitUntilAsync(() => b.GetState().Records!.OtherComputers.Count == 1, "A's records read on B");
+
+        // A file that A's records vouch for arrives on B before B has read that record, and the change feed never
+        // shows B the record being written (B began watching the feed a moment too late, say). Here the file and A's
+        // record of it are put on the Drive by hand, the record without a word in the feed.
+        using var key = A.Proton.UnlockedAddressKey();
+        var content = Encoding.UTF8.GetBytes("made on A");
+        var file = ServerCrypto.PlantFile(Server, remote, "from A.txt", content, key, FakeProton.Email);
+        var record = RecordsFormat.Write(code, new RecordsFile(RecordsFileKind.Base, computerA, "A", 1_000_000, 1_000_000, [
+            new RecordEntry(IdKey.Of(file.Id), IdKey.Of(remote), "from A.txt", false, IdKey.Of(file.ActiveRevisionId), SHA256.HashData(content), 1, false, DateTime.UtcNow)]));
+        var folder = Server.Find(aBase.Id)!.ParentId!;
+        Server.Find(aBase.Id)!.State = FakeDrive.LinkState.Trashed;
+        Server.PlantQuietly(ServerCrypto.MakeFile(Server, folder, aBase.Name, record, key, FakeProton.Email));
+
+        // B holds the file at first, reads the records again by itself a little later, and takes the file unasked.
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "from A.txt")), "the file on B");
+        Assert.Equal("made on A", await File.ReadAllTextAsync(Path.Combine(bLocal, "from A.txt"), Ct));
+        await A.WaitUntilAsync(() => b.GetState().Records!.HeldChangeCount == 0, "nothing held on B");
+    }
+
+    [Fact]
     [Trait("Attack", "Records")]
     public async Task A_sync_folder_that_could_not_be_read_at_the_start_is_read_again_until_it_is_checked()
     {

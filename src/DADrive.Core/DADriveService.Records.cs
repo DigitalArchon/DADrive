@@ -59,6 +59,7 @@ public sealed partial class DADriveService
     private string? _recordsProgress;
     private bool _recordsWriteScheduled;
     private bool _recordsReadScheduled;
+    private bool _recordsReadAfterHoldScheduled;
     private bool _recordsSaveScheduled;
 
     private static readonly Sync.RecordsTimings DefaultRecordsTimings = new();
@@ -515,7 +516,51 @@ public sealed partial class DADriveService
         }
     }
 
-    private void OnRecordsHeldChanged(object? sender, EventArgs e) => OnChanged();
+    private void OnRecordsHeldChanged(object? sender, EventArgs e)
+    {
+        // A change just held may be one another computer made and has recorded since its records were last read here
+        // (or will have, once it writes them): they are read again in a little while, not only when the change feed
+        // shows them written. A computer that started watching the feed after that write would otherwise wait for
+        // the next regular reading, minutes away.
+        if (sender is ChangeRecords { Held.Count: > 0 } records && records == _records)
+        {
+            ScheduleRecordsReadAfterHold();
+        }
+
+        OnChanged();
+    }
+
+    private void ScheduleRecordsReadAfterHold()
+    {
+        lock (_lock)
+        {
+            if (_recordsReadAfterHoldScheduled)
+            {
+                return;
+            }
+
+            _recordsReadAfterHoldScheduled = true;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Long enough for the computer that made the change to have written its record of it.
+                await Task.Delay(RecordsWriteDelay + RecordsWriteDelay + RecordsReadDelay, _stopping.Token).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    _recordsReadAfterHoldScheduled = false;
+                }
+
+                await ReadRecordsAsync(_stopping.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Stopping.
+            }
+        });
+    }
 
     /// <summary>While anything is held, the other computers' records are read again now and then.</summary>
     private async Task ReadRecordsWhileHeldAsync()

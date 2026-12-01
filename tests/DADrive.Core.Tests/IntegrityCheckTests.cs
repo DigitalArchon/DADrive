@@ -63,6 +63,10 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         var away = _folder.Combine("away");
         Directory.Move(Root, away);
         Directory.CreateDirectory(Root);
+
+        // A pass that was just ending when the folder went (it had checked the folder, rightly) may still be marked as
+        // finished in this moment; no pass after it may be.
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
         var finished = _records.LastPassFinishedUtc;
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);
         Assert.Equal(finished, _records.LastPassFinishedUtc);
