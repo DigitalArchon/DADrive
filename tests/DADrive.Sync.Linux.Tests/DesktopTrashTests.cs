@@ -49,6 +49,47 @@ public sealed class DesktopTrashTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_that_changes_while_it_is_copied_into_the_Trash_is_left_whole_and_nothing_of_it_is_removed()
+    {
+        var homeTrash = Path.Combine(_shm, "Trash");
+        foreach (var change in new Action<string>[]
+        {
+            album => File.WriteAllText(Path.Combine(album, "inner", "new.jpg"), "made meanwhile"),
+            album => File.AppendAllText(Path.Combine(album, "notes.txt"), ", and more"),
+            album => File.Move(Path.Combine(album, "notes.txt"), Path.Combine(album, "renamed.txt")),
+            album =>
+            {
+                // Saved the way editors save: another file under the same name.
+                File.WriteAllText(Path.Combine(album, "notes.txt.new"), "notes");
+                File.Move(Path.Combine(album, "notes.txt.new"), Path.Combine(album, "notes.txt"), overwrite: true);
+            },
+        })
+        {
+            var album = Directory.CreateDirectory(_folder.Combine("album", "inner")).Parent!.FullName;
+            File.WriteAllText(Path.Combine(album, "inner", "p.jpg"), "photo");
+            File.WriteAllText(Path.Combine(album, "notes.txt"), "notes");
+            var before = Directory.GetFileSystemEntries(album, "*", SearchOption.AllDirectories).Length;
+
+            // Something writes into the folder after it was copied and before it is removed: what it wrote is in no copy.
+            var trash = new DesktopTrash(homeTrash, _ => false) { AfterCopy = () => change(album) };
+            Assert.Throws<LinuxIoException>(() => MoveToTrash(trash, album));
+
+            // Nothing was removed, the change is there, and the Trash holds no half of it.
+            Assert.True(File.Exists(Path.Combine(album, "inner", "p.jpg")));
+            Assert.True(Directory.GetFileSystemEntries(album, "*", SearchOption.AllDirectories).Length >= before);
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(homeTrash, "files")));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(homeTrash, "info")));
+
+            // Left alone, it goes to the Trash whole the next time.
+            trash.AfterCopy = null;
+            MoveToTrash(trash, album);
+            Assert.False(Directory.Exists(album));
+            Assert.Equal("photo", File.ReadAllText(Path.Combine(homeTrash, "files", "album", "inner", "p.jpg")));
+            Directory.Delete(homeTrash, recursive: true);
+        }
+    }
+
+    [Fact]
     public void An_item_in_a_real_btrfs_subvolume_inside_another_goes_to_the_home_Trash()
     {
         using (var root = LinuxFs.OpenDirectory(Libc.AT_FDCWD, _folder.Path))

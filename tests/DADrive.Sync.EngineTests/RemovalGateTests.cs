@@ -328,6 +328,110 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
+    public async Task Go_ahead_after_a_pause_lets_through_what_is_shown_again_and_keeps_the_rest_held()
+    {
+        // Thirty held.
+        await EngageAsync();
+        for (var i = 11; i < 40; i++)
+        {
+            Assert.NotNull(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.Equal(30, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+
+        // The folder is paused for longer than a held removal is shown, then resumed: the engine has asked again for
+        // three so far when the user answers the question that shows those three.
+        Run(TimeSpan.FromMinutes(20), folders: []);
+        for (var i = 10; i < 13; i++)
+        {
+            Assert.NotNull(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.Equal(3, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+        Assert.Equal(3, Confirm(RemovalDirection.ToDrive));
+
+        // Those three go. The other twenty-seven were not shown, so the answer was not for them: asked for again, each
+        // is still held, and the user is asked about them.
+        for (var i = 10; i < 13; i++)
+        {
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        for (var i = 13; i < 40; i++)
+        {
+            Assert.NotNull(await RemoteFile($"file-{i}"));
+        }
+
+        Assert.Equal(27, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
+
+        // After a restart too: nothing has been asked for again yet when the first question is answered.
+        var restarted = NewGate();
+        restarted.Restore(RoundTrip(_gate.Export()));
+        _time.Advance(TimeSpan.FromHours(2));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-13", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+        Assert.Equal(1, restarted.ConfirmMassRemoval(RemovalDirection.ToDrive, 1, 1));
+        Assert.NotNull(await restarted.GetRemoteRemovalRefusalAsync(1, "file-14", "f", isFolder: false, (_, _) => Task.FromResult(0), Ct));
+    }
+
+    [Fact]
+    public async Task Held_removals_the_engine_had_time_to_ask_for_and_did_not_still_go_with_the_answer()
+    {
+        await EngageAsync();
+        Assert.NotNull(await RemoteFile("file-11"));
+
+        // The user put file-11 back: the engine, running all along, asks only for file-10 from then on.
+        Run(TimeSpan.FromMinutes(16));
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.Equal(1, Confirm(RemovalDirection.ToDrive));
+
+        // Nothing is left held, so the next removals are counted afresh.
+        Assert.Empty(_gate.HeldMassRemovals);
+        Assert.Null(await RemoteFile("file-11"));
+    }
+
+    [Fact]
+    public async Task A_held_removal_does_not_lapse_while_another_sync_folder_is_missing()
+    {
+        var disks = new Disks();
+        var gate = new RemovalGate(() => [new SyncRootIdentity(_root, TestFolder.IdOf(_root))], disks, NullLogger<RemovalGate>.Instance, Brake, _time);
+        Task<string?> Ask(string id, bool isFolder = false) =>
+            gate.GetRemoteRemovalRefusalAsync(1, id, id, isFolder, (_, _) => Task.FromResult(0), Ct);
+
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Null(await Ask($"file-{i}"));
+        }
+
+        Assert.NotNull(await Ask("file-10"));
+        Assert.NotNull(await Ask("folder-1", isFolder: true));
+        Assert.Single(gate.HeldMassRemovals);
+        Assert.Single(gate.HeldFolderRemovals);
+
+        // A sync folder's disk is unplugged for more than a day. The engine runs and goes on asking; it is refused for
+        // the missing folder, before the brake is reached.
+        disks.InPlace = false;
+        gate.CountRunningTime([1]);
+        for (var hour = 0; hour < 26; hour++)
+        {
+            for (var minute = 0; minute < 60; minute++)
+            {
+                _time.Advance(TimeSpan.FromMinutes(1));
+                gate.CountRunningTime([1]);
+            }
+
+            Assert.Contains("missing", await Ask("file-10"), StringComparison.Ordinal);
+            Assert.Contains("missing", await Ask("folder-1", isFolder: true), StringComparison.Ordinal);
+        }
+
+        // The disk is back: what was held is held still, not counted afresh and let through unasked.
+        disks.InPlace = true;
+        Assert.Contains("until the user", await Ask("file-10"), StringComparison.Ordinal);
+        Assert.Contains("until the user", await Ask("folder-1", isFolder: true), StringComparison.Ordinal);
+        Assert.Equal(1, Assert.Single(gate.HeldMassRemovals).ItemsHeld);
+        Assert.Single(gate.HeldFolderRemovals);
+    }
+
+    [Fact]
     public async Task A_held_removal_does_not_lapse_while_the_computer_sleeps()
     {
         await EngageAsync();
@@ -679,6 +783,14 @@ public sealed class RemovalGateTests : IDisposable
 
     private Task<string?> LocalFile(long id) =>
         _gate.GetLocalRemovalRefusalAsync(1, id, isFolder: false, (_, _) => Task.FromResult(0), Ct);
+
+    /// <summary>Whether the sync folders are in place, as the test says.</summary>
+    private sealed class Disks : ILocalRootInspector
+    {
+        public bool InPlace { get; set; } = true;
+
+        public bool IsInPlace(SyncRootIdentity root) => InPlace;
+    }
 
     private sealed class ManualTime : TimeProvider
     {

@@ -3023,7 +3023,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     /// <summary>
     /// Every minute, tells the removal gate which sync folders' engines run: a held removal lapses only after a day of
-    /// its engine running without asking for it, never for time the folder was paused, signed out or asleep.
+    /// its engine running without asking for it, never for time the folder was paused, offline, signed out or asleep.
     /// </summary>
     private async Task CountRunningTimeAsync()
     {
@@ -3034,7 +3034,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 int[] running;
                 lock (_lock)
                 {
-                    running = [.. _engines.Keys];
+                    // Only engines that can ask now: one that is offline, paused or starting asks for nothing, and a
+                    // removal held must not lapse for that.
+                    running = [.. _engines
+                        .Where(e => e.Value.Status is SyncStatus.Idle or SyncStatus.DetectingUpdates or SyncStatus.Synchronizing)
+                        .Select(e => e.Key)];
                 }
 
                 Gate.CountRunningTime(running);

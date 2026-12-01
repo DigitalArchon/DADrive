@@ -494,7 +494,7 @@ public sealed class RemovalGate
         int released;
         lock (_lock)
         {
-            released = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Release(UtcNow(), count) : 0;
+            released = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Release(UtcNow(), count, _running.GetValueOrDefault(folderId)) : 0;
         }
 
         if (released > 0)
@@ -525,6 +525,23 @@ public sealed class RemovalGate
         {
             if (!_inspector.IsInPlace(root))
             {
+                // Still asked for, all the same: a removal held before must not lapse for want of asking while a
+                // sync folder is away, and then go through unasked once it is back.
+                lock (_lock)
+                {
+                    var now = UtcNow();
+                    var running = _running.GetValueOrDefault(folderId);
+                    if (_brakes.TryGetValue((RemovalDirection.ToDrive, folderId), out var brake))
+                    {
+                        brake.StillAsked("remote:" + remoteId, now, running);
+                    }
+
+                    if (isFolder && _heldFolders.TryGetValue(remoteId, out var held))
+                    {
+                        _heldFolders[remoteId] = held with { LastAskedUtc = now, AskedAtRunning = running };
+                    }
+                }
+
                 _logger.LogWarning("Refused to remove an item from the Drive: a local sync folder is missing or is not the folder that was set up");
 
                 return "A local sync folder is missing or has been replaced; nothing is removed from the Drive until that is resolved";

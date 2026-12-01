@@ -24,7 +24,8 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// users do for snapshots). The top of the subvolume is not a mount, so file managers never show a Trash
 /// there, and nothing put in it could be found or emptied. Such an item is copied into the home Trash
 /// (a reflink where the file system allows it, so as quick as a rename), and removed only once the copy
-/// is complete: if anything fails, the original is still there.
+/// is complete, and only what was copied: if the item changed while it was copied (a file written to, or
+/// made, in a folder on its way to the Trash), nothing is removed and the copy is taken back.
 /// </para>
 /// <para>
 /// If none of these can be used, trashing fails. It never falls back to deleting.
@@ -59,6 +60,9 @@ public sealed unsafe class DesktopTrash
         _homeTrashPath = homeTrashPath;
         _isMountRoot = isMountRoot;
     }
+
+    /// <summary>Called between copying an item into the Trash and removing the original; for tests.</summary>
+    internal Action? AfterCopy { get; set; }
 
     /// <summary>
     /// Moves the entry <paramref name="name"/> of the open folder <paramref name="parent"/> to the Trash.
@@ -98,6 +102,9 @@ public sealed unsafe class DesktopTrash
                 continue;
             }
 
+            // Set once the original has begun to be removed after a copy: from then on the copy in the Trash may be
+            // the only one of something, and its record stays whatever happens.
+            var copyIsNeeded = false;
             try
             {
                 using (infoFile)
@@ -107,7 +114,7 @@ public sealed unsafe class DesktopTrash
 
                 if (byCopy)
                 {
-                    CopyThenRemove(parent, name, files, trashedName);
+                    CopyThenRemove(parent, name, files, trashedName, ref copyIsNeeded);
 
                     return;
                 }
@@ -128,7 +135,11 @@ public sealed unsafe class DesktopTrash
             }
             catch
             {
-                _ = Libc.UnlinkAt(info.Value, infoName, 0);
+                if (!copyIsNeeded)
+                {
+                    _ = Libc.UnlinkAt(info.Value, infoName, 0);
+                }
+
                 throw;
             }
         }
@@ -136,16 +147,24 @@ public sealed unsafe class DesktopTrash
         throw new LinuxIoException(Libc.EEXIST, "trash");
     }
 
+    /// <summary>What was copied into the Trash: an entry as it was when it was read, and for a folder, each entry in it.</summary>
+    private sealed record Copied(string Name, NodeStat Stat, IReadOnlyList<Copied> Children);
+
     /// <summary>
-    /// Copies an entry into the Trash's files folder, whole, then removes the original. A copy that fails is removed
-    /// again, and the original left; a removal that fails part-way leaves the rest of the original, and the whole
-    /// copy in the Trash.
+    /// Copies an entry into the Trash's files folder, whole, then removes the original: exactly what was copied, and
+    /// only if it is all still as it was copied. Anything written or made in it meanwhile was not copied, so removing
+    /// it would destroy it: then nothing is removed, the copy is taken back, and the entry stays (the engine tries
+    /// again later). A copy that fails is removed again too.
     /// </summary>
-    private static void CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName)
+    /// <param name="copyIsNeeded">Set once removing has begun: from then on the copy must stay in the Trash.</param>
+    private void CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName, ref bool copyIsNeeded)
     {
+        Copied copied;
         try
         {
-            Copy(parent, name, files, trashedName);
+            copied = Copy(parent, name, files, trashedName);
+            AfterCopy?.Invoke();
+            CheckUnchanged(parent, copied);
         }
         catch
         {
@@ -153,10 +172,13 @@ public sealed unsafe class DesktopTrash
             throw;
         }
 
-        Remove(parent, name);
+        // Each entry is checked once more as it goes. One that changes in that last moment stays, with the folders
+        // above it, and the removal fails there: the copy in the Trash is whole and keeps its record.
+        copyIsNeeded = true;
+        RemoveCopied(parent, copied);
     }
 
-    private static void Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName)
+    private static Copied Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName)
     {
         using var source = LinuxFs.Open(fromFolder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
         var stat = LinuxFs.Describe(source);
@@ -170,15 +192,16 @@ public sealed unsafe class DesktopTrash
                 }
 
                 using var target = LinuxFs.OpenDirectory(toFolder.Value, newName);
+                var children = new List<Copied>();
                 foreach (var entry in LinuxFs.ReadNames(source, () => throw new LinuxIoException(Libc.EILSEQ, "trash")))
                 {
-                    Copy(source, entry, target, entry);
+                    children.Add(Copy(source, entry, target, entry));
                 }
 
                 _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
                 SetTime(target, stat.LastWriteTimeUtc);
 
-                break;
+                return new Copied(name, stat, children);
             }
 
             case NodeKind.File:
@@ -197,12 +220,73 @@ public sealed unsafe class DesktopTrash
                 _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
                 SetTime(target, stat.LastWriteTimeUtc);
 
-                break;
+                return new Copied(name, stat, []);
             }
 
             default:
                 // Links and special files are never synced, and a folder holding one is never removed by sync.
                 throw new LinuxIoException(Libc.EOPNOTSUPP, "trash");
+        }
+    }
+
+    /// <summary>Whether the entry is still the one that was copied, with the size and time it had then.</summary>
+    private static bool IsAsCopied(SafeFd folder, Copied copied) =>
+        LinuxFs.TryDescribeAt(folder.Value, copied.Name, out var now)
+        && now.Kind == copied.Stat.Kind
+        && now.Id == copied.Stat.Id
+        && (now.Kind == NodeKind.Directory || (now.Size == copied.Stat.Size && now.LastWriteTimeUtc == copied.Stat.LastWriteTimeUtc));
+
+    /// <summary>Fails unless the original is, all through, what was copied: nothing changed, nothing added, nothing gone.</summary>
+    /// <exception cref="LinuxIoException">It is not (<see cref="Libc.EBUSY"/>): it was in use while it was copied.</exception>
+    private static void CheckUnchanged(SafeFd folder, Copied copied)
+    {
+        if (!IsAsCopied(folder, copied))
+        {
+            throw new LinuxIoException(Libc.EBUSY, "trash");
+        }
+
+        if (copied.Stat.Kind != NodeKind.Directory)
+        {
+            return;
+        }
+
+        using var inner = LinuxFs.OpenDirectory(folder.Value, copied.Name);
+        var names = LinuxFs.ReadNames(inner, () => throw new LinuxIoException(Libc.EBUSY, "trash"));
+        if (names.Count != copied.Children.Count || !names.ToHashSet(StringComparer.Ordinal).SetEquals(copied.Children.Select(c => c.Name)))
+        {
+            throw new LinuxIoException(Libc.EBUSY, "trash");
+        }
+
+        foreach (var child in copied.Children)
+        {
+            CheckUnchanged(inner, child);
+        }
+    }
+
+    /// <summary>
+    /// Removes the original of what was copied, entry by entry, each only if it is still as it was copied. A folder is
+    /// removed only when empty, so anything made in it meanwhile stays, and the folder with it.
+    /// </summary>
+    private static void RemoveCopied(SafeFd folder, Copied copied)
+    {
+        if (!IsAsCopied(folder, copied))
+        {
+            throw new LinuxIoException(Libc.EBUSY, "trash");
+        }
+
+        var isFolder = copied.Stat.Kind == NodeKind.Directory;
+        if (isFolder)
+        {
+            using var inner = LinuxFs.OpenDirectory(folder.Value, copied.Name);
+            foreach (var child in copied.Children)
+            {
+                RemoveCopied(inner, child);
+            }
+        }
+
+        if (Libc.UnlinkAt(folder.Value, copied.Name, isFolder ? Libc.AT_REMOVEDIR : 0) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "trash");
         }
     }
 

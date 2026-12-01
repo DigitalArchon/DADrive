@@ -200,6 +200,18 @@ internal sealed class RemovalBrake
         return null;
     }
 
+    /// <summary>
+    /// The engine still asks for this removal, and is refused for another reason before the brake is asked: one held
+    /// here stays held, as when the brake itself refuses it.
+    /// </summary>
+    public void StillAsked(string key, DateTime now, TimeSpan running)
+    {
+        if (_held.TryGetValue(key, out var held))
+        {
+            _held[key] = held with { LastAskedUtc = now, AskedAtRunning = running };
+        }
+    }
+
     /// <summary>Lets the removal go ahead, or holds it.</summary>
     public bool Admit(string key, int weight, DateTime now, TimeSpan running)
     {
@@ -227,11 +239,14 @@ internal sealed class RemovalBrake
 
     /// <summary>
     /// The user's "yes, go ahead" for what they were shown: at most <paramref name="count"/> held removals, those held
-    /// longest first. Held removals no longer asked for go too (the engine will not act on them; asked again later, they
-    /// are counted afresh). Counting then starts afresh.
+    /// longest first. Held removals the engine has stopped asking for, though it has been running, are forgotten too
+    /// (it will not act on them; asked again later, they are counted afresh). Those it has not had the time to ask for
+    /// again (the folder was paused, or DA Drive has just started) stay held: the user was not shown them now, so this
+    /// answer is not for them. Counting then starts afresh.
     /// </summary>
+    /// <param name="running">How long the folder's engine has run (<see cref="RemovalGate.CountRunningTime"/>).</param>
     /// <returns>How many were let through: none if nothing was held.</returns>
-    public int Release(DateTime now, int count)
+    public int Release(DateTime now, int count, TimeSpan running)
     {
         var shown = Shown(now).OrderBy(h => h.HeldUtc).ThenBy(h => h.Key, StringComparer.Ordinal).ToList();
         if (shown.Count == 0)
@@ -251,7 +266,7 @@ internal sealed class RemovalBrake
             _admitted[held.Key] = (now, 0);
         }
 
-        foreach (var stale in _held.Values.Where(h => !h.Declined && now - h.LastAskedUtc > ShownFor).ToList())
+        foreach (var stale in _held.Values.Where(h => !h.Declined && now - h.LastAskedUtc > ShownFor && running - h.AskedAtRunning > ShownFor).ToList())
         {
             _held.Remove(stale.Key);
         }

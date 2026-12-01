@@ -220,7 +220,8 @@ DA Drive's first rule is not to lose your files.
   another device adds its old version each time. In a btrfs subvolume you made
   inside another (not mounted on its own), file managers show no Trash, so what is removed
   there is copied into your home Trash, quickly where btrfs can share the content, and only
-  then removed.
+  then removed, and only if it is still as it was copied: a folder something writes into while
+  it is copied stays where it is, and goes to the Trash on a later try.
 - **A folder removed on the Drive takes nothing along that was never on it.** It goes to the
   Trash whole, so it is looked through first. If it holds anything sync does not carry
   (another disk or btrfs subvolume, a link, a special file, a name that is not valid text, or a
@@ -232,7 +233,9 @@ DA Drive's first rule is not to lose your files.
   replaying old versions of everything, or a program here scrambling your files, from going
   through unasked. Each sync folder is counted, and answered, on its own. **Go ahead** lets
   through what the app showed you, no more; counting then starts again, so whatever follows is
-  asked about again once it passes the limit. **Keep them** leaves them where they are and
+  asked about again once it passes the limit. Removals held before a pause or a restart that
+  sync has not got round to asking for again are not shown yet, so your answer is not for
+  them: they stay held, and are asked about as they come up. **Keep them** leaves them where they are and
   stops asking: the folder's card then says how many you kept, which are not synced until you
   put them back on the other side, or choose **Ask me again**. If you put the files back
   instead (from the Trash, say), the question goes away by itself within about a quarter of an
@@ -250,8 +253,9 @@ DA Drive's first rule is not to lose your files.
   items are kept on disk, so a restart, a crash or a change of settings lets none of them
   through. Changing the limits in Settings does not release what is already held: only your
   answer does. A held removal is dropped only once sync has run for a day without asking for it
-  any more (you put the files back); time the computer is off or asleep, or the folder paused,
-  or you signed out, does not count towards that day. Should that record itself be unreadable, it is set aside and every removal waits
+  any more (you put the files back); time the computer is off, asleep or offline, or the folder
+  paused, or you signed out, does not count towards that day, and nor does time another sync
+  folder is missing (nothing is removed from the Drive then, but sync goes on asking). Should that record itself be unreadable, it is set aside and every removal waits
   for you until you answer, as what was held before cannot be known. Signing out forgets it,
   along with the sync folders.
 
