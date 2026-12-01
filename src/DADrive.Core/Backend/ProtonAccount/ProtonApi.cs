@@ -165,6 +165,10 @@ internal sealed class ProtonApi : IAsyncDisposable
             if (builder.PrimaryHandler is SocketsHttpHandler handler)
             {
                 RequireValidCertificates(handler);
+
+                // A redirect is never followed: followed inside the handler, it would go wherever the server says,
+                // below the check above that lets requests go to Proton only, over HTTPS.
+                handler.AllowAutoRedirect = false;
             }
             else
             {

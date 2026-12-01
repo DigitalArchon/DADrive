@@ -158,6 +158,20 @@ public sealed class ProtonAccountTests : IDisposable
     }
 
     [Fact]
+    public async Task No_client_follows_a_redirect()
+    {
+        // Followed inside the handler, a redirect would go wherever the server says, past the check that lets requests go
+        // to Proton only, over HTTPS.
+        await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance);
+        var handlers = api.Services.GetRequiredService<IHttpMessageHandlerFactory>();
+
+        foreach (var name in NamedClients)
+        {
+            Assert.False(PrimaryHandler(handlers.CreateHandler(name)).AllowAutoRedirect, name);
+        }
+    }
+
+    [Fact]
     public void A_pinned_key_does_not_excuse_a_certificate_that_fails_the_ordinary_checks()
     {
         // Proton's own check passes a pinned key whatever else is wrong; here that alone is not enough.
