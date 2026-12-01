@@ -90,8 +90,27 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash" or "move".</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving))]
+    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsPrompting))]
     public partial string Mode { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The item the open prompt is about, taken when it opened: what is confirmed is what the prompt named, whatever
+    /// is selected by then.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading))]
+    public partial DriveItemViewModel? Target { get; set; }
+
+    /// <summary>The folder a new folder goes into: the one shown when it was asked for.</summary>
+    private string _targetFolderId = string.Empty;
+
+    public bool IsPrompting => Mode.Length > 0;
+
+    public string TrashQuestion => Target is { } item
+        ? $"Move \"{DisplayText.Safe(item.Name)}\" to your Drive's trash? It can be restored from there. If it is in a synced folder, it is also moved to this computer's Trash."
+        : string.Empty;
+
+    public string MoveHeading => Target is { } item ? $"Move \"{DisplayText.Safe(item.Name)}\" to:" : "Move to:";
 
     [ObservableProperty]
     public partial string NameInput { get; set; } = string.Empty;
@@ -182,6 +201,7 @@ public sealed partial class DriveViewModel : PageViewModel
     private void StartNewFolder()
     {
         NameInput = string.Empty;
+        _targetFolderId = CurrentId;
         Mode = "new-folder";
     }
 
@@ -190,6 +210,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (Selected is { } item)
         {
+            Target = item;
             NameInput = item.Name;
             Mode = "rename";
         }
@@ -198,8 +219,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartTrash()
     {
-        if (Selected is not null)
+        if (Selected is { } item)
         {
+            Target = item;
             Mode = "trash";
         }
     }
@@ -207,15 +229,20 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartMoveAsync()
     {
-        if (Selected is not null)
+        if (Selected is { } item)
         {
+            Target = item;
             Mode = "move";
             await MovePicker.StartAsync();
         }
     }
 
     [RelayCommand]
-    private void CancelMode() => Mode = string.Empty;
+    private void CancelMode()
+    {
+        Mode = string.Empty;
+        Target = null;
+    }
 
     [RelayCommand]
     private async Task ConfirmNameAsync()
@@ -226,13 +253,14 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
+        var folderId = _targetFolderId;
         var ok = Mode == "new-folder"
-            ? await TryAsync(() => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(CurrentId, name), ChangeLimit))
-            : Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit));
+            ? await TryAsync(() => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(folderId, name), ChangeLimit))
+            : Target is { } item && await TryAsync(() => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit));
 
         if (ok)
         {
-            Mode = string.Empty;
+            CancelMode();
             await LoadAsync();
         }
     }
@@ -240,9 +268,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task ConfirmTrashAsync()
     {
-        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
+        if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
         {
-            Mode = string.Empty;
+            CancelMode();
             await LoadAsync();
         }
     }
@@ -250,9 +278,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task ConfirmMoveAsync()
     {
-        if (Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId), ChangeLimit)))
+        if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId), ChangeLimit)))
         {
-            Mode = string.Empty;
+            CancelMode();
             await LoadAsync();
         }
     }

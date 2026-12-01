@@ -176,8 +176,13 @@ public sealed class ScreenTests
         model.Drive.Selected = model.Drive.Items.Single(i => i.Name == "Budget 2026.ods");
         model.Drive.StartTrashCommand.Execute(null);
         Headless.Screenshot(window, $"11-drive-trash-confirmation-{theme}");
+
+        // The prompt names the item, and acts on it, whatever is selected by the time it is confirmed.
+        Assert.Contains("\"Budget 2026.ods\"", model.Drive.TrashQuestion, StringComparison.Ordinal);
+        model.Drive.Selected = model.Drive.Items.Single(i => i.Name == "notes.md");
         await model.Drive.ConfirmTrashCommand.ExecuteAsync(null);
         Assert.Contains((Methods.TrashDriveItem, (object?)new RemoteIdRequest("f1")), service.Calls);
+        Assert.DoesNotContain((Methods.TrashDriveItem, (object?)new RemoteIdRequest("f3")), service.Calls);
 
         await model.Drive.OpenCommand.ExecuteAsync(model.Drive.Items.Single(i => i.Name == "Documents"));
         Assert.Equal(["My files", "Documents"], model.Drive.Path.Select(c => c.Name));

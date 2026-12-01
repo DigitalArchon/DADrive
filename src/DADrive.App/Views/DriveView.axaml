@@ -58,8 +58,7 @@
 
       <Border Classes="notice" IsVisible="{Binding IsConfirmingTrash}">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Classes="wrap" VerticalAlignment="Center"
-                     Text="Move it to your Drive's trash? It can be restored from there. If it is in a synced folder, it is also moved to this computer's Trash." />
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding TrashQuestion}" />
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
             <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
             <Button Classes="accent" Content="Move to trash" Command="{Binding ConfirmTrashCommand}" />
@@ -69,7 +68,7 @@
 
       <Border Classes="notice" IsVisible="{Binding IsMoving}">
         <StackPanel Spacing="8">
-          <TextBlock Text="Move to:" FontWeight="SemiBold" />
+          <TextBlock Text="{Binding MoveHeading}" FontWeight="SemiBold" />
           <ItemsControl ItemsSource="{Binding MovePicker.Path}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
@@ -134,7 +133,7 @@
           </Border>
         </StackPanel>
         <TextBlock Classes="muted" Text="This folder is empty." Margin="16" IsVisible="{Binding IsEmpty}" />
-        <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OpenItem" Background="Transparent">
+        <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:DriveItemViewModel">
               <Grid ColumnDefinitions="Auto,*,110,170">
