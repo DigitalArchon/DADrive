@@ -292,9 +292,24 @@ public sealed class HostileServerTests : IDisposable
         var (fileId, _) = await UploadAsync(service, remote, "Ledger.ods", blocks: 1);
         var copy = Path.Combine(local, "Ledger.ods");
         await _drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
+
+        // Edited once the engine is done with the download: an edit while it is still finishing is a conflict, and goes
+        // up as a copy rather than as a new version.
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         await ProtonDriveHarness.WriteOldAsync(copy, "a newer ledger");
         var file = Server.Find(fileId)!;
-        await _drive.WaitUntilAsync(() => file.Revisions.Count == 2 && service.GetState().Status == OverallStatus.UpToDate, "the edit uploaded");
+        try
+        {
+            await _drive.WaitUntilAsync(() => file.Revisions.Count == 2 && service.GetState().Status == OverallStatus.UpToDate, "the edit uploaded");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var state = service.GetState();
+            Assert.Fail($"The edit did not go up: {file.Revisions.Count} versions, status {state.Status}, {state.HeldDriveItemCount} held, problem {state.Problem}; "
+                + "local files: " + string.Join(", ", Directory.GetFiles(local).Select(Path.GetFileName)) + "; activity: "
+                + string.Join(" | ", state.Activity.Take(8).Select(a => $"{a.Name} {a.Direction} {a.Status} {a.Error}")));
+        }
+
         var time = File.GetLastWriteTimeUtc(copy);
 
         // The current content offered again with the first version's signed details (its SHA-1, size and time), and the
