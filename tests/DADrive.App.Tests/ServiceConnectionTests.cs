@@ -151,8 +151,13 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             await connection.QuitServiceAsync();
 
             // Ended before Quit returned, as the app is gone right after: within a few seconds, killed in the end.
-            Assert.True(stuck.HasExited);
-            Assert.True(quitting.Elapsed < TimeSpan.FromSeconds(5), $"Quit took {quitting.Elapsed}");
+            var took = quitting.Elapsed;
+
+            // Ended, as the kernel has it. (This process is its parent here, and hears of the end a moment later: asking
+            // it at once whether its child "has exited" says no on a busy machine.)
+            Assert.True(EndedInTheKernel(stuck.Id), "still running when Quit returned");
+            Assert.True(took < TimeSpan.FromSeconds(5), $"Quit took {took}");
+            Assert.True(stuck.WaitForExit(TimeSpan.FromSeconds(10)));
         }
         finally
         {
@@ -161,6 +166,22 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             {
                 stuck.Kill();
             }
+        }
+    }
+
+    /// <summary>Whether the process has ended: gone, or ended and waiting for its parent to take note (a zombie).</summary>
+    private static bool EndedInTheKernel(int pid)
+    {
+        try
+        {
+            // "pid (name) state ...": the name may hold spaces and brackets, so the state is found after the last one.
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+
+            return stat[stat.LastIndexOf(')') + 2] is 'Z' or 'X';
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
         }
     }
 
