@@ -131,7 +131,7 @@ public sealed class FolderSync : IAsyncDisposable
         var guardedRemote = new GuardedRemoteFileSystemClientFactory(journalingFiles, _gate, _folder.Id);
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
-        var furtherNames = new FurtherNames();
+        var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
         _skipped = new SkippedEntries(_folder.LocalPath);
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 

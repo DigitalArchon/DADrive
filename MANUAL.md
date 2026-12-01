@@ -121,8 +121,8 @@ are synced to the other. Some details:
   one of them is synced as a change to the file. If the name it is synced under goes (removed,
   saved over by another file, or its folder removed or moved out), the file is moved on the
   Drive to another of its names. Saves that give a file its final name as a second name and
-  then remove the first, as git does, sync as usual. After a restart the file may be synced
-  under another of its names, which shows on the Drive as a rename. So a tree of hard-linked
+  then remove the first, as git does, sync as usual. Which name a file is synced under is
+  kept, so a restart does not change it. So a tree of hard-linked
   copies (`cp -al`, rsnapshot, a pnpm store) syncs each file once, not each copy: keep such
   trees out of a sync folder if the copies themselves should be on your Drive.
 - **Start a sync folder with one side empty.** Proton's engine knows two files are the same

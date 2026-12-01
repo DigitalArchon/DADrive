@@ -8,11 +8,44 @@ namespace DADrive.Sync.Linux.FileSystem;
 /// be taken for a move of the file there.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The folder's watcher decides (the first name it comes across is the file's own) and keeps this up to date; the file
 /// client leaves what is here out of the listings it gives the engine. One per sync folder, shared by the two.
+/// </para>
+/// <para>
+/// Which name is a file's own is also kept on disk (<see cref="SaveOwnIfChanged"/>): a full read after a restart comes
+/// to the names in another order, and would otherwise pick another, which the engine takes for a move of the file.
+/// </para>
 /// </remarks>
 internal sealed class FurtherNames
 {
+    private readonly string? _ownNamesFile;
+
+    /// <summary>The own name of each file with further names, by the folder it is in and its name there.</summary>
+    private readonly Dictionary<long, (long DirectoryId, string Name)> _own = [];
+    private bool _ownChanged;
+
+    /// <param name="ownNamesFile">Where the own names are kept between runs; none in tests that do not need it.</param>
+    public FurtherNames(string? ownNamesFile = null)
+    {
+        _ownNamesFile = ownNamesFile;
+        try
+        {
+            if (ownNamesFile is not null && File.Exists(ownNamesFile))
+            {
+                foreach (var entry in System.Text.Json.JsonSerializer.Deserialize<List<OwnName>>(File.ReadAllText(ownNamesFile)) ?? [])
+                {
+                    _own[entry.Id] = (entry.DirectoryId, entry.Name);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            // Not known: the first name come across is taken, as before there was a record.
+            _own.Clear();
+        }
+    }
+
     private readonly Dictionary<(long DirectoryId, string Name), long> _names = [];
 
     /// <summary>The same, by file: looked up for every file that leaves, so it must not mean looking through them all.</summary>
@@ -96,6 +129,90 @@ internal sealed class FurtherNames
         }
     }
 
+    /// <summary>The name file <paramref name="id"/> is synced under, if it has further names and it is recorded.</summary>
+    public (long DirectoryId, string Name)? OwnOf(long id)
+    {
+        lock (_lock)
+        {
+            return _own.TryGetValue(id, out var own) ? own : null;
+        }
+    }
+
+    /// <summary>Records the name file <paramref name="id"/> is synced under (it has further names, or had).</summary>
+    public void SetOwn(long id, long directoryId, string name)
+    {
+        lock (_lock)
+        {
+            if (!_own.TryGetValue(id, out var known) || known != (directoryId, name))
+            {
+                _own[id] = (directoryId, name);
+                _ownChanged = true;
+            }
+        }
+    }
+
+    /// <summary>After a full read: the own names recorded are those of the files that have further names now.</summary>
+    public void KeepOwnOnly(IReadOnlyDictionary<long, (long DirectoryId, string Name)> own)
+    {
+        lock (_lock)
+        {
+            if (_own.Count != own.Count || own.Any(o => !_own.TryGetValue(o.Key, out var known) || known != o.Value))
+            {
+                _own.Clear();
+                foreach (var (id, name) in own)
+                {
+                    _own[id] = name;
+                }
+
+                _ownChanged = true;
+            }
+        }
+    }
+
+    /// <summary>The files that have further names now.</summary>
+    public IReadOnlyList<long> FilesWithFurtherNames()
+    {
+        lock (_lock)
+        {
+            return [.. _byFile.Keys];
+        }
+    }
+
+    /// <summary>Writes the own names to disk if they changed; a failure is tried again at the next change.</summary>
+    public void SaveOwnIfChanged()
+    {
+        List<OwnName> entries;
+        lock (_lock)
+        {
+            if (!_ownChanged || _ownNamesFile is null)
+            {
+                return;
+            }
+
+            entries = [.. _own.Select(o => new OwnName(o.Key, o.Value.DirectoryId, o.Value.Name))];
+            _ownChanged = false;
+        }
+
+        try
+        {
+            var temporary = _ownNamesFile + ".new";
+            using (var stream = new FileStream(temporary, new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite }))
+            {
+                System.Text.Json.JsonSerializer.Serialize(stream, entries);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporary, _ownNamesFile, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            lock (_lock)
+            {
+                _ownChanged = true;
+            }
+        }
+    }
+
     /// <summary>The watcher is about to look through the whole folder again: what was known is forgotten until it has.</summary>
     public void ScanStarting()
     {
@@ -120,4 +237,6 @@ internal sealed class FurtherNames
     }
 
     private static TaskCompletionSource NewScan() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private sealed record OwnName(long Id, long DirectoryId, string Name);
 }

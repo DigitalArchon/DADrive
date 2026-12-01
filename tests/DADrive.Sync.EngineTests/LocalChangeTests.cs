@@ -74,6 +74,30 @@ public sealed class LocalChangeTests
     }
 
     [Fact]
+    public async Task A_file_with_two_names_stays_under_the_name_it_was_synced_under_after_a_restart()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("docs"));
+            x.WriteLocal("docs/a.txt", "a");
+        });
+        await h.ConvergeAsync();
+        var id = h.Drive.IdOf("docs/a.txt");
+
+        // The second name is at the top, which a full read comes to before the folder below it.
+        Linux.Tests.TestFolder.HardLink(h.Local("docs", "a.txt"), h.Local("b.txt"));
+        await h.SettleAsync();
+
+        await h.StopAgentAsync();
+        await h.StartAgentAsync();
+        await h.SettleAsync();
+
+        Assert.Equal(id, h.Drive.IdOf("docs/a.txt"));
+        Assert.Null(h.Drive.IdOf("b.txt"));
+        Assert.DoesNotContain(h.Drive.EngineActions, a => a.Contains("b.txt", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task A_name_given_while_a_new_file_is_held_back_keeps_the_file_on_the_drive_when_the_other_goes()
     {
         await using var h = await EngineHarness.StartAsync();

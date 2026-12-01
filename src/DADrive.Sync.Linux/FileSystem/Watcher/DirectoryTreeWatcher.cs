@@ -87,6 +87,9 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// grew with the square of its size.
     /// </summary>
     private readonly Dictionary<long, List<(WatchedDirectory Directory, string Name)>> _fileNames = [];
+
+    /// <summary>The whole folder is being read (at start, or again after events were lost).</summary>
+    private bool _wholeTreeScan;
     private readonly Dictionary<long, RecentChange> _recentChanges = [];
     private readonly Dictionary<long, NewFile> _newFiles = [];
 
@@ -269,7 +272,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     {
         try
         {
-            ScanTree(_root!);
+            ScanWholeTree();
             _furtherNames.ScanFinished();
 
             if (_stopping)
@@ -607,10 +610,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
                 _newFiles[raw.TargetId] = newFile with { DirectoryId = directory.Id, Name = name, LastActivity = Stopwatch.GetTimestamp() };
             }
-            else if (!isDirectory && !known && stat.LinkCount > 1 && OwnNameOf(raw.TargetId, directory, name) is not null)
+            else if (!isDirectory && !known && stat.LinkCount > 1 && OwnNameOf(raw.TargetId, directory, name) is { } ownName)
             {
                 // Another name for a file already known (a hard link): not a new file, and not a move.
                 _furtherNames.Add(directory.Id, name, raw.TargetId);
+                _furtherNames.SetOwn(raw.TargetId, ownName.Directory.Id, ownName.Name);
             }
             else if (!isDirectory && !known && (raw.Mask & Libc.FAN_CREATE) != 0)
             {
@@ -662,6 +666,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         directory.Children[name] = new Child(id, isDirectory);
         _recentChanges.Remove(id);
         _touchedDirectories.Add(directory.Id);
+
+        if (!isDirectory && (_furtherNames.OwnOf(id) is not null || _furtherNames.Of(id).Count > 0))
+        {
+            // Synced under this name now (renamed, or a further name took over): kept so after a restart too.
+            _furtherNames.SetOwn(id, directory.Id, name);
+        }
 
         if (isDirectory)
         {
@@ -909,6 +919,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                     {
                         other.Children.Remove(otherName);
                         _furtherNames.Add(other.Id, otherName, id);
+                        _furtherNames.SetOwn(id, directory.Id, newFile.Name);
                     }
                 }
 
@@ -996,6 +1007,35 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     }
 
     /// <summary>
+    /// Reads the whole folder. A file with several names gets back the one it was synced under before, whichever the
+    /// read came to first; then the name each such file is synced under is recorded, and saved.
+    /// </summary>
+    private void ScanWholeTree()
+    {
+        _wholeTreeScan = true;
+        try
+        {
+            ScanTree(_root!);
+        }
+        finally
+        {
+            _wholeTreeScan = false;
+        }
+
+        var own = new Dictionary<long, (long DirectoryId, string Name)>();
+        foreach (var id in _furtherNames.FilesWithFurtherNames())
+        {
+            if (_fileNames.TryGetValue(id, out var names) && names.Count > 0)
+            {
+                own[id] = (names[0].Directory.Id, names[0].Name);
+            }
+        }
+
+        _furtherNames.KeepOwnOnly(own);
+        _furtherNames.SaveOwnIfChanged();
+    }
+
+    /// <summary>
     /// Marks <paramref name="start"/> and every folder below it, and records what is in them. Each folder is
     /// marked before it is read, so nothing that happens in it afterwards is missed.
     /// </summary>
@@ -1039,11 +1079,26 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
 
                 var isDirectory = stat.Kind == NodeKind.Directory;
-                if (!isDirectory && stat.LinkCount > 1 && OwnNameOf(stat.Id, directory, name) is not null)
+                if (!isDirectory && stat.LinkCount > 1 && OwnNameOf(stat.Id, directory, name) is { } own)
                 {
-                    _furtherNames.Add(directory.Id, name, stat.Id);
+                    if (_wholeTreeScan && _furtherNames.OwnOf(stat.Id) == (directory.Id, name))
+                    {
+                        // The name it was synced under: it stays the file's own, and the one come to first is a further
+                        // name. Otherwise the engine would take the file to have moved.
+                        own.Directory.Children.Remove(own.Name);
+                        _furtherNames.Add(own.Directory.Id, own.Name, stat.Id);
+                    }
+                    else
+                    {
+                        _furtherNames.Add(directory.Id, name, stat.Id);
+                        if (!_wholeTreeScan)
+                        {
+                            // A folder that came in while watching: recorded now (a whole read records them at its end).
+                            _furtherNames.SetOwn(stat.Id, own.Directory.Id, own.Name);
+                        }
 
-                    continue;
+                        continue;
+                    }
                 }
 
                 directory.Children[name] = new Child(stat.Id, isDirectory);
@@ -1147,7 +1202,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _root!.Children.Clear();
         _directories[_root.Id] = _root;
 
-        ScanTree(_root);
+        ScanWholeTree();
         _furtherNames.ScanFinished();
         Emit(new WatcherEvent(WatcherChange.Skipped));
     }
@@ -1255,6 +1310,8 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         {
             ReportTouchedDirectories();
         }
+
+        _furtherNames.SaveOwnIfChanged();
 
         if (_batch.Count == 0)
         {
