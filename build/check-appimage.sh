@@ -64,6 +64,16 @@ echo "$a"
 if [ "$a" != "$b" ]; then
     echo "NOT reproducible: the second build gave" >&2
     echo "$b" >&2
+
+    # Both kept, and the files that differ listed, to find out why.
+    kept="$root/out/not-reproducible"
+    rm -rf "$kept" && mkdir -p "$kept/first" "$kept/second"
+    cp "$first"/* "$kept/first/" && cp "$second"/* "$kept/second/"
+    for build in first second; do
+        (cd "$kept/$build" && ./*.AppImage --appimage-extract >/dev/null 2>&1) || true
+    done
+    echo "kept in $kept; files that differ:" >&2
+    diff -rq "$kept/first/squashfs-root" "$kept/second/squashfs-root" >&2 || true
     exit 1
 fi
 
