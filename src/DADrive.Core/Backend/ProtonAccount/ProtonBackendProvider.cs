@@ -336,7 +336,20 @@ public sealed class ProtonBackendProvider : IBackendProvider
 
                 case PasswordSignInNext.MailboxPassword:
                     // Checked here first: given to Proton's code, a wrong one would end the sign-in rather than be asked again.
-                    if (!await OpensTheKeysAsync(answer, cancellationToken).ConfigureAwait(false))
+                    bool opens;
+                    try
+                    {
+                        opens = await OpensTheKeysAsync(answer, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // The check could not be made (Proton did not answer, or the sign-in was cancelled): the sign-in
+                        // is over, and the half-made session is ended at Proton like any that is given up.
+                        await DisposeAsync().ConfigureAwait(false);
+                        throw;
+                    }
+
+                    if (!opens)
                     {
                         return new PasswordSignInStep(_next, null, this, "That is not the account's second password. Try again.");
                     }
@@ -359,7 +372,19 @@ public sealed class ProtonBackendProvider : IBackendProvider
                 return true;
             }
 
-            var passphrase = Proton.Cryptography.Srp.SrpClient.HashPassword(Encoding.UTF8.GetBytes(password), Convert.FromBase64String(salt))[29..];
+            byte[] saltBytes;
+            try
+            {
+                saltBytes = Convert.FromBase64String(salt);
+            }
+            catch (FormatException)
+            {
+                // Not a salt: nothing to check against here either.
+                return true;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var passphrase = Proton.Cryptography.Srp.SrpClient.HashPassword(Encoding.UTF8.GetBytes(password), saltBytes)[29..];
             try
             {
                 using var unlocked = Proton.Cryptography.Pgp.PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(key.PrivateKey), passphrase, Proton.Cryptography.Pgp.PgpEncoding.AsciiArmor);
@@ -438,7 +463,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
         public static string Refusal(ResponseCode code) => code switch
         {
             ResponseCode.IncorrectLoginCredentials => "The email or password is not right.",
-            ResponseCode.HumanVerificationRequired => "Proton asks for a CAPTCHA for this sign-in, which DA Drive does not show. Sign in with your browser instead; after that, signing in here usually works again.",
+            ResponseCode.HumanVerificationRequired => "Proton asks for a CAPTCHA for this sign-in, which DA Drive does not show. You can sign in with your browser instead: your password is then typed into a page Proton's servers send, which is what signing in here avoids. It is Proton's server that decides when to ask for one.",
             ResponseCode.SrpError => "Proton's answer to the password check did not check out, so the sign-in was stopped.",
             ResponseCode.AccountDeleted or ResponseCode.AccountDisabled => "The Proton account is disabled or deleted.",
 

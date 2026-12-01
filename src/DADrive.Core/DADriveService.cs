@@ -701,6 +701,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (waiting is { } given)
         {
+            // The question goes from the screen at once; ending the session at Proton can take some seconds.
+            OnChanged();
             await given.Continuation.DisposeAsync().ConfigureAwait(false);
             EndSignIn(cancel, _signInCancelled ? null : "Signing in took too long. Try again.");
         }
@@ -800,7 +802,12 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (givenUp)
         {
+            // Cancelled, or out of time, just as the step came back with its question: nothing else ends this sign-in
+            // (the cancellation found nothing waiting), so it is ended here, or it would stay under way for good.
             await result.Continuation!.DisposeAsync().ConfigureAwait(false);
+            EndSignIn(cancel, _signInCancelled ? null : "Signing in took too long. Try again.");
+
+            return;
         }
 
         OnChanged();

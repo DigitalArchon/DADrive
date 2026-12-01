@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- For the one call into libc at start (Program.KeepOutOfCoreDumps). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OutputType>WinExe</OutputType>
     <AssemblyName>dadrive</AssemblyName>
     <RootNamespace>DADrive.App</RootNamespace>

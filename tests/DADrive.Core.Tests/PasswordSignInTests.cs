@@ -19,6 +19,49 @@ public sealed class PasswordSignInTests : IDisposable
     public void Dispose() => _drive.Dispose();
 
     [Fact]
+    public async Task A_sign_in_cancelled_just_as_it_asks_its_next_question_ends_and_another_can_start()
+    {
+        using var folder = new DADrive.Sync.Linux.Tests.TestFolder();
+        var runtime = Path.Combine(Path.GetTempPath(), "dad-" + Guid.NewGuid().ToString("N")[..10]);
+        var provider = new AnswersLate();
+        var service = new DADriveService(
+            new Configuration.DADrivePaths(folder.Combine("config"), folder.Combine("data"), runtime),
+            provider,
+            new MemoryKeyring(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            new Sync.FolderSyncOptions());
+        try
+        {
+            await service.StartAsync(Ct);
+            await _drive.WaitUntilAsync(() => !service.GetState().Account.Starting, "started");
+
+            // The step is with Proton when the user cancels: nothing waits for an answer, so the cancellation has
+            // nothing to give up. Then Proton's answer arrives all the same, asking for the code.
+            await service.SignInWithPasswordAsync("me@proton.me", "a password");
+            service.CancelSignIn();
+            provider.Answer.SetResult();
+
+            await _drive.WaitUntilAsync(() => !service.GetState().Account.SignInInProgress, "the sign-in ended");
+            Assert.Null(service.GetState().Account.SignInAsks);
+            Assert.Null(service.GetState().Account.SignInError);
+            Assert.True(provider.GivenUp, "the half-made session was not ended");
+
+            // And the next one is not refused as "already under way".
+            await service.SignInWithPasswordAsync("me@proton.me", "a password");
+            service.CancelSignIn();
+        }
+        finally
+        {
+            provider.Answer.TrySetResult();
+            await service.DisposeAsync();
+            if (Directory.Exists(runtime))
+            {
+                Directory.Delete(runtime, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Signing_in_with_the_password_never_sends_it_or_the_key_password_and_the_session_resumes()
     {
         await using (var service = await StartedAsync())
@@ -155,5 +198,41 @@ public sealed class PasswordSignInTests : IDisposable
         await _drive.WaitUntilAsync(() => !service.GetState().Account.SignInInProgress, "the sign-in over");
 
         return service.GetState().Account;
+    }
+
+    /// <summary>A Drive whose answer to the password arrives when the test says, whatever was cancelled meanwhile.</summary>
+    private sealed class AnswersLate : Backend.IBackendProvider, Backend.IPasswordSignInContinuation
+    {
+        public TaskCompletionSource Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool GivenUp { get; private set; }
+
+        public string Kind => "late";
+
+        public Task<Backend.IDriveBackend?> RestoreAsync(DADrive.Secrets.SecretVault? vault, CancellationToken cancellationToken) =>
+            Task.FromResult<Backend.IDriveBackend?>(null);
+
+        public Task<Backend.SignInStart> BeginSignInAsync(DADrive.Secrets.SecretVault? vault, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public async Task<Backend.PasswordSignInStep> SignInWithPasswordAsync(DADrive.Secrets.SecretVault? vault, string username, string password, CancellationToken cancellationToken)
+        {
+            await Answer.Task;
+
+            return new Backend.PasswordSignInStep(Backend.PasswordSignInNext.Code, null, this);
+        }
+
+        public Task<bool> SignOutAsync(Backend.IDriveBackend backend, DADrive.Secrets.SecretVault? vault, CancellationToken cancellationToken) =>
+            Task.FromResult(true);
+
+        public Task<Backend.PasswordSignInStep> ContinueAsync(string answer, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public ValueTask DisposeAsync()
+        {
+            GivenUp = true;
+
+            return ValueTask.CompletedTask;
+        }
     }
 }

@@ -95,16 +95,36 @@ public sealed class ScreenTests
         Assert.False(welcome.IsWorking);
         Headless.Settle();
         Headless.Screenshot(window, "02c-sign-in-code");
-        welcome.Answer = "123456";
+        welcome.Code = "123456";
         await welcome.ContinueCommand.ExecuteAsync(null);
         Assert.Equal((Methods.ContinueSignIn, (object?)new SignInAnswerRequest("123456")), service.Calls[^1]);
-        Assert.Equal(string.Empty, welcome.Answer);
+        Assert.Equal(string.Empty, welcome.Code);
 
         service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.MailboxPassword, SignInError = "That code is not right. Try again." } });
         Assert.True(welcome.AsksForMailboxPassword);
 
+        // The second password is typed, and then the sign-in is cancelled instead (or runs out of time).
+        welcome.SecondPassword = "second secret";
         await welcome.CancelCommand.ExecuteAsync(null);
         Assert.Equal(Methods.CancelSignIn, service.Calls[^1].Method);
+        Assert.Equal(string.Empty, welcome.SecondPassword);
+
+        // Typed and left when the service ends the sign-in by itself: not kept either.
+        welcome.SecondPassword = "second secret";
+        service.Set(FakeService.SignedOut());
+        Assert.Equal(string.Empty, welcome.SecondPassword);
+
+        // The next sign-in asks for the code first, in a box that shows what is in it: the password is not there.
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.Code } });
+        Headless.Settle();
+        Assert.Equal(string.Empty, welcome.Code);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBox>(), box => box.Text?.Contains("second secret", StringComparison.Ordinal) == true);
+
+        // A password typed and then not used (the browser chosen instead) is not kept.
+        service.Set(FakeService.SignedOut());
+        welcome.Password = "typed and left";
+        await welcome.SignInCommand.ExecuteAsync(null);
+        Assert.Equal(string.Empty, welcome.Password);
     });
 
     [Theory]

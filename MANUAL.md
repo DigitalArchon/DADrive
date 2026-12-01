@@ -104,11 +104,15 @@ security key (DA Drive cannot use one yet) and for when Proton asks for a CAPTCH
 does not show one). Your browser then opens Proton's own sign-in page, where you type your
 password, and the signed-in browser hands DA Drive a session of its own. The key password
 comes along encrypted, with the key to it in the part of the page address that browsers never
-send to a server; but the page itself, which Proton's servers send, has your password.
+send to a server; but the page itself, which Proton's servers send, has your password. It is
+Proton's server that decides when a CAPTCHA is asked for, so a server set on your password
+could ask for one to send you there: if DA Drive tells you to sign in with your browser and
+you would rather not type your password into a page, wait and try again later.
 
 Either way, DA Drive then unlocks your keys and finds your Drive ("My files"). A new account
 that has never used Drive gets one made, as Proton's own apps would. Your password is kept
-only for the sign-in: it is not stored, and is not written to any log.
+only for the sign-in: it is not stored, and is not written to any log. What you type into a
+sign-in you then cancel, or that runs out of time, is cleared from the window.
 
 **Signing out** ends the session at Proton and removes everything DA Drive stored for the
 account: the session and keys, the sync folders' records, what was held for your answer, the
@@ -673,7 +677,10 @@ Only the requests the work needs, to Proton, over HTTPS:
   damaged, it is set aside under a new name (never written over), and the app says so; if the
   disk will not give it, it is left as it is until a restart reads it.
 - All of these folders can be opened only by your user account. The sync service's memory is
-  closed to other programs you run, and is never written to a crash dump.
+  closed to other programs you run, and is never written to a crash dump. The app's window,
+  which takes your password as you type it, is kept out of crash dumps too; its memory is not
+  closed to other programs you run (the desktop's file dialogs need to look the app up), and a
+  program running as you could read your typing anyway.
 
 ### Logs
 

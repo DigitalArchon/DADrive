@@ -53,14 +53,14 @@
 
       <StackPanel Spacing="10" IsVisible="{Binding IsAsking}">
         <TextBlock Classes="wrap" IsVisible="{Binding AsksForCode}" Text="Type the code from your authenticator app." />
-        <TextBox Text="{Binding Answer}" Watermark="Code" IsVisible="{Binding AsksForCode}">
+        <TextBox Text="{Binding Code}" Watermark="Code" IsVisible="{Binding AsksForCode}">
           <TextBox.KeyBindings>
             <KeyBinding Gesture="Enter" Command="{Binding ContinueCommand}" />
           </TextBox.KeyBindings>
         </TextBox>
         <TextBlock Classes="wrap" IsVisible="{Binding AsksForMailboxPassword}"
                    Text="Your account has a second password, which unlocks its keys (Proton calls it the mailbox password). Type it here: it stays on this computer too." />
-        <TextBox Text="{Binding Answer}" Watermark="Second password" PasswordChar="•" IsUndoEnabled="False" IsVisible="{Binding AsksForMailboxPassword}">
+        <TextBox Text="{Binding SecondPassword}" Watermark="Second password" PasswordChar="•" IsUndoEnabled="False" IsVisible="{Binding AsksForMailboxPassword}">
           <TextBox.KeyBindings>
             <KeyBinding Gesture="Enter" Command="{Binding ContinueCommand}" />
           </TextBox.KeyBindings>

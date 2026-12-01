@@ -27,9 +27,16 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial string Password { get; set; } = string.Empty;
 
-    /// <summary>The answer to what the sign-in asks (a code, the second password); emptied once handed over.</summary>
+    /// <summary>The code from the authenticator app, when the sign-in asks for one; emptied once handed over.</summary>
     [ObservableProperty]
-    public partial string Answer { get; set; } = string.Empty;
+    public partial string Code { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The account's second password, when the sign-in asks for it; emptied once handed over. Kept apart from
+    /// <see cref="Code"/>, which is shown as typed: a password must never turn up in that box.
+    /// </summary>
+    [ObservableProperty]
+    public partial string SecondPassword { get; set; } = string.Empty;
 
     /// <summary>What the sign-in waits for the user to type; null if nothing.</summary>
     [ObservableProperty]
@@ -81,6 +88,22 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         {
             BrowserChosen = false;
         }
+
+        // What was typed for a question that is no longer asked (answered, cancelled, timed out) is not kept.
+        if (!AsksForCode)
+        {
+            Code = string.Empty;
+        }
+
+        if (!AsksForMailboxPassword)
+        {
+            SecondPassword = string.Empty;
+        }
+
+        if (state.Account.SignedIn || IsWaitingForBrowser)
+        {
+            Password = string.Empty;
+        }
         SignInUrl = state.Account.SignInUrl;
         SignInError = state.Account.SignInError;
         IsTestDrive = state.Account.BackendKind == "test";
@@ -123,8 +146,9 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [RelayCommand]
     private async Task ContinueAsync()
     {
-        var answer = Answer;
-        Answer = string.Empty;
+        var answer = AsksForMailboxPassword ? SecondPassword : Code;
+        Code = string.Empty;
+        SecondPassword = string.Empty;
         try
         {
             await service.CallAsync(Methods.ContinueSignIn, new SignInAnswerRequest(answer));
@@ -139,6 +163,8 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [RelayCommand]
     private async Task SignInAsync()
     {
+        // Not signing in with what was typed here: it is not kept.
+        Password = string.Empty;
         BrowserChosen = true;
         try
         {
@@ -154,6 +180,8 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [RelayCommand]
     private async Task CancelAsync()
     {
+        Code = string.Empty;
+        SecondPassword = string.Empty;
         try
         {
             await service.CallAsync(Methods.CancelSignIn);
