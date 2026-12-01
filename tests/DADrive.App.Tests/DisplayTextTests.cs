@@ -24,4 +24,29 @@ public sealed class DisplayTextTests
         const string ordinary = "Rapport annuel 2026 — آمار.pdf";
         Assert.Same(ordinary, DisplayText.Safe(ordinary));
     }
+
+    /// <summary>A name with a line break in it would show a second line of its own making under it.</summary>
+    [Fact]
+    public void Line_breaks_and_other_control_characters_are_made_visible()
+    {
+        foreach (var control in "\n\r\t\u0000\u001B\u007F\u0085\u2028\u2029")
+        {
+            Assert.Equal("a\uFFFDb", DisplayText.Safe($"a{control}b"));
+        }
+    }
+
+    /// <summary>Padded out, a name would show only its start; cut in the middle, its real ending shows.</summary>
+    [Fact]
+    public void A_very_long_name_is_cut_in_the_middle_so_that_its_extension_shows()
+    {
+        var padded = "invoice.pdf" + new string(' ', 200) + ".exe";
+
+        var shown = DisplayText.Name(padded);
+
+        Assert.Equal(DisplayText.LongestName, shown.Length);
+        Assert.StartsWith("invoice.pdf", shown, StringComparison.Ordinal);
+        Assert.EndsWith(".exe", shown, StringComparison.Ordinal);
+        Assert.Contains("…", shown, StringComparison.Ordinal);
+        Assert.Equal("report.pdf", DisplayText.Name("report.pdf"));
+    }
 }

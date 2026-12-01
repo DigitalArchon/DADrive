@@ -1,15 +1,18 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:DADrive.App.ViewModels"
+             xmlns:services="using:DADrive.App.Services"
              x:Class="DADrive.App.Views.AccountView"
              x:DataType="vm:AccountViewModel">
+  <!-- Scrolls: the list of held items can be long. -->
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
   <StackPanel Spacing="14" MaxWidth="720" HorizontalAlignment="Left">
     <TextBlock Classes="h1" Text="Account" />
     <Border Classes="card">
       <StackPanel Spacing="14">
         <StackPanel Orientation="Horizontal" Spacing="12">
           <PathIcon Data="{StaticResource AccountIcon}" Classes="large" Foreground="{DynamicResource SystemAccentColor}" />
-          <TextBlock Classes="h2" Text="{Binding Name}" VerticalAlignment="Center" />
+          <TextBlock Classes="h2" Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
         </StackPanel>
         <StackPanel Spacing="6">
           <TextBlock Classes="muted" Text="{Binding StorageText}" />
@@ -55,9 +58,9 @@
             <DataTemplate x:DataType="vm:HeldItemRow">
               <Border Classes="notice">
                 <StackPanel Spacing="4">
-                  <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding Title}" />
-                  <TextBlock Classes="wrap small" Text="{Binding Problem}" />
-                  <TextBlock Classes="wrap small muted" Text="{Binding Detail}" />
+                  <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding Title, Converter={x:Static services:DisplayText.Converter}}" />
+                  <TextBlock Classes="wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
+                  <TextBlock Classes="wrap small muted" Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" />
                 </StackPanel>
               </Border>
             </DataTemplate>
@@ -67,4 +70,5 @@
       </StackPanel>
     </Border>
   </StackPanel>
+  </ScrollViewer>
 </UserControl>

@@ -62,7 +62,7 @@
           <Border Classes="attention" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}">
             <StackPanel Orientation="Horizontal" Spacing="10">
               <PathIcon Data="{StaticResource WarningIcon}" />
-              <TextBlock Text="{Binding Problem}" Classes="wrap" MaxWidth="680" />
+              <TextBlock Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" Classes="wrap" MaxWidth="680" />
             </StackPanel>
           </Border>
 

@@ -120,7 +120,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
             return string.Empty;
         }
 
-        var listed = string.Join("\n", folders.Take(shown).Select(f => $"• {f}"));
+        var listed = string.Join("\n", folders.Take(shown).Select(f => $"• {DisplayText.Name(f)}"));
 
         return folders.Count > shown ? $"Not checked:\n{listed}\n…and {folders.Count - shown} more" : $"Not checked:\n{listed}";
     }

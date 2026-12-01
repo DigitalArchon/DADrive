@@ -20,7 +20,16 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
 
     public string SizeText => Info.IsFolder ? string.Empty : Desktop.Bytes(Info.Size);
 
-    public string ModifiedText => Info.ModifiedUtc is { } modified ? modified.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
+    public string ModifiedText => Info.Held
+        ? "Held, not synced"
+        : Info.ModifiedUtc is { } modified ? modified.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
+
+    /// <summary>Could not be read, or did not check out: shown, marked, and not synced.</summary>
+    public bool IsHeld => Info.Held;
+
+    public bool ShowsFolderIcon => IsFolder && !IsHeld;
+
+    public bool ShowsFileIcon => !IsFolder && !IsHeld;
 }
 
 public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand cancel)

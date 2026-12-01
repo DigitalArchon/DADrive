@@ -48,7 +48,7 @@
                   <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                   <StackPanel Orientation="Horizontal" Spacing="6">
                     <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" />
-                    <TextBlock Classes="small muted" Text="{Binding Folder}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="small muted" Text="{Binding Folder, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </StackPanel>
                 <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding When}" VerticalAlignment="Top" />

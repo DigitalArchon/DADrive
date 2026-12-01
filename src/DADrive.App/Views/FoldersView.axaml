@@ -115,7 +115,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="6">
                         <TextBlock Classes="small muted" Text="Synced with" />
                         <PathIcon Data="{StaticResource CloudIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" />
-                        <TextBlock Classes="small" Text="{Binding RemoteName}" />
+                        <TextBlock Classes="small" Text="{Binding RemoteName, Converter={x:Static services:DisplayText.Converter}}" />
                       </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
@@ -123,7 +123,7 @@
                       <TextBlock Classes="small" Text="{Binding StatusText}" VerticalAlignment="Center" />
                     </StackPanel>
                   </Grid>
-                  <TextBlock Classes="error wrap small" Text="{Binding Problem}" IsVisible="{Binding HasProblem}" />
+                  <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                   <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
                     <Button Content="Open folder" Command="{Binding OpenCommand}" />
                     <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
