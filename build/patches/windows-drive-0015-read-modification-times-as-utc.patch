@@ -1,6 +1,8 @@
 # Reads a file's signed modification time as the instant it names, in UTC. Read as a plain DateTime, one written
 # with an offset became this computer's local time, so its value changed with the time zone and with daylight
-# saving; one written without an offset is taken as UTC, as Linux and Windows keep file times.
+# saving; one written without an offset is taken as UTC, as Linux and Windows keep file times. An offset written
+# without its colon ("+0530", as rclone's Proton backend writes it) is read as well: refused, the file lost all its
+# signed details, its size and checksum with the time.
 
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Contracts/CommonExtendedAttributes.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Contracts/CommonExtendedAttributes.cs
 index ad03195..8aba8eb 100644
@@ -18,10 +20,11 @@ index ad03195..8aba8eb 100644
      public IEnumerable<int>? BlockSizes { get; set; }
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Contracts/UtcDateTimeJsonConverter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Contracts/UtcDateTimeJsonConverter.cs
 new file mode 100644
-index 0000000..a4e177b
+index 0000000..0000000
 --- /dev/null
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Contracts/UtcDateTimeJsonConverter.cs
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,54 @@
++using System.Globalization;
 +using System.Text.Json;
 +using System.Text.Json.Serialization;
 +
@@ -31,14 +34,32 @@ index 0000000..a4e177b
 +/// DA Drive: a time read as the instant it names, in UTC, whatever this computer's time zone. Read as a plain
 +/// <see cref="DateTime"/>, a time written with an offset ("+05:30", as other apps may write it) became this computer's
 +/// local time, so its value changed with the time zone, and with daylight saving. One written without an offset is
-+/// taken as UTC, as Linux and Windows keep file times. What is not a date and time is refused, as before.
++/// taken as UTC, as Linux and Windows keep file times. An offset without its colon ("+0530") is read too. What is not a
++/// date and time is refused, as before.
 +/// </summary>
 +internal sealed class UtcDateTimeJsonConverter : JsonConverter<DateTime?>
 +{
++    /// <summary>A date and time with an offset, with or without a fraction of a second; "zzz" takes the offset with or without its colon.</summary>
++    private static readonly string[] OffsetsWithoutColon = ["yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz"];
++
 +    public override DateTime? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
 +    {
-+        if (reader.TokenType != JsonTokenType.String || !reader.TryGetDateTime(out var value))
++        if (reader.TokenType != JsonTokenType.String)
 +        {
++            throw new JsonException("Not a date and time");
++        }
++
++        if (!reader.TryGetDateTime(out var value))
++        {
++            // An offset written without its colon ("+0530"), as some apps write it (rclone's Proton backend does), is
++            // not a date to JSON's own reader. It names an instant like any other offset; refusing it would lose the
++            // file's whole signed details (size and checksum too), not only its time.
++            if (reader.GetString() is { Length: <= 40 } text
++                && DateTimeOffset.TryParseExact(text, OffsetsWithoutColon, CultureInfo.InvariantCulture, DateTimeStyles.None, out var written))
++            {
++                return written.UtcDateTime;
++            }
++
 +            throw new JsonException("Not a date and time");
 +        }
 +
