@@ -132,7 +132,8 @@ public sealed record ServiceState(
     DriveCheckInfo? DriveCheck = null,
     int DamagedFileCount = 0,
     int HeldDriveItemCount = 0,
-    string? ServiceVersion = null)
+    string? ServiceVersion = null,
+    int HeldFolderRemovalCount = 0)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -160,8 +161,9 @@ public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceU
 /// <param name="Items">Files and folders read so far (or in all).</param>
 /// <param name="FinishedUtc">When the last check that went through to the end finished.</param>
 /// <param name="Problem">Why the last check stopped before the end, if it did.</param>
-/// <param name="NotChecked">Folders that could not be read even when tried again (the rest was checked), by path.</param>
-public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTime? FinishedUtc, string? Problem, IReadOnlyList<string>? NotChecked = null);
+/// <param name="NotChecked">The first few folders that could not be read even when tried again (the rest was checked), by path.</param>
+/// <param name="NotCheckedCount">How many such folders there were in all.</param>
+public sealed record DriveCheckInfo(bool Running, int Folders, int Items, DateTime? FinishedUtc, string? Problem, IReadOnlyList<string>? NotChecked = null, int NotCheckedCount = 0);
 
 /// <summary>What the app learns before adding a sync folder, so it can say what will happen.</summary>
 /// <param name="Problem">Why the folder cannot be added, if it cannot.</param>

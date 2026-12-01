@@ -289,7 +289,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     {
         var wanted = new List<(string Key, string Message, string Detail, BannerAction? Primary, BannerAction? Secondary)>();
 
-        foreach (var held in state.HeldFolderRemovals)
+        // One banner each for the first few; the rest are counted in one more, so that they cannot fill the window.
+        const int FolderBanners = 5;
+        var heldFolderCount = Math.Max(state.HeldFolderRemovalCount, state.HeldFolderRemovals.Count);
+        foreach (var held in state.HeldFolderRemovals.Take(FolderBanners))
         {
             var request = new RemoteIdRequest(held.RemoteFolderId);
             wanted.Add((
@@ -303,6 +306,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 new BannerAction(
                     "Keep it on the Drive",
                     () => ConfirmAsync(Methods.DeclineFolderRemoval, request))));
+        }
+
+        if (heldFolderCount > FolderBanners)
+        {
+            wanted.Add((
+                "folder-removal:more",
+                $"{heldFolderCount - FolderBanners} more folders are missing here, but were not seen being deleted.",
+                "They stay on your Drive until you answer for each, as for those above. If they were deleted by mistake, restore them from the Trash and nothing more happens.",
+                null,
+                null));
         }
 
         foreach (var held in state.HeldMassRemovals)

@@ -68,7 +68,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         IsChecking = state.DriveCheck?.Running == true;
         CheckStatus = DescribeCheck(state.DriveCheck, heldCount);
         MoreHeldText = heldCount > held.Count ? $"And {heldCount - held.Count} more, not listed here." : string.Empty;
-        NotCheckedText = DescribeNotChecked(state.DriveCheck?.NotChecked);
+        NotCheckedText = DescribeNotChecked(state.DriveCheck?.NotChecked, state.DriveCheck?.NotCheckedCount ?? 0);
 
         var rows = held.Select(HeldItemRow.From).ToList();
         if (!rows.SequenceEqual(HeldItems))
@@ -113,7 +113,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
             : string.Empty;
     }
 
-    internal static string DescribeNotChecked(IReadOnlyList<string>? folders, int shown = 10)
+    internal static string DescribeNotChecked(IReadOnlyList<string>? folders, int total, int shown = 10)
     {
         if (folders is not { Count: > 0 })
         {
@@ -121,8 +121,9 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         }
 
         var listed = string.Join("\n", folders.Take(shown).Select(f => $"• {DisplayText.Name(f)}"));
+        var all = Math.Max(total, folders.Count);
 
-        return folders.Count > shown ? $"Not checked:\n{listed}\n…and {folders.Count - shown} more" : $"Not checked:\n{listed}";
+        return all > Math.Min(shown, folders.Count) ? $"Not checked:\n{listed}\n…and {all - Math.Min(shown, folders.Count)} more" : $"Not checked:\n{listed}";
     }
 
     [RelayCommand]

@@ -12,6 +12,9 @@ namespace DADrive.Core;
 /// <summary>Checking the whole Drive: every item read the way syncing reads it, without syncing anything.</summary>
 public sealed partial class DADriveService
 {
+    /// <summary>How many of the folders a check could not read are named in the state; the rest are counted.</summary>
+    private const int NotCheckedListed = 10;
+
     /// <summary>How often a running check tells the app how far it has got.</summary>
     private static readonly TimeSpan DriveCheckReportEvery = TimeSpan.FromMilliseconds(500);
 
@@ -167,7 +170,9 @@ public sealed partial class DADriveService
                 if (_driveCheck == check)
                 {
                     _driveCheck = null;
-                    _driveCheckInfo = new DriveCheckInfo(false, folders, items, finished ? DateTime.UtcNow : _driveCheckInfo?.FinishedUtc, problem, notChecked);
+                    // The first few, and how many: a network drop during a check of a large Drive could otherwise make the
+                    // state too large to send.
+                    _driveCheckInfo = new DriveCheckInfo(false, folders, items, finished ? DateTime.UtcNow : _driveCheckInfo?.FinishedUtc, problem, notChecked is null ? null : [.. notChecked.Take(NotCheckedListed)], notChecked?.Count ?? 0);
                 }
             }
 

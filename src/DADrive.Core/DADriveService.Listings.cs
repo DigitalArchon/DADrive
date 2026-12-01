@@ -17,11 +17,26 @@ public sealed partial class DADriveService
     /// <summary>The most items one page carries.</summary>
     private const int ListingPageSize = 500;
 
+    /// <summary>The most characters (names and IDs) one page carries: well within what one message may hold.</summary>
+    private const int ListingPageChars = 1_000_000;
+
+    /// <summary>How many items are read ahead of what the app has fetched; the reading then waits for the app.</summary>
+    internal static int ListingReadAhead { get; set; } = 2_000;
+
+    /// <summary>The most items of one folder kept; a folder with more is shown in part, and says so.</summary>
+    private const int ListingMostItems = 100_000;
+
+    /// <summary>The longest item ID taken: Proton's are under a hundred characters.</summary>
+    private const int LongestId = 256;
+
     /// <summary>The most listings kept at once; the oldest goes when another starts.</summary>
     private const int MaxListings = 8;
 
     /// <summary>A listing the app has not asked about for this long is stopped and forgotten (the page was left).</summary>
     private static readonly TimeSpan ListingUnwantedAfter = TimeSpan.FromMinutes(1);
+
+    /// <summary>How often a reading that is far enough ahead looks whether the app has fetched more.</summary>
+    private static readonly TimeSpan ListingWaitStep = TimeSpan.FromMilliseconds(200);
 
     /// <summary>How long the reading waits for the next item before it gives the folder up.</summary>
     internal static TimeSpan ListingStallLimit { get; set; } = TimeSpan.FromMinutes(2);
@@ -59,10 +74,39 @@ public sealed partial class DADriveService
         {
             listing.LastAsked = Stopwatch.GetTimestamp();
             var start = Math.Clamp(from, 0, listing.Items.Count);
-            var count = Math.Min(ListingPageSize, listing.Items.Count - start);
+            var count = 0;
+            var chars = 0;
+            while (count < ListingPageSize && start + count < listing.Items.Count)
+            {
+                var item = listing.Items[start + count];
+                chars += item.Id.Length + item.ParentId.Length + item.Name.Length;
+                if (count > 0 && chars > ListingPageChars)
+                {
+                    break;
+                }
+
+                count++;
+            }
+
+            listing.Fetched = Math.Max(listing.Fetched, start + count);
             var done = listing.Finished && start + count == listing.Items.Count;
 
             return new ListingPage([.. listing.Items.GetRange(start, count)], done, done ? listing.Problem : null);
+        }
+    }
+
+    /// <summary>How many items a listing has read so far; for tests.</summary>
+    internal int ListingItemsRead(int listingId)
+    {
+        Listing listing;
+        lock (_lock)
+        {
+            listing = _listings[listingId];
+        }
+
+        lock (listing.Gate)
+        {
+            return listing.Items.Count;
         }
     }
 
@@ -124,9 +168,52 @@ public sealed partial class DADriveService
                 }
 
                 var item = enumerator.Current;
+                if (item.Id.Length > LongestId || item.ParentId.Length > LongestId)
+                {
+                    // Not an ID Proton gives: left out, as nothing could be done with it.
+                    continue;
+                }
+
+                int count;
                 lock (listing.Gate)
                 {
                     listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held));
+                    count = listing.Items.Count;
+                }
+
+                if (count >= ListingMostItems)
+                {
+                    problem = $"This folder has more than {ListingMostItems:N0} items; only the first {ListingMostItems:N0} are shown.";
+
+                    break;
+                }
+
+                // Read so far ahead of what the app has fetched, and no further until it fetches more; a listing the app
+                // has stopped asking about (the window closed, the page was left) is stopped, whoever forgets to say so.
+                while (true)
+                {
+                    long lastAsked;
+                    lock (listing.Gate)
+                    {
+                        if (listing.Items.Count - listing.Fetched < ListingReadAhead)
+                        {
+                            break;
+                        }
+
+                        lastAsked = listing.LastAsked;
+                    }
+
+                    if (Stopwatch.GetElapsedTime(lastAsked) > ListingUnwantedAfter)
+                    {
+                        await listing.Cancel.CancelAsync().ConfigureAwait(false);
+                    }
+
+                    await Task.Delay(ListingWaitStep, token).ConfigureAwait(false);
+                }
+
+                if (Stopwatch.GetElapsedTime(Volatile.Read(ref listing.LastAsked)) > ListingUnwantedAfter)
+                {
+                    break;
                 }
             }
         }
@@ -177,5 +264,8 @@ public sealed partial class DADriveService
         public string? Problem { get; set; }
 
         public long LastAsked = Stopwatch.GetTimestamp();
+
+        /// <summary>How many items the app has fetched, from the start.</summary>
+        public int Fetched { get; set; }
     }
 }

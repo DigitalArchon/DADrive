@@ -487,7 +487,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     NotSyncedIn(f.Id)))
                 .ToList();
 
-            var heldFolders = Gate.HeldFolderRemovals.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
+            var allHeldFolders = Gate.HeldFolderRemovals;
+            var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
             var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
 
             var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
@@ -538,7 +539,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _driveCheckInfo,
                 _damaged.Count,
                 allHeldItems.Count,
-                BuildInfo.Version);
+                BuildInfo.Version,
+                allHeldFolders.Count);
         }
     }
 
