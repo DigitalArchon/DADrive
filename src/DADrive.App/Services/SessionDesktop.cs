@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Text;
+using Tmds.DBus.Protocol;
+
+namespace DADrive.App.Services;
+
+/// <summary>
+/// What the app asks of the desktop session over the session bus: whether something shows tray icons, and a passing
+/// notification. Every call is given a few seconds and never waits on the window's thread: a desktop that does not
+/// answer is taken as one that does not have it.
+/// </summary>
+public static class SessionDesktop
+{
+    private static readonly TimeSpan CallLimit = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Whether a tray host is running (StatusNotifierItem): KDE, Cinnamon, Xfce and others have one; stock GNOME has
+    /// none without the AppIndicator extension, and a tray icon there would be shown nowhere.
+    /// </summary>
+    public static async Task<bool> HasTrayHostAsync()
+    {
+        try
+        {
+            return await Task.Run(IsHostRegisteredAsync).WaitAsync(CallLimit).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Shows a passing notification; nothing happens if the desktop has no notifications.</summary>
+    public static async Task NotifyAsync(string summary, string body)
+    {
+        try
+        {
+            await Task.Run(async () =>
+            {
+                using var connection = await ConnectAsync().ConfigureAwait(false);
+                await connection.CallMethodAsync(NotifyMessage(connection, summary, body)).ConfigureAwait(false);
+            }).WaitAsync(CallLimit).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // No notifications here: nothing more can be done.
+        }
+    }
+
+    private static async Task<bool> IsHostRegisteredAsync()
+    {
+        using var connection = await ConnectAsync().ConfigureAwait(false);
+
+        return await connection.CallMethodAsync(
+            GetPropertyMessage(connection, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "IsStatusNotifierHostRegistered"),
+            static (message, _) =>
+            {
+                var reader = message.GetBodyReader();
+                reader.ReadSignature("b"u8);
+
+                return reader.ReadBool();
+            }).ConfigureAwait(false);
+    }
+
+    private static async Task<Connection> ConnectAsync()
+    {
+        var connection = new Connection(Address.Session ?? throw new InvalidOperationException("No session bus"));
+        try
+        {
+            await connection.ConnectAsync().ConfigureAwait(false);
+
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private static MessageBuffer GetPropertyMessage(Connection connection, string destination, string path, string @interface, string property)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(destination, path, "org.freedesktop.DBus.Properties", "Get", "ss");
+        writer.WriteString(@interface);
+        writer.WriteString(property);
+
+        return writer.CreateMessage();
+    }
+
+    /// <summary><c>org.freedesktop.Notifications.Notify</c>: no actions, no hints, the desktop's own time on screen.</summary>
+    private static MessageBuffer NotifyMessage(Connection connection, string summary, string body)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", "susssasa{sv}i");
+        writer.WriteString("DA Drive");
+        writer.WriteUInt32(0);
+        writer.WriteString("dadrive");
+        writer.WriteString(summary);
+        writer.WriteString(body);
+        writer.WriteArrayEnd(writer.WriteArrayStart(DBusType.String));
+        writer.WriteDictionaryEnd(writer.WriteDictionaryStart());
+        writer.WriteInt32(-1);
+
+        return writer.CreateMessage();
+    }
+}
+
+/// <summary>Starting DA Drive when the user logs in: an entry in the desktop's autostart folder, as every desktop reads it.</summary>
+public static class Autostart
+{
+    public const string FileName = "dadrive.desktop";
+
+    /// <summary>Where the entry goes: <c>$XDG_CONFIG_HOME/autostart</c>, by default <c>~/.config/autostart</c>.</summary>
+    public static string EntryPath(Func<string, string?> environment)
+    {
+        var configHome = environment("XDG_CONFIG_HOME");
+        if (string.IsNullOrEmpty(configHome) || !Path.IsPathRooted(configHome))
+        {
+            configHome = Path.Combine(environment("HOME") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+        }
+
+        return Path.Combine(configHome, "autostart", FileName);
+    }
+
+    /// <summary>
+    /// The program to start: the AppImage where the app runs from one (the file itself, which stays where it is, not
+    /// its mount, which is gone after the app quits); otherwise the app's own program.
+    /// </summary>
+    public static string? Program(Func<string, string?> environment, string appDirectory, string? processPath)
+    {
+        if (environment("APPIMAGE") is { Length: > 0 } appImage && environment("APPDIR") is { Length: > 0 } appDir
+            && Path.GetFullPath(appDirectory).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(appDir)) + "/", StringComparison.Ordinal))
+        {
+            return appImage;
+        }
+
+        return processPath;
+    }
+
+    /// <summary>The entry: the app started in the tray (<c>--tray</c>), which starts the sync service.</summary>
+    public static string Entry(string program) =>
+        $"""
+        [Desktop Entry]
+        Type=Application
+        Name=DA Drive
+        Comment=Keeps your sync folders in sync with Proton Drive
+        Exec={Quote(program)} --tray
+        Icon=dadrive
+        Terminal=false
+        X-GNOME-Autostart-enabled=true
+
+        """;
+
+    /// <summary>
+    /// A program path as an Exec line reads it back: in double quotes, with <c>"</c>, <c>`</c>, <c>$</c> and <c>\</c>
+    /// escaped by a backslash, which a desktop entry's own escaping doubles; and <c>%</c> written as <c>%%</c>, since
+    /// a single one would be taken for a field code.
+    /// </summary>
+    public static string Quote(string program)
+    {
+        var quoted = new StringBuilder("\"");
+        foreach (var c in program)
+        {
+            quoted.Append(c switch
+            {
+                '"' or '`' or '$' => "\\\\" + c,
+                '\\' => "\\\\\\\\",
+                '%' => "%%",
+                _ => c.ToString(),
+            });
+        }
+
+        return quoted.Append('"').ToString();
+    }
+
+    public static bool IsOn(string entryPath) => File.Exists(entryPath);
+
+    /// <summary>Writes the entry, or removes it. Throws <see cref="IOException"/> if the folder cannot be written.</summary>
+    public static void Set(string entryPath, string? program, bool on)
+    {
+        if (!on)
+        {
+            File.Delete(entryPath);
+
+            return;
+        }
+
+        if (program is null)
+        {
+            throw new IOException("The app's own program could not be found");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(entryPath)!);
+        var temporary = entryPath + ".tmp";
+        File.WriteAllText(temporary, Entry(program));
+        File.Move(temporary, entryPath, overwrite: true);
+    }
+}

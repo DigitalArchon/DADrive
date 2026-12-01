@@ -19,6 +19,17 @@
     <ScrollViewer>
       <StackPanel Spacing="14" MaxWidth="720" HorizontalAlignment="Left">
         <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="4">
+              <TextBlock Classes="h2" Text="Start at login" />
+              <TextBlock Classes="wrap muted"
+                         Text="Starts DA Drive in the system tray when you log in, and with it syncing. With the AppImage, keep the file where it is: this points at it." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding StartAtLogin}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+          </Grid>
+        </Border>
+
+        <Border Classes="card">
           <StackPanel Spacing="12">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Spacing="4">

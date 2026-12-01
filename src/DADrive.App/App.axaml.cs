@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using DADrive.App.Services;
 using DADrive.App.ViewModels;
 using DADrive.App.Views;
@@ -24,17 +26,142 @@ public sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            IServiceClient service = ServiceOverride ?? new ServiceConnection(SocketPath(), ServiceConnection.FindDaemon());
-
-            // Closing the window ends the app, not syncing: the service carries on in the background.
-            var window = new MainWindow { DataContext = new MainWindowViewModel(service, () => desktop.Shutdown()) };
-            desktop.MainWindow = window;
-
-            _ = service.ConnectAsync();
+            Start(desktop);
         }
 
         base.OnFrameworkInitializationCompleted();
     }
+
+    /// <summary>
+    /// One app per user. Started again while one runs (from the menu, while it sits in the tray), it asks that one to
+    /// show its window, and leaves. With <c>--tray</c> (at login) it starts without a window, in the tray; where there is
+    /// no tray, it starts the sync service, says so in a notification, and leaves.
+    /// </summary>
+    private void Start(IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        var runtime = Path.GetDirectoryName(SocketPath())!;
+        Directory.CreateDirectory(runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        _instance = ServiceOverride is null ? SingleInstanceLock.TryAcquire(Path.Combine(runtime, "app.lock")) : null;
+        var appSocket = Path.Combine(runtime, "app.sock");
+        if (ServiceOverride is null && _instance is null)
+        {
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            _ = ShowOtherAsync(appSocket, desktop);
+
+            return;
+        }
+
+        IServiceClient service = ServiceOverride ?? new ServiceConnection(SocketPath(), ServiceConnection.FindDaemon());
+        var inTray = desktop.Args?.Contains("--tray") == true;
+        desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        desktop.Exit += (_, _) =>
+        {
+            _tray?.Dispose();
+            _ = _showServer?.DisposeAsync().AsTask();
+            _instance?.Dispose();
+        };
+
+        var model = new MainWindowViewModel(service, () => desktop.Shutdown());
+        MainWindow? window = null;
+
+        void Open()
+        {
+            if (window is null)
+            {
+                window = new MainWindow { DataContext = model };
+                desktop.MainWindow = window;
+
+                // With a tray, closing the window puts DA Drive in the tray; without one, it ends the app. Syncing goes on
+                // either way: the service runs on its own.
+                window.Closing += (_, e) =>
+                {
+                    if (_tray is not null && e.CloseReason == WindowCloseReason.WindowClosing && !e.IsProgrammatic)
+                    {
+                        e.Cancel = true;
+                        window.Hide();
+                    }
+                };
+                window.Closed += (_, _) =>
+                {
+                    window = null;
+                    if (_tray is null)
+                    {
+                        desktop.Shutdown();
+                    }
+                };
+            }
+
+            window.Show();
+            window.Activate();
+        }
+
+        if (!inTray)
+        {
+            Open();
+        }
+
+        if (ServiceOverride is null)
+        {
+            _showServer = new IpcServer(appSocket, (method, _, _) =>
+            {
+                if (method == "show")
+                {
+                    Dispatcher.UIThread.Post(Open);
+                }
+
+                return Task.FromResult<System.Text.Json.Nodes.JsonNode?>(null);
+            }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            _showServer.Start();
+        }
+
+        var connecting = service.ConnectAsync();
+        _ = SetUpTrayAsync();
+
+        async Task SetUpTrayAsync()
+        {
+            var hasTray = ServiceOverride is null && await SessionDesktop.HasTrayHostAsync();
+            if (hasTray)
+            {
+                Dispatcher.UIThread.Post(() => _tray = new Tray(model, Open, () =>
+                {
+                    Open();
+                    model.AskToQuitCommand.Execute(null);
+                }));
+
+                return;
+            }
+
+            if (inTray)
+            {
+                // Nowhere to sit: the service is started, the user told, and the app leaves.
+                await connecting;
+                await SessionDesktop.NotifyAsync(
+                    "DA Drive is syncing in the background",
+                    "There is no system tray here to show it in. Start DA Drive again to open its window.");
+                Dispatcher.UIThread.Post(() => desktop.Shutdown());
+            }
+        }
+    }
+
+    /// <summary>Asks the app already running to show its window, and leaves; within a few seconds whatever happens.</summary>
+    private static async Task ShowOtherAsync(string appSocket, IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        try
+        {
+            await using var other = await IpcClient.ConnectAsync(appSocket, TimeSpan.FromSeconds(3), CancellationToken.None);
+            await other.CallAsync("show", timeout: TimeSpan.FromSeconds(3));
+        }
+        catch (Exception)
+        {
+            // The other one did not answer: nothing more to do here.
+        }
+
+        Dispatcher.UIThread.Post(() => desktop.Shutdown());
+    }
+
+    private SingleInstanceLock? _instance;
+    private IpcServer? _showServer;
+    private Tray? _tray;
 
     /// <summary>Where the service listens; the same rule as the service uses.</summary>
     private static string SocketPath()

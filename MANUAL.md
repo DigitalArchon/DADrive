@@ -55,6 +55,22 @@ DA Drive is two programs: a background service that does the syncing, and the ap
 that shows what it is doing. Closing the window leaves the service running. Quitting from
 the app ends both.
 
+**The system tray.** Where the desktop has a tray (KDE Plasma, Cinnamon, Xfce, MATE and
+others; on GNOME, with the AppIndicator extension), DA Drive puts an icon there while it
+runs: its tooltip and the top of its menu say how syncing is going, a click opens the
+window, and its menu has Quit. Closing the window then leaves DA Drive in the tray. Without
+a tray, closing the window ends the app as before; syncing carries on either way. Started a
+second time, DA Drive shows the window of the one already running.
+
+**Starting at login** (Settings) puts an entry in `~/.config/autostart`, which starts DA
+Drive in the tray at login, and with it syncing. Where there is no tray, it starts the sync
+service, says so in a notification, and leaves. With the AppImage, the entry points at the
+`.AppImage` file: keep it where it is (where an AppImage manager such as Gear Lever keeps
+it), and turn the setting off and on again if you move it. A session reads
+`~/.config/autostart` on GNOME, KDE Plasma, Cinnamon, Xfce, MATE, LXQt and Budgie, and on
+Hyprland or Sway started through uwsm; started without it, start `dadrive --tray` from
+their own configuration.
+
 ### Signing in
 
 DA Drive opens Proton's own sign-in page in your browser. Your password, your second factor
@@ -398,8 +414,8 @@ Drive's early days that were never signed (names before 2021, folder hash keys b
 account shows none, and neither did either of the accounts DA Drive was tested on, once DA
 Drive accepted folders signed the way Proton's older apps signed them.
 
-Other things not built yet: thumbnails, starting at login, sharing, the Drive-copy check and
-the settings for the corruption check.
+Other things not built yet: thumbnails, sharing, the Drive-copy check and the settings for
+the corruption check.
 
 ## What no client can fix
 

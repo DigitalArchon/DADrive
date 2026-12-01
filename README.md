@@ -91,8 +91,8 @@ corruption check with Restore and Keep, the protections listed above except wher
 says otherwise.
 
 Not there yet: the rest of the hostile-server work (the
-[manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, starting at login, sharing,
-long runs on real accounts.
+[manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, sharing, long runs on real
+accounts.
 
 To try the app on the stand-in Drive (nothing leaves the computer; it keeps its settings and
 records in folders of its own, `dadrive-test`, apart from a real setup's):

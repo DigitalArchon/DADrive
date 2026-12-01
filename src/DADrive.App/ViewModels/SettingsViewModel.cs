@@ -13,6 +13,43 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     public override string Title => "Settings";
 
+    /// <summary>Where the autostart entry goes; another place in tests.</summary>
+    internal static string AutostartEntry { get; set; } = Autostart.EntryPath(Environment.GetEnvironmentVariable);
+
+    private bool _settingAutostart;
+
+    /// <summary>
+    /// Whether DA Drive starts, in the tray, when the user logs in. The app's own setting, not the service's: it is
+    /// applied at once, as an entry in the desktop's autostart folder.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool StartAtLogin { get; set; } = Autostart.IsOn(AutostartEntry);
+
+    partial void OnStartAtLoginChanged(bool value)
+    {
+        if (_settingAutostart)
+        {
+            return;
+        }
+
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        _ = Task.Run(() => Autostart.Set(AutostartEntry, program, value)).ContinueWith(
+            done =>
+            {
+                if (done.IsFaulted)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        _settingAutostart = true;
+                        StartAtLogin = !value;
+                        _settingAutostart = false;
+                        Report("Starting at login could not be changed: the autostart folder could not be written.");
+                    });
+                }
+            },
+            TaskScheduler.Default);
+    }
+
     public override string Icon => "SettingsIcon";
 
     [ObservableProperty]
