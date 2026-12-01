@@ -138,9 +138,23 @@ utf16() {
     done
     printf '%s' "$pattern"
 }
-if leaks=$({ grep -rlaF -e "$HOME/" -e "$root" "$appdir"; grep -rlaP -e "$(utf16 "$HOME/")" -e "$(utf16 "$root")" "$appdir"; } | sort -u | grep .); then
+# The system's grep (`command`: not a shell function of the same name), on bytes; a grep that fails stops the build,
+# as it would otherwise pass as "nothing found".
+leaks=()
+search() {
+    local found status=0
+    found=$(LC_ALL=C command grep -rla "$@" "$appdir") || status=$?
+    if [ "$status" -gt 1 ]; then
+        echo "error: could not look for the builder's paths (grep $*: exit $status)" >&2
+        exit 1
+    fi
+    [ -z "$found" ] || leaks+=("$found")
+}
+search -F -e "$HOME/" -e "$root"
+search -P "(?:$(utf16 "$HOME/"))|(?:$(utf16 "$root"))"
+if [ "${#leaks[@]}" -gt 0 ]; then
     echo "error: these files hold the builder's home or project path:" >&2
-    echo "$leaks" | sed "s|$appdir/||" >&2
+    printf '%s\n' "${leaks[@]}" | sort -u | sed "s|$appdir/||" >&2
     exit 1
 fi
 
