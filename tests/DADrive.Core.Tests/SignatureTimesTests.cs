@@ -89,6 +89,18 @@ public sealed class SignatureTimesTests : IDisposable
         Assert.Null(vault.Read(SignatureTimes.ItemName));
     }
 
+    [Fact]
+    public async Task A_signature_dated_ahead_of_the_clock_is_not_taken_as_seen()
+    {
+        // Another device whose clock runs five hours fast renamed the item: taken as seen, every genuine change for the
+        // next five hours would look older than it.
+        await using var times = new SignatureTimes(null, NullLogger.Instance, new FixedClock(Renamed));
+        times.UseAccount("account-a");
+
+        Assert.False(times.IsOlderThanSeen("link", SignedPart.Name, Renamed.AddHours(5)));
+        Assert.False(times.IsOlderThanSeen("link", SignedPart.Name, Renamed));
+    }
+
     private static SignatureTimes Open(SecretVault vault, string accountId)
     {
         var times = new SignatureTimes(vault, NullLogger.Instance);
@@ -101,6 +113,11 @@ public sealed class SignatureTimesTests : IDisposable
     {
         await using var times = Open(vault, accountId);
         Assert.False(times.IsOlderThanSeen("link", SignedPart.Name, Renamed));
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private async Task<SecretVault> OpenVaultAsync() =>

@@ -213,6 +213,12 @@ internal sealed class FakeProton : HttpMessageHandler
 
     private static JsonArray Scopes() => ["full", "self", "drive"];
 
+    /// <summary>
+    /// How far off the time in the stand-in servers' answers is. Process-wide, as the clock it sets is: a test that
+    /// changes it runs on its own (<see cref="ClockCollection"/>).
+    /// </summary>
+    public static TimeSpan DateOffset { get; set; }
+
     private static HttpResponseMessage Json(JsonNode body, HttpStatusCode status = HttpStatusCode.OK)
     {
         var response = new HttpResponseMessage(status)
@@ -221,7 +227,7 @@ internal sealed class FakeProton : HttpMessageHandler
         };
 
         // Proton's code takes the time for OpenPGP from here, as from the real servers.
-        response.Headers.Date = DateTimeOffset.UtcNow;
+        response.Headers.Date = DateTimeOffset.UtcNow + DateOffset;
 
         return response;
     }

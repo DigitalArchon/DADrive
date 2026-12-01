@@ -64,6 +64,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         Browser = new ProtonDriveBrowser(BrowserClientAsync);
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
+        ProtonClock.Shared.SkewChanged += OnClockChanged;
     }
 
     public event EventHandler<string>? Ended;
@@ -132,8 +133,12 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         }
     }
 
+    /// <summary>The clocks came to differ too much, or agree again: as much a change in the connection as any.</summary>
+    private void OnClockChanged(object? sender, EventArgs e) => ConnectionChanged?.Invoke(this, EventArgs.Empty);
+
     public async ValueTask DisposeAsync()
     {
+        ProtonClock.Shared.SkewChanged -= OnClockChanged;
         _authentication.SessionEndedImplicitly -= OnSessionEnded;
         await _stopping.CancelAsync().ConfigureAwait(false);
         _ready.TrySetCanceled();

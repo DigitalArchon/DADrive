@@ -38,6 +38,9 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
     private const byte FirstFormat = 1;
 
     private const byte FormatVersion = 2;
+
+    /// <summary>How far ahead of the clock a signature may be dated and still be taken as seen.</summary>
+    private static readonly TimeSpan FutureMargin = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan SaveLimit = TimeSpan.FromSeconds(10);
 
     private readonly Dictionary<(string LinkId, SignedPart Part), long> _seen = [];
@@ -55,10 +58,14 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
     /// <summary>The account signed out: nothing is recorded or saved any more.</summary>
     private bool _discarded;
 
-    public SignatureTimes(SecretVault? vault, ILogger logger)
+    private readonly TimeProvider _clock;
+
+    /// <param name="clock">The time signatures are checked at; <see cref="ProtonClock.Shared"/> unless a test gives one.</param>
+    public SignatureTimes(SecretVault? vault, ILogger logger, TimeProvider? clock = null)
     {
         _vault = vault;
         _logger = logger;
+        _clock = clock ?? ProtonClock.Shared;
 
         try
         {
@@ -130,6 +137,13 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
                 {
                     return false;
                 }
+            }
+
+            // Dated ahead of the clock (by another device whose clock runs fast, say): not taken as seen, or every
+            // genuine change until that time came would look older than it.
+            if (ticks > (_clock.GetUtcNow() + FutureMargin).UtcTicks)
+            {
+                return false;
             }
 
             _seen[(linkId, part)] = ticks;

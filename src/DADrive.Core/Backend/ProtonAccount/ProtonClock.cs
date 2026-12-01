@@ -38,6 +38,9 @@ internal sealed class ProtonClock(TimeProvider? local = null) : TimeProvider
     /// <summary>Whether the difference is more than the allowance, so that the time used is not the servers'.</summary>
     public bool IsSkewed => Skew is { } skew && skew.Duration() > Allowance;
 
+    /// <summary>Raised when <see cref="IsSkewed"/> changes.</summary>
+    public event EventHandler? SkewChanged;
+
     public override DateTimeOffset GetUtcNow()
     {
         var now = _local.GetUtcNow();
@@ -52,8 +55,13 @@ internal sealed class ProtonClock(TimeProvider? local = null) : TimeProvider
     /// <summary>The time a server's answer gave.</summary>
     public void Observe(DateTimeOffset serverTime)
     {
+        var was = IsSkewed;
         Interlocked.Exchange(ref _offsetTicks, (serverTime - _local.GetUtcNow()).Ticks);
         Volatile.Write(ref _known, 1);
+        if (IsSkewed != was)
+        {
+            SkewChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 }
 

@@ -457,8 +457,12 @@ the corruption check.
 - **The time signatures carry.** Proton's apps date and check signatures by Proton's servers'
   clock, and allow no difference, so DA Drive does too, to stay readable by them. Proton's own
   code takes that time as the server gives it; DA Drive never lets it move more than ten
-  minutes from your computer's clock, and says so when they differ by more. A server can shift
-  signature times by ten minutes at most. Keep your computer's clock set automatically.
+  minutes from your computer's clock. When they differ by more, nothing is synced and nothing
+  can be changed from the Drive page, as what was signed then would be dated wrong and come
+  back held for good; the app says so, and syncing starts again by itself once the clocks agree.
+  A server can shift signature times by ten minutes at most, and stop syncing by lying about
+  the time, which it could do anyway. A signature dated ahead of the clock is not remembered as
+  seen. Keep your computer's clock set automatically.
 - **Your own computer.** DA Drive cannot protect files from someone who controls your
   computer or your user account.
 - **DA Drive itself.** You are trusting this app. It is open source, its build is

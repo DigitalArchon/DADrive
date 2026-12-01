@@ -115,6 +115,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// can wait minutes for the user), so a sign-in is not taken: it would make a second session beside it.
     /// </summary>
     private volatile bool _startEnded;
+
+    /// <summary>Syncing waits: this computer's clock and Proton's differ too much (<see cref="HoldForClock"/>).</summary>
+    private volatile bool _clockHeld;
     private string? _signInUrl;
     private string? _signInError;
     private bool _signInCancelled;
@@ -186,6 +189,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>How long between those reads.</summary>
     internal static TimeSpan ReadRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How often Proton is asked for its time while syncing waits for the clocks to agree.</summary>
+    internal static TimeSpan ClockProbeInterval { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>How long a folder must keep failing to be listed before the user is told.</summary>
     internal static TimeSpan ListingFailureShownAfter { get; set; } = TimeSpan.FromMinutes(2);
@@ -537,7 +543,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         var minutes = (int)Math.Round(skew.Duration().TotalMinutes);
         var how = skew > TimeSpan.Zero ? "behind" : "ahead of";
 
-        return $"This computer's clock is about {minutes} minutes {how} Proton's. Signatures are dated within ten minutes of this computer's time, so files synced elsewhere may be held as not checking out. Set the clock to the right time (\"set automatically\" in your desktop's settings).";
+        return $"This computer's clock is about {minutes} minutes {how} Proton's, so nothing is synced: what is signed with a wrong date comes back held as not checking out. Set the clock to the right time (\"set automatically\" in your desktop's settings); syncing starts again by itself.";
     }
 
     private static string Describe(IntegrityFinding finding) => (finding.Problem switch
@@ -1087,6 +1093,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     public Task<string> CreateDriveFolderAsync(string parentId, string name, CancellationToken cancellationToken)
     {
         ThrowIfBadName(name);
+        ThrowIfClockHeld();
 
         return Browse(b => b.CreateFolderAsync(parentId, name, cancellationToken), cancellationToken);
     }
@@ -1094,12 +1101,18 @@ public sealed partial class DADriveService : IAsyncDisposable
     public Task RenameDriveItemAsync(string id, string newName, CancellationToken cancellationToken)
     {
         ThrowIfBadName(newName);
+        ThrowIfClockHeld();
 
         return Browse(async b => { await b.RenameAsync(id, newName, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
     }
 
-    public Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken) =>
-        Browse(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+    public Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken)
+    {
+        // A move signs the name anew, under the new folder.
+        ThrowIfClockHeld();
+
+        return Browse(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+    }
 
     public Task TrashDriveItemAsync(string id, CancellationToken cancellationToken) =>
         Browse(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
@@ -1112,6 +1125,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             throw new ServiceException("The file to upload is not there");
         }
 
+        ThrowIfClockHeld();
         var browser = Browser();
 
         return StartTransfer(Path.GetFileName(localPath), TransferDirection.Upload, (progress, ct) => browser.UploadAsync(localPath, parentId, progress, ct));
@@ -1234,7 +1248,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (!_engines.TryGetValue(folder.Id, out var engine))
         {
-            return _backend is null ? FolderStatus.Stopped : FolderStatus.Starting;
+            return _backend is null ? FolderStatus.Stopped : _clockHeld ? FolderStatus.Paused : FolderStatus.Starting;
         }
 
         return engine.Status switch
@@ -1661,13 +1675,121 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         _ = RefreshStorageAsync(backend);
 
+        if (backend.ClockSkew is not null)
+        {
+            HoldForClock(backend);
+
+            return;
+        }
+
+        _clockHeld = false;
         foreach (var folder in _folders.Folders.Where(f => !f.Paused))
         {
             await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private void OnBackendConnectionChanged(object? sender, EventArgs e) => OnChanged();
+    private void OnBackendConnectionChanged(object? sender, EventArgs e)
+    {
+        if (sender is IDriveBackend backend)
+        {
+            _ = FollowClockAsync(backend);
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// While this computer's clock and Proton's differ by more than signatures may be moved, nothing is synced: what is
+    /// signed then is dated wrong, and comes back held as an earlier version, or as not yet valid, for good. Syncing
+    /// starts again once they agree. Called holding <see cref="_changes"/>.
+    /// </summary>
+    private void HoldForClock(IDriveBackend backend)
+    {
+        if (_clockHeld)
+        {
+            return;
+        }
+
+        _clockHeld = true;
+        _logger.LogWarning("This computer's clock and Proton's differ too much: syncing waits until they agree");
+        _ = ProbeClockAsync(backend);
+    }
+
+    /// <summary>Stops or starts syncing as the clocks come to differ, or agree again.</summary>
+    private async Task FollowClockAsync(IDriveBackend backend)
+    {
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_backend != backend || !_backendReady)
+            {
+                return;
+            }
+
+            if (backend.ClockSkew is not null && !_clockHeld)
+            {
+                HoldForClock(backend);
+                await StopEnginesAsync().ConfigureAwait(false);
+            }
+            else if (backend.ClockSkew is null && _clockHeld)
+            {
+                _clockHeld = false;
+                _logger.LogInformation("This computer's clock and Proton's agree again: syncing starts");
+                await StartSyncingAsync(backend, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>While syncing waits for the clocks, Proton is asked now and then, so that its time is known again.</summary>
+    private async Task ProbeClockAsync(IDriveBackend backend)
+    {
+        try
+        {
+            while (_clockHeld && _backend == backend)
+            {
+                await Task.Delay(ClockProbeInterval, _stopping.Token).ConfigureAwait(false);
+                try
+                {
+                    await backend.GetStorageUseAsync(_stopping.Token).WaitAsync(BrowserCallLimit, _stopping.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+                {
+                    // Asked again later; any answer at all gives the time.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+    }
+
+    private void ThrowIfClockHeld()
+    {
+        if (_clockHeld)
+        {
+            throw new ServiceException("This computer's clock is too far from Proton's, so nothing is changed on your Drive until it is set right.");
+        }
+    }
 
     /// <summary>An item on the Drive was held: it is kept, so that it is still listed after a restart.</summary>
     private void OnHeldItemsChanged(object? sender, EventArgs e)
@@ -1774,9 +1896,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task StartEngineAsync(SyncFolder folder, CancellationToken cancellationToken)
     {
         var backend = _backend;
-        if (backend is null || !_backendReady)
+        if (backend is null || !_backendReady || _clockHeld)
         {
-            // Started once the backend is ready.
+            // Started once the backend is ready, and the clocks agree.
             return;
         }
 
