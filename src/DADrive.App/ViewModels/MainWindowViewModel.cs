@@ -8,30 +8,106 @@ using DADrive.Ipc;
 
 namespace DADrive.App.ViewModels;
 
-/// <summary>A held removal, shown across the top of every page until it is answered.</summary>
-public sealed class BannerViewModel(
-    string message,
-    string? actionLabel,
-    IAsyncRelayCommand? action,
-    string detail,
-    string? otherActionLabel = null,
-    IAsyncRelayCommand? otherAction = null)
+/// <summary>
+/// What a banner's button does. With a <paramref name="Question"/> (an action that removes or overwrites), a click asks
+/// it first, and only the answer "yes" does it.
+/// </summary>
+public sealed record BannerAction(string Label, Func<Task> Run, string? Question = null);
+
+/// <summary>
+/// Something that needs the user, shown across the top of every page until it is answered. Kept from one state to the
+/// next by its <see cref="Key"/>, so that it stays where it is, with its question open, while the state changes (up to
+/// five times a second).
+/// </summary>
+public sealed partial class BannerViewModel : ObservableObject
 {
-    public string? OtherActionLabel { get; } = otherActionLabel;
+    private BannerAction? _asked;
 
-    public IAsyncRelayCommand? OtherAction { get; } = otherAction;
+    public BannerViewModel(string key)
+    {
+        Key = key;
+        Action = new AsyncRelayCommand(() => StartAsync(Primary));
+        OtherAction = new AsyncRelayCommand(() => StartAsync(Secondary));
+        Confirm = new AsyncRelayCommand(ConfirmAsync);
+        Cancel = new RelayCommand(() => Ask(null));
+    }
 
-    public bool HasOtherAction => OtherAction is not null;
+    public string Key { get; }
 
-    public string Message { get; } = message;
+    [ObservableProperty]
+    public partial string Message { get; set; } = string.Empty;
 
-    public string Detail { get; } = detail;
+    [ObservableProperty]
+    public partial string Detail { get; set; } = string.Empty;
 
-    public string? ActionLabel { get; } = actionLabel;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ActionLabel), nameof(HasAction))]
+    public partial BannerAction? Primary { get; set; }
 
-    public IAsyncRelayCommand? Action { get; } = action;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OtherActionLabel), nameof(HasOtherAction))]
+    public partial BannerAction? Secondary { get; set; }
 
-    public bool HasAction => Action is not null;
+    /// <summary>The question open for an action clicked, as it was when clicked; null when none is.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAsking), nameof(HasAction), nameof(HasOtherAction))]
+    public partial string? Question { get; set; }
+
+    [ObservableProperty]
+    public partial string ConfirmLabel { get; set; } = "Yes";
+
+    public string? ActionLabel => Primary?.Label;
+
+    public string? OtherActionLabel => Secondary?.Label;
+
+    public bool HasAction => Primary is not null && !IsAsking;
+
+    public bool HasOtherAction => Secondary is not null && !IsAsking;
+
+    public bool IsAsking => Question is not null;
+
+    public IAsyncRelayCommand Action { get; }
+
+    public IAsyncRelayCommand OtherAction { get; }
+
+    public IAsyncRelayCommand Confirm { get; }
+
+    public IRelayCommand Cancel { get; }
+
+    private async Task StartAsync(BannerAction? action)
+    {
+        if (action is null)
+        {
+            return;
+        }
+
+        if (action.Question is null)
+        {
+            await action.Run();
+
+            return;
+        }
+
+        // Taken as it is now: a later state does not change what was asked about.
+        Ask(action);
+    }
+
+    private void Ask(BannerAction? action)
+    {
+        _asked = action;
+        ConfirmLabel = action is null ? "Yes" : $"Yes, {char.ToLowerInvariant(action.Label[0])}{action.Label[1..]}";
+        Question = action?.Question;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        var asked = _asked;
+        Ask(null);
+        if (asked is not null)
+        {
+            await asked.Run();
+        }
+    }
 }
 
 public sealed partial class MainWindowViewModel : ViewModelBase
@@ -219,15 +295,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     private void UpdateBanners(ServiceState state)
     {
-        Banners.Clear();
+        var wanted = new List<(string Key, string Message, string Detail, BannerAction? Primary, BannerAction? Secondary)>();
 
         foreach (var held in state.HeldFolderRemovals)
         {
-            Banners.Add(new BannerViewModel(
+            var request = new RemoteIdRequest(held.RemoteFolderId);
+            wanted.Add((
+                "folder-removal:" + held.RemoteFolderId,
                 $"The folder \"{held.Name}\" is missing here, but it was not seen being deleted.",
-                "Remove it from the Drive too",
-                new AsyncRelayCommand(() => ConfirmAsync(Methods.ConfirmFolderRemoval, new RemoteIdRequest(held.RemoteFolderId))),
-                "It stays on your Drive until you say otherwise. If it was deleted by mistake, restore it from the Trash and nothing more happens."));
+                "It stays on your Drive until you say otherwise. If it was deleted by mistake, restore it from the Trash and nothing more happens.",
+                new BannerAction(
+                    "Remove it from the Drive too",
+                    () => ConfirmAsync(Methods.ConfirmFolderRemoval, request),
+                    $"Remove \"{held.Name}\" from your Drive as well? It goes to your Drive's trash, where it can be restored."),
+                null));
         }
 
         foreach (var held in state.HeldMassRemovals)
@@ -250,11 +331,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     "They are kept on this computer as they are until you let this go ahead. Whatever is replaced or removed is moved to the Trash."),
             };
 
-            Banners.Add(new BannerViewModel(
+            // The question names the number held now, and the answer lets that many through, no more.
+            var request = new MassRemovalRequest(held.Direction, held.FolderId, held.Items);
+            wanted.Add((
+                $"mass:{held.Direction}:{held.FolderId}",
                 summary,
-                "Go ahead",
-                new AsyncRelayCommand(() => ConfirmAsync(Methods.ConfirmMassRemoval, new MassRemovalRequest(held.Direction, held.FolderId, held.Items))),
-                details));
+                details,
+                new BannerAction(
+                    "Go ahead",
+                    () => ConfirmAsync(Methods.ConfirmMassRemoval, request),
+                    $"Let the {held.Files} files held so far go ahead? {(toDrive ? "What is removed goes to your Drive's trash." : "What is removed or replaced goes to this computer's Trash.")} Any held after this are asked about again."),
+                null));
         }
 
         // One banner each for the first few damaged files; the rest are counted in one more, so that they cannot fill the window.
@@ -263,43 +350,86 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         var damagedCount = Math.Max(state.DamagedFileCount, damagedFiles.Count);
         foreach (var damaged in damagedFiles.Take(DamagedBanners))
         {
+            var key = $"damaged:{damaged.FolderId}:{damaged.Path}";
             if (damaged.Restoring)
             {
-                Banners.Add(new BannerViewModel(
+                wanted.Add((
+                    key,
                     $"\"{Path.GetFileName(damaged.Path)}\" is being restored from your Drive.",
+                    $"The Drive's copy is downloaded and checked first; the transfer shows how far it is. Until it is done, the file is not uploaded. ({damaged.Path})",
                     null,
-                    null,
-                    $"The Drive's copy is downloaded and checked first; the transfer shows how far it is. Until it is done, the file is not uploaded. ({damaged.Path})"));
+                    null));
                 continue;
             }
 
             var request = new DamagedFileRequest(damaged.FolderId, damaged.Path);
-            Banners.Add(new BannerViewModel(
+            wanted.Add((
+                key,
                 $"\"{Path.GetFileName(damaged.Path)}\" is damaged on this computer.",
-                "Restore from Drive",
-                new AsyncRelayCommand(() => ConfirmAsync(Methods.RestoreDamagedFile, request)),
                 $"{damaged.Problem} Restore puts the Drive's copy back and moves the damaged one to the Trash. Until you choose, it is not uploaded. ({damaged.Path})",
-                "Keep this version",
-                new AsyncRelayCommand(() => ConfirmAsync(Methods.KeepDamagedFile, request))));
+                new BannerAction(
+                    "Restore from Drive",
+                    () => ConfirmAsync(Methods.RestoreDamagedFile, request),
+                    "Put the Drive's copy back? The file here is moved to the Trash."),
+                new BannerAction(
+                    "Keep this version",
+                    () => ConfirmAsync(Methods.KeepDamagedFile, request),
+                    "Keep the file here as it is, and upload it? Your Drive keeps the version before as an earlier version.")));
         }
 
         if (damagedCount > DamagedBanners)
         {
-            Banners.Add(new BannerViewModel(
+            wanted.Add((
+                "damaged:more",
                 $"{damagedCount - DamagedBanners} more files are damaged on this computer.",
+                "Each is held, not uploaded, until you choose for it; they are shown here as you deal with those above. The copies on your Drive are not affected.",
                 null,
-                null,
-                "Each is held, not uploaded, until you choose for it; they are shown here as you deal with those above. The copies on your Drive are not affected."));
+                null));
         }
 
         var heldCount = Math.Max(state.HeldDriveItemCount, state.HeldDriveItems?.Count ?? 0);
         if (heldCount > 0)
         {
-            Banners.Add(new BannerViewModel(
+            wanted.Add((
+                "held-items",
                 heldCount == 1 ? "An item on your Drive could not be read or verified, and is held." : $"{heldCount} items on your Drive could not be read or verified, and are held.",
+                "DA Drive does not sync them, and nothing on this computer was changed. They may be old items signed with a key you no longer have, or Proton's server may be misbehaving. They are listed on the Account page and marked on the Drive page.",
                 null,
-                null,
-                "DA Drive does not sync them, and nothing on this computer was changed. They may be old items signed with a key you no longer have, or Proton's server may be misbehaving. They are listed on the Account page and marked on the Drive page."));
+                null));
+        }
+
+        // Updated in place: a banner stays where it is, with its question open, while what it says changes.
+        for (var i = Banners.Count - 1; i >= 0; i--)
+        {
+            if (!wanted.Exists(w => w.Key == Banners[i].Key))
+            {
+                Banners.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var (key, message, detail, primary, secondary) = wanted[i];
+            var at = Banners.ToList().FindIndex(b => b.Key == key);
+            BannerViewModel banner;
+            if (at < 0)
+            {
+                banner = new BannerViewModel(key);
+                Banners.Insert(i, banner);
+            }
+            else
+            {
+                banner = Banners[at];
+                if (at != i)
+                {
+                    Banners.Move(at, i);
+                }
+            }
+
+            banner.Message = message;
+            banner.Detail = detail;
+            banner.Primary = primary;
+            banner.Secondary = secondary;
         }
     }
 

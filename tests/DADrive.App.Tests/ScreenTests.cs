@@ -81,11 +81,46 @@ public sealed class ScreenTests
         Assert.Equal("Something needs your attention", model.Overview.Headline);
         Headless.Screenshot(window, "04-held-removals");
 
-        await model.Banners[1].Action!.ExecuteAsync(null);
+        // An answer that removes is asked twice: a click opens the question, and only "yes" tells the service.
+        await model.Banners[1].Action.ExecuteAsync(null);
+        Assert.DoesNotContain(service.Calls, c => c.Method == Methods.ConfirmMassRemoval);
+        Assert.Contains("Let the 412 files held so far go ahead?", model.Banners[1].Question);
+        Headless.Settle();
+        Headless.Screenshot(window, "04a-held-removal-question");
+        await model.Banners[1].Confirm.ExecuteAsync(null);
         Assert.Equal((Methods.ConfirmMassRemoval, (object?)new MassRemovalRequest("ToDrive", 1, 37)), service.Calls[^1]);
 
-        await model.Banners[0].Action!.ExecuteAsync(null);
+        await model.Banners[0].Action.ExecuteAsync(null);
+        model.Banners[0].Cancel.Execute(null);
+        Assert.False(model.Banners[0].IsAsking);
+        Assert.DoesNotContain(service.Calls, c => c.Method == Methods.ConfirmFolderRemoval);
+        await model.Banners[0].Action.ExecuteAsync(null);
+        await model.Banners[0].Confirm.ExecuteAsync(null);
         Assert.Equal((Methods.ConfirmFolderRemoval, (object?)new RemoteIdRequest("taxes")), service.Calls[^1]);
+    });
+
+    /// <summary>
+    /// The state comes up to five times a second: a banner stays the same one, where it was, with its question open,
+    /// and confirming lets through what the question named, not what is held by then.
+    /// </summary>
+    [Fact]
+    public Task A_banners_open_question_survives_new_states_and_answers_what_it_asked() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.NeedsAttention() };
+        var (_, model) = Headless.Open(service);
+        var banner = model.Banners[1];
+
+        await banner.Action.ExecuteAsync(null);
+        service.Set(FakeService.NeedsAttention() with { HeldMassRemovals = [new HeldMassRemovalInfo("ToDrive", 1, 60, 700, DateTime.UtcNow)] });
+        Headless.Settle();
+
+        Assert.Same(banner, model.Banners[1]);
+        Assert.Contains("700+", banner.Message);
+        Assert.Contains("Let the 412 files held so far go ahead?", banner.Question);
+
+        await banner.Confirm.ExecuteAsync(null);
+        await banner.Confirm.ExecuteAsync(null);
+        Assert.Equal([(Methods.ConfirmMassRemoval, (object?)new MassRemovalRequest("ToDrive", 1, 37))], service.Calls.Where(c => c.Method == Methods.ConfirmMassRemoval));
     });
 
     [Fact]
@@ -105,10 +140,14 @@ public sealed class ScreenTests
         Assert.Equal("A file is damaged on this computer; see above.", model.Overview.Detail);
         Headless.Screenshot(window, "04b-damaged-file");
 
-        await banner.Action!.ExecuteAsync(null);
+        await banner.Action.ExecuteAsync(null);
+        Assert.Equal("Put the Drive's copy back? The file here is moved to the Trash.", banner.Question);
+        Assert.Equal("Yes, restore from Drive", banner.ConfirmLabel);
+        await banner.Confirm.ExecuteAsync(null);
         Assert.Equal((Methods.RestoreDamagedFile, (object?)new DamagedFileRequest(1, damaged.Path)), service.Calls[^1]);
 
-        await banner.OtherAction!.ExecuteAsync(null);
+        await banner.OtherAction.ExecuteAsync(null);
+        await banner.Confirm.ExecuteAsync(null);
         Assert.Equal((Methods.KeepDamagedFile, (object?)new DamagedFileRequest(1, damaged.Path)), service.Calls[^1]);
     });
 
