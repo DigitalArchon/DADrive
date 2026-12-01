@@ -80,6 +80,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly Action<IReadOnlyList<WatcherEvent>> _onEvents;
     private readonly ILogger _logger;
     private readonly Dictionary<long, WatchedDirectory> _directories = [];
+
+    /// <summary>
+    /// Every name each file is known under (not its further names), kept by the folders' child tables: finding a file's
+    /// other name then costs a look-up, not a walk over every watched folder, which for a tree of many hard-linked files
+    /// grew with the square of its size.
+    /// </summary>
+    private readonly Dictionary<long, List<(WatchedDirectory Directory, string Name)>> _fileNames = [];
     private readonly Dictionary<long, RecentChange> _recentChanges = [];
     private readonly Dictionary<long, NewFile> _newFiles = [];
 
@@ -185,7 +192,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
 
                 _device = stat.Device;
-                _root = new WatchedDirectory(stat.Id, parentId: 0, name: string.Empty, rootFd);
+                _root = new WatchedDirectory(stat.Id, parentId: 0, name: string.Empty, rootFd, _fileNames);
             }
             catch
             {
@@ -718,6 +725,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         if (isDirectory)
         {
+            KeepFilesWithNamesOutside(id);
             Forget(id);
         }
 
@@ -735,15 +743,18 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// </summary>
     private (WatchedDirectory Directory, string Name)? OwnNameOf(long id, WatchedDirectory exceptDirectory, string exceptName)
     {
-        foreach (var directory in _directories.Values)
+        if (!_fileNames.TryGetValue(id, out var names))
         {
-            foreach (var (name, child) in directory.Children)
+            return null;
+        }
+
+        foreach (var (directory, name) in names)
+        {
+            if (!(directory == exceptDirectory && name == exceptName)
+                && _directories.TryGetValue(directory.Id, out var watched) && watched == directory
+                && TryDescribe(directory, name, out var stat) && stat.Id == id)
             {
-                if (child.Id == id && !child.IsDirectory && !(directory == exceptDirectory && name == exceptName)
-                    && TryDescribe(directory, name, out var stat) && stat.Id == id)
-                {
-                    return (directory, name);
-                }
+                return (directory, name);
             }
         }
 
@@ -783,12 +794,68 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             return;
         }
 
+        if (!previous.IsDirectory && FurtherNameOf(previous.Id) is { } further)
+        {
+            // Replaced here, but the file lives on under a further name: for the engine, it moved there.
+            _furtherNames.Remove(further.Directory.Id, further.Name);
+            Arrive(further.Directory, further.Name, previous.Id, isDirectory: false, WatcherChange.Moved, RelativePath(directory, name), knownStat: null);
+
+            return;
+        }
+
         if (previous.IsDirectory)
         {
+            KeepFilesWithNamesOutside(previous.Id);
             Forget(previous.Id);
         }
 
         Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, previous.Id, directory.Id, name, previous.IsDirectory, Path: RelativePath(directory, name)));
+    }
+
+    /// <summary>
+    /// A folder is leaving whole (removed, moved out, or replaced). A file in it that has a further name outside it lives
+    /// on there: for the engine, it moved there, before the folder goes.
+    /// </summary>
+    private void KeepFilesWithNamesOutside(long directoryId)
+    {
+        var inside = new HashSet<long>();
+        var pending = new Stack<long>([directoryId]);
+        var files = new List<(WatchedDirectory Directory, string Name, long Id)>();
+        while (pending.TryPop(out var id))
+        {
+            if (!inside.Add(id) || !_directories.TryGetValue(id, out var directory))
+            {
+                continue;
+            }
+
+            foreach (var (name, child) in directory.Children)
+            {
+                if (child.IsDirectory)
+                {
+                    pending.Push(child.Id);
+                }
+                else
+                {
+                    files.Add((directory, name, child.Id));
+                }
+            }
+        }
+
+        foreach (var (directory, name, id) in files)
+        {
+            foreach (var (furtherDirectoryId, furtherName) in _furtherNames.Of(id))
+            {
+                if (!inside.Contains(furtherDirectoryId) && _directories.TryGetValue(furtherDirectoryId, out var furtherDirectory)
+                    && TryDescribe(furtherDirectory, furtherName, out var stat) && stat.Id == id)
+                {
+                    _furtherNames.Remove(furtherDirectoryId, furtherName);
+                    directory.Children.Remove(name);
+                    Arrive(furtherDirectory, furtherName, id, isDirectory: false, WatcherChange.Moved, RelativePath(directory, name), knownStat: stat);
+
+                    break;
+                }
+            }
+        }
     }
 
     /// <summary>Takes note of a newly created file without reporting it yet.</summary>
@@ -834,6 +901,17 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 && stat.Id == id
                 && stat.Kind == NodeKind.File)
             {
+                // Given more names while it was held back: it is reported under one, and the others are further names,
+                // so that taking one away later is not taken for removing the file.
+                foreach (var (other, otherName) in _fileNames.GetValueOrDefault(id)?.ToList() ?? [])
+                {
+                    if (!(other == directory && otherName == newFile.Name))
+                    {
+                        other.Children.Remove(otherName);
+                        _furtherNames.Add(other.Id, otherName, id);
+                    }
+                }
+
                 Emit(new WatcherEvent(WatcherChange.CreatedOrMovedTo, id, directory.Id, newFile.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, newFile.Name)));
             }
         }
@@ -1014,7 +1092,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             return null;
         }
 
-        var directory = new WatchedDirectory(id, parent.Id, name, fd);
+        var directory = new WatchedDirectory(id, parent.Id, name, fd, _fileNames);
         _directories[id] = directory;
 
         return directory;
@@ -1041,6 +1119,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
             }
 
+            directory.Children.Clear();
             ForgetFurtherNamesIn(id);
 
             // It may live on outside the tree (moved out): stop its events and give the mark back.
@@ -1060,6 +1139,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         _directories.Clear();
+        _fileNames.Clear();
         _recentChanges.Clear();
         _newFiles.Clear();
         _furtherNames.ScanStarting();
@@ -1231,12 +1311,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
     private sealed class WatchedDirectory
     {
-        public WatchedDirectory(long id, long parentId, string name, SafeFd fd)
+        public WatchedDirectory(long id, long parentId, string name, SafeFd fd, Dictionary<long, List<(WatchedDirectory Directory, string Name)>> fileNames)
         {
             Id = id;
             ParentId = parentId;
             Name = name;
             Fd = fd;
+            Children = new ChildTable(this, fileNames);
         }
 
         public long Id { get; }
@@ -1247,6 +1328,66 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         public SafeFd Fd { get; }
 
-        public Dictionary<string, Child> Children { get; } = new(StringComparer.Ordinal);
+        public ChildTable Children { get; }
+    }
+
+    /// <summary>A folder's entries by name, keeping the watcher's index of each file's names up to date.</summary>
+    private sealed class ChildTable(WatchedDirectory owner, Dictionary<long, List<(WatchedDirectory Directory, string Name)>> fileNames) : IEnumerable<KeyValuePair<string, Child>>
+    {
+        private readonly Dictionary<string, Child> _children = new(StringComparer.Ordinal);
+
+        public IEnumerable<Child> Values => _children.Values;
+
+        public Child this[string name]
+        {
+            set
+            {
+                Remove(name);
+                _children[name] = value;
+                if (!value.IsDirectory)
+                {
+                    if (!fileNames.TryGetValue(value.Id, out var names))
+                    {
+                        names = [];
+                        fileNames[value.Id] = names;
+                    }
+
+                    names.Add((owner, name));
+                }
+            }
+        }
+
+        public bool TryGetValue(string name, out Child child) => _children.TryGetValue(name, out child);
+
+        public bool Remove(string name)
+        {
+            if (!_children.Remove(name, out var child))
+            {
+                return false;
+            }
+
+            if (!child.IsDirectory && fileNames.TryGetValue(child.Id, out var names))
+            {
+                names.Remove((owner, name));
+                if (names.Count == 0)
+                {
+                    fileNames.Remove(child.Id);
+                }
+            }
+
+            return true;
+        }
+
+        public void Clear()
+        {
+            foreach (var name in _children.Keys.ToList())
+            {
+                Remove(name);
+            }
+        }
+
+        public IEnumerator<KeyValuePair<string, Child>> GetEnumerator() => _children.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

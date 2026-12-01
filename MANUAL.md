@@ -117,9 +117,13 @@ are synced to the other. Some details:
     listed, Proton's engine passes on no removal in that sync folder, in either direction.
 - A file with more than one name in a sync folder (a hard link) is synced under one of them,
   the first DA Drive came across; its other names are left alone, and a change made through
-  one of them is synced as a change to the file. If the name it is synced under goes, the file
-  is moved on the Drive to another of its names. Saves that give a file its final name as a
-  second name and then remove the first, as git does, sync as usual.
+  one of them is synced as a change to the file. If the name it is synced under goes (removed,
+  saved over by another file, or its folder removed or moved out), the file is moved on the
+  Drive to another of its names. Saves that give a file its final name as a second name and
+  then remove the first, as git does, sync as usual. After a restart the file may be synced
+  under another of its names, which shows on the Drive as a rename. So a tree of hard-linked
+  copies (`cp -al`, rsnapshot, a pnpm store) syncs each file once, not each copy: keep such
+  trees out of a sync folder if the copies themselves should be on your Drive.
 - **Start a sync folder with one side empty.** Proton's engine knows two files are the same
   only once it has synced them. Where the folder here and its Drive folder already hold a file
   of the same name, it keeps both: the one here is renamed (with "Name clash" in its name) and

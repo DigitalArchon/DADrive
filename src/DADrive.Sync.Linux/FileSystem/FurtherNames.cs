@@ -14,6 +14,9 @@ namespace DADrive.Sync.Linux.FileSystem;
 internal sealed class FurtherNames
 {
     private readonly Dictionary<(long DirectoryId, string Name), long> _names = [];
+
+    /// <summary>The same, by file: looked up for every file that leaves, so it must not mean looking through them all.</summary>
+    private readonly Dictionary<long, HashSet<(long DirectoryId, string Name)>> _byFile = [];
     private readonly Lock _lock = new();
     private TaskCompletionSource _scanned = NewScan();
 
@@ -42,7 +45,7 @@ internal sealed class FurtherNames
     {
         lock (_lock)
         {
-            return [.. _names.Where(n => n.Value == id).Select(n => n.Key)];
+            return _byFile.TryGetValue(id, out var names) ? [.. names] : [];
         }
     }
 
@@ -50,7 +53,15 @@ internal sealed class FurtherNames
     {
         lock (_lock)
         {
+            RemoveLocked((directoryId, name));
             _names[(directoryId, name)] = id;
+            if (!_byFile.TryGetValue(id, out var names))
+            {
+                names = [];
+                _byFile[id] = names;
+            }
+
+            names.Add((directoryId, name));
         }
     }
 
@@ -58,7 +69,7 @@ internal sealed class FurtherNames
     {
         lock (_lock)
         {
-            _names.Remove((directoryId, name));
+            RemoveLocked((directoryId, name));
         }
     }
 
@@ -68,7 +79,19 @@ internal sealed class FurtherNames
         {
             foreach (var key in _names.Keys.Where(k => k.DirectoryId == directoryId).ToList())
             {
-                _names.Remove(key);
+                RemoveLocked(key);
+            }
+        }
+    }
+
+    private void RemoveLocked((long DirectoryId, string Name) key)
+    {
+        if (_names.Remove(key, out var id) && _byFile.TryGetValue(id, out var names))
+        {
+            names.Remove(key);
+            if (names.Count == 0)
+            {
+                _byFile.Remove(id);
             }
         }
     }
@@ -79,6 +102,7 @@ internal sealed class FurtherNames
         lock (_lock)
         {
             _names.Clear();
+            _byFile.Clear();
             if (_scanned.Task.IsCompleted)
             {
                 _scanned = NewScan();

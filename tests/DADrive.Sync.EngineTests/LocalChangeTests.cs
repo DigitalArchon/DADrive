@@ -74,6 +74,76 @@ public sealed class LocalChangeTests
     }
 
     [Fact]
+    public async Task A_name_given_while_a_new_file_is_held_back_keeps_the_file_on_the_drive_when_the_other_goes()
+    {
+        await using var h = await EngineHarness.StartAsync();
+        await h.ConvergeAsync();
+
+        // A second name at once, while the new file is still held back.
+        h.WriteLocal("a.txt", "a");
+        Linux.Tests.TestFolder.HardLink(h.Local("a.txt"), h.Local("b.txt"));
+        await h.WaitUntilAsync(() => h.Drive.Snapshot().Count == 1, "the file uploaded under one of its names");
+        var synced = h.Drive.Snapshot().Keys.Single();
+        var id = h.Drive.IdOf(synced);
+        var other = synced == "a.txt" ? "b.txt" : "a.txt";
+
+        // The name it was synced under goes: the file is still here, under the other.
+        File.Delete(h.Local(synced));
+        await h.WaitUntilAsync(() => h.Drive.IdOf(other) == id, "the file moved to the name left");
+        await h.SettleAsync();
+        Assert.Equal([other], h.Drive.Snapshot().Keys);
+        Assert.Empty(h.Drive.TrashSnapshot());
+    }
+
+    [Fact]
+    public async Task A_file_saved_over_by_a_rename_lives_on_under_its_further_name()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("project"));
+            x.WriteLocal("project/x.txt", "old");
+        });
+        await h.ConvergeAsync();
+        var id = h.Drive.IdOf("project/x.txt");
+
+        // As "cp -al project backup" leaves it: the backup's name is a further name.
+        Directory.CreateDirectory(h.Local("backup"));
+        Linux.Tests.TestFolder.HardLink(h.Local("project", "x.txt"), h.Local("backup", "x.txt"));
+        await h.SettleAsync();
+
+        // An editor saves by writing a new file and renaming it over the old one.
+        File.WriteAllText(h.Local("project", "x.txt.new"), "new");
+        File.Move(h.Local("project", "x.txt.new"), h.Local("project", "x.txt"), overwrite: true);
+
+        await h.WaitUntilAsync(
+            () => h.Drive.Snapshot().GetValueOrDefault("backup/x.txt") == "old" && h.Drive.Snapshot().GetValueOrDefault("project/x.txt") == "new",
+            "both on the Drive, each under its name");
+        Assert.Equal(id, h.Drive.IdOf("backup/x.txt"));
+        Assert.Empty(h.Drive.TrashSnapshot());
+    }
+
+    [Fact]
+    public async Task A_file_in_a_folder_moved_out_whole_lives_on_under_its_further_name_inside()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("project"));
+            Directory.CreateDirectory(x.Local("keep"));
+            x.WriteLocal("project/x.txt", "x");
+        });
+        await h.ConvergeAsync();
+        var id = h.Drive.IdOf("project/x.txt");
+        Linux.Tests.TestFolder.HardLink(h.Local("project", "x.txt"), h.Local("keep", "x.txt"));
+        await h.SettleAsync();
+
+        Directory.Move(h.Local("project"), Path.Combine(Path.GetDirectoryName(h.LocalRoot)!, "project elsewhere"));
+
+        await h.WaitUntilAsync(() => h.Drive.IdOf("keep/x.txt") == id && h.Drive.IdOf("project") is null, "the file moved to the name left, the folder gone");
+        Assert.Equal("x", h.Drive.Snapshot()["keep/x.txt"]);
+        Assert.DoesNotContain("project/x.txt", h.Drive.TrashSnapshot().Keys);
+    }
+
+    [Fact]
     public async Task Saving_a_file_the_way_editors_do_becomes_a_new_version_of_the_same_remote_file()
     {
         await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("notes.md", "version 1"));
