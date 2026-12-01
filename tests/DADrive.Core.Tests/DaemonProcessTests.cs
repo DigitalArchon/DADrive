@@ -117,7 +117,14 @@ public sealed class DaemonProcessTests : IDisposable
         Assert.False(state.Account.SignInInProgress);
         Assert.Contains("keyring", state.Problem, StringComparison.Ordinal);
 
-        await client.CallAsync(Methods.Quit, cancellationToken: Ct);
+        try
+        {
+            await client.CallAsync(Methods.Quit, cancellationToken: Ct);
+        }
+        catch (ServiceUnavailableException)
+        {
+            // Gone before its answer got out: it quit, which is what was asked.
+        }
     }
 
     [Fact]
