@@ -82,7 +82,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public string AccountId => _account.UserId;
 
-    public string AccountName => _account.Name;
+    public string AccountName => ProtonBackendProvider.ShownName(_account.Name);
 
     public string VolumeId => _account.VolumeId;
 

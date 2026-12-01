@@ -35,6 +35,19 @@ public sealed class DisplayTextTests
         }
     }
 
+    /// <summary>Two names that look the same must not be: characters that show as nothing are made visible.</summary>
+    [Fact]
+    public void Characters_that_show_as_nothing_are_made_visible_but_joiners_scripts_need_are_left()
+    {
+        foreach (var invisible in "\u00AD\u180E\u200B\u2060\u2061\u2062\u2063\u2064\uFEFF")
+        {
+            Assert.Equal("invoice\uFFFD.pdf", DisplayText.Safe($"invoice{invisible}.pdf"));
+        }
+
+        const string family = "\U0001F468\u200D\U0001F469\u200D\U0001F467 photos";
+        Assert.Same(family, DisplayText.Safe(family));
+    }
+
     /// <summary>Padded out, a name would show only its start; cut in the middle, its real ending shows.</summary>
     [Fact]
     public void A_very_long_name_is_cut_in_the_middle_so_that_its_extension_shows()

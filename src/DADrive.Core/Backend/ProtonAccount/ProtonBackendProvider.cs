@@ -230,7 +230,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
 
         var volume = await MainVolumeAsync(api, cancellationToken).ConfigureAwait(false);
 
-        return new ProtonAccountRecord(user.Id, user.EmailAddress, volume.Id, volume.RootShareId, volume.RootLinkId);
+        return new ProtonAccountRecord(user.Id, ShownName(user.EmailAddress), volume.Id, volume.RootShareId, volume.RootLinkId);
     }
 
     /// <summary>
@@ -252,5 +252,19 @@ public sealed class ProtonBackendProvider : IBackendProvider
         }
 
         return await volumes.CreateMainVolumeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The account's name as shown: the address the server gives, unsigned, so taken only if it looks like one. Anything
+    /// else (text of the server's choosing, or one too long to be an address) is not shown.
+    /// </summary>
+    internal static string ShownName(string? address)
+    {
+        var plausible = address is { Length: > 2 and <= 254 }
+            && address.Count(c => c == '@') == 1
+            && address.IndexOf('@') is > 0 and var at && at < address.Length - 1
+            && !address.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c > '\u007E' && !char.IsLetterOrDigit(c));
+
+        return plausible ? address! : "Your Proton account";
     }
 }

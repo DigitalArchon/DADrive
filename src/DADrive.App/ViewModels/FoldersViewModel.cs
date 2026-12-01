@@ -229,7 +229,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             var local = preview.LocalItems == 0 ? "is empty" : $"has {(preview.LocalCountCapped ? "more than " : string.Empty)}{preview.LocalItems} item{(preview.LocalItems == 1 ? string.Empty : "s")}";
             var remote = preview.RemoteItems == 0 ? "is empty" : $"has {(preview.RemoteCountCapped ? "at least " : string.Empty)}{preview.RemoteItems} item{(preview.RemoteItems == 1 ? string.Empty : "s")} at its top level";
 
-            PreviewText = $"The local folder {local}, and \"{Picker.CurrentName}\" on your Drive {remote}. "
+            PreviewText = $"The local folder {local}, and \"{DisplayText.Name(Picker.CurrentName)}\" on your Drive {remote}. "
                 + (preview.LocalItems > 0 && preview.RemoteItems > 0
                     ? "They will be merged: nothing is deleted on either side, and where both have a file of the same name, both versions are kept."
                     : "Whatever is on one side will be copied to the other.")

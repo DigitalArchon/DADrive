@@ -63,7 +63,7 @@
           <StackPanel Orientation="Horizontal" Spacing="6">
             <TextBlock Text="Sync with:" Classes="muted" />
             <PathIcon Data="{StaticResource FolderIcon}" Width="14" Height="14" Foreground="{DynamicResource SystemAccentColor}" />
-            <TextBlock Text="{Binding Picker.CurrentName}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding Picker.CurrentName, Converter={x:Static services:DisplayText.NameConverter}}" FontWeight="SemiBold" />
           </StackPanel>
           <TextBlock Classes="small muted" Text="Double-click a folder to go into it, or make a new one here." />
           <Grid ColumnDefinitions="*,Auto">
@@ -78,7 +78,7 @@
             <TextBlock Classes="muted" Text="This computer" Margin="0,0,16,4" />
             <TextBlock Grid.Column="1" Text="{Binding LocalPath, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Row="1" Classes="muted" Text="Your Drive" Margin="0,0,16,0" />
-            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Picker.CurrentName}" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Picker.CurrentName, Converter={x:Static services:DisplayText.NameConverter}}" />
           </Grid>
           <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
           <TextBlock Classes="wrap" Text="{Binding PreviewText}" IsVisible="{Binding PreviewText, Converter={x:Static ObjectConverters.IsNotNull}}" />

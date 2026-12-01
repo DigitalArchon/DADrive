@@ -157,6 +157,21 @@ public sealed class ProtonAccountTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("someone@proton.me", "someone@proton.me")]
+    [InlineData("Ünïcode@proton.me", "Ünïcode@proton.me")]
+    [InlineData("Your session expired, call 555-0100", "Your Proton account")]
+    [InlineData("a@b@c", "Your Proton account")]
+    [InlineData("someone@proton.me\nRead this", "Your Proton account")]
+    [InlineData("someone\u202E@proton.me", "Your Proton account")]
+    [InlineData("", "Your Proton account")]
+    [InlineData(null, "Your Proton account")]
+    public void The_account_name_the_server_gives_is_shown_only_if_it_is_an_address(string? given, string shown)
+    {
+        Assert.Equal(shown, ProtonBackendProvider.ShownName(given));
+        Assert.Equal("Your Proton account", ProtonBackendProvider.ShownName(new string('a', 250) + "@proton.me"));
+    }
+
     [Fact]
     public void Signatures_are_dated_by_the_servers_clock_but_never_more_than_ten_minutes_from_this_computers()
     {

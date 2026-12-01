@@ -55,7 +55,15 @@ public static class DisplayText
         return string.Concat(safe.AsSpan(0, LongestName - Tail - 1), "…", safe.AsSpan(safe.Length - Tail));
     }
 
-    private static bool IsHidden(char c) => IsDirectionControl(c) || char.IsControl(c) || c is '\u2028' or '\u2029';
+    private static bool IsHidden(char c) => IsDirectionControl(c) || IsInvisible(c) || char.IsControl(c) || c is '\u2028' or '\u2029';
+
+    /// <summary>
+    /// Characters that show as nothing, so that two names that look the same can differ ("invoice.pdf" and one with a
+    /// zero-width space in it): zero-width spaces, word joiners, the byte order mark, the soft hyphen, invisible
+    /// operators. Joiners that scripts and emoji need (U+200C, U+200D) are left.
+    /// </summary>
+    private static bool IsInvisible(char c) =>
+        c is '\u00AD' or '\u180E' or '\u200B' or (>= '\u2060' and <= '\u2064') or '\uFEFF';
 
     /// <summary>
     /// The Unicode controls that change the direction of the text around them (embeddings, overrides and isolates), and
