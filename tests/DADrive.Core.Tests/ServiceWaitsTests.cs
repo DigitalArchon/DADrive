@@ -103,10 +103,12 @@ public sealed class ServiceWaitsTests
                 stuck.Add(service.StartUpload(pipe, root));
             }
 
+            // Once all three have their places, a real upload has to wait.
+            await drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.InProgress) == 3, "the three stuck");
             var real = Path.Combine(folder, "real.bin");
             await ProtonDriveHarness.WriteOldAsync(real, "a real file");
             var waiting = service.StartUpload(real, root);
-            await drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.InProgress) == 3, "the three stuck");
+            await Task.Delay(TimeSpan.FromSeconds(1), Ct);
             Assert.Equal(ActivityStatus.Waiting, service.GetState().Transfers.Single(t => t.Id == waiting).Status);
 
             // Cancelled: shown as stopped at once, and within seconds their places go to the transfer that was waiting.

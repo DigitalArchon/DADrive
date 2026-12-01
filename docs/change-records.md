@@ -110,6 +110,10 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   saved list until the gate has seen the item pass (or held it again), and is passed on again
   every five minutes and at start until then, for an hour at most: a fetch that fails, or a
   stop before the next poll, does not lose it.
+- **A newly held change** has the other computers' records read again some seconds later (twice
+  the write delay and the read delay: time for the computer that made it to have written its
+  record), whether or not the change feed shows a record file written: a computer that began
+  watching the feed just after that write would otherwise wait for the five-minute reading.
 - **Accepting** names the change by a token of the state shown (place, name, version, kind).
   A held item whose state changes is a new change with a new token and a new waiting time; an
   answer for the old one is refused.
