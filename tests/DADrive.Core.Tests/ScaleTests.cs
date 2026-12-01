@@ -35,6 +35,7 @@ public sealed class ScaleTests : IDisposable
         var work = Environment.GetEnvironmentVariable("DADRIVE_SCALE_DIR") is { Length: > 0 } given ? given : _drive.Folder.Combine("scale");
         var local = Directory.CreateDirectory(Path.Combine(work, "Sync here")).FullName;
         _drive.Proton.Drive.BlobDirectory = Directory.CreateDirectory(Path.Combine(work, "drive-blocks")).FullName;
+        _drive.Proton.RecordRequests = false;
 
         var (written, folders) = await WriteTreeAsync(local, files, bytes);
         Note($"wrote {files} files ({written / 1e9:0.0} GB) in {folders} folders");

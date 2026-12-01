@@ -57,6 +57,9 @@ internal sealed class FakeProton : HttpMessageHandler
 
     public ConcurrentQueue<Request> Requests { get; } = new();
 
+    /// <summary>Whether requests are kept in <see cref="Requests"/>. Off for a test of size: they hold every block uploaded.</summary>
+    public bool RecordRequests { get; set; } = true;
+
     public ConcurrentQueue<string> Unexpected { get; } = new();
 
     public string AccessToken { get; private set; } = "access-1";
@@ -111,14 +114,17 @@ internal sealed class FakeProton : HttpMessageHandler
     {
         var bytes = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         var body = request.Content is null ? null : Encoding.UTF8.GetString(bytes);
-        Requests.Enqueue(new Request(
-            request.Method,
-            request.RequestUri!,
-            Header(request, "x-pm-appversion"),
-            Header(request, "User-Agent"),
-            request.Headers.Authorization?.ToString(),
-            Header(request, "x-pm-uid"),
-            body));
+        if (RecordRequests)
+        {
+            Requests.Enqueue(new Request(
+                request.Method,
+                request.RequestUri!,
+                Header(request, "x-pm-appversion"),
+                Header(request, "User-Agent"),
+                request.Headers.Authorization?.ToString(),
+                Header(request, "x-pm-uid"),
+                body));
+        }
 
         var path = request.RequestUri!.AbsolutePath;
         var route = (request.Method.Method, path);
