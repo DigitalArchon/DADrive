@@ -98,6 +98,12 @@ public interface IDriveBackend : IAsyncDisposable
         remove { }
     }
 
+    /// <summary>
+    /// How far the Drive's servers' time is from this computer's, when that is more than signatures may be moved by; null
+    /// when it is within that, or not known.
+    /// </summary>
+    TimeSpan? ClockSkew => null;
+
     /// <summary>Lists again the items held when the service last ran (they are still not synced). Raises no event.</summary>
     void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items)
     {

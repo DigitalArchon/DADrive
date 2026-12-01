@@ -158,6 +158,45 @@ public sealed class ProtonAccountTests : IDisposable
     }
 
     [Fact]
+    public void Signatures_are_dated_by_the_servers_clock_but_never_more_than_ten_minutes_from_this_computers()
+    {
+        var local = new FixedTime(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+        var clock = new ProtonClock(local);
+
+        // Before any answer: this computer's time.
+        Assert.Equal(local.Now, clock.GetUtcNow());
+        Assert.Null(clock.Skew);
+
+        // A server a little ahead: its time, as Proton's apps check against it.
+        clock.Observe(local.Now.AddMinutes(3));
+        Assert.Equal(local.Now.AddMinutes(3), clock.GetUtcNow());
+        Assert.False(clock.IsSkewed);
+
+        // A server far off, either way: moved by ten minutes at most, and reported.
+        clock.Observe(local.Now.AddHours(2));
+        Assert.Equal(local.Now.AddMinutes(10), clock.GetUtcNow());
+        Assert.True(clock.IsSkewed);
+        clock.Observe(local.Now.AddYears(-3));
+        Assert.Equal(local.Now.AddMinutes(-10), clock.GetUtcNow());
+        Assert.True(clock.IsSkewed);
+    }
+
+    [Fact]
+    public async Task OpenPGP_signs_and_checks_at_DA_Drives_clock_not_the_servers()
+    {
+        await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance);
+
+        Assert.Same(ProtonClock.Shared, Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride);
+    }
+
+    private sealed class FixedTime(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
     public async Task No_client_follows_a_redirect()
     {
         // Followed inside the handler, a redirect would go wherever the server says, past the check that lets requests go

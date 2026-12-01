@@ -591,6 +591,10 @@ All the hardening comes before any trial run on a real account. In order:
    and its `AddressKeyFlags` enum gives the third flag the value 3, overlapping the first two.)
 2. Overlapping Drive folders refused, as overlapping local ones are.
 3. Phase 3: signature times, name swaps and rollbacks, file version rollbacks, name hashes, metadata, bidi controls.
+   The clock is settled first (review H1, done 2026-12-01): OpenPGP dates and checks at Proton's servers' time, as
+   Proton's apps expect (they allow no difference at all), but never more than ten minutes from this computer's clock
+   (`ProtonClock`); a greater difference is shown to the user. So a server can move signature times by ten minutes at
+   most, which is the resolution Phase 3b's comparisons of signature times can rely on.
 4. Phase 5: the guards, and the audit of write-backs the server can trigger.
 5. Every encrypted block checked in full before upload (integrity plan).
 

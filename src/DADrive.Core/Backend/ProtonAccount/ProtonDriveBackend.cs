@@ -99,6 +99,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items) => _api.HeldItems.Restore(items);
 
+    public TimeSpan? ClockSkew => ProtonClock.Shared.IsSkewed ? ProtonClock.Shared.Skew : null;
+
     internal ProtonApi Api => _api;
 
     /// <summary>Marks the session as started (just signed in).</summary>

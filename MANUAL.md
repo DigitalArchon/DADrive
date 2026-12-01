@@ -382,6 +382,11 @@ the settings for the corruption check.
   matters.
 - **Name swaps within a folder** can be detected, not prevented, without a change to Proton's
   format.
+- **The time signatures carry.** Proton's apps date and check signatures by Proton's servers'
+  clock, and allow no difference, so DA Drive does too, to stay readable by them. Proton's own
+  code takes that time as the server gives it; DA Drive never lets it move more than ten
+  minutes from your computer's clock, and says so when they differ by more. A server can shift
+  signature times by ten minutes at most. Keep your computer's clock set automatically.
 - **Your own computer.** DA Drive cannot protect files from someone who controls your
   computer or your user account.
 - **DA Drive itself.** You are trusting this app. It is open source, its build is

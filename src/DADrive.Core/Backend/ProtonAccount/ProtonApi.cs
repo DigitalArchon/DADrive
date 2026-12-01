@@ -66,8 +66,8 @@ internal sealed class ProtonApi : IAsyncDisposable
     public const string UserAgent = $"DADrive/{Version} (Linux)";
 
     /// <summary>
-    /// The time OpenPGP uses: Proton's servers' clock, from the Date of their latest answer. Proton's code makes it
-    /// the process-wide default, so it is one for the whole process, kept up to date by every API layer made here.
+    /// Proton's own clock for OpenPGP: the servers' time, as it comes. Proton's code needs one registered, and makes it
+    /// the process-wide default when the API layer starts; DA Drive then puts its <see cref="ProtonClock"/> in its place.
     /// </summary>
     private static readonly CryptographyTimeProvider ServerTime = new();
 
@@ -155,6 +155,9 @@ internal sealed class ProtonApi : IAsyncDisposable
             // supplied the address (the server does, for file storage).
             builder.AdditionalHandlers.Insert(0, new HttpsToProtonOnly());
 
+            // Every answer's time, for the clock OpenPGP uses (within an allowance of this computer's).
+            builder.AdditionalHandlers.Insert(1, new ProtonClockHandler(ProtonClock.Shared));
+
             if (settings.TestNetwork is { } network)
             {
                 builder.PrimaryHandler = network();
@@ -180,6 +183,10 @@ internal sealed class ProtonApi : IAsyncDisposable
 
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
         provider.InitializeApiClients();
+
+        // Proton's code has just made its server clock the time OpenPGP signs and checks at, for the whole process; DA
+        // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
+        Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
         return new ProtonApi(provider, heldItems);
     }

@@ -359,7 +359,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
             // the user signs in again, and the reason is the problem to show.
             var signedOutWithFolders = _backend is null && folders.Count > 0;
-            string?[] problems = [_foldersNotice, _settingsNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null];
+            string?[] problems = [_foldersNotice, _settingsNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem()];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
             // The first few only, with how many there are: the state's size must not depend on what a server can cause.
@@ -402,6 +402,20 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _damaged.Count,
                 allHeldItems.Count);
         }
+    }
+
+    /// <summary>What to say when this computer's clock and Proton's differ by more than signatures may be moved; called under the lock.</summary>
+    private string? ClockProblem()
+    {
+        if (_backend?.ClockSkew is not { } skew)
+        {
+            return null;
+        }
+
+        var minutes = (int)Math.Round(skew.Duration().TotalMinutes);
+        var how = skew > TimeSpan.Zero ? "behind" : "ahead of";
+
+        return $"This computer's clock is about {minutes} minutes {how} Proton's. Signatures are dated within ten minutes of this computer's time, so files synced elsewhere may be held as not checking out. Set the clock to the right time (\"set automatically\" in your desktop's settings).";
     }
 
     private static string Describe(IntegrityProblem problem) => problem switch
