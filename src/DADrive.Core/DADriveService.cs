@@ -49,6 +49,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long the preview of a new sync folder counts the Drive folder's items.</summary>
     private static readonly TimeSpan PreviewReadLimit = TimeSpan.FromSeconds(20);
 
+    /// <summary>How long the folder chosen to sync may take to be looked at: a share that has not answered by then is gone.</summary>
+    private static readonly TimeSpan LocalCheckLimit = TimeSpan.FromSeconds(10);
+
     /// <summary>How long the Drive may take, in all, to answer what is checked before a folder is added (the app waits 90 s).</summary>
     private static readonly TimeSpan DriveChecksLimit = TimeSpan.FromSeconds(45);
 
@@ -764,7 +767,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     public async Task<FolderPreview> PreviewFolderAsync(string localPath, string remoteFolderId, CancellationToken cancellationToken)
     {
-        var problem = CheckNewFolder(localPath, remoteFolderId, out _)
+        var (localProblem, _) = await CheckNewFolderWithinAsync(localPath, remoteFolderId, cancellationToken).ConfigureAwait(false);
+        var problem = localProblem
             ?? await CheckDriveFolderOverlapAsync(remoteFolderId, cancellationToken).ConfigureAwait(false);
         if (problem is not null)
         {
@@ -842,7 +846,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Every question to the Drive within one limit, well inside what the app waits.
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(DriveChecksLimit);
-            var problem = CheckNewFolder(localPath, remoteFolderId, out var root)
+            var (localProblem, root) = await CheckNewFolderWithinAsync(localPath, remoteFolderId, cancellationToken).ConfigureAwait(false);
+            var problem = localProblem
                 ?? await CheckDriveFolderOverlapAsync(remoteFolderId, budget.Token).ConfigureAwait(false);
             if (problem is not null)
             {
@@ -1372,6 +1377,23 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Why a folder cannot be synced with a Drive folder, or null if it can.</summary>
+    /// <summary>
+    /// <see cref="CheckNewFolder"/>, given up after a few seconds: the folder may be on a network share that no longer
+    /// answers, and every other change waits while this one is being made. A check given up is left to finish on its own.
+    /// </summary>
+    private async Task<(string? Problem, SyncRootIdentity Root)> CheckNewFolderWithinAsync(string localPath, string remoteFolderId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Task.Run(() => (CheckNewFolder(localPath, remoteFolderId, out var root), root), CancellationToken.None)
+                .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return ("That folder did not answer in time (is it on a network share that is gone?).", new SyncRootIdentity(localPath, 0));
+        }
+    }
+
     private string? CheckNewFolder(string localPath, string remoteFolderId, out SyncRootIdentity root)
     {
         root = new SyncRootIdentity(localPath, 0);
