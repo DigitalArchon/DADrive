@@ -22,6 +22,12 @@ public sealed record RemovalBrakeOptions
     public int Threshold { get; init; } = 100;
 
     public TimeSpan Window { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// The most that may go without asking within a day: ten times <see cref="Threshold"/>. Below the threshold in every
+    /// window, a steady trickle would otherwise never be asked about (a hundred every ten minutes is fourteen thousand a day).
+    /// </summary>
+    public int DailyLimit => (int)Math.Min(int.MaxValue, Threshold * 10L);
 }
 
 /// <summary>A mass removal in one direction and one sync folder, held until the user answers.</summary>
@@ -72,6 +78,9 @@ internal sealed class RemovalBrake
 
     /// <summary>How long a held removal is shown after the engine last asked for it. The engine asks again every minute or so.</summary>
     internal static readonly TimeSpan ShownFor = TimeSpan.FromMinutes(15);
+
+    /// <summary>What the daily limit counts over.</summary>
+    private static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
     /// <summary>How long a held removal the engine no longer asks for is kept.</summary>
     internal static readonly TimeSpan KeptFor = TimeSpan.FromDays(1);
@@ -187,7 +196,9 @@ internal sealed class RemovalBrake
             return decided.Value;
         }
 
-        if (!IsEngaged && _admitted.Values.Sum(a => a.Weight) + weight <= Options.Threshold)
+        var recent = _admitted.Values.Where(a => a.At >= now - Options.Window).Sum(a => (long)a.Weight);
+        var today = _admitted.Values.Sum(a => (long)a.Weight);
+        if (!IsEngaged && recent + weight <= Options.Threshold && today + weight <= Options.DailyLimit)
         {
             _admitted[key] = (now, weight);
             Version++;
@@ -242,7 +253,8 @@ internal sealed class RemovalBrake
 
     private void Prune(DateTime now)
     {
-        var cutoff = now - Options.Window;
+        // What went through is kept a day, for the daily limit; the window counts its own part of it.
+        var cutoff = now - Day;
         foreach (var key in _admitted.Where(a => a.Value.At < cutoff).Select(a => a.Key).ToList())
         {
             _admitted.Remove(key);

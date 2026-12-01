@@ -124,7 +124,8 @@ kept: one under its own name and one renamed. Nothing is overwritten.
 
 - **Many removals at once**: how many files may be removed or replaced in one sync folder, and
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
-  100 files within 10 minutes).
+  100 files within 10 minutes). Ten times that number within a day is asked about too, however
+  spread out. A very high number turns this protection off in practice.
 - **Change journal** (off by default): see [the change journal](#the-change-journal).
 - **Detailed log** (off by default): see [Logs](#logs).
 

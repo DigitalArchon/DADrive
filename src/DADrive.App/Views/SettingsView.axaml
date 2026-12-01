@@ -54,7 +54,7 @@
           <StackPanel Spacing="12">
             <TextBlock Classes="h2" Text="Many removals or replacements at once" />
             <TextBlock Classes="wrap muted"
-                       Text="When many files are removed or replaced in a short time, on either side of a sync folder, DA Drive holds the rest back and asks before passing them on. Files inside a removed folder count. Going ahead lets through what you were shown; counting then starts again." />
+                       Text="When many files are removed or replaced in a short time, on either side of a sync folder, DA Drive holds the rest back and asks before passing them on. Files inside a removed folder count. Going ahead lets through what you were shown; counting then starts again. Ten times the number within a day is asked about too, however spread out; a very high number turns this protection off in practice." />
             <Grid ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
               <TextBlock Text="Ask when more than" VerticalAlignment="Center" />
               <NumericUpDown Grid.Column="1" Value="{Binding Threshold}" Minimum="1" Maximum="1000000" Increment="10" FormatString="0" Width="150" />

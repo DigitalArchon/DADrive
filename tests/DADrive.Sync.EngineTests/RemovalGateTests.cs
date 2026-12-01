@@ -290,7 +290,7 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
-    public async Task Removals_spread_over_more_than_the_window_never_engage_the_brake()
+    public async Task Removals_spread_over_more_than_the_window_do_not_engage_the_brake_below_the_daily_limit()
     {
         for (var i = 0; i < 100; i++)
         {
@@ -299,6 +299,26 @@ public sealed class RemovalGateTests : IDisposable
         }
 
         Assert.Empty(_askedAboutMass);
+    }
+
+    [Fact]
+    public async Task Removals_spread_out_still_stop_at_ten_times_the_limit_in_a_day()
+    {
+        // Under the limit in every window, but not without end: a hundred (ten times ten) in a day, then a question.
+        for (var i = 0; i < 100; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(11));
+            Assert.Null(await RemoteFile($"file-{i}"));
+        }
+
+        _time.Advance(TimeSpan.FromMinutes(11));
+        Assert.NotNull(await RemoteFile("file-100"));
+        Assert.Single(_askedAboutMass);
+
+        // A day on, counting starts again.
+        Confirm(RemovalDirection.ToDrive);
+        _time.Advance(TimeSpan.FromHours(25));
+        Assert.Null(await RemoteFile("file-101"));
     }
 
     [Fact]
