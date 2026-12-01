@@ -773,6 +773,50 @@ public sealed class HostileServerMetadataTests : HostileServerTestsBase
     }
 
     [Fact]
+    [Trait("Attack", "D2")]
+    public async Task An_earlier_name_put_back_is_held_when_the_next_sign_in_starts_the_very_moment_the_session_ends()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var (fileId, _) = await UploadAsync(service, remote, "Q1.ods", blocks: 1);
+        await Drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Q1.ods")), "the file synced");
+        var file = Server.Find(fileId)!;
+        var folder = Server.Find(remote)!;
+        using var addressKey = Drive.Proton.UnlockedAddressKey();
+
+        file.Name = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("Q1 final.ods"), addressKey);
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await Drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Q1 final.ods")), "the rename synced");
+
+        // The earlier name is ready on the server, genuinely signed, hours older; then it ends the session.
+        var earlier = ServerCrypto.EncryptToLocked(folder.NodeKey, Encoding.UTF8.GetBytes("Q1.ods"), addressKey, DateTimeOffset.UtcNow.AddHours(-3));
+        Drive.Proton.SessionRevoked = true;
+
+        // The next sign-in starts the instant DA Drive shows the session as ended: while the ended session is still
+        // being closed here, and what it had seen signed is on its way to being saved. The sign-in must not start
+        // from the record as it was before that.
+        var waited = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (service.GetState().Account.SignedIn)
+        {
+            Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(waited) < TimeSpan.FromSeconds(60), "the session did not end");
+            Thread.SpinWait(50);
+        }
+
+        Drive.Proton.SessionRevoked = false;
+        await service.BeginSignInAsync();
+        file.Name = earlier;
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await Drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        Drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await Drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
+
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the earlier name held");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.True(File.Exists(Path.Combine(local, "Q1 final.ods")));
+        Assert.False(File.Exists(Path.Combine(local, "Q1.ods")));
+    }
+
+    [Fact]
     [Trait("Attack", "D1")]
     public async Task D1_two_names_swapped_are_held_on_the_item_given_the_older_name()
     {

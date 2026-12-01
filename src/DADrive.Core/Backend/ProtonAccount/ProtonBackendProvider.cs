@@ -141,6 +141,17 @@ public sealed class ProtonBackendProvider : IBackendProvider
     {
         if (backend is ProtonDriveBackend proton)
         {
+            // What was seen signed up to now is saved first, before anything waits on Proton: it is what a server that
+            // ends sessions on purpose would have this computer forget, and the goodbye below is the server's to delay.
+            try
+            {
+                await proton.Api.SignatureTimes.SaveAsync(CancellationToken.None).WaitAsync(AbandonLimit, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogWarning("The record of signature times was not saved in time as the session ended");
+            }
+
             await proton.SignOutAsync(SignOutLimit).ConfigureAwait(false);
         }
 

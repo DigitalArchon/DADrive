@@ -43,6 +43,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long an engine is given to stop before it is let go of (and kept track of until it has stopped).</summary>
     internal static TimeSpan EngineStopLimit { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>How long a sign-in waits for the session before it to be closed here.</summary>
+    private static readonly TimeSpan SessionCloseLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>The closing of a session the server ended; done when none is being closed.</summary>
+    private Task _sessionClosing = Task.CompletedTask;
+
     private const string StillStoppingProblem = "Syncing this folder is still stopping from before; it starts again once that is done.";
     private const string StillStartingProblem = "This folder's disk did not answer in time, so it is not synced. Syncing starts once it answers.";
 
@@ -658,6 +664,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         SignInStart start;
         try
         {
+            await SessionClosedAsync(cancel.Token).ConfigureAwait(false);
             start = await _provider.BeginSignInAsync(_vault, cancel.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -730,7 +737,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         var cancel = StartSignIn();
-        _ = RunPasswordSignInAsync(cancel, ct => _provider.SignInWithPasswordAsync(_vault, username.Trim(), password, ct));
+        _ = RunPasswordSignInAsync(cancel, async ct =>
+        {
+            await SessionClosedAsync(ct).ConfigureAwait(false);
+
+            return await _provider.SignInWithPasswordAsync(_vault, username.Trim(), password, ct).ConfigureAwait(false);
+        });
 
         return Task.CompletedTask;
     }
@@ -2183,6 +2195,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
+        // A sign-in that starts while this session is still being closed waits for that (SessionClosedAsync).
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_lock)
+        {
+            _sessionClosing = closed.Task;
+        }
+
         _ = Task.Run(async () =>
         {
             try
@@ -2191,6 +2210,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
+                closed.TrySetResult();
+
                 return;
             }
 
@@ -2227,11 +2248,36 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             finally
             {
+                closed.TrySetResult();
                 _changes.Release();
             }
 
             OnChanged();
         });
+    }
+
+    /// <summary>
+    /// Waits, for a limited time, until a session the server ended has been closed here: what it kept (when each item
+    /// was last seen signed) is saved by then, so the session that follows reads all of it. A sign-in started in the
+    /// moment between "signed out" showing and that save would otherwise start from an older record, and take a name
+    /// or version put back by the server for a new one.
+    /// </summary>
+    private async Task SessionClosedAsync(CancellationToken cancellationToken)
+    {
+        Task closing;
+        lock (_lock)
+        {
+            closing = _sessionClosing;
+        }
+
+        try
+        {
+            await closing.WaitAsync(SessionCloseLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("The session before was not closed in time; signing in goes on without waiting for it");
+        }
     }
 
     private void Unsubscribe(IDriveBackend backend)

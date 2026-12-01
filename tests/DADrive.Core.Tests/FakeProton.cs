@@ -197,7 +197,7 @@ internal sealed class FakeProton : HttpMessageHandler
         {
             response = route switch
             {
-                ("GET", "/auth/v4/sessions/forks") => Json(new JsonObject { ["Code"] = 1000, ["Selector"] = "selector-1", ["UserCode"] = "USERCODE" }),
+                ("GET", "/auth/v4/sessions/forks") => NewFork(),
                 ("POST", "/auth/v4/sessions") => Json(new JsonObject { ["Code"] = 1000, ["UID"] = "unauthenticated-1", ["AccessToken"] = "unauthenticated", ["RefreshToken"] = "unauthenticated", ["Scopes"] = new JsonArray() }),
                 ("POST", "/auth/v4/info") => AuthInfo(),
                 ("POST", "/auth/v4") => SignInWithProof(body),
@@ -369,6 +369,17 @@ internal sealed class FakeProton : HttpMessageHandler
         var lines = signedModulus.Split('\n');
 
         return Convert.FromBase64String(lines[Array.FindIndex(lines, l => l.Length == 0) + 1].Trim());
+    }
+
+    /// <summary>A sign-in in the browser is asked for: nobody has signed in on its page yet, whoever did on an earlier one.</summary>
+    private HttpResponseMessage NewFork()
+    {
+        lock (_lock)
+        {
+            _forkKey = null;
+        }
+
+        return Json(new JsonObject { ["Code"] = 1000, ["Selector"] = "selector-1", ["UserCode"] = "USERCODE" });
     }
 
     private HttpResponseMessage Fork()
