@@ -157,13 +157,14 @@ choose where.
 
 ```
 build/build-appimage.sh [--clean] [--image-only] [<output folder>]
-build/check-appimage.sh [--image-only]    # builds twice from clean and compares the SHA-256
+build/check-appimage.sh [--quick] [--image-only]    # builds twice from clean and compares the SHA-256
 ```
 
-Every tool is pinned (the .NET SDK, NuGet packages by lock file, Proton's sources by commit,
-mksquashfs by version, the AppImage runtime by version and SHA-256 in
-`build/appimage/runtime.lock`), file times come from the commit, and the build folder leaves
-no trace in the output. Inside the AppImage, the background service is started through the
+Every tool is pinned: the .NET SDK and the runtime packs by checksum in `build/toolchain.lock`,
+NuGet packages by lock file, Proton's sources by commit, the Rust toolchain by version and
+Proton's crates by checksum, mksquashfs by version, and the AppImage runtime by version and
+SHA-256 in `build/appimage/runtime.lock`. The build refuses anything else. File times come
+from the commit, and the build folder leaves no trace in the output. Inside the AppImage, the background service is started through the
 AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after the window is
 closed.
 

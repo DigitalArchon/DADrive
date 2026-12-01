@@ -63,6 +63,17 @@ fi
 version=$(sed -n 's|.*<Version>\([0-9][0-9.]*\)</Version>.*|\1|p' "$root/src/Directory.Build.props")
 [ -n "$version" ] || { echo "no <Version> in src/Directory.Build.props" >&2; exit 1; }
 
+# The .NET SDK, and later the runtime packs, must be exactly those pinned by checksum (build/toolchain.lock).
+# shellcheck source=toolchain.lock
+. "$root/build/toolchain.lock"
+dotnet_files_sha256() {
+    (cd -P "$root/.dotnet" && find dotnet host shared "sdk/$DOTNET_SDK_VERSION" packs -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1
+}
+if [ "$(dotnet_files_sha256)" != "$DOTNET_FILES_SHA256" ]; then
+    echo "error: the .NET SDK in .dotnet is not the one pinned in build/toolchain.lock (SDK $DOTNET_SDK_VERSION, checked by its files)" >&2
+    exit 1
+fi
+
 found=$(mksquashfs -version 2>/dev/null | head -1 || true)
 case "$found" in
     "mksquashfs version $MKSQUASHFS_VERSION "*) ;;
@@ -100,6 +111,17 @@ publish() {
 
 publish DADrive.App "$lib/app"
 publish DADrive.Daemon "$lib/daemon"
+
+# Every runtime pack published must be one pinned, by the hash NuGet recorded when it downloaded it.
+packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
+for pack in $(command grep -ho '"runtimepack\.[^"]*"' "$lib"/*/*.deps.json | tr -d '"' | sed 's/^runtimepack\.//' | tr 'A-Z' 'a-z' | sort -u); do
+    id=${pack%/*} pack_version=${pack#*/}
+    recorded=$(cat "$packages/$id/$pack_version/$id.$pack_version.nupkg.sha512" 2>/dev/null || true)
+    if ! printf '%s\n' "$RUNTIME_PACKS" | command grep -qxF "$pack=$recorded"; then
+        echo "error: the runtime pack $pack is not one pinned in build/toolchain.lock (or its hash differs)" >&2
+        exit 1
+    fi
+done
 
 # Not needed to run: the crypto library's static copy (the shared one is used) and .NET's crash dump writer.
 rm -f "$lib"/*/libproton_crypto.a "$lib"/*/createdump

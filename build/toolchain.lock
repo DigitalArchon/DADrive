@@ -1,0 +1,14 @@
+# The tools and packs the AppImage is built with that no lock file of NuGet's or cargo's covers, by checksum.
+# Sourced by build/build-appimage.sh, which refuses to build with anything else.
+
+# The .NET SDK unpacked into ./.dotnet (as global.json names it): the SHA-256 of the list of its files with the
+# SHA-256 of each (the SDK, the shared runtime, the host and the packs; not what the SDK writes later, such as workload
+# manifests). See dotnet_files_sha256 in build-appimage.sh.
+DOTNET_SDK_VERSION=10.0.404
+DOTNET_FILES_SHA256=412e79f438380419db7b54a210ab73bba1a3f8d157a6c66ed29ee14f56e58733
+
+# The runtime packs published into the AppImage (each self-contained part takes the .NET runtime from one), as NuGet
+# records each when it downloads it: the SHA-512 of the package, base64. One per line: id/version=hash.
+RUNTIME_PACKS="
+microsoft.netcore.app.runtime.linux-x64/10.0.15=Ak6y3EEqwNT/ZL5WEAoGbjxju8MisXpnRxYRynRifotaKEadhhWk5/z2KTvNbnRyAvMqrbN21TSnJY4NxZShxQ==
+"
