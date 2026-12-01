@@ -24,6 +24,7 @@ internal static class Failures
         "A local sync folder is missing or has been replaced; nothing is removed from the Drive until that is resolved",
         "The folder is missing locally but was not seen being removed; it stays on the Drive until the user confirms",
         "Could not tell how much the removal would take away; it is tried again later",
+        DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
     ];
 
     /// <summary>An exception from a request the app made (the Drive page, a transfer), in words for the user.</summary>

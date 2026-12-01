@@ -142,6 +142,11 @@ DA Drive's first rule is not to lose your files.
   the old versions of a file replaced there. One of Proton's patches is changed so that a
   failed move to the Trash never falls back to deleting the file for good; if the Trash cannot
   be used, the file stays as it is and the download waits.
+- **A folder removed on the Drive takes nothing along that was never on it.** It goes to the
+  Trash whole, so it is looked through first. If it holds anything sync does not carry
+  (another disk or btrfs subvolume, a link, a special file, a name that is not valid text, or a
+  temporary file such as an office lock file or a partial download), the folder stays where it
+  is, and the app says why. Once those are moved out, it goes to the Trash as usual.
 - **Many removals or replacements are held.** When more files would be removed or replaced
   than the limit in Settings, in either direction, the rest are held, and the app asks you
   before passing them on. Files inside a removed folder count. This is what stops a server

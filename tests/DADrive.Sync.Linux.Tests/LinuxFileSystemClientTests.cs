@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
 using Proton.Drive.Shared.Extensions;
+using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
 
 namespace DADrive.Sync.Linux.Tests;
@@ -507,6 +508,60 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal("x", File.ReadAllText(Path.Combine(_trash, "files", "album", "inner", "p.jpg")));
     }
 
+    /// <summary>
+    /// A folder removed from the Drive goes to the Trash whole, and the Trash is emptied one day: what was never on the
+    /// Drive must not go along unseen. The folder stays until that is moved out, and then goes as usual.
+    /// </summary>
+    [Theory]
+    [InlineData("link")]
+    [InlineData("pipe")]
+    [InlineData("office lock file")]
+    [InlineData("partial download")]
+    [InlineData("name that is not text")]
+    public async Task A_folder_holding_something_never_synced_is_left_where_it_is(string what)
+    {
+        Directory.CreateDirectory(In("album", "inner"));
+        File.WriteAllText(In("album", "inner", "p.jpg"), "x");
+        var inner = In("album", "inner");
+        Action moveOut = what switch
+        {
+            "link" => Made(File.CreateSymbolicLink(Path.Combine(inner, "elsewhere"), "/etc").FullName),
+            "pipe" => Made(Mkfifo(Path.Combine(inner, "pipe"))),
+            "office lock file" => Made(Written(Path.Combine(inner, ".~lock.Report.odt#"))),
+            "partial download" => Made(Written(Path.Combine(inner, "film.mkv.part"))),
+            _ => MadeNamedInBytes(inner, "\\377x"),
+        };
+        var album = Known(await _client.GetInfoAsync(Folder(In("album")), Ct), In("album")).WithLastWriteTimeUtc(DateTime.MinValue);
+
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => _client.DeleteAsync(album, Ct));
+        Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, refused.ErrorCode);
+        Assert.Contains(NeverSynced.Refusal, refused.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(In("album", "inner", "p.jpg")));
+        Assert.False(Directory.Exists(Path.Combine(_trash, "files")) && Directory.EnumerateFileSystemEntries(Path.Combine(_trash, "files")).Any());
+
+        moveOut();
+        await _client.DeleteAsync(album, Ct);
+        Assert.False(Directory.Exists(In("album")));
+        Assert.Equal("x", File.ReadAllText(Path.Combine(_trash, "files", "album", "inner", "p.jpg")));
+
+        static Action Made(string path) => () => File.Delete(path);
+
+        static string Written(string path)
+        {
+            File.WriteAllText(path, "x");
+
+            return path;
+        }
+
+        // A name that is not valid UTF-8 cannot be written as a .NET string; the shell writes (and removes) the bytes.
+        static Action MadeNamedInBytes(string folder, string printfBytes)
+        {
+            Shell($"touch \"$1/$(printf '{printfBytes}')\"", folder);
+
+            return () => Shell($"rm \"$1/$(printf '{printfBytes}')\"", folder);
+        }
+    }
+
     [Fact]
     public async Task Removing_fails_and_leaves_the_file_when_it_changed_since_the_engine_saw_it()
     {
@@ -563,10 +618,20 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(expected, error.ErrorCode);
     }
 
-    private static void Mkfifo(string path)
+    private static string Mkfifo(string path)
     {
         using var process = System.Diagnostics.Process.Start("mkfifo", [path]);
         process.WaitForExit(5000);
+        Assert.Equal(0, process.ExitCode);
+
+        return path;
+    }
+
+    /// <summary>Runs a bash command with one argument ($1), and waits a few seconds for it to succeed.</summary>
+    private static void Shell(string command, string argument)
+    {
+        using var process = System.Diagnostics.Process.Start("bash", ["-c", command, "_", argument]);
+        Assert.True(process.WaitForExit(5000));
         Assert.Equal(0, process.ExitCode);
     }
 

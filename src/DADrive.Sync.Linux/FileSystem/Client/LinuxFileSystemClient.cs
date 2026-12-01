@@ -294,6 +294,19 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         var name = Path.GetFileName(info.Path);
         var stat = CheckBeforeRemoval(parent, parentStat, name, info);
 
+        // A folder goes to the Trash whole: nothing in it that was never on the Drive may go along unseen.
+        if (stat.Kind == NodeKind.Directory)
+        {
+            using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
+            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken), info.Id) is { } found)
+            {
+                _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive", found);
+
+                // This error code makes the engine leave its records alone and try again later.
+                throw new FileSystemClientException<long>(NeverSynced.Refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+        }
+
         Errors.Mapped(() => _trash.MoveToTrash(parent, name, info.Path, stat.Device), info.Id);
 
         return Task.CompletedTask;
