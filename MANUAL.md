@@ -121,7 +121,9 @@ this one), the change journal and its key, any download for a restore, the detai
 files set aside as damaged. The normal log stays; it names no files and no account. If Proton
 does not answer within ten seconds, DA Drive signs out here all the same and says so: the
 session may then still be valid at Proton until you end it in Proton's web settings. Ending the session from Proton's web
-settings has the same effect on DA Drive: it stops, says so, and asks you to sign in again.
+settings stops DA Drive too: it says so, and asks you to sign in again. That removes nothing
+here, though: what DA Drive stored for the account stays until you sign out in DA Drive (sign
+in again first, then sign out).
 
 ### Sync folders
 

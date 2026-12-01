@@ -80,6 +80,56 @@ internal static unsafe class LinuxFs
         return Open(dirFd, path, Libc.O_RDONLY | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
     }
 
+    /// <summary>
+    /// Opens a handle on the folder at <paramref name="path"/>, which must be <paramref name="root"/> or inside it,
+    /// going down from the root one folder at a time and never through a symbolic link. A link left in place of a
+    /// folder on the way (to somewhere else on the disk, or to that very folder moved elsewhere) fails the open, so
+    /// nothing done through the handle can land outside the root.
+    /// </summary>
+    /// <exception cref="LinuxIoException">Not inside the root (<see cref="Libc.EINVAL"/>), a link on the way, or not there.</exception>
+    public static SafeFd OpenDirectoryBelow(string root, string path)
+    {
+        root = Path.TrimEndingDirectorySeparator(root);
+        var folder = Path.TrimEndingDirectorySeparator(path);
+        string below;
+        if (folder == root)
+        {
+            below = string.Empty;
+        }
+        else if (folder.Length > root.Length + 1 && folder.StartsWith(root, StringComparison.Ordinal) && folder[root.Length] == '/')
+        {
+            below = folder[(root.Length + 1)..];
+        }
+        else
+        {
+            throw new LinuxIoException(Libc.EINVAL, "open");
+        }
+
+        const int step = Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
+        var current = Open(Libc.AT_FDCWD, root, step, "open");
+        try
+        {
+            foreach (var name in below.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (name is "." or "..")
+                {
+                    throw new LinuxIoException(Libc.EINVAL, "open");
+                }
+
+                var next = Open(current.Value, name, step, "open");
+                current.Dispose();
+                current = next;
+            }
+
+            return current;
+        }
+        catch
+        {
+            current.Dispose();
+            throw;
+        }
+    }
+
     public static SafeFd Open(int dirFd, string path, int flags, string operation, uint mode = 0)
     {
         while (true)

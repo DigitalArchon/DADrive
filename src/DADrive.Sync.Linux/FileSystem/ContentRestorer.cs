@@ -27,14 +27,18 @@ internal static class ContentRestorer
     /// written over. A file the disk cannot read in places still goes to the Trash, with those places left blank.
     /// </para>
     /// </remarks>
+    /// <param name="syncRoot">
+    /// The sync folder the file is in. Its folder is reached from there without following any link, so that neither the
+    /// content nor the temporary copy can be written outside the sync folder, wherever the file itself has been moved.
+    /// </param>
     /// <param name="expectedId">The damaged file's ID: nothing is done if the path now names another file.</param>
     /// <returns>How many bytes of the damaged file could not be read, and are blank in its copy in the Trash.</returns>
-    public static long Restore(string path, long expectedId, string goodContent, DateTime lastWriteTimeUtc, DesktopTrash trash)
+    public static long Restore(string syncRoot, string path, long expectedId, string goodContent, DateTime lastWriteTimeUtc, DesktopTrash trash)
     {
         var directory = Path.GetDirectoryName(path)!;
         var name = Path.GetFileName(path);
 
-        using var parent = LinuxFs.OpenDirectory(Libc.AT_FDCWD, directory);
+        using var parent = LinuxFs.OpenDirectoryBelow(syncRoot, directory);
         using var targetFd = LinuxFs.Open(parent.Value, name, Libc.O_RDWR | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
         var stat = LinuxFs.Describe(targetFd);
         if (stat.Kind != NodeKind.File || stat.Id != expectedId)
@@ -82,6 +86,35 @@ internal static class ContentRestorer
         File.SetLastWriteTimeUtc(target, lastWriteTimeUtc);
 
         return unreadable;
+    }
+
+    /// <summary>
+    /// Gives the file a new modification time, if it is still the file meant: reached from the sync folder without
+    /// following any link, and checked on what was opened.
+    /// </summary>
+    /// <returns>False if the path no longer names that file inside the sync folder; nothing is touched then.</returns>
+    public static unsafe bool Touch(string syncRoot, string path, long expectedId, DateTime lastWriteTimeUtc)
+    {
+        try
+        {
+            using var parent = LinuxFs.OpenDirectoryBelow(syncRoot, Path.GetDirectoryName(path)!);
+            using var file = LinuxFs.Open(parent.Value, Path.GetFileName(path), Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
+            var stat = LinuxFs.Describe(file);
+            if (stat.Kind != NodeKind.File || stat.Id != expectedId)
+            {
+                return false;
+            }
+
+            var times = stackalloc Libc.Timespec[2];
+            times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+            times[1] = LinuxFs.ToTimespec(lastWriteTimeUtc);
+
+            return Libc.FUtimeNs(file.Value, times) == 0;
+        }
+        catch (LinuxIoException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

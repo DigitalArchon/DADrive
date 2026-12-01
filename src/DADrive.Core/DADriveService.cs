@@ -2874,7 +2874,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 try
                 {
                     var unreadable = await Task.Run(
-                        () => ContentRestorer.Restore(path, finding.SavedOverBy ?? finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
+                        () => ContentRestorer.Restore(folder.LocalPath, path, finding.SavedOverBy ?? finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
                         CancellationToken.None).ConfigureAwait(false);
                     if (unreadable > 0)
                     {
@@ -2958,15 +2958,26 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     public async Task KeepDamagedFileAsync(int folderId, string path, CancellationToken cancellationToken)
     {
-        var (_, finding) = DamagedFile(folderId, path);
+        var (folder, finding) = DamagedFile(folderId, path);
+
+        // The file's new time first, and within a limit: reached from the sync folder without following any link, and
+        // only if it is still the file that was listed. A disk that does not answer leaves the file held, and says so.
+        try
+        {
+            await Task.Run(() => ContentRestorer.Touch(folder.LocalPath, path, finding.SavedOverBy ?? finding.FileId, DateTime.UtcNow), CancellationToken.None)
+                .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new ServiceException("The file's folder did not answer in time, so the file is left as it is. Try again in a moment.");
+        }
+
         lock (_lock)
         {
             _damaged.Remove((folderId, finding.FileId));
         }
 
         _safety?.Changed();
-
-        await Task.Run(() => File.SetLastWriteTimeUtc(path, DateTime.UtcNow), cancellationToken).ConfigureAwait(false);
 
         // The engine may have refused this file's upload while it was held, and would then look again only on its next
         // pass, a minute or more away: it is asked to look now.

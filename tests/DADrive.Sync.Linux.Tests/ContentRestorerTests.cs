@@ -63,4 +63,47 @@ public sealed class ContentRestorerTests : IDisposable
             Assert.True(expected.AsSpan().SequenceEqual(copied.AsSpan((int)piece, length)), $"the piece at {piece}");
         }
     }
+
+    [Fact]
+    public void A_link_left_where_the_files_folder_was_does_not_lead_a_restore_or_a_new_time_out_of_the_sync_folder()
+    {
+        // A file is listed as damaged at Sync/Photos/a.jpg. Then its folder is moved out of the sync folder, and a
+        // link to where it went is left in its place: the path still leads to that very file.
+        var sync = Directory.CreateDirectory(_folder.Combine("Sync")).FullName;
+        var photos = Directory.CreateDirectory(Path.Combine(sync, "Photos")).FullName;
+        var path = Path.Combine(photos, "a.jpg");
+        File.WriteAllText(path, "damaged");
+        var id = TestFolder.IdOf(path);
+        var before = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(path, before);
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+
+        var elsewhere = _folder.Combine("elsewhere");
+        Directory.Move(photos, elsewhere);
+        Directory.CreateSymbolicLink(photos, elsewhere);
+        Assert.Equal(id, TestFolder.IdOf(path));
+
+        // Neither writes anything there: not the content, not the temporary copy, not a new time.
+        Assert.ThrowsAny<IOException>(() => ContentRestorer.Restore(sync, path, id, good, DateTime.UtcNow, trash));
+        Assert.False(ContentRestorer.Touch(sync, path, id, DateTime.UtcNow));
+        Assert.Equal("damaged", File.ReadAllText(Path.Combine(elsewhere, "a.jpg")));
+        Assert.Equal(before, File.GetLastWriteTimeUtc(Path.Combine(elsewhere, "a.jpg")));
+        Assert.Equal(["a.jpg"], Directory.GetFileSystemEntries(elsewhere).Select(Path.GetFileName));
+
+        // Nor for a path that was never inside the sync folder.
+        Assert.ThrowsAny<IOException>(() => ContentRestorer.Restore(sync, Path.Combine(elsewhere, "a.jpg"), id, good, DateTime.UtcNow, trash));
+        Assert.False(ContentRestorer.Touch(sync, Path.Combine(elsewhere, "a.jpg"), id, DateTime.UtcNow));
+
+        // Put back where it was, both work: the same file, with the Drive's content and then a new time.
+        Directory.Delete(photos);
+        Directory.Move(elsewhere, photos);
+        ContentRestorer.Restore(sync, path, id, good, before, trash);
+        Assert.Equal("the Drive's copy", File.ReadAllText(path));
+        Assert.Equal(id, TestFolder.IdOf(path));
+        Assert.True(ContentRestorer.Touch(sync, path, id, before.AddDays(1)));
+        Assert.Equal(before.AddDays(1), File.GetLastWriteTimeUtc(path));
+        Assert.False(ContentRestorer.Touch(sync, path, id + 1, DateTime.UtcNow), "another file under that name");
+    }
 }
