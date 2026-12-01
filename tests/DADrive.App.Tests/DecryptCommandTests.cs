@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using DADrive.Core.Tests;
+using DADrive.Encryption;
+
+namespace DADrive.App.Tests;
+
+/// <summary>
+/// <c>dadrive decrypt</c>, as typed in a terminal: the download and the output folder on the command line, the code
+/// never. What it opens and refuses is <see cref="FolderRecovery"/>'s business, tested with it; this is the command.
+/// </summary>
+public sealed class DecryptCommandTests : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("dadrive-decrypt-").FullName;
+    private readonly DADriveCode _code = DADriveCode.New();
+    private readonly StringWriter _output = new();
+    private readonly StringWriter _errors = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    [Fact]
+    public async Task The_code_comes_from_the_terminal_or_standard_input_and_the_folder_is_opened()
+    {
+        var tree = new EncryptedTree(_code);
+        tree.Items["Papers"] = null;
+        tree.Items["Papers/will.txt"] = "to my heirs"u8.ToArray();
+        tree.Items[new string('长', 80) + ".txt"] = "a long name"u8.ToArray();
+        var zip = Path.Combine(_folder, "Private.zip");
+        await tree.WriteZipAsync(zip);
+
+        // Standard input is not a terminal (a pipe, a file): the code is its first line.
+        var piped = Path.Combine(_folder, "piped");
+        Assert.Equal(0, await RunAsync([zip, piped], _code.ToString()));
+        Assert.Equal("to my heirs", await File.ReadAllTextAsync(Path.Combine(piped, "Papers", "will.txt"), Ct));
+        Assert.Contains("2 file(s) written", _output.ToString(), StringComparison.Ordinal);
+        Assert.Empty(_errors.ToString());
+
+        // On a terminal it is asked for, and what is typed is not put on the screen by the command.
+        var asked = Path.Combine(_folder, "asked");
+        var typed = _code.ToString().ToLowerInvariant().Replace('-', ' ');
+        Assert.Equal(0, await DecryptCommand.RunAsync([zip, asked], TextReader.Null, _output, _errors, () => typed, Ct));
+        Assert.True(File.Exists(Path.Combine(asked, new string('长', 80) + ".txt")));
+        Assert.Contains("Your DA Drive code: ", _errors.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(typed, _output.ToString() + _errors, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(_code.ToString(), _output.ToString() + _errors, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task The_header_can_come_from_the_recovery_sheet_as_text_or_as_a_file()
+    {
+        var tree = new EncryptedTree(_code) { WithHeader = false };
+        tree.Items["kept.txt"] = "kept"u8.ToArray();
+        var zip = Path.Combine(_folder, "Private.zip");
+        await tree.WriteZipAsync(zip);
+        var sheet = FolderHeader.ToText(tree.Header);
+
+        Assert.Equal(1, await RunAsync([zip, Path.Combine(_folder, "none")], _code.ToString()));
+        Assert.Contains("recovery sheet", _errors.ToString(), StringComparison.Ordinal);
+
+        Assert.Equal(0, await RunAsync([zip, Path.Combine(_folder, "as text"), "--header", sheet], _code.ToString()));
+        Assert.Equal("kept", await File.ReadAllTextAsync(Path.Combine(_folder, "as text", "kept.txt"), Ct));
+
+        // A file: the sheet's text (a line break at its end and all), or the header file itself.
+        await File.WriteAllTextAsync(Path.Combine(_folder, "sheet.txt"), sheet[..60] + "\n" + sheet[60..] + "\n", Ct);
+        await File.WriteAllBytesAsync(Path.Combine(_folder, ".dadrive-encrypted"), tree.Header, Ct);
+        Assert.Equal(0, await RunAsync(["--header-file", Path.Combine(_folder, "sheet.txt"), zip, Path.Combine(_folder, "from text file")], _code.ToString()));
+        Assert.Equal(0, await RunAsync([zip, Path.Combine(_folder, "from header file"), "--header-file", Path.Combine(_folder, ".dadrive-encrypted")], _code.ToString()));
+        Assert.True(File.Exists(Path.Combine(_folder, "from text file", "kept.txt")));
+        Assert.True(File.Exists(Path.Combine(_folder, "from header file", "kept.txt")));
+
+        Assert.Equal(1, await RunAsync([zip, Path.Combine(_folder, "bad"), "--header", "not a header"], _code.ToString()));
+        Assert.Contains("not a header from a recovery sheet", _errors.ToString(), StringComparison.Ordinal);
+        Assert.Equal(1, await RunAsync([zip, Path.Combine(_folder, "bad"), "--header-file", zip], _code.ToString()));
+        Assert.Contains("does not hold the header", _errors.ToString(), StringComparison.Ordinal);
+        Assert.Equal(1, await RunAsync([zip, Path.Combine(_folder, "bad"), "--header-file", Path.Combine(_folder, "absent")], _code.ToString()));
+        Assert.False(Directory.Exists(Path.Combine(_folder, "bad")));
+    }
+
+    [Fact]
+    public async Task What_goes_wrong_is_said_in_words_with_an_exit_code_to_match()
+    {
+        var tree = new EncryptedTree(_code);
+        tree.Items["kept.txt"] = "kept"u8.ToArray();
+        tree.Foreign["added on the web.txt"] = "in the clear"u8.ToArray();
+        var zip = Path.Combine(_folder, "Private.zip");
+        await tree.WriteZipAsync(zip);
+
+        // Some items left out: said one by one, and the exit code says so to a script.
+        Assert.Equal(2, await RunAsync([zip, Path.Combine(_folder, "some")], _code.ToString()));
+        Assert.Contains("1 file(s) written", _output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("1 item(s) were not opened", _errors.ToString(), StringComparison.Ordinal);
+        Assert.Contains("added on the web.txt: its name is not one DA Drive encrypted", _errors.ToString(), StringComparison.Ordinal);
+
+        // No code, text that is none, another code: nothing is written.
+        foreach (var (typed, said) in new[] { (string.Empty, "not a DA Drive code"), ("hunter2", "not a DA Drive code"), (DADriveCode.New().ToString(), "does not open this encrypted folder") })
+        {
+            Assert.Equal(1, await RunAsync([zip, Path.Combine(_folder, "none")], typed));
+            Assert.Contains(said, _errors.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(Path.Combine(_folder, "none")));
+        }
+
+        // The command line: two places, no more and no fewer, and only the options there are. The code is not one of them.
+        foreach (var arguments in new string[][] { [], [zip], [zip, "a", "b"], [zip, "out", "--code", _code.ToString()], [zip, "out", "--header"], [zip, "out", "--header", "x", "--header-file", "y"] })
+        {
+            Assert.Equal(1, await RunAsync(arguments, _code.ToString()));
+            Assert.Contains("dadrive decrypt DOWNLOAD OUTPUT", _errors.ToString(), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(0, await RunAsync(["--help"], string.Empty));
+        Assert.Contains("never given on the command line", _output.ToString(), StringComparison.Ordinal);
+
+        // Stopped with Ctrl+C: it ends, and says what state things are in.
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+        _errors.GetStringBuilder().Clear();
+        Assert.Equal(1, await DecryptCommand.RunAsync([zip, Path.Combine(_folder, "stopped")], new StringReader(_code.ToString()), _output, _errors, null, stopped.Token));
+        Assert.Contains("stopped", _errors.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_program_itself_runs_the_command_without_a_window_or_the_sync_service()
+    {
+        // The app's own program, as "dadrive decrypt" starts it: built beside the tests.
+        var program = Path.Combine(AppContext.BaseDirectory, "dadrive");
+        Assert.SkipUnless(File.Exists(program), "The app's program is not beside the tests");
+
+        var tree = new EncryptedTree(_code);
+        tree.Items["kept.txt"] = "kept"u8.ToArray();
+        var zip = Path.Combine(_folder, "Private.zip");
+        await tree.WriteZipAsync(zip);
+        var output = Path.Combine(_folder, "opened");
+
+        var start = new ProcessStartInfo(program, [DecryptCommand.Name, zip, output])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+
+        // No display, no session bus, and folders of its own: it must need none of them, and start nothing.
+        foreach (var name in new[] { "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS" })
+        {
+            start.Environment.Remove(name);
+        }
+
+        start.Environment["XDG_RUNTIME_DIR"] = Path.Combine(_folder, "runtime");
+        start.Environment["XDG_CONFIG_HOME"] = Path.Combine(_folder, "config");
+        start.Environment["XDG_DATA_HOME"] = Path.Combine(_folder, "data");
+        start.Environment["XDG_STATE_HOME"] = Path.Combine(_folder, "state");
+        using var process = Process.Start(start)!;
+        var said = process.StandardOutput.ReadToEndAsync(Ct);
+        var problems = process.StandardError.ReadToEndAsync(Ct);
+        await process.StandardInput.WriteLineAsync(_code.ToString());
+        process.StandardInput.Close();
+        if (!process.WaitForExit(TimeSpan.FromSeconds(60)))
+        {
+            process.Kill(entireProcessTree: true);
+            Assert.Fail("dadrive decrypt did not end");
+        }
+
+        Assert.Equal((0, string.Empty), (process.ExitCode, (await problems).Trim()));
+        Assert.Contains("1 file(s) written", await said, StringComparison.Ordinal);
+        Assert.Equal("kept", await File.ReadAllTextAsync(Path.Combine(output, "kept.txt"), Ct));
+
+        // Nothing was started or kept for it: no service's folders, no socket.
+        foreach (var made in new[] { "runtime", "config", "data", "state" })
+        {
+            Assert.False(Directory.Exists(Path.Combine(_folder, made)), $"{made} was made");
+        }
+    }
+
+    /// <summary>Runs the command as with standard input that is not a terminal, with fresh output to look at.</summary>
+    private Task<int> RunAsync(string[] arguments, string input)
+    {
+        _output.GetStringBuilder().Clear();
+        _errors.GetStringBuilder().Clear();
+
+        return DecryptCommand.RunAsync(arguments, new StringReader(input), _output, _errors, null, Ct);
+    }
+}

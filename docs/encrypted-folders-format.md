@@ -109,6 +109,22 @@ each size follows from the other.
 Proton's web app gives a folder as a zip file. A name in the second form takes up to 465 bytes
 in UTF-8, more than a Linux file system holds, so read the zip as it is and do not unpack it.
 
+## The two tools that do this
+
+- **`dadrive decrypt DOWNLOAD OUTPUT`**, part of DA Drive itself (the AppImage takes the same
+  arguments). It needs no sign-in, no sync service and no network. `--header TEXT` or
+  `--header-file FILE` gives the header from a recovery sheet when the download has none.
+- **`python3 tools/dadrive-decrypt.py DOWNLOAD OUTPUT`**, with the same arguments bar
+  `--header-file`, for when DA Drive itself is not at hand.
+
+Both ask for the code on the terminal without showing it (or read it from standard input when
+that is not a terminal), and never take it on the command line, which other users of the
+computer can read. Both write to a folder that must not exist yet, give a file its name only
+once it has opened to its end, and leave out and list every item that was not made by DA Drive
+for the folder or was changed since. They end with 0 when everything opened, 2 when something
+was left out, and 1 when nothing could be done. Nothing in a download decides where anything
+is written: every path in the output is made of names that decrypted.
+
 ## What is checked against what
 
 - `tests/DADrive.Core.Tests/EncryptionVectors/tink.json`: names and content encrypted by Tink
@@ -116,4 +132,6 @@ in UTF-8, more than a Linux file system holds, so read the zip as it is and do n
   prefix, and must open Tink's.
 - RFC 5297's two examples, and Project Wycheproof's 442 vectors for AES-SIV (key sizes of 256,
   384 and 512 bits).
-- `tools/dadrive-decrypt.py` is run by the tests against folders DA Drive's code encrypted.
+- `tools/dadrive-decrypt.py` is run by the tests against folders DA Drive's code encrypted,
+  and its output compared with that of `dadrive decrypt`, on machines that have Python 3 and
+  the `cryptography` package.

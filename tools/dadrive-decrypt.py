@@ -217,7 +217,7 @@ def main():
         code = parse_code(typed)
 
         # The encrypted folder is the one holding the header file; with a header from the recovery sheet and none in
-        # the download, it is the download itself, or the one folder at its top.
+        # the download, it is the download itself, or the one folder at its top (see below).
         listed = source.files()
         headers = [parts for parts, is_folder in listed if parts[-1] == HEADER_NAME and not is_folder]
         if headers:
@@ -225,8 +225,7 @@ def main():
             with source.open(top + [HEADER_NAME]) as stream:
                 found = stream.read(HEADER_SIZE + 1)
         else:
-            tops = {parts[0] for parts, _ in listed}
-            top = [tops.pop()] if len(tops) == 1 and all(len(parts) > 1 or is_folder for parts, is_folder in listed) else []
+            top = None
             found = None
         if arguments.header:
             compact = "".join(arguments.header.split())
@@ -238,6 +237,16 @@ def main():
         folder = Folder(*open_header(code, header))
     except NotOpened as problem:
         sys.exit(str(problem))
+
+    if top is None:
+        tops = {parts[0] for parts, _ in listed}
+        top = []
+        if len(tops) == 1 and all(len(parts) > 1 or is_folder for parts, is_folder in listed):
+            # One folder at the top: the encrypted folder itself, unless its name is one of the folder's own names.
+            try:
+                folder.name(next(iter(tops)))
+            except NotOpened:
+                top = [tops.pop()]
 
     os.makedirs(arguments.output)
     names, opened, skipped = {(): arguments.output}, 0, []

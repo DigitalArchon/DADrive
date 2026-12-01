@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Encryption;
+
+namespace DADrive.App;
+
+/// <summary>
+/// <c>dadrive decrypt</c>: opens an encrypted folder downloaded from Proton Drive, with the DA Drive code and nothing
+/// else: no sign-in, no sync service, no network. The way back to the user's files whatever becomes of the computers
+/// that synced them (<see cref="FolderRecovery"/>).
+/// </summary>
+/// <remarks>
+/// The code is asked for on the terminal, not shown; or read from standard input when that is not a terminal. It is
+/// never taken from the command line, which other users of the computer can read.
+/// </remarks>
+internal static class DecryptCommand
+{
+    public const string Name = "decrypt";
+
+    private const string Usage = """
+        Opens a DA Drive encrypted folder downloaded from Proton Drive.
+
+          dadrive decrypt DOWNLOAD OUTPUT [--header TEXT | --header-file FILE]
+
+          DOWNLOAD        the zip file Proton's web app gave, or a folder holding the encrypted folder
+          OUTPUT          a folder that does not exist yet: the plain files are written there
+          --header        the folder's header from your recovery sheet, if the download has
+                          no ".dadrive-encrypted" file
+          --header-file   a file holding that header (as text, or the ".dadrive-encrypted" file itself)
+
+        Your DA Drive code is asked for here and not shown. It is never given on the command line.
+        """;
+
+    /// <summary>Runs the command from the program's start, with the terminal.</summary>
+    public static int Run(string[] arguments)
+    {
+        using var cancel = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            // Ctrl+C: what is being written is taken away again, then the program ends.
+            e.Cancel = true;
+            cancel.Cancel();
+        };
+
+        return RunAsync(arguments, Console.In, Console.Out, Console.Error, Console.IsInputRedirected ? null : ReadHidden, cancel.Token).GetAwaiter().GetResult();
+    }
+
+    /// <param name="askCode">Asks for the code on a terminal without showing it; null when standard input is not one (the code is then its first line).</param>
+    /// <returns>0 when everything opened; 2 when some items were left out; 1 when nothing could be done.</returns>
+    internal static async Task<int> RunAsync(string[] arguments, TextReader input, TextWriter output, TextWriter errors, Func<string?>? askCode, CancellationToken cancellationToken)
+    {
+        var places = new List<string>();
+        string? headerText = null;
+        string? headerFile = null;
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            switch (arguments[i])
+            {
+                case "--help" or "-h":
+                    await output.WriteLineAsync(Usage).ConfigureAwait(false);
+
+                    return 0;
+
+                case "--header" when i + 1 < arguments.Length:
+                    headerText = arguments[++i];
+                    break;
+
+                case "--header-file" when i + 1 < arguments.Length:
+                    headerFile = arguments[++i];
+                    break;
+
+                case var option when option.StartsWith("--", StringComparison.Ordinal):
+                    await errors.WriteLineAsync($"dadrive decrypt: {option} is not an option here.\n\n{Usage}").ConfigureAwait(false);
+
+                    return 1;
+
+                default:
+                    places.Add(arguments[i]);
+                    break;
+            }
+        }
+
+        if (places.Count != 2 || (headerText is not null && headerFile is not null))
+        {
+            await errors.WriteLineAsync(Usage).ConfigureAwait(false);
+
+            return 1;
+        }
+
+        try
+        {
+            var header = ReadHeader(headerText, headerFile);
+
+            string? typed;
+            if (askCode is not null)
+            {
+                await errors.WriteAsync("Your DA Drive code: ").ConfigureAwait(false);
+                typed = askCode();
+                await errors.WriteLineAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                typed = await input.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var code = DADriveCode.Parse(typed) ?? throw new FolderRecoveryException("That is not a DA Drive code: it has eight groups of four letters and digits.");
+            var result = await FolderRecovery.OpenAsync(places[0], places[1], code, header, cancellationToken).ConfigureAwait(false);
+
+            await output.WriteLineAsync($"{result.Files} file(s) written to {places[1]}.").ConfigureAwait(false);
+            if (result.NotOpened.Count == 0)
+            {
+                return 0;
+            }
+
+            await errors.WriteLineAsync($"{result.NotOpened.Count} item(s) were not opened:").ConfigureAwait(false);
+            foreach (var item in result.NotOpened)
+            {
+                await errors.WriteLineAsync($"  {item.Name}: {item.Why}").ConfigureAwait(false);
+            }
+
+            return 2;
+        }
+        catch (FolderRecoveryException ex)
+        {
+            await errors.WriteLineAsync($"dadrive decrypt: {ex.Message}").ConfigureAwait(false);
+
+            return 1;
+        }
+        catch (OperationCanceledException)
+        {
+            await errors.WriteLineAsync("dadrive decrypt: stopped. What was written so far is whole; the rest was not written.").ConfigureAwait(false);
+
+            return 1;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await errors.WriteLineAsync($"dadrive decrypt: {ex.Message}").ConfigureAwait(false);
+
+            return 1;
+        }
+    }
+
+    private static byte[]? ReadHeader(string? text, string? file)
+    {
+        if (text is not null)
+        {
+            return FolderHeader.FromText(text) ?? throw new FolderRecoveryException("That is not a header from a recovery sheet.");
+        }
+
+        if (file is null)
+        {
+            return null;
+        }
+
+        // Either form: the header file itself, or its text from the sheet. Neither is longer than a few hundred bytes.
+        byte[] content;
+        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            content = new byte[1024];
+            var read = stream.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
+            content = content[..read];
+        }
+
+        return FolderHeader.IsHeader(content)
+            ? content
+            : FolderHeader.FromText(System.Text.Encoding.UTF8.GetString(content)) ?? throw new FolderRecoveryException($"{file} does not hold the header of an encrypted folder.");
+    }
+
+    /// <summary>Reads a line from the terminal without showing it.</summary>
+    private static string? ReadHidden()
+    {
+        var typed = new System.Text.StringBuilder();
+        while (true)
+        {
+            var key = Console.ReadKey(intercept: true);
+            switch (key.Key)
+            {
+                case ConsoleKey.Enter:
+                    return typed.ToString();
+
+                case ConsoleKey.Backspace:
+                    if (typed.Length > 0)
+                    {
+                        typed.Length--;
+                    }
+
+                    break;
+
+                default:
+                    if (!char.IsControl(key.KeyChar))
+                    {
+                        typed.Append(key.KeyChar);
+                    }
+
+                    break;
+            }
+        }
+    }
+}

@@ -18,6 +18,9 @@ public sealed class ReferenceScriptTests : IDisposable
     private static readonly Lazy<bool> PythonThere = new(() =>
         Run("python3", ["-I", "-c", "from cryptography.hazmat.primitives.ciphers.aead import AESSIV, AESGCM"], null, out _, out _) == 0);
 
+    /// <summary>Whether this machine has Python 3 with the cryptography package, which the script needs.</summary>
+    internal static bool HasPython => PythonThere.Value;
+
     private readonly TestFolder _folder = new();
     private readonly DADriveCode _code = DADriveCode.New();
     private readonly string _script;

@@ -38,6 +38,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../DADrive.Ipc/DADrive.Ipc.csproj" />
+    <!-- For "dadrive decrypt", which opens a downloaded encrypted folder with the code alone. -->
+    <ProjectReference Include="../DADrive.Encryption/DADrive.Encryption.csproj" />
   </ItemGroup>
 
   <ItemGroup>

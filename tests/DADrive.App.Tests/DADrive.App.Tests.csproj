@@ -22,6 +22,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- An encrypted folder as a download holds it, for "dadrive decrypt". -->
+    <Compile Include="../DADrive.Core.Tests/EncryptedTree.cs" Link="EncryptedTree.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 
