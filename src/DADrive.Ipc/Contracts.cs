@@ -83,7 +83,11 @@ public sealed record FolderInfo(
 /// </summary>
 /// <param name="ParentId">The Drive folder it is in: the Drive page is opened there to show it.</param>
 /// <param name="Name">Its name as it is on the Drive. A name Proton's own checks passed, like any name shown.</param>
-public sealed record NotEncryptedItemInfo(string Id, string ParentId, string Name, bool IsFolder);
+/// <param name="ContentNotOurs">
+/// Its name is one DA Drive made (one of the user's own files, by its name) and what is on the Drive under it is not
+/// what DA Drive put there. It can be downloaded as it is or removed; it is not taken into the folder.
+/// </param>
+public sealed record NotEncryptedItemInfo(string Id, string ParentId, string Name, bool IsFolder, bool ContentNotOurs = false);
 
 public sealed record ActivityInfo(
     int FolderId,
@@ -205,7 +209,11 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// The item is in an encrypted folder and was not made by DA Drive for it: it is as Proton has it (its name is shown,
 /// having passed Proton's own checks), not synced, and handled only by the requests made for such items.
 /// </param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false);
+/// <param name="ContentNotOurs">
+/// The item is in an encrypted folder under a name DA Drive made, with something else under it than DA Drive put
+/// there: not synced, and only downloaded as it is or moved to the trash.
+/// </param>
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false);
 
 /// <summary>A folder on the Drive and the folders above it, from "My files" down, for opening the Drive page there.</summary>
 public sealed record DrivePathInfo(IReadOnlyList<DrivePlaceInfo> Folders);
@@ -339,6 +347,9 @@ public static class Methods
     /// </summary>
     public const string EncryptIntoFolder = "encryptIntoFolder";
 
+    /// <summary>Counts what taking such a folder in would take (<see cref="RemoteIdRequest"/>): a <see cref="NotEncryptedSurvey"/>.</summary>
+    public const string SurveyNotEncrypted = "surveyNotEncrypted";
+
     /// <summary>Downloads such an item as Proton has it (<see cref="DownloadRequest"/>): a transfer.</summary>
     public const string DownloadNotEncrypted = "downloadNotEncrypted";
 
@@ -430,8 +441,13 @@ public sealed record UploadRequest(string LocalPath, string ParentId);
 public sealed record DownloadRequest(string Id, string Name, string LocalFolder);
 
 /// <summary>An item in an encrypted folder that DA Drive did not make, to encrypt into the folder.</summary>
-/// <param name="Name">Its name, for showing what is being done.</param>
-public sealed record NotEncryptedRequest(string Id, string Name);
+/// <param name="Name">Its name as the user was shown it: taken in only if it still has that name.</param>
+/// <param name="Shown">For a folder: what the user was shown it holds. Taken in only if it still holds exactly that.</param>
+public sealed record NotEncryptedRequest(string Id, string Name, NotEncryptedSurvey? Shown = null);
+
+/// <summary>What a folder DA Drive did not make holds, counted on the Drive before the user is asked about taking it in.</summary>
+/// <param name="TooMany">More than is taken in on one yes: it is not taken in.</param>
+public sealed record NotEncryptedSurvey(int Files, int Folders, long Bytes, bool TooMany);
 
 /// <summary>One of the versions the Drive keeps of a file.</summary>
 /// <param name="CreatedUtc">When the Drive says it was made (the server's word).</param>

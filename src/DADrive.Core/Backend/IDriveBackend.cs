@@ -10,7 +10,8 @@ public sealed record StorageUse(long UsedBytes, long TotalBytes);
 /// <summary>An item in the Drive, as the Drive browser shows it.</summary>
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 /// <param name="NotEncrypted">In an encrypted folder, and not made by DA Drive for it: shown as Proton has it, and not synced.</param>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false);
+/// <param name="ContentNotOurs">In an encrypted folder, under a name DA Drive made, with something else under it than DA Drive put there: shown by that name, and not synced.</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
 public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);

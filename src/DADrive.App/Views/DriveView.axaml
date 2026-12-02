@@ -40,7 +40,7 @@
         </Button>
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" />
         <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" />
-        <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding HasSelection}" />
+        <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" />
         <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
@@ -51,7 +51,7 @@
       <Border Classes="attention" IsVisible="{Binding ShowsNotEncrypted}">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding NotEncryptedText}" />
-          <Button Grid.Column="1" Margin="12,0,0,0" Classes="accent" Content="Encrypt into this folder…" Command="{Binding StartEncryptCommand}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Margin="12,0,0,0" Classes="accent" Content="Encrypt into this folder…" Command="{Binding StartEncryptCommand}" IsVisible="{Binding SelectedIsNotEncrypted}" VerticalAlignment="Center" />
         </Grid>
       </Border>
 

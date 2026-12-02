@@ -596,8 +596,8 @@ there are only names like `kA3x0…` and files nobody can open.
 | Sees each file's size and each name's length | Yes | **Yes, to the byte** |
 | Sees which items in the folder share a name | Only with your password | Yes |
 | Sees the folder's own name | Yes | Yes |
-| Adds or changes a file | Held, unless it has your password | **Cannot**: only what was made with the folder's key opens |
-| Swaps two files, puts an old version back, removes one | Caught by [change records](#change-records) | Caught by change records only |
+| Adds or changes a file | Held, unless it has your password | **Cannot, unless you let it in**: only what was made with the folder's key opens. What was not is never synced; it gets in only if you choose **Encrypt into this folder** for it (below) |
+| Swaps two files, puts an old version back, removes one | Caught by [change records](#change-records) | Caught by change records only. Without change records turned on, nothing catches these |
 
 Sizes, name lengths and the shape of the tree can together give away a well-known set of
 files (a published archive, an album) without a name or a byte being read. Files on your own
@@ -674,6 +674,27 @@ not synced**, and can be dealt with:
 - **Move…** moves it, as it is, out of the encrypted folder to a folder that is not encrypted.
 - **Move to trash** moves it to your Drive's trash. It was never synced, so nothing changes on
   your computers.
+
+Taking something in is the one way anything not made with the folder's key gets into the
+folder, so it is held to what you were asked about:
+- What is taken in is the item under the name you were shown. If your Drive has it under
+  another name by the time you say yes, nothing is taken in.
+- A folder is counted on your Drive first, and the question says how many files and folders
+  the yes is for. If it holds anything else by the time you answer, nothing is taken in. A
+  folder with more than 2,000 items, or folders more than 32 deep, is not taken in at all:
+  move it out instead.
+- Every name taken in is a name whose encrypted form the server has then seen being made:
+  it can recognise that name wherever it is used in the folder, then and later. That is true
+  of any file whose name someone else chose; taking in a folder of many names gives away
+  that many.
+
+**One of your own names, with something else under it.** If an item has the name of one of
+your files (a name DA Drive encrypted) but what your Drive holds under it is not what DA
+Drive put there, it is marked **Changed on the Drive, not synced**, and the card says so by
+its name. Your copies on your computers stay as they are. It can be downloaded as it is, to
+look at, or moved to the trash. It is never taken into the folder or moved: with a Drive
+that tells the truth there is no such item, and with one that does not, taking it in is how
+something of the server's choosing would come to stand under your own file's name.
 
 It cannot be renamed or have its versions shown here: it is not an item DA Drive made. Its
 name is shown because Proton's own checks passed for it, as for any name DA Drive shows; an

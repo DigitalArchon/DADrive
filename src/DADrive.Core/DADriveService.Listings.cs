@@ -194,7 +194,7 @@ public sealed partial class DADriveService
                 int count;
                 lock (listing.Gate)
                 {
-                    listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted));
+                    listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted, item.ContentNotOurs));
                     count = listing.Items.Count;
                 }
 
@@ -261,7 +261,7 @@ public sealed partial class DADriveService
                 {
                     foreach (var item in top)
                     {
-                        listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted));
+                        listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted, item.ContentNotOurs));
                     }
                 }
             }

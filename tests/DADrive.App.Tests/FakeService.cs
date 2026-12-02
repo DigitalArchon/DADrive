@@ -108,6 +108,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.EncryptIntoFolder => 41,
+            Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",
             Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
@@ -117,6 +118,9 @@ internal sealed class FakeService : IServiceClient
 
         return Task.FromResult((T?)result);
     }
+
+    /// <summary>What a folder DA Drive did not make holds, by the folder's ID.</summary>
+    public Dictionary<string, NotEncryptedSurvey> Surveys { get; } = [];
 
     /// <summary>The folders from "My files" down to a folder, by the folder's ID.</summary>
     public Dictionary<string, DrivePathInfo> Paths { get; } = [];

@@ -68,6 +68,32 @@ public sealed class BrowsingEncryptedFoldersTests
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task With_no_room_left_to_remember_what_was_listed_nothing_is_changed_on_the_Drives_word()
+    {
+        // What a listing shows inside an encrypted folder is remembered, so that a folder the user opened is placed by
+        // what was listed and not by asking the Drive where it is. A server can list any number of items: when there
+        // is no room for more, a folder not met before is not taken for plain because the Drive says so.
+        using var browsing = new BrowsingEncryptedFolders(_lying, Top, id => _keptHere.GetValueOrDefault(id), () => _held, clock: _time) { InsideKept = 3 };
+        IEncryptionWitness witness = browsing;
+        Assert.NotNull(await browsing.OfChildrenAsync("private", toChange: true, Ct));
+        foreach (var listed in new[] { "report", "inner", "one more", "and another", "and another yet" })
+        {
+            witness.Passed("private", listed, content: false);
+        }
+
+        // Plain, by the Drive's word: shown as that, and not changed on that.
+        Assert.Null(await browsing.OfChildrenAsync("sub", toChange: false, Ct));
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfChildrenAsync("sub", toChange: true, Ct));
+        Assert.Contains("could not be made out for sure", refused.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfItemAsync("plain", Top, toChange: true, Ct));
+
+        // What was found encrypted is that still.
+        Assert.NotNull(await browsing.OfChildrenAsync("private", toChange: true, Ct));
+        Assert.NotNull(await browsing.OfChildrenAsync("inner", toChange: true, Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task One_set_up_on_this_computer_is_known_by_its_key_whatever_the_Drive_shows()
     {
         using var kept = new EncryptedFolder("private", _key);

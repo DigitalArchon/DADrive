@@ -369,7 +369,12 @@ files into it. Not in the first version; the manual describes the manual way.
     through Proton's client below the encryption, and only for an item that is found, at that
     moment, to be in an encrypted folder this computer can open and not made by that folder's
     key. Taking one in is the user's decision, asked for with the name shown: it is how
-    something not made with the key gets into the folder, and it is never done unasked.
+    something not made with the key gets into the folder, and it is never done unasked. It is
+    held to what was shown: the same name, and for a folder the same count of files, folders
+    and bytes (at most 2,000 items, 32 deep), taken in item for item as it was counted. Only
+    a name that is not ours is taken in or moved out: an item with one of our names and a
+    size no encrypted file has is shown as changed on the Drive, and can only be downloaded
+    as it is or trashed.
     (DA Drive's own Drive page encrypts what it uploads there.)
   - Moving one of DA Drive's items there, into a folder made on the web or to another place
     with a new name, is for the computers that item's removal: it is no longer where and what
@@ -510,7 +515,8 @@ What differs from the plan above, or was settled only while building:
   it is back. "The Drive did not say" is never taken as "it is back".
 - **The header** is looked at when a folder's sync starts, when the feed speaks of it, and
   every six hours. A header that cannot be put back is said on the card and tried again
-  every five minutes. One written by a newer DA Drive is left alone. After three put-backs
+  every five minutes. One that says it was written by a newer DA Drive is left alone, and the
+  card says it may not be genuine (it cannot be checked). After three put-backs
   in one run DA Drive stops and says so: two computers holding different keys for one
   folder would otherwise write over each other's header for ever.
 - **A header says nothing of which folder it belongs in**, so when a folder is added (or its

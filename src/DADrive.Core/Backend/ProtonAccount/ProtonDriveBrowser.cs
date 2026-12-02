@@ -176,7 +176,9 @@ internal sealed class ProtonDriveBrowser(
                 yield return !info.IsHeld
                     ? ToItem(info, id, folderId)
                     : info.Name.Length > 0
-                        ? ToItem(info, id, folderId) with { NotEncrypted = true }
+                        ? info.Path == Encrypted.ForeignItems.ContentNotOursMark
+                            ? ToItem(info, id, folderId) with { ContentNotOurs = true }
+                            : ToItem(info, id, folderId) with { NotEncrypted = true }
                         : new DriveItem(id, folderId, "Unreadable item", info.Attributes.HasFlag(FileAttributes.Directory), null, null, Held: true);
             }
         }

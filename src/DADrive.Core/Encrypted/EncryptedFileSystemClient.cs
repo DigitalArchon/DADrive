@@ -105,7 +105,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             }
 
             // In a folder this computer cannot open, nothing can be told apart: all of it is held, and nameless.
-            yield return showsForeign && !folder.Locked ? Shown(child, info.Id, folder) : Held(child.Id, info.Id, isFolder);
+            yield return showsForeign && !folder.Locked ? Shown(child, info.Id, folder, reason) : Held(child.Id, info.Id, isFolder);
         }
     }
 
@@ -113,11 +113,11 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     /// An item not made by DA Drive, held, with what the Drive has for it. Its name is in plain if it is one DA Drive
     /// encrypted (then it is the item's size or content that is not ours), else as it is on the Drive.
     /// </summary>
-    private static NodeInfo<string> Shown(NodeInfo<string> onDrive, string? parentId, EncryptedFolder folder) =>
+    private static NodeInfo<string> Shown(NodeInfo<string> onDrive, string? parentId, EncryptedFolder folder, ForeignReason reason) =>
         onDrive.Copy()
             .WithParentId(parentId)
             .WithName(ForeignItems.NameOf(onDrive, folder))
-            .WithPath(string.Empty)
+            .WithPath(reason == ForeignReason.Name ? string.Empty : ForeignItems.ContentNotOursMark)
             .WithSha1Digest(null)
             .AsHeld();
 

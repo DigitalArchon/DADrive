@@ -53,7 +53,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     private const int FoldersKept = 5000;
 
     /// <summary>The most folders remembered as inside an encrypted folder: those are not dropped for room.</summary>
-    private const int InsideKept = 200_000;
+    internal int InsideKept { get; init; } = 200_000;
 
     private readonly IFileSystemClient<string> _drive;
     private readonly string _driveRootId;
@@ -79,6 +79,9 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     private int _plainLooked;
 
     private volatile bool _closed;
+
+    /// <summary>What listings found could no longer all be remembered: a server can list any number of items.</summary>
+    private volatile bool _full;
 
     /// <param name="drive">Proton's client as it is, below the encryption.</param>
     /// <param name="keptHere">The key of an encrypted folder set up on this computer, by the ID of its Drive folder; null if it is not one.</param>
@@ -135,6 +138,12 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
         // Found in an encrypted folder before, and not now (or in another): the Drive has changed its answer.
         // Nothing goes to the Drive on the strength of that.
         if (known && before.RootId is not null && before.RootId != found?.RootId && toChange)
+        {
+            throw Unplaceable();
+        }
+
+        // Found plain by asking the Drive, with what listings showed no longer all remembered: not to be changed on that.
+        if (found is null && toChange && _full)
         {
             throw Unplaceable();
         }
@@ -196,6 +205,11 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
 
         if (_scopeOf.Count >= InsideKept)
         {
+            // No room to remember what this listing found. From here on a folder not met before can only be placed by
+            // what the Drive says of where it is, which is the one thing a change must not go by: nothing more is
+            // changed on the Drive's word for the rest of this session (see OfChildrenAsync).
+            _full = true;
+
             return;
         }
 
@@ -233,8 +247,14 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             return toChange ? throw Unplaceable() : null;
         }
 
-        // An item at the top of the Drive is in no encrypted folder, whatever it is itself.
-        return parent == _driveRootId ? null : await OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false);
+        // An item at the top of the Drive is in no encrypted folder, whatever it is itself. (That it is at the top is the
+        // Drive's word too, unless a listing showed it there: not gone by for a change once listings are no longer all remembered.)
+        if (parent == _driveRootId)
+        {
+            return toChange && _full ? throw Unplaceable() : null;
+        }
+
+        return await OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false);
     }
 
     // A folder found is not disposed of when it is dropped from here: a call that got it a moment ago may still be using it.
@@ -245,6 +265,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     {
         _scopeOf.Clear();
         _looked.Clear();
+        _full = false;
     }
 
     /// <summary>

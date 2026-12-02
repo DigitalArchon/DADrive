@@ -89,25 +89,42 @@ public sealed partial class DADriveService
         });
     }
 
+    /// <summary>Counts, on the Drive, what taking a folder DA Drive did not make into its encrypted folder would take.</summary>
+    public async Task<NotEncryptedSurvey> SurveyNotEncryptedAsync(string id, CancellationToken cancellationToken)
+    {
+        var foreign = await ForeignAsync(cancellationToken).ConfigureAwait(false);
+        var survey = await Browse(_ => foreign.SurveyAsync(id, cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        return new NotEncryptedSurvey(survey.Files, survey.Folders, survey.Bytes, survey.TooMany);
+    }
+
     /// <summary>
     /// Starts taking an item DA Drive did not make into its encrypted folder: read as Proton has it, put there
     /// encrypted under its name, and the one that was not moved to the Drive's trash. It then syncs like anything else
-    /// in the folder. Asked for by the user, for an item whose name they were shown.
+    /// in the folder. Asked for by the user, for the item they were shown: its name and, for a folder, what it held.
     /// </summary>
-    /// <param name="name">The item's name, for showing what is being done.</param>
-    public int StartEncryptIntoFolder(string id, string name)
+    /// <param name="name">The item's name as the user was shown it.</param>
+    /// <param name="shown">For a folder, what the user was shown it holds.</param>
+    public int StartEncryptIntoFolder(string id, string name, NotEncryptedSurvey? shown = null)
     {
         ThrowIfClockHeld();
         var browser = Browser();
-        var shown = name.Length > 0 && name.Length <= 255 && !name.Any(char.IsControl) ? name : "An item";
+        var label = name.Length > 0 && name.Length <= 255 && !name.Any(char.IsControl) ? name : "An item";
 
-        return StartTransfer(shown, TransferDirection.Upload, async (progress, ct) =>
+        return StartTransfer(label, TransferDirection.Upload, async (progress, ct) =>
         {
             var foreign = await ForeignAsync(ct).ConfigureAwait(false);
             var item = await foreign.FindAsync(id, ct).ConfigureAwait(false);
 
             // Plain content on its way, in DA Drive's own folder (cleared at every start); each file goes as soon as it is up.
-            var taken = await foreign.TakeInAsync(browser, id, Path.Combine(_paths.RestoreDirectory, "taken-in"), progress, ct).ConfigureAwait(false);
+            var taken = await foreign.TakeInAsync(
+                browser,
+                id,
+                name,
+                shown is null ? null : new ForeignSurvey(shown.Files, shown.Folders, shown.Bytes, shown.TooMany),
+                Path.Combine(_paths.RestoreDirectory, "taken-in"),
+                progress,
+                ct).ConfigureAwait(false);
             if (taken.Left > 0)
             {
                 throw new ServiceException(taken.Taken == 0
@@ -196,7 +213,7 @@ public sealed partial class DADriveService
                 limit.CancelAfter(NotOursLookLimit);
                 if (await foreign.ShownAsync(id, limit.Token).WaitAsync(NotOursLookLimit, limit.Token).ConfigureAwait(false) is { } seen)
                 {
-                    found = new NotEncryptedItemInfo(id, seen.ParentId, seen.Name, seen.IsFolder);
+                    found = new NotEncryptedItemInfo(id, seen.ParentId, seen.Name, seen.IsFolder, seen.OwnName);
                 }
             }
             catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or HttpRequestException)
@@ -247,17 +264,27 @@ public sealed partial class DADriveService
             return null;
         }
 
+        // The name is the Drive's (Proton's own checks passed for it, as for any name shown): it stands at the very end,
+        // after everything DA Drive itself says, and is shortened in the middle, so that both its ends are seen.
         const string Why = "(added or renamed in Proton's web app, most likely)";
         var first = NotEncryptedShownIn(folderId)?[0];
-        var name = first is null ? null : first.Name.Length <= LongestNameInNote ? first.Name : first.Name[..LongestNameInNote] + "…";
-        var kind = first is { IsFolder: true } ? "The folder" : "The file";
+        var name = first is null ? null : first.Name.Length <= LongestNameInNote ? first.Name : first.Name[..(LongestNameInNote - 20)] + "…" + first.Name[^19..];
+        if (first is { ContentNotOurs: true })
+        {
+            return (counted.Count == 1
+                    ? "One of your files in this folder was changed on the Drive, and not by DA Drive: what is there under its name does not open with the folder's key, so it is not synced, and your copies stay as they are. Show it to download what is there, or to remove it."
+                    : $"{counted.Count} items in this folder on the Drive are not as DA Drive made them, so they are not synced. One has the name of one of your files, with something else under it than DA Drive put there. Show them to see what can be done with each.")
+                + $" Its name: {name}";
+        }
+
+        var kind = first is { IsFolder: true } ? "A folder" : "A file";
 
         return (counted.Count, name) switch
         {
             (1, null) => $"One item in this folder on the Drive was not made by DA Drive {Why}, so it is not synced.",
-            (1, _) => $"{kind} \"{name}\" in this folder on the Drive was not made by DA Drive {Why}: it is not encrypted like the rest, so it is not synced. Show it to encrypt it into the folder, move it out or remove it.",
+            (1, _) => $"{kind} in this folder on the Drive was not made by DA Drive {Why}: it is not encrypted like the rest, so it is not synced. Show it to encrypt it into the folder, move it out or remove it. Its name there: {name}",
             (_, null) => $"{counted.Count} items in this folder on the Drive were not made by DA Drive {Why}, so they are not synced.",
-            _ => $"{counted.Count} items in this folder on the Drive were not made by DA Drive {Why}, \"{name}\" among them: they are not encrypted like the rest, so they are not synced. Show them to encrypt them into the folder, move them out or remove them.",
+            _ => $"{counted.Count} items in this folder on the Drive were not made by DA Drive {Why}: they are not encrypted like the rest, so they are not synced. Show them to encrypt them into the folder, move them out or remove them. One of them is called: {name}",
         };
     }
 }

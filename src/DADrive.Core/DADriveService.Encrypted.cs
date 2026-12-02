@@ -1346,7 +1346,8 @@ public sealed partial class DADriveService
                 catch (FolderHeaderException ex) when (ex.Problem == FolderHeaderProblem.NewerVersion)
                 {
                     // Not written over with an older one: a newer DA Drive of the user's may have put it there.
-                    Say("This folder's header file on the Drive was written by a newer DA Drive than this one, so it is left as it is. Update DA Drive on this computer.", unsettled: true);
+                    // It cannot be checked, and may as well be something put there to stop this: said as both.
+                    Say("This folder's header file on the Drive is one this DA Drive cannot read: it says it was written by a newer DA Drive, so it is left as it is. If one of your computers runs a newer DA Drive, update this one. If none does, the header is not genuine: this computer still has the folder's key and goes on syncing, and your recovery sheet holds the real header.", unsettled: true);
 
                     return every;
                 }

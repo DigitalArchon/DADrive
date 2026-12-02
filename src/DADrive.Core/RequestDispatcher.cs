@@ -215,8 +215,11 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.EncryptIntoFolder:
             {
                 var request = Params<NotEncryptedRequest>();
-                return JsonValue.Create(service.StartEncryptIntoFolder(request.Id, request.Name));
+                return JsonValue.Create(service.StartEncryptIntoFolder(request.Id, request.Name, request.Shown));
             }
+
+            case Methods.SurveyNotEncrypted:
+                return Protocol.ToNode(await service.SurveyNotEncryptedAsync(Params<RemoteIdRequest>().Id, ct));
 
             case Methods.DownloadNotEncrypted:
             {

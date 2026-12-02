@@ -452,15 +452,15 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         // One of them removed on the web: no longer there to be counted. The card says what the other is, and what can be done.
         var added = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == "added on the web.txt");
         await web.Browser.TrashAsync(added.Id, Ct);
-        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("The folder \"New folder\" in this folder on the Drive was not made by DA Drive", StringComparison.Ordinal) == true, "one left on A's card");
-        await B.WaitUntilAsync(() => b.GetState().Folders.Single().EncryptionNote?.StartsWith("The folder \"New folder\" in this folder on the Drive was not made by DA Drive", StringComparison.Ordinal) == true, "one left on B's card");
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.EndsWith("Its name there: New folder", StringComparison.Ordinal) == true, "one left on A's card");
+        await B.WaitUntilAsync(() => b.GetState().Folders.Single().EncryptionNote?.EndsWith("Its name there: New folder", StringComparison.Ordinal) == true, "one left on B's card");
         Assert.Contains("Show it to encrypt it into the folder, move it out or remove it.", a.GetState().Folders.Single().EncryptionNote, StringComparison.Ordinal);
 
         // After a restart the engine does not list the folder again (it knows it), and the card still says it.
         await a.DisposeAsync();
         a = await A.StartServiceAsync(signIn: false);
         await using var _again = a;
-        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("The folder \"New folder\" in this folder on the Drive was not made by DA Drive", StringComparison.Ordinal) == true, "still said after a restart");
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.EndsWith("Its name there: New folder", StringComparison.Ordinal) == true, "still said after a restart");
 
         // Something put into a folder inside it on the web, which this run of the engine has not listed: the feed
         // gives only that folder's ID, so the Drive is asked where the folder is, once. What is made elsewhere on the
