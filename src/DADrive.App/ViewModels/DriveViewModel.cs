@@ -37,6 +37,9 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
 
 public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand cancel)
 {
+    /// <summary>What the line was made from: while the service says the same, the line stays as it is.</summary>
+    internal TransferInfo Info { get; } = info;
+
     public int Id { get; } = info.Id;
 
     public string Name { get; } = info.Name;
@@ -188,12 +191,11 @@ public sealed partial class DriveViewModel : PageViewModel
             .ThenByDescending(t => t.Id)
             .Take(TransfersShown)
             .ToList();
-        Transfers.Clear();
-        foreach (var transfer in shown)
-        {
-            var id = transfer.Id;
-            Transfers.Add(new TransferItemViewModel(transfer, new AsyncRelayCommand(() => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))))));
-        }
+        ListSync.Update(
+            Transfers,
+            shown,
+            line => line.Info,
+            transfer => new TransferItemViewModel(transfer, new AsyncRelayCommand(() => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(transfer.Id))))));
 
         HasTransfers = Transfers.Count > 0;
         MoreTransfers = state.Transfers.Count > TransfersShown ? $"and {state.Transfers.Count - TransfersShown} more" : null;

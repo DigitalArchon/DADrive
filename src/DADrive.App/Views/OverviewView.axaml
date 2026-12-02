@@ -39,6 +39,12 @@
       <TextBlock Classes="muted" Text="Nothing has been synced yet." IsVisible="{Binding !HasActivity}" Margin="0,8" />
       <ScrollViewer IsVisible="{Binding HasActivity}" Margin="0,8,0,0">
         <ItemsControl ItemsSource="{Binding Activity}">
+          <!-- Only the lines in view are made and laid out: the list changes several times a second during a sync. -->
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <VirtualizingStackPanel />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:ActivityItemViewModel">
               <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="0,0,16,12">

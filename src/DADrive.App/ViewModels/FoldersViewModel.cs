@@ -212,11 +212,8 @@ public sealed partial class FoldersViewModel : PageViewModel
 
         var confirming = Folders.Where(f => f.IsConfirmingRemove).Select(f => f.Info.Id).ToHashSet();
 
-        Folders.Clear();
-        foreach (var folder in state.Folders)
-        {
-            Folders.Add(new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) });
-        }
+        // A card that has not changed stays: its buttons are not replaced under the pointer.
+        ListSync.Update(Folders, state.Folders, card => card.Info, folder => new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) });
 
         HasFolders = Folders.Count > 0;
     }

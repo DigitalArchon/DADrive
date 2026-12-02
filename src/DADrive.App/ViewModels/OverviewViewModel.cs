@@ -9,8 +9,11 @@ using DADrive.Ipc;
 namespace DADrive.App.ViewModels;
 
 /// <summary>One line of the activity list.</summary>
-public sealed class ActivityItemViewModel(ActivityInfo info)
+public sealed partial class ActivityItemViewModel(ActivityInfo info) : ObservableObject
 {
+    /// <summary>What the line was made from: while the service says the same, the line stays as it is.</summary>
+    internal ActivityInfo Info { get; } = info;
+
     public string Name { get; } = info.Name;
 
     public string Folder { get; } = string.IsNullOrEmpty(info.Folder) ? string.Empty : info.Folder;
@@ -43,7 +46,11 @@ public sealed class ActivityItemViewModel(ActivityInfo info)
         _ => "Working",
     };
 
-    public string When { get; } = Desktop.Ago(info.UpdatedUtc);
+    /// <summary>How long ago, in words: brought up to date with <see cref="RefreshWhen"/>, as the line itself stays.</summary>
+    [ObservableProperty]
+    public partial string When { get; private set; } = Desktop.Ago(info.UpdatedUtc);
+
+    public void RefreshWhen(DateTime? now = null) => When = Desktop.Ago(Info.UpdatedUtc, now);
 
     public double Progress { get; } = info.Progress * 100;
 
@@ -121,13 +128,22 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             StorageText = $"{Desktop.Bytes(used)} of {Desktop.Bytes(total)} used";
         }
 
-        Activity.Clear();
-        foreach (var item in state.Activity.Take(100))
-        {
-            Activity.Add(new ActivityItemViewModel(item));
-        }
+        ListSync.Update(Activity, [.. state.Activity.Take(100)], line => line.Info, item => new ActivityItemViewModel(item));
+        RefreshTimes();
 
         HasActivity = Activity.Count > 0;
+    }
+
+    /// <summary>
+    /// "Just now" does not stay true: the lines' times are brought up to date with every state, and by the page once
+    /// a minute while it shows (an idle service sends no state).
+    /// </summary>
+    public void RefreshTimes()
+    {
+        foreach (var line in Activity)
+        {
+            line.RefreshWhen();
+        }
     }
 
     [RelayCommand]

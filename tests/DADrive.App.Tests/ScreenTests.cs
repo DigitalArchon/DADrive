@@ -110,6 +110,58 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task A_state_that_changes_one_line_leaves_the_rest_of_the_screen_as_it_is() => Headless.RunAsync(async () =>
+    {
+        // While it syncs the service sends its state several times a second. Each one used to empty the lists and
+        // fill them again: every control made anew, a new button under the pointer each time, and the window as
+        // busy as the sync itself.
+        static ActivityInfo Line(int i, double progress = 1) =>
+            new(1, $"file {i:D3}.txt", "Work", TransferDirection.Upload, progress < 1 ? ActivityStatus.InProgress : ActivityStatus.Done, progress, 1000, null, FakeService.Now);
+        var lines = Enumerable.Range(0, 100).Select(i => Line(i)).ToList();
+        lines[3] = Line(3, 0.2);
+        var service = new FakeService { State = FakeService.Busy() with { Activity = lines } };
+        var (window, model) = Headless.Open(service);
+        Headless.Settle();
+
+        // Only the lines in view have controls, not all hundred.
+        var drawn = window.GetVisualDescendants().OfType<TextBlock>().Count(text => text.Text?.StartsWith("file ", StringComparison.Ordinal) == true);
+        Assert.InRange(drawn, 3, 40);
+
+        var linesBefore = model.Overview.Activity.ToList();
+        model.SelectedPage = model.Folders;
+        Headless.Settle();
+        var cardsBefore = model.Folders.Folders.ToList();
+        var buttonsBefore = window.GetVisualDescendants().OfType<Button>().Where(button => button.IsEffectivelyVisible).ToList();
+
+        // One file's progress moves on: nothing else is different.
+        lines[3] = Line(3, 0.6);
+        service.Set(service.State! with { Activity = [.. lines] });
+        Headless.Settle();
+
+        Assert.True(cardsBefore.SequenceEqual(model.Folders.Folders, ReferenceEqualityComparer.Instance), "the folder cards were made anew");
+        Assert.True(buttonsBefore.SequenceEqual(window.GetVisualDescendants().OfType<Button>().Where(button => button.IsEffectivelyVisible), ReferenceEqualityComparer.Instance), "buttons were replaced");
+        Assert.Equal(100, model.Overview.Activity.Count);
+        Assert.Equal(99, model.Overview.Activity.Count(line => linesBefore.Contains(line, ReferenceEqualityComparer.Instance)));
+        Assert.Equal(60, model.Overview.Activity[3].Progress, 3);
+
+        // A folder that changes has its card made anew, the others stay; a question asked on a card is still asked.
+        model.Folders.Folders[1].AskToRemoveCommand.Execute(null);
+        service.Set(service.State! with { Folders = [.. service.State!.Folders.Select(f => f.Id == 1 ? f with { Status = FolderStatus.UpToDate } : f)] });
+        Headless.Settle();
+        Assert.NotSame(cardsBefore[0], model.Folders.Folders[0]);
+        Assert.Same(cardsBefore[1], model.Folders.Folders[1]);
+        Assert.Same(cardsBefore[2], model.Folders.Folders[2]);
+        Assert.True(model.Folders.Folders[1].IsConfirmingRemove);
+
+        // A line that stays still says how long ago rightly, later.
+        var old = model.Overview.Activity[10];
+        Assert.Equal("just now", old.When);
+        old.RefreshWhen(DateTime.UtcNow.AddMinutes(7));
+        Assert.Equal("7 min ago", old.When);
+        await Task.CompletedTask;
+    });
+
+    [Fact]
     public Task The_welcome_screen_says_what_is_wrong_before_signing_in() => Headless.RunAsync(async () =>
     {
         var service = new FakeService();
