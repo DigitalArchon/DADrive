@@ -554,8 +554,8 @@ turn records on on the one and join on the rest.
 
 ### Encrypted folders
 
-**Written for someone deciding what to put in one.** Not yet tried against a real Proton
-account: see "Before you rely on it" below.
+**Written for someone deciding what to put in one.** Tried on one real Proton account, on one
+computer: see "Before you rely on it" below for what that covered and what it did not.
 
 **What they are.** Proton encrypts your files with keys it gives your account, and whoever
 has your password (or serves the page you type it into) has those keys. An encrypted folder
@@ -676,14 +676,26 @@ segments of 1 MiB, a fresh key for every version of every file), names with AES-
 derived with HKDF-SHA-256. DA Drive's own code for these gives, byte for byte, what Tink
 gives, and passes RFC 5297's and Project Wycheproof's test vectors for AES-SIV.
 
-**Before you rely on it.** Tests never reach Proton, so all of this has run only against a
-stand-in for Proton's servers. On a real account, try first, with files you have elsewhere:
-1. Make an encrypted folder and let a few files sync, among them one with a name longer than
-   175 bytes (60 characters of Chinese, say) and one larger than 4 MB.
-2. Look at the folder in Proton's web app: only unreadable names, and a `.dadrive-encrypted`
+**Before you rely on it.** The automatic tests never reach Proton: they run against a stand-in
+for its servers. On 2 December 2026 encrypted folders were also run on one real (free)
+account, from one computer:
+- **What that covered.** Proton took everything: names of 255 bytes (ASCII, Japanese, emoji),
+  odd names, empty files, files of 5, 30, 60 and 300 MB, and files that end exactly at an
+  encryption segment's edge. Everything came back the same byte for byte, through the Drive
+  page and by adding the folder again into an empty folder as a second computer would.
+  Changes made on the computer and on the Drive page went both ways. The service was killed
+  in the middle of an upload, and the folder's key deleted from the computer, and both
+  recovered. Change records ran with it.
+- **What it did not.** Nobody looked at the folder in Proton's own apps; no second computer
+  synced it at the same time; nothing was put into it or taken from it on the web (items not
+  made by DA Drive, the header removed, the folder moved); and `dadrive decrypt` was not run
+  on a download from the web. Those have run only against the stand-in.
+
+So on your own account, try first, with files you have elsewhere:
+1. Look at the folder in Proton's web app: only unreadable names, and a `.dadrive-encrypted`
    file.
-3. Add the folder on a second computer and check that the files arrive whole.
-4. Download the folder as a zip on the web and open it with `dadrive decrypt`.
+2. Add the folder on a second computer and check that the files arrive whole.
+3. Download the folder as a zip on the web and open it with `dadrive decrypt`.
 
 ## How far it goes
 

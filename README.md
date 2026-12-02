@@ -87,9 +87,9 @@ with a key Proton never has: inside it, every name and every file's content is e
 your computer before Proton's own encryption is applied, so not even a server that has your
 password can read them. On your computers it is an ordinary sync folder with plain files.
 `dadrive decrypt` opens a download of such a folder with your code and the folder's header
-file (which is in the download). It has been tested
-only against a stand-in for Proton's servers so far: the manual says what to try first on a
-real account.
+file (which is in the download). Beyond the automatic tests, which use a stand-in for
+Proton's servers, it has been run on one real account from one computer: the manual says
+what that covered, what it did not, and what to try first on your own.
 
 Some of this is still in progress, and some of it no client can do. The
 [manual](MANUAL.md#how-far-it-goes) has the full list, attack by attack.
