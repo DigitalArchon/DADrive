@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:DADrive.App.Controls"
              xmlns:services="using:DADrive.App.Services"
         xmlns:vm="using:DADrive.App.ViewModels"
         xmlns:app="using:DADrive.App"
@@ -14,7 +15,7 @@
     <!-- Connecting to the sync service, or it is not there. -->
     <StackPanel IsVisible="{Binding ShowConnection}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14" MaxWidth="460">
       <TextBlock Classes="h1" Text="DA Drive" HorizontalAlignment="Center" />
-      <ProgressBar IsIndeterminate="{Binding IsConnecting}" Width="220" IsVisible="{Binding !CanRetry}" />
+      <controls:BusyDots IsActive="{Binding IsConnecting}" HorizontalAlignment="Center" IsVisible="{Binding !CanRetry}" />
       <TextBlock Text="{Binding ConnectionText}" Classes="muted wrap" TextAlignment="Center" />
       <Button Classes="accent" HorizontalAlignment="Center" IsVisible="{Binding CanRetry}" Command="{Binding RetryCommand}" Content="Try again" />
     </StackPanel>

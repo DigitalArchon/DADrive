@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DADrive.App.Controls"
              xmlns:services="using:DADrive.App.Services"
              xmlns:vm="using:DADrive.App.ViewModels"
              xmlns:ipc="using:DADrive.Ipc"
@@ -131,7 +132,7 @@
     <Border Classes="card" Padding="0">
       <Panel>
         <StackPanel VerticalAlignment="Top" IsVisible="{Binding IsLoading}" ZIndex="1">
-          <ProgressBar IsIndeterminate="{Binding IsLoading}" />
+          <controls:BusyDots IsActive="{Binding IsLoading}" HorizontalAlignment="Left" Margin="12,12,12,0" />
           <Border Classes="notice" Margin="12" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Spacing="12">
               <TextBlock Classes="small" Text="{Binding LoadingText}" VerticalAlignment="Center" />

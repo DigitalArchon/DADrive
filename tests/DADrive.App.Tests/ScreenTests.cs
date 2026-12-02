@@ -3,6 +3,7 @@
 using Avalonia.Controls;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
+using DADrive.App.Controls;
 using DADrive.App.Services;
 using DADrive.App.ViewModels;
 using DADrive.Ipc;
@@ -67,38 +68,42 @@ public sealed class ScreenTests
     });
 
     [Fact]
-    public Task No_moving_bar_moves_where_it_cannot_be_seen() => Headless.RunAsync(async () =>
+    public Task Nothing_on_any_screen_is_drawn_again_without_end() => Headless.RunAsync(async () =>
     {
-        // A bar that moves while its screen is hidden still has the whole window drawn again at every step: a third
-        // of a processor for as long as the app runs, and a remote desktop brought to a crawl.
+        // A progress bar that moves without end is an animation: the whole window is drawn again sixty times a second
+        // for as long as it runs, hidden or not. That is a quarter of a processor anywhere, and a remote desktop
+        // brought to a crawl. So there is none: waiting is shown by dots that step a few times a second, and only
+        // while they are on screen.
         var service = new FakeService();
         var (window, model) = Headless.Open(service);
 
-        void NoneUnseen(string when)
+        IReadOnlyList<BusyDots> Moving(string when)
         {
             Headless.Settle();
-            var unseen = window.GetVisualDescendants().OfType<ProgressBar>().Where(bar => bar.IsIndeterminate && !bar.IsEffectivelyVisible).ToList();
-            Assert.True(unseen.Count == 0, $"{unseen.Count} moving bar(s) hidden but moving, {when}");
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate);
+            var moving = window.GetVisualDescendants().OfType<BusyDots>().Where(dots => dots.IsMoving).ToList();
+            Assert.True(moving.All(dots => dots.IsEffectivelyVisible), $"dots hidden but moving, {when}");
+
+            return moving;
         }
 
+        Assert.True(BusyDots.Step >= TimeSpan.FromMilliseconds(250), "each step draws the window again");
+
         // Signed out, nothing under way: nothing moves at all.
-        NoneUnseen("signed out");
-        Assert.DoesNotContain(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate);
+        Assert.Empty(Moving("signed out"));
 
         service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { Starting = true } });
-        NoneUnseen("starting");
-        Assert.Single(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate && bar.IsEffectivelyVisible);
+        Assert.Single(Moving("starting"));
 
         service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true } });
-        NoneUnseen("waiting for the browser");
-        Assert.Single(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate && bar.IsEffectivelyVisible);
+        Assert.Single(Moving("waiting for the browser"));
 
         // Signed in, on each page in turn.
         service.Set(FakeService.Busy());
         foreach (var page in model.Pages)
         {
             model.SelectedPage = page;
-            NoneUnseen($"signed in, on {page.GetType().Name}");
+            Moving($"signed in, on {page.GetType().Name}");
         }
 
         await Task.CompletedTask;

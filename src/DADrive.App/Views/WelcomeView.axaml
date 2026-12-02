@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DADrive.App.Controls"
              xmlns:vm="using:DADrive.App.ViewModels"
              xmlns:services="using:DADrive.App.Services"
              x:Class="DADrive.App.Views.WelcomeView"
@@ -27,7 +28,7 @@
       </Border>
 
       <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding Starting}">
-        <ProgressBar IsIndeterminate="{Binding Starting}" Width="120" VerticalAlignment="Center" />
+        <controls:BusyDots IsActive="{Binding Starting}" VerticalAlignment="Center" />
         <TextBlock Grid.Column="1" Margin="10,0,0,0" Classes="wrap" VerticalAlignment="Center"
                    Text="Starting… If your desktop asks to unlock its keyring (or wallet), unlock it." />
       </Grid>
@@ -42,7 +43,7 @@
 
       <StackPanel Spacing="12" IsVisible="{Binding SignInInProgress}">
         <StackPanel Orientation="Horizontal" Spacing="10">
-          <ProgressBar IsIndeterminate="{Binding SignInInProgress}" Width="120" VerticalAlignment="Center" />
+          <controls:BusyDots IsActive="{Binding SignInInProgress}" VerticalAlignment="Center" />
           <TextBlock Text="Waiting for you to sign in in your browser…" VerticalAlignment="Center" />
         </StackPanel>
         <StackPanel Orientation="Horizontal" Spacing="8">

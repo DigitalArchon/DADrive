@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:DADrive.App.Controls"
              xmlns:vm="using:DADrive.App.ViewModels"
              xmlns:services="using:DADrive.App.Services"
              x:Class="DADrive.App.Views.AccountView"
@@ -111,7 +112,7 @@
           <Button Content="Turn on" Command="{Binding TurnOnRecordsCommand}" IsEnabled="{Binding CanTurnOnRecords}" />
           <Button Content="Join another computer's records" Command="{Binding JoinRecordsCommand}" IsEnabled="{Binding CanTurnOnRecords}" />
         </StackPanel>
-        <ProgressBar IsIndeterminate="{Binding IsSettingUpRecords}" IsVisible="{Binding IsSettingUpRecords}" Height="4" />
+        <controls:BusyDots IsActive="{Binding IsSettingUpRecords}" IsVisible="{Binding IsSettingUpRecords}" HorizontalAlignment="Left" />
         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding RecordsOn}">
           <Button Content="Turn off…" Command="{Binding AskToTurnOffRecordsCommand}" IsVisible="{Binding !IsConfirmingRecordsOff}" />
         </StackPanel>
