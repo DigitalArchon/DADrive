@@ -126,6 +126,15 @@ public sealed class FakeDrive
         }
     }
 
+    /// <summary>How many bytes the files on the Drive hold, the trashed ones included.</summary>
+    public long UsedBytes()
+    {
+        lock (_lock)
+        {
+            return _nodes.Values.Sum(node => (long)(node.Content?.Length ?? 0));
+        }
+    }
+
     /// <summary>What is in the synced remote folder: relative path to file content, or null for a folder. Trashed items are not included.</summary>
     public SortedDictionary<string, string?> Snapshot()
     {

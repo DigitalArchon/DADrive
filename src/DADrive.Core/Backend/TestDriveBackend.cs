@@ -44,7 +44,7 @@ public sealed class TestDriveBackend : IDriveBackend
 
     public Task<StorageUse> GetStorageUseAsync(CancellationToken cancellationToken)
     {
-        var used = Drive.Snapshot().Values.Sum(content => (long)(content?.Length ?? 0));
+        var used = Drive.UsedBytes();
 
         return Task.FromResult(new StorageUse(used, 5L * 1024 * 1024 * 1024));
     }

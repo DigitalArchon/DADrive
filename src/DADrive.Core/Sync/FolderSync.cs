@@ -124,6 +124,7 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory>? _eventsLayer;
     private readonly ILogger _logger;
     private SyncAgent? _agent;
+    private BackendUserService? _userService;
     private SkippedEntries? _skipped;
     private EncryptedFolderGuard? _encryptedInside;
 
@@ -242,7 +243,7 @@ public sealed class FolderSync : IAsyncDisposable
         _skipped = new SkippedEntries(_folder.LocalPath);
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
-        var userService = new BackendUserService(_backend);
+        var userService = _userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
         var rootDeletion = new RootDeletionReporter(_ => RootGone?.Invoke(this, EventArgs.Empty));
         var none = new NoTelemetry();
@@ -366,6 +367,8 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     public void SyncNow()
     {
+        // The room left on the Drive is asked of Proton afresh too: the user may just have made some.
+        _userService?.Refresh();
         _agent?.ForgetRetryDelays();
         _agent?.Synchronize();
     }

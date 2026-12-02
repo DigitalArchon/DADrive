@@ -96,6 +96,31 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task Uploading_many_files_does_not_ask_Proton_for_the_storage_use_for_each_of_them()
+    {
+        // The engine asks how much room is left before every upload, and again after it. Proton's own app answers
+        // from what it keeps and refreshes every few minutes; asked of Proton each time, every file cost two more
+        // requests (seen: a sync of a few thousand files spent most of its time there).
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        const int Files = 12;
+        for (var i = 0; i < Files; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"file {i:D2}.txt"), $"content {i}");
+        }
+
+        int Asked() => _drive.Proton.Requests.Count(r => r.Method == HttpMethod.Get && r.Uri.AbsolutePath == "/core/v4/users");
+        var before = Asked();
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == Files, "all uploaded");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        Assert.InRange(Asked() - before, 1, 3);
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
     public async Task A_change_made_on_the_Drive_page_reaches_the_sync_folder_without_waiting_for_the_change_feed_to_be_read()
     {
         // The change feed is read every ten minutes here (every minute and a half as shipped): only the look the
