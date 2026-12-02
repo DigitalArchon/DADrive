@@ -54,7 +54,10 @@ internal static class ContentReader
                 return new ContentReading(ReadOutcome.NotAFile, before, null);
             }
 
-            var buffer = ArrayPool<byte>.Shared.Rent(ChunkSize);
+            // As large as the file, up to a megabyte: a megabyte taken for every small file stays with the pool,
+            // one for every thread that ever read a file.
+            var chunk = (int)Math.Clamp(before.Size, 4096, ChunkSize);
+            var buffer = ArrayPool<byte>.Shared.Rent(chunk);
             try
             {
                 using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -68,7 +71,7 @@ internal static class ContentReader
                     long read;
                     fixed (byte* pointer = buffer)
                     {
-                        read = (long)Libc.PRead(file.Value, pointer, ChunkSize, offset);
+                        read = (long)Libc.PRead(file.Value, pointer, (nuint)chunk, offset);
                     }
 
                     if (read < 0)

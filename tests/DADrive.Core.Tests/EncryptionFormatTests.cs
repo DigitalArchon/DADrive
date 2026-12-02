@@ -707,6 +707,69 @@ public sealed class EncryptionFormatTests
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await writing.WriteAsync(new byte[1], Ct));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(1_000)]
+    [InlineData(100_000)]
+    public void A_small_file_is_encrypted_and_opened_without_buffers_for_a_whole_segment(int size)
+    {
+        // Two megabytes of buffers used to be made for every file encrypted, and two more for every one opened,
+        // whatever its size: most of what a small file cost, and work for the collector at every file.
+        var plain = EncryptionVectors.Pattern(size);
+        var buffer = new byte[81_920];
+        var encrypted = new MemoryStream();
+        var opened = new MemoryStream();
+        encrypted.SetLength(ContentFormat.EncryptedSize(size));
+        opened.SetLength(size);
+        encrypted.Position = 0;
+        opened.Position = 0;
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        using (var encrypting = new EncryptingReadStream(new MemoryStream(plain), Folder, plain.Length))
+        {
+            for (int read; (read = encrypting.Read(buffer, 0, buffer.Length)) > 0;)
+            {
+                encrypted.Write(buffer, 0, read);
+            }
+        }
+
+        encrypted.Position = 0;
+        using (var decrypting = new DecryptingReadStream(encrypted, Folder, encrypted.Length, leaveOpen: true))
+        {
+            for (int read; (read = decrypting.Read(buffer, 0, buffer.Length)) > 0;)
+            {
+                opened.Write(buffer, 0, read);
+            }
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(Same(plain, opened.ToArray()));
+        Assert.True(allocated < (4L * size) + 400_000, $"{allocated} bytes allocated for a file of {size}");
+    }
+
+    [Theory]
+    [InlineData(ContentFormat.FirstPlainSegmentSize - 1)]
+    [InlineData(ContentFormat.FirstPlainSegmentSize)]
+    [InlineData(ContentFormat.FirstPlainSegmentSize + 1)]
+    [InlineData(ContentFormat.FirstPlainSegmentSize + ContentFormat.PlainSegmentSize)]
+    [InlineData(ContentFormat.FirstPlainSegmentSize + ContentFormat.PlainSegmentSize + 1)]
+    [InlineData((3 * ContentFormat.PlainSegmentSize) + 12_345)]
+    public async Task Files_at_and_around_whole_segments_encrypt_and_open_through_every_path(int size)
+    {
+        // The buffers are as large as the file needs: at the edges of a segment that is exactly a segment, and a byte.
+        var plain = EncryptionVectors.Pattern(size);
+        var encrypted = await EncryptAsync(plain, Folder);
+        Assert.Equal(ContentFormat.EncryptedSize(size), encrypted.Length);
+        Assert.True(Same(plain, await DecryptByReadingAsync(encrypted, Folder)));
+        Assert.True(Same(plain, await DecryptByWritingAsync(encrypted, Folder, 1)));
+        Assert.True(Same(plain, await DecryptByWritingAsync(encrypted, Folder, 70_001)));
+        Assert.True(Same(plain, await DecryptByWritingAsync(encrypted, Folder, encrypted.Length)));
+
+        using var inPieces = new EncryptingReadStream(new MemoryStream(plain), Folder, plain.Length);
+        Assert.True(Same(plain, await DecryptByReadingAsync(await ReadAllAsync(inPieces, 7), Folder)));
+    }
+
     private static bool Same(byte[] expected, byte[] actual) => expected.AsSpan().SequenceEqual(actual);
 
     private static async Task<bool> IsRefusedAsync(Func<Task<byte[]>> open)

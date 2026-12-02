@@ -16,9 +16,13 @@ namespace DADrive.Encryption;
 internal sealed class ContentDecryptor : IDisposable
 {
     private readonly FolderKey _key;
-    // Its own, never shared or handed back for reuse: see EncryptingReadStream.
-    private readonly byte[] _buffer = GC.AllocateUninitializedArray<byte>(ContentFormat.SegmentSize + 1);
-    private readonly byte[] _plain = GC.AllocateUninitializedArray<byte>(ContentFormat.PlainSegmentSize);
+    /// <summary>What the buffer for encrypted bytes starts at: it grows as they come, up to a segment and a byte.</summary>
+    private const int StartSize = 16 * 1024;
+
+    // Its own, never shared or handed back for reuse: see EncryptingReadStream. They grow with what comes: most files
+    // are far smaller than a segment, and need nothing like the two megabytes a whole one takes.
+    private byte[] _buffer = GC.AllocateUninitializedArray<byte>(StartSize);
+    private byte[] _plain = [];
     private ContentSegments? _segments;
     private int _count;
     private long _index;
@@ -36,6 +40,13 @@ internal sealed class ContentDecryptor : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var taken = Math.Min(encrypted.Length, ContentFormat.SegmentSize + 1 - _count);
+        if (_count + taken > _buffer.Length)
+        {
+            var larger = GC.AllocateUninitializedArray<byte>(Math.Min(Math.Max(_count + taken, _buffer.Length * 2), ContentFormat.SegmentSize + 1));
+            _buffer.AsSpan(0, _count).CopyTo(larger);
+            _buffer = larger;
+        }
+
         encrypted[..taken].CopyTo(_buffer.AsSpan(_count));
         _count += taken;
 
@@ -108,6 +119,13 @@ internal sealed class ContentDecryptor : IDisposable
         }
 
         var length = size - offset - ContentFormat.TagSize;
+        if (_plain.Length < length)
+        {
+            // What the one before held is not left behind. A segment that is not the last is followed by whole ones.
+            CryptographicOperations.ZeroMemory(_plain);
+            _plain = GC.AllocateUninitializedArray<byte>(last ? length : ContentFormat.PlainSegmentSize);
+        }
+
         if (!_segments!.TryOpen(_index, last, _buffer.AsSpan(offset, size - offset), _plain.AsSpan(0, length)))
         {
             throw NotOpened();

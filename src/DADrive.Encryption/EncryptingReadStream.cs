@@ -35,9 +35,11 @@ public sealed class EncryptingReadStream : Stream
     private readonly long _length;
 
     // The stream's own, never shared or handed back for reuse: a read of the source that was let go of (a file on a
-    // share that stopped answering) may still write into the buffer long after this stream was closed.
-    private readonly byte[] _plainBuffer = GC.AllocateUninitializedArray<byte>(ContentFormat.PlainSegmentSize + 1);
-    private readonly byte[] _segment = GC.AllocateUninitializedArray<byte>(ContentFormat.SegmentSize);
+    // share that stopped answering) may still write into the buffer long after this stream was closed. As large as
+    // the file needs and no larger: most files are far smaller than a segment, and two megabytes made anew for each
+    // of them is most of what encrypting a small file costs.
+    private readonly byte[] _plainBuffer;
+    private readonly byte[] _segment;
     private int _segmentCount;
     private int _segmentOffset;
     private long _nextIndex;
@@ -71,6 +73,11 @@ public sealed class EncryptingReadStream : Stream
         _header = header;
         _segments = new ContentSegments(key, header);
         _length = ContentFormat.EncryptedSize(plainLength);
+
+        // A segment's content and the byte past it that shows whether the file ends where it was said to; and a
+        // sealed segment, the first with the header before it.
+        _plainBuffer = GC.AllocateUninitializedArray<byte>((int)Math.Min(ContentFormat.PlainSegmentSize, plainLength) + 1);
+        _segment = GC.AllocateUninitializedArray<byte>((int)Math.Min(ContentFormat.SegmentSize, _length));
     }
 
     /// <summary>
