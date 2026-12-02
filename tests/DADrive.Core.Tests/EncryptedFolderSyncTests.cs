@@ -517,6 +517,20 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         string? Note() => a.GetState().Folders.Single().EncryptionNote;
         async Task<byte[]?> OnDriveAsync() => (await AsProtonSeesItAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads"))).GetValueOrDefault(FolderHeader.FileName);
 
+        // While the header is being put back it can be listed and not yet be there to read (a download then finds the
+        // item changed under it): for a wait, that is "not yet", not a failure.
+        async Task<byte[]?> OnDriveOnceSettledAsync()
+        {
+            try
+            {
+                return await OnDriveAsync();
+            }
+            catch (Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
+            {
+                return null;
+            }
+        }
+
         // The server takes the header away and says nothing of it in the feed, and refuses to have it back: the folder's
         // card says the header is missing and could not be put back (it is looked at from time to time, not only when
         // the feed speaks of it).
@@ -527,7 +541,7 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
 
         // Once the server takes it: put back, and the card says that it was, and no longer that it could not be.
         A.Proton.AnswerWith = null;
-        await A.WaitUntilAsync(async () => await OnDriveAsync() is { } now && now.AsSpan().SequenceEqual(kept), "put back");
+        await A.WaitUntilAsync(async () => await OnDriveOnceSettledAsync() is { } now && now.AsSpan().SequenceEqual(kept), "put back");
         await A.WaitUntilAsync(() => Note()?.Contains("DA Drive put it back from this computer's copy", StringComparison.Ordinal) == true, "said on the card");
 
         // Something goes on replacing it (another computer with another key for the folder, or the server): put back
@@ -551,7 +565,7 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
             }
 
             await A.WaitUntilAsync(
-                async () => Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) == true || (await OnDriveAsync() is { } now && now.AsSpan().SequenceEqual(kept)),
+                async () => Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) == true || (await OnDriveOnceSettledAsync() is { } now && now.AsSpan().SequenceEqual(kept)),
                 "put back, or given up");
         }
 
