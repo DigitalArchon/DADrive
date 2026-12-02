@@ -660,6 +660,10 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         a = await A.StartServiceAsync(signIn: false);
         Assert.True(a.GetState().Folders.Single().Encrypted);
         await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("while stopped.txt")), "up, encrypted, after the restart");
+
+        // On the Drive is not yet in the engine's records: stopped in between, the next start finds a file on each
+        // side that it knows nothing of, and keeps both (a name clash). So the stop waits for the pass to end.
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
         var keptKey = Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
         await a.DisposeAsync();
 
@@ -684,6 +688,7 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         a = await A.StartServiceAsync(signIn: false);
         await using var _a = a;
         await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("without the key.txt")), "up, encrypted, with the key had again");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
         Assert.Null(a.GetState().Folders.Single().Problem);
         Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
         Assert.Equal(sheetBefore, a.ShowRecoverySheet().Folders.Single().Header);
