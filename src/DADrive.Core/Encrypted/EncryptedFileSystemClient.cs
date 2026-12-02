@@ -100,7 +100,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             return fresh;
         }
 
-        var folder = asked ?? await folders.OfItemAsync(id, toChange: false, cancellationToken).ConfigureAwait(false);
+        var folder = asked ?? await folders.OfItemAsync(id, fresh.ParentId, toChange: false, cancellationToken).ConfigureAwait(false);
         if (folder is null)
         {
             return fresh;
@@ -132,6 +132,11 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         }
 
         var made = await base.CreateDirectoryAsync(ToDrive(info, folder), cancellationToken).ConfigureAwait(false);
+        if (made.Id is { Length: > 0 } madeId)
+        {
+            // Made in the folder, by this computer: in it, whatever is said of it later.
+            Tell(w => w.Inside(folder.RootId, madeId));
+        }
 
         return made.Copy().WithName(info.Name);
     }
@@ -348,12 +353,12 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             return null;
         }
 
-        if (info.ParentId is { Length: > 0 } parent)
+        if (info.Id is { Length: > 0 } known)
         {
-            return await folders.OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false);
+            return await folders.OfItemAsync(known, info.ParentId, toChange, cancellationToken).ConfigureAwait(false);
         }
 
-        return info.Id is { Length: > 0 } known ? await folders.OfItemAsync(known, toChange, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+        return info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
     }
 
     /// <summary>Tells the witness, whose trouble is never the engine's: a listing or a download does not fail for it.</summary>

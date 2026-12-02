@@ -82,7 +82,32 @@ public sealed partial class DADriveService
             ThrowIfNotTheCodeOfFoldersHere(code);
             KeepCode(code, backend);
 
-            // An encrypted folder that was not synced for want of the code (or of its key, which the code gets back) is now.
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+
+        // An encrypted folder that was not synced for want of the code (or of its key, which the code gets back) is
+        // now: started by itself, not while whoever pasted the code waits.
+        _ = Task.Run(StartEncryptedFoldersWaitingAsync);
+    }
+
+    private async Task StartEncryptedFoldersWaitingAsync()
+    {
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
             List<Configuration.SyncFolder> waiting;
             lock (_lock)
             {
@@ -92,6 +117,13 @@ public sealed partial class DADriveService
             foreach (var folder in waiting)
             {
                 await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("An encrypted folder could not be started after the code was pasted: {ExceptionType}", ex.GetType().Name);
             }
         }
         finally
@@ -133,7 +165,9 @@ public sealed partial class DADriveService
             {
                 _code = null;
                 _codeProblem = null;
-                _browsing?.Forget();
+
+                // What the Drive page found encrypted stays so, and is locked from now on.
+                _browsing?.LockAll();
             }
         }
         finally

@@ -34,6 +34,7 @@ public sealed class BrowsingEncryptedFoldersTests
         _drive.Add("private", File("header", "private", FolderHeader.FileName, FolderHeader.Size));
         _drive.Content["header"] = FolderHeader.Seal(_code, _key);
         using var names = new NameCipher(_key);
+        _drive.Add("private", File("report", "private", names.Encrypt("report.txt"), ContentFormat.EncryptedSize(8)));
         _drive.Add("private", Folder("inner", "private", names.Encrypt("Inner")));
         _drive.Add("inner", Folder("deeper", "inner", names.Encrypt("Deeper")));
         _drive.Add(Top, Folder("plain", Top, "Plain"));
@@ -56,8 +57,8 @@ public sealed class BrowsingEncryptedFoldersTests
         Assert.True(browsing.IsRoot("private"));
         Assert.False(browsing.IsRoot("inner"));
         Assert.Same(found, await browsing.OfChildrenAsync("private", toChange: true, Ct));
-        Assert.Same(found, await browsing.OfItemAsync("deeper", toChange: true, Ct));
-        Assert.Null(await browsing.OfItemAsync("private", toChange: true, Ct));
+        Assert.Same(found, await browsing.OfItemAsync("deeper", null, toChange: true, Ct));
+        Assert.Null(await browsing.OfItemAsync("private", null, toChange: true, Ct));
 
         // What is not in one is in none, down to the top of the Drive.
         Assert.Null(await browsing.OfChildrenAsync("sub", toChange: true, Ct));
@@ -124,14 +125,61 @@ public sealed class BrowsingEncryptedFoldersTests
             listed.Add(child);
         }
 
-        Assert.Equal(["Inner"], listed.Select(i => i.Name));
+        Assert.Equal(["Inner", "report.txt"], listed.Select(i => i.Name).Order());
 
-        // From then on the Drive can say of Inner what it likes (no parent, another parent, a circle).
+        // From then on the Drive can say of Inner, and of the file, what it likes (no parent, another parent, a
+        // circle): what goes into the folder, and what is done to the folder or the file itself (a rename, a move, a
+        // removal), is done as in the encrypted folder.
         foreach (var lie in new string?[] { "plain", null, "inner", Top })
         {
             _lying.Parents["inner"] = lie;
+            _lying.Parents["report"] = lie;
             Assert.Equal("private", (await browsing.OfChildrenAsync("inner", toChange: true, Ct))?.RootId);
+            foreach (var item in new[] { "inner", "report" })
+            {
+                Assert.Equal("private", (await browsing.OfItemAsync(item, null, toChange: true, Ct))?.RootId);
+                Assert.Equal("private", (await browsing.OfItemAsync(item, lie, toChange: true, Ct))?.RootId);
+            }
         }
+
+        // A rename from the Drive page asks the Drive for the item first, and gets the false parent: the name still
+        // goes down encrypted, or not at all. Never in plain.
+        _lying.Parents["report"] = "plain";
+        var current = await client.GetInfoAsync(NodeInfo<string>.Empty().WithId("report"), Ct);
+        Assert.Equal("report.txt", current.Name);
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(current.ParentId).WithName("renamed.txt"), Ct));
+        Assert.Empty(_drive.Moved);
+        _lying.Parents.Remove("report");
+        current = await client.GetInfoAsync(NodeInfo<string>.Empty().WithId("report"), Ct);
+        await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(current.ParentId).WithName("renamed.txt"), Ct);
+        using var names = new NameCipher(_key);
+        Assert.True(names.TryDecrypt(Assert.Single(_drive.Moved).To.Name, out var sent));
+        Assert.Equal("renamed.txt", sent);
+
+        // A folder made there from the page is in it from the moment it is made.
+        var made = await client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId("inner").WithName("Made here"), Ct);
+        _lying.Parents[made.Id!] = "plain";
+        Assert.Equal("private", (await browsing.OfChildrenAsync(made.Id!, toChange: true, Ct))?.RootId);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task An_item_the_Drive_gives_no_parent_for_is_not_changed()
+    {
+        using var browsing = New();
+        _lying.Parents["sub"] = null;
+        Assert.Null(await browsing.OfItemAsync("sub", null, toChange: false, Ct));
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfItemAsync("sub", null, toChange: true, Ct));
+        Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, refused.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Looks_at_one_folder_asked_for_together_are_one_look()
+    {
+        using var browsing = New();
+        var together = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => browsing.OfChildrenAsync("plain", toChange: true, Ct).AsTask()));
+        Assert.All(together, Assert.Null);
+        Assert.InRange(_lying.Listed.Count(id => id == "plain"), 1, 3);
     }
 
     [Fact]
@@ -199,6 +247,13 @@ public sealed class BrowsingEncryptedFoldersTests
         var opened = await browsing.OfChildrenAsync("inner", toChange: true, Ct);
         Assert.Equal(("private", false), (opened!.RootId, opened.Locked));
         Assert.True(opened.Key.Matches(_key));
+
+        // The code forgotten on this computer: locked again, and still an encrypted folder though its header is hidden.
+        _held = null;
+        _drive.Add("private", File("header", "private", "hidden", FolderHeader.Size));
+        browsing.LockAll();
+        var again = await browsing.OfChildrenAsync("inner", toChange: true, Ct);
+        Assert.Equal(("private", true), (again!.RootId, again.Locked));
     }
 
     [Fact]
@@ -216,7 +271,7 @@ public sealed class BrowsingEncryptedFoldersTests
         _drive.Add("private", File("header", "private", "hidden", FolderHeader.Size));
         var refused = await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfChildrenAsync("private", toChange: true, Ct));
         Assert.Equal(FileSystemErrorCode.Offline, refused.ErrorCode);
-        await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfItemAsync("inner", toChange: false, Ct));
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfItemAsync("inner", null, toChange: false, Ct));
     }
 
     private BrowsingEncryptedFolders New() =>

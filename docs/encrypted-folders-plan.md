@@ -514,6 +514,8 @@ What differs from the plan above, or was settled only while building:
   vault for folders not on the list are deleted at start.
 - **A new folder whose setting up fails** after the Drive folder was made keeps no key, and
   the empty Drive folder is moved to the trash if it can be.
+- **Keys left over are not deleted** when the list of sync folders could not be read at
+  that start: nothing then says which folders there are.
 - **Uploads** do not pass on the plain content's SHA-1, so Proton's own check that what
   arrived is what was read does not run for them; the encryption's own check does (a file
   that changes size, or between two reads, ends the upload).
@@ -525,13 +527,21 @@ What differs from the plan above, or was settled only while building:
   folder made there, or moved and renamed, is for the computers a removal (held if change
   records are on, else to the desktop's Trash through the usual brake). A size check on its
   own refuses almost nothing: nearly every size is some encrypted file's size.
-- **What the Drive page cannot tell:** a folder it has not listed since DA Drive started is
-  placed by what the Drive says its parent is. A server that holds the account's keys can
-  say that falsely, and have a folder inside an encrypted folder taken as plain for an
-  upload made straight into it. (A server without the keys cannot: Proton's own encryption
-  refuses the answer.) Folders reached by opening them on the page are placed by what was
-  listed, and are not open to this. The sync engines are not either: they encrypt by the
-  sync folder, not by where the Drive says an item is.
+- **What the Drive page cannot tell,** for an item it has not met in a listing since DA
+  Drive started (the sync engines are not open to either of these: they encrypt by the sync
+  folder, not by where the Drive says an item is):
+  - The item is placed by what the Drive says its parent is. A server that holds the
+    account's keys can say that falsely, and have something inside an encrypted folder
+    taken as plain for an upload or a rename made straight to it. A server without the keys
+    cannot: Proton's own encryption refuses the answer. Items and folders reached by opening
+    folders on the page are placed by what was listed, and are not open to this.
+  - An encrypted folder that is not set up on that computer is known only by its header. A
+    server that leaves the header out of the listing the first time the folder is looked
+    at has it taken as plain there. A folder set up on the computer is known by its key.
+- **A very large folder** on the way from an item to the top of the Drive is listed in full
+  to look for a header (the one at the top again after twenty seconds, before a change).
+  With tens of thousands of items in it, a change made from the Drive page below it can
+  run into the page's one-minute limit.
 - **Signing in to another account** after a session ended forgets the first account's code
   and folder keys on that computer, as signing out does; the notice says so afterwards, not
   before.

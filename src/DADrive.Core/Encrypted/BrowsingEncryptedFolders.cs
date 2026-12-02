@@ -26,10 +26,16 @@ namespace DADrive.Core.Encrypted;
 /// where another computer makes a folder encrypted, at any time. Where the Drive's answers do not add up, nothing is changed.
 /// </para>
 /// <para>
-/// What this cannot do: a folder never listed here since DA Drive started is placed by what the Drive says its parent
-/// is. A server that has the account's keys can say that falsely (one that has not cannot: Proton's own encryption
-/// refuses it), and have a folder inside an encrypted folder taken as plain, until the folder is met in a listing.
+/// What this cannot do, for an item it has not met in a listing since DA Drive started:
 /// </para>
+/// <list type="bullet">
+/// <item>The item is placed by what the Drive says its parent is. A server that has the account's keys can say that
+/// falsely (one that has not cannot: Proton's own encryption refuses it), and have an item inside an encrypted folder
+/// taken as plain.</item>
+/// <item>An encrypted folder that is not set up on this computer is known only by its header. A server that leaves
+/// the header out of the folder's listing the first time the folder is looked at has it taken as plain. (One set up
+/// here is known by its key, and this does not touch it.)</item>
+/// </list>
 /// </remarks>
 internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionWitness, IDisposable
 {
@@ -61,6 +67,16 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
 
     /// <summary>What a folder was found to be itself when it was looked at for a header, and when.</summary>
     private readonly ConcurrentDictionary<string, (EncryptedFolder? Folder, long At)> _looked = new(StringComparer.Ordinal);
+
+    /// <summary>The looks at folders going on now: asked for by several at once, one look is taken.</summary>
+    private readonly ConcurrentDictionary<string, Task<EncryptedFolder?>> _looking = new(StringComparer.Ordinal);
+
+    /// <summary>How long one look at a folder (a listing, and a header read) is given.</summary>
+    private static readonly TimeSpan LookLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>How many "plain" findings were added since the last time they were dropped for room: roughly.</summary>
+    private int _plainScopes;
+    private int _plainLooked;
 
     private volatile bool _closed;
 
@@ -146,8 +162,13 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
         // Shown as held where it is listed; nothing is counted for the Drive page.
     }
 
+    /// <summary>An item listed inside an encrypted folder, under a name that folder's key encrypted: in it, for the session.</summary>
     void IEncryptionWitness.Passed(string rootId, string id, bool content)
     {
+        if (!_closed && id != rootId && IsRoot(rootId))
+        {
+            Remember(id, rootId);
+        }
     }
 
     void IEncryptionWitness.Header(string rootId, string headerId, bool listed)
@@ -158,16 +179,17 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     {
     }
 
-    private void Remember(string folderId, string? rootId)
+    private void Remember(string id, string? rootId)
     {
-        if (_scopeOf.Count > FoldersKept)
+        if (rootId is null && Interlocked.Increment(ref _plainScopes) > FoldersKept)
         {
             // Only what was found plain is dropped for room.
-            foreach (var (id, was) in _scopeOf)
+            Interlocked.Exchange(ref _plainScopes, 0);
+            foreach (var (known, was) in _scopeOf)
             {
                 if (was.RootId is null)
                 {
-                    _scopeOf.TryRemove(id, out _);
+                    _scopeOf.TryRemove(known, out _);
                 }
             }
         }
@@ -178,10 +200,10 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
         }
 
         var now = _clock.GetTimestamp();
-        _scopeOf.AddOrUpdate(folderId, (rootId, now), (_, was) => was.RootId is not null && rootId is null ? was : (rootId, now));
+        _scopeOf.AddOrUpdate(id, (rootId, now), (_, was) => was.RootId is not null && rootId is null ? was : (rootId, now));
     }
 
-    public async ValueTask<EncryptedFolder?> OfItemAsync(string itemId, bool toChange, CancellationToken cancellationToken)
+    public async ValueTask<EncryptedFolder?> OfItemAsync(string itemId, string? saidParentId, bool toChange, CancellationToken cancellationToken)
     {
         ThrowIfClosed();
         if (itemId == _driveRootId)
@@ -189,22 +211,56 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             return null;
         }
 
-        var item = await _drive.GetInfoAsync(NodeInfo<string>.Empty().WithId(itemId), cancellationToken).ConfigureAwait(false);
+        // Met before in an encrypted folder (listed there, or made there): in it, whatever parent is said for it now.
+        if (!IsRoot(itemId)
+            && _scopeOf.TryGetValue(itemId, out var met) && met.RootId is { } inside && inside != itemId
+            && await EncryptedHereAsync(inside, KeptFor, cancellationToken).ConfigureAwait(false) is { } pinned)
+        {
+            ThrowIfClosed();
+
+            return pinned;
+        }
+
+        var parent = saidParentId;
+        if (parent is not { Length: > 0 })
+        {
+            parent = (await _drive.GetInfoAsync(NodeInfo<string>.Empty().WithId(itemId), cancellationToken).ConfigureAwait(false)).ParentId;
+        }
+
+        if (parent is not { Length: > 0 })
+        {
+            // Nowhere, by the Drive's word: shown as it is, and not changed on that.
+            return toChange ? throw Unplaceable() : null;
+        }
 
         // An item at the top of the Drive is in no encrypted folder, whatever it is itself.
-        return item.ParentId is { Length: > 0 } parent && parent != _driveRootId
-            ? await OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false)
-            : null;
+        return parent == _driveRootId ? null : await OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false);
     }
 
     // A folder found is not disposed of when it is dropped from here: a call that got it a moment ago may still be using it.
     public void Dispose() => Close();
 
     /// <summary>What was found out is forgotten: asked again at the next use.</summary>
-    public void Forget()
+    private void Forget()
     {
         _scopeOf.Clear();
         _looked.Clear();
+    }
+
+    /// <summary>
+    /// This computer has no code any more: every folder found encrypted is locked from now on. What was found
+    /// encrypted, and what was found inside it, stays found.
+    /// </summary>
+    public void LockAll()
+    {
+        var now = _clock.GetTimestamp();
+        foreach (var (id, was) in _looked)
+        {
+            if (was.Folder is { Locked: false })
+            {
+                _looked.TryUpdate(id, (new EncryptedFolder(id, FolderKey.New(), locked: true), now), was);
+            }
+        }
     }
 
     /// <summary>
@@ -333,6 +389,33 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             return before.Folder;
         }
 
+        // One look at a time for a folder, whoever asks: transfers started together share it. It is not one caller's to
+        // cancel, and has a limit of its own.
+        var look = _looking.GetOrAdd(folderId, id => LookOnceAsync(id, seen ? before.Folder : null));
+
+        return await look.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<EncryptedFolder?> LookOnceAsync(string folderId, EncryptedFolder? foundBefore)
+    {
+        // Not before the look is where the next caller finds it.
+        await Task.Yield();
+        var look = LookAsync(folderId, foundBefore);
+        try
+        {
+            return await look.ConfigureAwait(false);
+        }
+        finally
+        {
+            // Over: the next caller looks anew (or finds what this one found).
+            _looking.TryRemove(folderId, out _);
+        }
+    }
+
+    private async Task<EncryptedFolder?> LookAsync(string folderId, EncryptedFolder? foundBefore)
+    {
+        using var limit = new CancellationTokenSource(LookLimit);
+        var cancellationToken = limit.Token;
         byte[]? header = null;
         var encrypted = false;
         await foreach (var child in _drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
@@ -381,17 +464,18 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             // Locked: a key of its own that opens nothing, so everything in the folder shows as held.
             folder = key is not null
                 ? new EncryptedFolder(folderId, key)
-                : seen && before.Folder is not null ? before.Folder : new EncryptedFolder(folderId, FolderKey.New(), locked: true);
+                : foundBefore ?? new EncryptedFolder(folderId, FolderKey.New(), locked: true);
         }
-        else if (seen && before.Folder is not null)
+        else if (foundBefore is not null)
         {
             // Found encrypted before and not now (its header is not shown any more): it stays what it was found to be.
-            folder = before.Folder;
+            folder = foundBefore;
         }
 
         // Only what was found plain is dropped for room: what was found encrypted stays so.
-        if (_looked.Count > FoldersKept)
+        if (folder is null && Interlocked.Increment(ref _plainLooked) > FoldersKept)
         {
+            Interlocked.Exchange(ref _plainLooked, 0);
             foreach (var (id, was) in _looked)
             {
                 if (was.Folder is null)

@@ -50,8 +50,12 @@ internal interface IEncryptedFolders
     /// </param>
     ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, bool toChange, CancellationToken cancellationToken);
 
-    /// <summary>The encrypted folder this item is inside, when its parent is not at hand. Null if none (an encrypted folder itself is in none).</summary>
-    ValueTask<EncryptedFolder?> OfItemAsync(string itemId, bool toChange, CancellationToken cancellationToken);
+    /// <summary>The encrypted folder this item is inside. Null if none (an encrypted folder itself is in none).</summary>
+    /// <param name="saidParentId">
+    /// The parent the caller has for the item, if any. It is as good as its source, which is often the Drive's last
+    /// answer: what is already known of the item itself comes first.
+    /// </param>
+    ValueTask<EncryptedFolder?> OfItemAsync(string itemId, string? saidParentId, bool toChange, CancellationToken cancellationToken);
 
     /// <summary>
     /// The encrypted folder to assume for a call that names neither the item nor its parent: for a sync engine's view,
@@ -68,7 +72,7 @@ internal sealed class OneEncryptedFolder(EncryptedFolder folder) : IEncryptedFol
 
     public ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, bool toChange, CancellationToken cancellationToken) => new(folder);
 
-    public ValueTask<EncryptedFolder?> OfItemAsync(string itemId, bool toChange, CancellationToken cancellationToken) => new(IsRoot(itemId) ? null : folder);
+    public ValueTask<EncryptedFolder?> OfItemAsync(string itemId, string? saidParentId, bool toChange, CancellationToken cancellationToken) => new(IsRoot(itemId) ? null : folder);
 
     public EncryptedFolder? WhenUnknown => folder;
 }

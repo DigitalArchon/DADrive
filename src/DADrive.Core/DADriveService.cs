@@ -123,6 +123,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private readonly Dictionary<(int FolderId, string Folder, string Name), DateTime> _heldBack = [];
     private readonly Dictionary<int, TransferInfo> _transfers = [];
 
+    /// <summary>Whether the list of sync folders was read from the disk as it was written, at this start: only then does an item's absence from it mean anything.</summary>
+    private bool _foldersReadWhole;
+
     /// <summary>How to stop each transfer still running or waiting.</summary>
     private readonly Dictionary<int, CancellationTokenSource> _transferCancels = [];
 
@@ -265,6 +268,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _detailedLog?.Set(_settings.DetailedLog);
         var (folders, foldersAside, foldersUnreadable) = await ReadOwnFileAsync<SyncFolderList>(_paths.FoldersFile, f => f.Folders is not null, cancellationToken).ConfigureAwait(false);
         _folders = folders ?? SyncFolderList.Empty;
+        _foldersReadWhole = !foldersUnreadable && foldersAside is null;
 
         if (foldersUnreadable)
         {
@@ -483,6 +487,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         // What was recorded since the last save is kept (within a limit); it goes to the Drive at the next start.
         SaveRecords();
+
+        // And what the encrypted folders' cards say was not made by DA Drive, as it stands now.
+        SaveNotOursNow();
 
         if (_safety is not null)
         {

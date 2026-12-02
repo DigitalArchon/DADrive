@@ -441,7 +441,6 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         Assert.Contains("Proton's web app", a.GetState().Folders.Single().EncryptionNote, StringComparison.Ordinal);
 
         // After a restart the engine does not list the folder again (it knows it), and the card still says it.
-        await A.WaitUntilAsync(() => File.Exists(Path.Combine(A.Paths.EngineStateDirectory, a.GetState().Folders.Single().Id.ToString(System.Globalization.CultureInfo.InvariantCulture), "not-ours.json")), "what is not ours written down");
         await a.DisposeAsync();
         a = await A.StartServiceAsync(signIn: false);
         await using var _again = a;
@@ -457,8 +456,12 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         var elsewhere = await web.Browser.CreateFolderAsync(web.RootFolderId, "Elsewhere", Ct);
         await web.Browser.UploadAsync(deep, elsewhere, null, Ct);
         await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("2 items", StringComparison.Ordinal) == true, "the one inside counted");
-        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
-        Assert.StartsWith("2 items", a.GetState().Folders.Single().EncryptionNote, StringComparison.Ordinal);
+
+        // One more inside, made after the one elsewhere: when it is counted, the feed has passed the other by.
+        var third = Web.Folder.Combine("another on the web.txt");
+        await File.WriteAllTextAsync(third, "in the clear", Ct);
+        await web.Browser.UploadAsync(third, sub.Id, null, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("3 items", StringComparison.Ordinal) == true, "three, and not four");
         Assert.Equal(before, Snapshot(aLocal));
     }
 
@@ -535,9 +538,18 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         for (var round = 0; Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) != true; round++)
         {
             Assert.True(round < 6, "DA Drive went on putting the header back");
-            var current = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
-            await web.Browser.TrashAsync(current.Id, Ct);
-            await web.Browser.UploadAsync(forged, folder.RemoteFolderId, null, Ct);
+            try
+            {
+                var current = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
+                await web.Browser.TrashAsync(current.Id, Ct);
+                await web.Browser.UploadAsync(forged, folder.RemoteFolderId, null, Ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && round < 5)
+            {
+                // DA Drive put its header back between the two steps (it looks every second or two here): once more.
+                continue;
+            }
+
             await A.WaitUntilAsync(
                 async () => Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) == true || (await OnDriveAsync() is { } now && now.AsSpan().SequenceEqual(kept)),
                 "put back, or given up");
@@ -635,7 +647,8 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         var (a, aLocal, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
         var web = await Web.SignInAsync();
         await using var _web = web;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!));
+        var sheetBefore = a.ShowRecoverySheet().Folders.Single().Header;
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(sheetBefore)!));
         await a.DisposeAsync();
 
         // A restart: the key comes from the vault, and what was made meanwhile goes up encrypted. A key left over in
@@ -650,6 +663,20 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         var keptKey = Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
         await a.DisposeAsync();
 
+        // The list of sync folders damaged on the disk: nothing says which folders there are, so no key is taken for
+        // left over. With the list back, the folder syncs as before.
+        var list = await File.ReadAllTextAsync(A.Paths.FoldersFile, Ct);
+        await File.WriteAllTextAsync(A.Paths.FoldersFile, "{ \"NextId\": 2, \"Folders\": [ cut short", Ct);
+        await using (var damaged = await A.StartServiceAsync(signIn: false))
+        {
+            Assert.Empty(damaged.GetState().Folders);
+            await A.WaitUntilAsync(() => damaged.GetState().Account.SignedIn, "signed in");
+            Assert.Equal([keptKey], Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        }
+
+        Assert.Equal([keptKey], Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        await File.WriteAllTextAsync(A.Paths.FoldersFile, list, Ct);
+
         // The folder's key lost on this computer (the code is still here): had again from the folder's header on the
         // Drive, as on the day the folder was added. Nothing is asked of the user, and nothing goes up in plain.
         File.Delete(keptKey);
@@ -659,7 +686,7 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("without the key.txt")), "up, encrypted, with the key had again");
         Assert.Null(a.GetState().Folders.Single().Problem);
         Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
-        Assert.Equal(FolderHeader.ToText(FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!), a.ShowRecoverySheet().Folders.Single().Header);
+        Assert.Equal(sheetBefore, a.ShowRecoverySheet().Folders.Single().Header);
 
         // The server ends the session; the same account signs in again: the folder is synced as before.
         A.Proton.SessionRevoked = true;

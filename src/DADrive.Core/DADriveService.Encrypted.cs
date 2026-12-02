@@ -165,7 +165,17 @@ public sealed partial class DADriveService
                     throw;
                 }
 
-                var removed = await undoing.ConfigureAwait(false);
+                // Not waited for past its limit, whatever the request does with its cancellation.
+                var removed = false;
+                try
+                {
+                    removed = await undoing.WaitAsync(EncryptedAskLimit + TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // Left: said below.
+                }
+
                 var what = ex switch
                 {
                     ServiceException => ex.Message,
@@ -183,15 +193,25 @@ public sealed partial class DADriveService
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new ServiceException("The Drive did not answer in time, so the encrypted folder was not set up. Try again.");
+                throw new ServiceException($"The Drive did not answer in time, so the encrypted folder was not set up. Look on the Drive page whether a folder called {name} was made all the same, remove it there if so, and try again.");
             }
             catch (Exception ex) when (ex is not (ServiceException or OperationCanceledException))
             {
                 _logger.LogWarning("An encrypted folder could not be set up: {ExceptionType}", ex.GetType().Name);
-                throw new ServiceException("The encrypted folder could not be set up on the Drive. Try again.");
+                throw new ServiceException($"The encrypted folder could not be set up on the Drive. Look on the Drive page whether a folder called {name} was made all the same, remove it there if so, and try again.");
             }
 
-            return await RegisterEncryptedAsync(localPath, root, remoteId, name).ConfigureAwait(false);
+            try
+            {
+                return await RegisterEncryptedAsync(localPath, root, remoteId, name).ConfigureAwait(false);
+            }
+            catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteId))
+            {
+                // Not on the list after all: its key is not kept either. (The folder is whole on the Drive, with its
+                // header: it can be added as an encrypted folder from there.)
+                Unkeep(remoteId);
+                throw;
+            }
         }
         finally
         {
@@ -339,10 +359,11 @@ public sealed partial class DADriveService
         }
 
         // What is kept of an encrypted folder that is not on the list any more (another account's, or one whose setting
-        // up did not finish) is of no use here, and a key is not left lying about.
+        // up did not finish) is of no use here, and a key is not left lying about. Never when the list itself could
+        // not be read this time: then nothing says which folders there are, and every key would go.
         try
         {
-            var leftOver = _vault.DeleteAllBut(EncryptedItemPrefix, [.. _folders.Folders.Where(f => f.Encrypted).Select(f => EncryptedItemName(f.RemoteFolderId))]);
+            var leftOver = !_foldersReadWhole ? 0 : _vault.DeleteAllBut(EncryptedItemPrefix, [.. _folders.Folders.Where(f => f.Encrypted).Select(f => EncryptedItemName(f.RemoteFolderId))]);
             if (leftOver > 0)
             {
                 _logger.LogInformation("{Count} keys of encrypted folders that are no longer on the list were deleted", leftOver);
@@ -378,6 +399,12 @@ public sealed partial class DADriveService
     /// <summary>The session ended, or the user signed out: no key stays in use. (Signing out also clears them from the vault.)</summary>
     private void LetGoOfEncryptedFolders(bool forget)
     {
+        if (!forget)
+        {
+            // What the cards said is kept for when the same account signs in again.
+            SaveNotOursNow();
+        }
+
         lock (_lock)
         {
             // First: a transfer still queued under this session finds the view closed, not a folder without its key.
@@ -386,8 +413,11 @@ public sealed partial class DADriveService
             _encrypted.Clear();
             _notOurs.Clear();
             _headerNotices.Clear();
-            _headerPutBack.Clear();
             _toPlace.Clear();
+            if (forget)
+            {
+                _headerPutBack.Clear();
+            }
         }
 
         _insideOf.Clear();
@@ -753,17 +783,6 @@ public sealed partial class DADriveService
         return notes.Count == 0 ? null : string.Join(" ", notes);
     }
 
-    /// <summary>Called under the lock.</summary>
-    private Dictionary<string, ForeignReason> NotOursOf(int folderId)
-    {
-        if (!_notOurs.TryGetValue(folderId, out var found))
-        {
-            _notOurs[folderId] = found = new Dictionary<string, ForeignReason>(StringComparer.Ordinal);
-        }
-
-        return found;
-    }
-
     private string NotOursFile(int folderId) =>
         Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "not-ours.json");
 
@@ -801,47 +820,71 @@ public sealed partial class DADriveService
             _logger.LogWarning("What was found not to be DA Drive's in an encrypted folder could not be read back ({ExceptionType})", ex.GetType().Name);
         }
 
-        if (kept is { Count: > 0 })
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                _notOurs.TryAdd(folder.Id, new Dictionary<string, ForeignReason>(kept.Take(FolderWitness.CountedAtMost), StringComparer.Ordinal));
-            }
+            // There from now on, for this session: only then is anything counted for the folder.
+            _notOurs.TryAdd(folder.Id, new Dictionary<string, ForeignReason>((kept ?? []).Take(FolderWitness.CountedAtMost), StringComparer.Ordinal));
         }
     }
 
-    /// <summary>Writes down what is counted as not ours for a folder, and tells the app: not on the engine's thread.</summary>
+    private FolderUpkeep? _notOursUpkeep;
+
+    /// <summary>What is counted as not ours has changed for a folder: the app is told, and it is written down shortly, once for many changes.</summary>
     private void NotOursChanged(int folderId)
     {
         OnChanged();
-        _ = Task.Run(() =>
-        {
-            lock (_notOursSaving)
-            {
-                Dictionary<string, ForeignReason>? now;
-                lock (_lock)
-                {
-                    now = _folders.Folders.Any(f => f.Id == folderId) && _notOurs.TryGetValue(folderId, out var found) ? new Dictionary<string, ForeignReason>(found) : null;
-                }
+        LazyInitializer.EnsureInitialized(ref _notOursUpkeep, () => new FolderUpkeep(SaveNotOursAsync, _stopping.Token)).Ask(folderId, TimeSpan.FromSeconds(1));
+    }
 
-                try
+    private Task<TimeSpan?> SaveNotOursAsync(int folderId)
+    {
+        // One writer at a time, each writing what there is when its turn comes.
+        lock (_notOursSaving)
+        {
+            Dictionary<string, ForeignReason>? now;
+            lock (_lock)
+            {
+                // A folder not taken up in this session (signed out of, or removed) is left as it was written.
+                now = _folders.Folders.Any(f => f.Id == folderId) && _notOurs.TryGetValue(folderId, out var found) ? new Dictionary<string, ForeignReason>(found) : null;
+            }
+
+            try
+            {
+                var file = NotOursFile(folderId);
+                if (now is { Count: > 0 } && Directory.Exists(Path.GetDirectoryName(file)))
                 {
-                    var file = NotOursFile(folderId);
-                    if (now is { Count: > 0 } && Directory.Exists(Path.GetDirectoryName(file)))
-                    {
-                        JsonFile.Write(file, now);
-                    }
-                    else if (File.Exists(file))
-                    {
-                        File.Delete(file);
-                    }
+                    JsonFile.Write(file, now);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                else if (now is { Count: 0 } && File.Exists(file))
                 {
-                    _logger.LogWarning("What was found not to be DA Drive's in an encrypted folder could not be written down ({ExceptionType})", ex.GetType().Name);
+                    File.Delete(file);
                 }
             }
-        });
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("What was found not to be DA Drive's in an encrypted folder could not be written down ({ExceptionType})", ex.GetType().Name);
+            }
+        }
+
+        return Task.FromResult<TimeSpan?>(null);
+    }
+
+    /// <summary>
+    /// At the end: what is counted is written down as it stands (changes are otherwise written a moment after they
+    /// come, once for many). Small files in DA Drive's own data folder.
+    /// </summary>
+    private void SaveNotOursNow()
+    {
+        List<int> folders;
+        lock (_lock)
+        {
+            folders = [.. _notOurs.Keys];
+        }
+
+        foreach (var folderId in folders)
+        {
+            _ = SaveNotOursAsync(folderId);
+        }
     }
 
     /// <summary>Counts an item as not ours for a folder, or takes it off the count.</summary>
@@ -850,15 +893,12 @@ public sealed partial class DADriveService
         bool changed;
         lock (_lock)
         {
-            if (reason is { } why)
-            {
-                var notOurs = NotOursOf(folderId);
-                changed = _folders.Folders.Any(f => f.Id == folderId) && notOurs.Count < FolderWitness.CountedAtMost && notOurs.TryAdd(id, why);
-            }
-            else
-            {
-                changed = _notOurs.TryGetValue(folderId, out var notOurs) && notOurs.Remove(id);
-            }
+            // Only for a folder whose sync was started in this session: what comes in late from one that was let go of
+            // is not counted, and does not write over what was kept.
+            changed = _notOurs.TryGetValue(folderId, out var notOurs)
+                && (reason is { } why
+                    ? notOurs.Count < FolderWitness.CountedAtMost && notOurs.TryAdd(id, why)
+                    : notOurs.Remove(id));
         }
 
         if (changed)
@@ -997,6 +1037,7 @@ public sealed partial class DADriveService
         var passed = new List<string>();
         var current = folderId;
         var root = string.Empty;
+        var placed = false;
         try
         {
             for (var depth = 0; depth < 64; depth++)
@@ -1004,6 +1045,7 @@ public sealed partial class DADriveService
                 if (_insideOf.TryGetValue(current, out var known))
                 {
                     root = known;
+                    placed = true;
                     break;
                 }
 
@@ -1016,18 +1058,21 @@ public sealed partial class DADriveService
                 if (isOne)
                 {
                     root = current;
+                    placed = true;
                     break;
                 }
 
                 if (current == backend.RootFolderId)
                 {
+                    placed = true;
                     break;
                 }
 
                 passed.Add(current);
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                 limit.CancelAfter(EncryptedAskLimit);
-                var info = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(current), limit.Token).ConfigureAwait(false);
+                var info = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(current), limit.Token)
+                    .WaitAsync(EncryptedAskLimit + TimeSpan.FromSeconds(2), _stopping.Token).ConfigureAwait(false);
                 await Task.Delay(PlacingPause, _stopping.Token).ConfigureAwait(false);
                 if (info.ParentId is not { Length: > 0 } parent || passed.Contains(parent))
                 {
@@ -1041,6 +1086,12 @@ public sealed partial class DADriveService
         {
             _logger.LogDebug("Where a Drive folder is could not be asked: {ExceptionType}", ex.GetType().Name);
 
+            return null;
+        }
+
+        if (!placed)
+        {
+            // No parent, a circle, or deeper than is followed: nothing is learned from it.
             return null;
         }
 
@@ -1220,6 +1271,28 @@ public sealed partial class DADriveService
     /// is put back, and the folder's card says so. Its removal is never taken as a change to sync. Says when to look again.
     /// </summary>
     private async Task<TimeSpan?> CheckHeaderAsync(int folderId)
+    {
+        // Not waited for past its limit, whatever a request does with its cancellation: one that never comes back
+        // would otherwise be this folder's last look.
+        var look = LookAtHeaderAsync(folderId);
+        try
+        {
+            return await look.WaitAsync(EncryptedSetUpLimit + TimeSpan.FromSeconds(10), _stopping.Token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _ = look.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            _logger.LogWarning("A look at an encrypted folder's header did not come back in time and was let go of");
+
+            return HeaderRetry;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<TimeSpan?> LookAtHeaderAsync(int folderId)
     {
         SyncFolder? folder;
         KeptEncryptedFolder? kept;
