@@ -89,6 +89,21 @@ public sealed class FailingItemsTests
         Assert.False(failing.Any());
     }
 
+    [Fact]
+    public void A_file_there_is_no_room_for_says_whether_the_Drive_or_this_computer_is_full()
+    {
+        var failing = new FailingItems(new ManualTime());
+        failing.Record(1, "film.mkv", failed: true, ended: true, FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: true);
+        failing.Record(2, "film.mkv", failed: true, ended: true, FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: false);
+        Assert.Equal("An item here is not synced: film.mkv (there is not enough space left on your Drive). It is tried again every minute or so.", failing.Describe(1));
+        Assert.Equal("An item here is not synced: film.mkv (there is not enough space on this computer's disk). It is tried again every minute or so.", failing.Describe(2));
+
+        // The same in the activity list.
+        Assert.Equal("There is not enough space left on your Drive.", Failures.Describe(FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: true));
+        Assert.Equal("There is not enough space on this computer's disk.", Failures.Describe(FileSystemErrorCode.FreeSpaceExceeded, null, toDrive: false));
+        Assert.Equal("There is not enough space.", Failures.Describe(FileSystemErrorCode.FreeSpaceExceeded, null));
+    }
+
     private sealed class ManualTime : TimeProvider
     {
         private DateTimeOffset _now = new(2026, 12, 2, 9, 0, 0, TimeSpan.Zero);

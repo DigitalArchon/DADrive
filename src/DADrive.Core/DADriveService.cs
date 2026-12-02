@@ -3178,7 +3178,14 @@ public sealed partial class DADriveService : IAsyncDisposable
                         return;
                     }
 
+                    // Back: it no longer says that it is missing, whatever else keeps it from syncing right now (no
+                    // connection, a wrong clock): that is said by itself, and it is started when that is over.
                     _logger.LogInformation("Sync folder {FolderId} is back where it was", folderId);
+                    lock (_lock)
+                    {
+                        _folderProblems.Remove(folderId);
+                    }
+
                     await StartEngineAsync(now, _stopping.Token).ConfigureAwait(false);
                 }
                 finally
@@ -4118,6 +4125,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
+        bool? toDrive = DirectionOf(item) switch
+        {
+            TransferDirection.Upload => true,
+            TransferDirection.Download => false,
+            _ => null,
+        };
         var info = new ActivityInfo(
             folderId,
             item.Name,
@@ -4126,7 +4139,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             StatusOf(item),
             item.Progress.Maximum > 0 ? item.Progress.Value / item.Progress.Maximum : 0,
             item.Size,
-            item.Status is SyncActivityItemStatus.Failed ? Failures.Describe(item.ErrorCode, item.ErrorMessage) : null,
+            item.Status is SyncActivityItemStatus.Failed ? Failures.Describe(item.ErrorCode, item.ErrorMessage, toDrive) : null,
             DateTime.UtcNow,
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
 
@@ -4138,7 +4151,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             failed: item.Status is SyncActivityItemStatus.Failed,
             ended: item.Status is not SyncActivityItemStatus.InProgress,
             item.ErrorCode,
-            item.ErrorMessage);
+            item.ErrorMessage,
+            toDrive);
         WatchFailingLapse();
         lock (_lock)
         {

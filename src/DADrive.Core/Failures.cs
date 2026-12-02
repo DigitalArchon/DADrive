@@ -65,7 +65,17 @@ internal static class Failures
     }
 
     /// <summary>Why the sync engine could not do something, from what it reported.</summary>
-    public static string Describe(FileSystemErrorCode code, string? message) => OwnRefusal(message) ?? Describe(code);
+    /// <param name="toDrive">Whether it was going up to the Drive (true) or coming down to this computer (false), where that is known: it says which of the two is full.</param>
+    public static string Describe(FileSystemErrorCode code, string? message, bool? toDrive = null) =>
+        OwnRefusal(message) ?? (code is FileSystemErrorCode.FreeSpaceExceeded && toDrive is { } up ? $"There is {NoSpace(up)}." : Describe(code));
+
+    /// <summary>Which side has no room for a file, in words that fit into a sentence.</summary>
+    internal static string NoSpace(bool? toDrive) => toDrive switch
+    {
+        true => "not enough space left on your Drive",
+        false => "not enough space on this computer's disk",
+        null => "not enough space",
+    };
 
     /// <summary>Whether an error is one of the refusals DA Drive itself makes (which are shown where the user can answer them).</summary>
     public static bool IsOwnRefusal(string? message) => OwnRefusal(message) is not null;

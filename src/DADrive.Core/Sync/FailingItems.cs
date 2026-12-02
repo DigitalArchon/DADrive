@@ -31,9 +31,10 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     /// <summary>The engine said something of an item.</summary>
     /// <param name="failed">Whether it failed; if not, whether it <paramref name="ended"/> (synced, skipped, stopped) or is only being tried.</param>
     /// <returns>Whether what the folder says may have changed.</returns>
-    public bool Record(int folderId, string path, bool failed, bool ended, FileSystemErrorCode code, string? message)
+    /// <param name="toDrive">Whether the item was going up to the Drive or coming down, where that is known.</param>
+    public bool Record(int folderId, string path, bool failed, bool ended, FileSystemErrorCode code, string? message, bool? toDrive = null)
     {
-        var why = !failed ? null : Failures.IsOwnRefusal(message) ? OwnLasting(message!) : Lasting(code);
+        var why = !failed ? null : Failures.IsOwnRefusal(message) ? OwnLasting(message!) : Lasting(code, toDrive);
         lock (_lock)
         {
             if (why is not null)
@@ -120,13 +121,13 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         : null;
 
     /// <summary>Why, for a failure that does not pass by itself; null for one that does, or that is told of elsewhere.</summary>
-    private static string? Lasting(FileSystemErrorCode code) => code switch
+    private static string? Lasting(FileSystemErrorCode code, bool? toDrive) => code switch
     {
         FileSystemErrorCode.UnauthorizedAccess => "this computer does not allow it to be read or changed",
         FileSystemErrorCode.LocalStorageError => "it could not be read or written on this computer",
         FileSystemErrorCode.InvalidName => "its name cannot be used",
         FileSystemErrorCode.TooManyChildren => "the folder it is in holds too many items",
-        FileSystemErrorCode.FreeSpaceExceeded => "there is not enough space",
+        FileSystemErrorCode.FreeSpaceExceeded => "there is " + Failures.NoSpace(toDrive),
         _ => null,
     };
 }
