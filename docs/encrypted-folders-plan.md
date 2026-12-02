@@ -482,15 +482,38 @@ What differs from the plan above, or was settled only while building:
   anything on. A local `.dadrive-encrypted` is refused at upload, not left out by the file
   layer.
 - **The change feed** passes an entry on only if its name decrypts. Items in the folder that
-  DA Drive did not make are counted on the folder's card once the Drive confirms where they
-  are.
-- **The Drive page** finds out whether a folder at the top of the Drive is encrypted by
-  listing it for its header, and keeps that for five minutes (twenty seconds before anything
-  is put into a folder it took for plain). With the code but without the folder set up here,
-  it opens the folder's header and works in it all the same; without the code the folder is
-  locked.
+  DA Drive did not make are counted on the folder's card: at once when the feed names a
+  parent folder the engine has listed or heard of, otherwise after asking the Drive where
+  that folder is, one folder at a time and paced (the feed is the whole Drive's, so this is
+  never done per item). The count is kept with the engine's state, and an item trashed on
+  the web leaves it.
+- **The Drive page** finds an item's encrypted folder by looking at every folder from the
+  item up to the top of the Drive for a header, so an encrypted folder that was moved under
+  another folder is still one there. A folder set up on this computer is known by its key,
+  whatever the Drive shows. What was found encrypted, and every folder listed or reached
+  inside it, stays so until DA Drive is restarted; what was found plain is looked at again
+  after five minutes (a folder at the top of the Drive after twenty seconds, before
+  anything is put into it). If the Drive's answers do not add up (no parent, a circle, or
+  another place than a moment ago), nothing is changed. With the code but without the
+  folder set up here, it opens the folder's header and works in it all the same; without
+  the code the folder is locked. When the session ends, the page's view answers nothing
+  more and waiting transfers are stopped.
 - **A folder moved away from the top** is looked at again every two minutes while it is
-  away, since its engine is stopped and nothing else would say when it is back.
+  away (also after a restart), since its engine is stopped and nothing else would say when
+  it is back. "The Drive did not say" is never taken as "it is back".
+- **The header** is looked at when a folder's sync starts, when the feed speaks of it, and
+  every six hours. A header that cannot be put back is said on the card and tried again
+  every five minutes. One written by a newer DA Drive is left alone. After three put-backs
+  in one run DA Drive stops and says so: two computers holding different keys for one
+  folder would otherwise write over each other's header for ever.
+- **A header says nothing of which folder it belongs in**, so when a folder is added (or its
+  key is had again) the names at its top are tried with the key the header gives: if there
+  are items and none opens, the header is another folder's and the folder is not added.
+- **A key lost on a computer** (the vault item gone) is had again from the folder's header
+  with the code when the folder's sync starts, as on the day it was added. Keys left in the
+  vault for folders not on the list are deleted at start.
+- **A new folder whose setting up fails** after the Drive folder was made keeps no key, and
+  the empty Drive folder is moved to the trash if it can be.
 - **Uploads** do not pass on the plain content's SHA-1, so Proton's own check that what
   arrived is what was read does not run for them; the encryption's own check does (a file
   that changes size, or between two reads, ends the upload).
@@ -502,3 +525,16 @@ What differs from the plan above, or was settled only while building:
   folder made there, or moved and renamed, is for the computers a removal (held if change
   records are on, else to the desktop's Trash through the usual brake). A size check on its
   own refuses almost nothing: nearly every size is some encrypted file's size.
+- **What the Drive page cannot tell:** a folder it has not listed since DA Drive started is
+  placed by what the Drive says its parent is. A server that holds the account's keys can
+  say that falsely, and have a folder inside an encrypted folder taken as plain for an
+  upload made straight into it. (A server without the keys cannot: Proton's own encryption
+  refuses the answer.) Folders reached by opening them on the page are placed by what was
+  listed, and are not open to this. The sync engines are not either: they encrypt by the
+  sync folder, not by where the Drive says an item is.
+- **Signing in to another account** after a session ended forgets the first account's code
+  and folder keys on that computer, as signing out does; the notice says so afterwards, not
+  before.
+- **Not done:** the Drive page still lets an encrypted folder it has never opened be moved
+  under another folder (it then is not synced until moved back; nothing in it is at risk).
+  The watcher's retry delays are still a static that two tests change.

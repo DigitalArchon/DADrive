@@ -85,7 +85,8 @@ computers' changes go through without asking.
 with a key Proton never has: inside it, every name and every file's content is encrypted on
 your computer before Proton's own encryption is applied, so not even a server that has your
 password can read them. On your computers it is an ordinary sync folder with plain files.
-`dadrive decrypt` opens a download of such a folder with your code alone. It has been tested
+`dadrive decrypt` opens a download of such a folder with your code and the folder's header
+file (which is in the download). It has been tested
 only against a stand-in for Proton's servers so far: the manual says what to try first on a
 real account.
 

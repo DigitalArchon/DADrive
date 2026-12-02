@@ -578,7 +578,13 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
 [DA Drive code](#change-records). So opening a folder takes the code and the header.
 - Each computer keeps the header and the key in its keyring-protected vault. If the header
   is removed from the Drive or replaced there, DA Drive puts its copy back and says so on the
-  folder's card.
+  folder's card. It looks when the folder's sync starts, when the Drive reports a change to
+  the header, and every few hours. If it cannot put the header back, the card says that
+  too, and it keeps trying. If the header keeps being changed after it is put back (three
+  times since DA Drive started), DA Drive stops and says so: check that your other
+  computers show the same four letters for the code.
+- If a computer loses a folder's key (but still has the code), it gets the key again from
+  the header on the Drive when the folder's sync next starts.
 - On the Account page, **DA Drive code**, **Recovery sheet** shows the code and each folder's
   header as text. Keep it with the code in your password manager: with it, a download of the
   folder can be opened even if the Drive's copy of the header is gone.
@@ -587,8 +593,8 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   computer and every recovery sheet that had it.
 
 **Making one.** Folders, **Add a folder**, choose the folder on this computer, then **A new
-encrypted Drive folder** and give it a name. It is made at the top of your Drive; the name is
-the one thing about it that is not encrypted, so choose one that says nothing. What is in the
+encrypted Drive folder** and give it a name. It is made at the top of your Drive; its own name is
+not encrypted, so choose one that says nothing. What is in the
 local folder goes up encrypted. Nothing is uploaded until the header has been written to the
 Drive and read back.
 
@@ -607,7 +613,8 @@ folder instead: a server that hid the header would otherwise get every new file 
   into it, and it is not removed or moved. That folder's card says so. A file called
   `.dadrive-encrypted` is never uploaded from a plain sync folder.
 - **Moved away from the top** (on the web, or by the server), it is not synced until it is
-  moved back; nothing on your computer is removed.
+  moved back; nothing on your computer is removed. It is still an encrypted folder where it
+  is: what the Drive page puts into it is encrypted.
 - **No converting in place.** Encrypting a plain Drive folder where it is would leave its
   plain versions in Proton's version history and trash. To protect files already on your
   Drive: make a new encrypted folder, move the files into it on your computer, then delete
@@ -620,8 +627,9 @@ folder instead: a server that hid the header would otherwise get every new file 
 
 **What is not yours in it.** Anything in the folder that was not made by a DA Drive with the
 folder's key (uploaded or renamed on the web or a phone, or put there by the server) is never
-synced. The folder's card says how many such items there are, and the Drive page shows them
-as held.
+synced. The folder's card says how many such items there are. The Drive page shows them as
+held, without a name; Proton's web app shows them as they are, and is where to move them out
+or remove them.
 - Uploading there on the web makes a plain file in an encrypted folder. Move it out, or
   upload it through DA Drive instead.
 - Renaming one of your items there makes it "not yours" until you give it its name back.
@@ -631,8 +639,15 @@ as held.
 **The Drive page** works inside an encrypted folder as anywhere: it lists it in plain, and
 what you upload, make, rename or move there is encrypted on the way. An item cannot be moved
 into or out of an encrypted folder (download it and upload it instead). On a computer that
-does not have the code, the folder shows as encrypted, its items show as held, and nothing can
-be put into it from there.
+does not have the code, the folder's items show as held, and nothing can be put into it from
+there. (A folder that is not synced on that computer is marked as encrypted in the list once
+it has been opened there.) If DA Drive cannot make out for sure where a folder is on the
+Drive, it changes nothing in it and says so.
+
+**Signing out, and another account.** Signing out forgets the code and the folders' keys on
+that computer; the code and each folder's header on the Drive open them again. If a session
+ends and you sign in to a different account on the same computer, the first account's code
+and keys are forgotten there in the same way: have the code somewhere else before you do.
 
 **Getting your files back without DA Drive's sync.** Download the folder in Proton's web app
 (it gives a zip), then:
