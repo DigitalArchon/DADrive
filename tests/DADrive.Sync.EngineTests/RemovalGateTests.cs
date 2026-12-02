@@ -159,6 +159,31 @@ public sealed class RemovalGateTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_seen_being_removed_before_its_Drive_folder_was_known_is_not_held_and_that_answers_once()
+    {
+        // The sync folder's engine saw "build" go from the folder synced with parent-1 while the Drive was still
+        // making its folder: it says so when asked, by place and name, once.
+        var seen = new HashSet<(string?, string)> { ("parent-1", "build") };
+        _gate.SetLateWitness(1, (parent, name) => seen.Remove((parent, name)));
+
+        Assert.Null(await _gate.GetRemoteRemovalRefusalAsync(1, "folder-1", "build", isFolder: true, (_, _) => Task.FromResult(3), Ct, "parent-1"));
+        Assert.Empty(_gate.HeldFolderRemovals);
+
+        // Another folder of that name there, one of another name, one elsewhere, and one in another sync folder: held.
+        Assert.NotNull(await _gate.GetRemoteRemovalRefusalAsync(1, "folder-2", "build", isFolder: true, (_, _) => Task.FromResult(3), Ct, "parent-1"));
+        seen.Add(("parent-1", "build"));
+        Assert.NotNull(await _gate.GetRemoteRemovalRefusalAsync(1, "folder-3", "src", isFolder: true, (_, _) => Task.FromResult(3), Ct, "parent-1"));
+        Assert.NotNull(await _gate.GetRemoteRemovalRefusalAsync(1, "folder-4", "build", isFolder: true, (_, _) => Task.FromResult(3), Ct, "parent-2"));
+        Assert.NotNull(await _gate.GetRemoteRemovalRefusalAsync(2, "folder-5", "build", isFolder: true, (_, _) => Task.FromResult(3), Ct, "parent-1"));
+        Assert.Equal(["folder-2", "folder-3", "folder-4", "folder-5"], _gate.HeldFolderRemovals.Select(h => h.RemoteFolderId).Order());
+        Assert.Single(seen);
+
+        // A sync folder taken off the list no longer answers.
+        _gate.ForgetFolder(1);
+        Assert.NotNull(await _gate.GetRemoteRemovalRefusalAsync(1, "folder-6", "build", isFolder: true, (_, _) => Task.FromResult(3), Ct, "parent-1"));
+    }
+
+    [Fact]
     public async Task Removals_up_to_the_threshold_go_ahead_and_the_next_one_engages_the_brake()
     {
         for (var i = 0; i < 10; i++)

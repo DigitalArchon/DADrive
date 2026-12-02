@@ -11,5 +11,6 @@ public interface ILocalFolderRemovalWitness
 {
     /// <param name="syncRootPath">The sync folder it happened in.</param>
     /// <param name="folderId">The file ID of the folder that was removed.</param>
-    void OnFolderRemoved(string syncRootPath, long folderId);
+    /// <param name="parentId">The ID of the folder it was in, and <paramref name="name"/> its name there, where the watcher knew them (0 and null otherwise).</param>
+    void OnFolderRemoved(string syncRootPath, long folderId, long parentId = 0, string? name = null);
 }

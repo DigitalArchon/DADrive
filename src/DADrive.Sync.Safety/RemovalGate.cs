@@ -98,6 +98,8 @@ public sealed record RemovalGateState(
 public sealed class RemovalGate
 {
     /// <summary>How long a "seen as it happened" stays valid. The engine acts on a removal within seconds or minutes.</summary>
+    private readonly Dictionary<int, Func<string?, string, bool>> _lateWitnesses = [];
+
     private static readonly TimeSpan WitnessLifetime = TimeSpan.FromHours(24);
 
     /// <summary>
@@ -352,6 +354,7 @@ public sealed class RemovalGate
             _brakes.Remove((RemovalDirection.ToDrive, folderId));
             _brakes.Remove((RemovalDirection.ToLocal, folderId));
             _running.Remove(folderId);
+            _lateWitnesses.Remove(folderId);
             foreach (var held in _heldFolders.Values.Where(h => h.FolderId == folderId).ToList())
             {
                 _heldFolders.Remove(held.RemoteFolderId);
@@ -359,6 +362,26 @@ public sealed class RemovalGate
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// For a sync folder: what answers, for a Drive folder whose local folder's removal is not on record, whether that
+    /// removal was seen all the same before the Drive folder was known (a folder made and removed again while it
+    /// was still on its way up), given the Drive folder it is in and its name. Asked only then, outside the gate's lock.
+    /// </summary>
+    public void SetLateWitness(int folderId, Func<string?, string, bool>? witness)
+    {
+        lock (_lock)
+        {
+            if (witness is null)
+            {
+                _lateWitnesses.Remove(folderId);
+            }
+            else
+            {
+                _lateWitnesses[folderId] = witness;
+            }
+        }
     }
 
     /// <summary>Records that the local folder synced with this Drive folder was seen being removed (or moved out) while the app was watching.</summary>
@@ -519,7 +542,8 @@ public sealed class RemovalGate
         string name,
         bool isFolder,
         Func<int, CancellationToken, Task<int>> countContents,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? parentRemoteId = null)
     {
         foreach (var root in _syncRoots())
         {
@@ -550,7 +574,7 @@ public sealed class RemovalGate
 
         if (isFolder)
         {
-            var folderRefusal = CheckFolderWasSeenOrConfirmed(folderId, remoteId, name, out var confirmedByUser);
+            var folderRefusal = CheckFolderWasSeenOrConfirmed(folderId, remoteId, parentRemoteId, name, out var confirmedByUser);
             if (folderRefusal is not null)
             {
                 return folderRefusal;
@@ -609,10 +633,21 @@ public sealed class RemovalGate
         return brake;
     }
 
-    private string? CheckFolderWasSeenOrConfirmed(int folderId, string remoteId, string name, out bool confirmedByUser)
+    private string? CheckFolderWasSeenOrConfirmed(int folderId, string remoteId, string? parentRemoteId, string name, out bool confirmedByUser)
     {
         HeldFolderRemoval? newlyHeld = null;
         confirmedByUser = false;
+
+        Func<string?, string, bool>? late;
+        lock (_lock)
+        {
+            late = _confirmedFolders.ContainsKey(remoteId) || _witnessedFolders.ContainsKey(remoteId) ? null : _lateWitnesses.GetValueOrDefault(folderId);
+        }
+
+        if (late is not null && late(parentRemoteId, name))
+        {
+            RecordWitnessedRemoval(remoteId);
+        }
 
         lock (_lock)
         {

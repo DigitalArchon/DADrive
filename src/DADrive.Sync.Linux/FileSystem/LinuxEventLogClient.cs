@@ -236,7 +236,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
             // Before the engine hears of it: this removal was seen as it happened.
             if (_removalWitness is not null && events[i] is { Change: WatcherChange.DeletedOrMovedFrom, IsDirectory: true, Id: not 0 })
             {
-                _removalWitness.OnFolderRemoved(_rootPath, events[i].Id);
+                _removalWitness.OnFolderRemoved(_rootPath, events[i].Id, events[i].ParentId, events[i].Name);
             }
 
             entries[i] = ToEntry(events[i]);

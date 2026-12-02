@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -154,6 +155,7 @@ public sealed class FolderSync : IAsyncDisposable
         _folder = folder;
         _backend = backend;
         _gate = gate;
+        _gate.SetLateWitness(folder.Id, WasSeenRemovedBeforeKnown);
         _journal = journal;
         _stateDirectory = stateDirectory;
         _loggerFactory = loggerFactory;
@@ -467,7 +469,7 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     private sealed class RemovalWitness(FolderSync owner) : ILocalFolderRemovalWitness
     {
-        public void OnFolderRemoved(string syncRootPath, long folderId)
+        public void OnFolderRemoved(string syncRootPath, long folderId, long parentId = 0, string? name = null)
         {
             var agent = owner._agent;
             if (agent is null)
@@ -475,18 +477,77 @@ public sealed class FolderSync : IAsyncDisposable
                 return;
             }
 
+            if (RemoteIdOf(agent, folderId) is { } remoteFolderId)
+            {
+                owner._gate.RecordWitnessedRemoval(remoteFolderId);
+            }
+            else if (parentId != 0 && name is not null && RemoteIdOf(agent, parentId) is { } inRemoteFolder)
+            {
+                // No Drive folder is known for it: one made moments ago, still on its way up. Its removal was seen
+                // all the same. It is remembered by where it was and what it was called, and said when the engine
+                // comes to remove the Drive folder that was being made for it (WasSeenRemovedBeforeKnown).
+                owner.RememberSeenRemoved(inRemoteFolder, name);
+            }
+        }
+
+        private static string? RemoteIdOf(SyncAgent agent, long localId)
+        {
             try
             {
-                var lookup = agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, folderId), CancellationToken.None);
-                if (lookup.Wait(TimeSpan.FromSeconds(5)) && lookup.Result is { ItemId: { } remoteFolderId })
-                {
-                    owner._gate.RecordWitnessedRemoval(remoteFolderId);
-                }
+                var lookup = agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, localId), CancellationToken.None);
+
+                return lookup.Wait(TimeSpan.FromSeconds(5)) ? lookup.Result?.ItemId : null;
             }
             catch (AggregateException)
             {
                 // Not found or not answered: the removal is then treated as not seen, and the user is asked.
+                return null;
             }
+        }
+    }
+
+    /// <summary>How long, and of how many folders, a removal seen before the Drive folder was known is remembered.</summary>
+    private static readonly TimeSpan SeenRemovedKept = TimeSpan.FromMinutes(30);
+    private const int SeenRemovedMost = 500;
+
+    /// <summary>
+    /// Local folders seen being removed for which no Drive folder was known then: the Drive folder they were in and
+    /// their name, with when.
+    /// </summary>
+    private readonly Dictionary<(string InRemoteFolder, string Name), long> _seenRemoved = [];
+
+    private void RememberSeenRemoved(string inRemoteFolder, string name)
+    {
+        lock (_seenRemoved)
+        {
+            foreach (var old in _seenRemoved.Where(s => Stopwatch.GetElapsedTime(s.Value) > SeenRemovedKept).Select(s => s.Key).ToList())
+            {
+                _seenRemoved.Remove(old);
+            }
+
+            if (_seenRemoved.Count >= SeenRemovedMost)
+            {
+                _seenRemoved.Remove(_seenRemoved.MinBy(s => s.Value).Key);
+            }
+
+            _seenRemoved[(inRemoteFolder, name)] = Stopwatch.GetTimestamp();
+        }
+    }
+
+    /// <summary>
+    /// Whether a folder of this name in this Drive folder is one whose local folder was seen being removed, within
+    /// the last half hour, before its Drive folder was known. Each such sighting answers for one removal.
+    /// </summary>
+    private bool WasSeenRemovedBeforeKnown(string? inRemoteFolder, string name)
+    {
+        if (inRemoteFolder is null)
+        {
+            return false;
+        }
+
+        lock (_seenRemoved)
+        {
+            return _seenRemoved.Remove((inRemoteFolder, name), out var seenAt) && Stopwatch.GetElapsedTime(seenAt) <= SeenRemovedKept;
         }
     }
 

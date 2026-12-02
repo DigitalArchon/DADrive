@@ -95,7 +95,8 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
                     info.Name,
                     info.Attributes.HasFlag(FileAttributes.Directory),
                     (cap, ct) => CountContentsAsync(info.Id, cap, ct),
-                    cancellationToken)
+                    cancellationToken,
+                    info.ParentId)
                 .ConfigureAwait(false);
 
             if (refusal is not null)
