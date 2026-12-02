@@ -61,6 +61,15 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
                 continue;
             }
 
+            // An item inside the folder that gives the ID of an encrypted folder itself (this one, or another) is no
+            // item of the folder's: an ID is the server's to choose, and everything asked about a folder's own ID is
+            // answered as for the folder, whose name is plain and which has no content to decrypt. Not passed on at
+            // all, not even held: nothing above this layer is to know an item by that ID.
+            if (child.Id is { Length: > 0 } claimed && (claimed == folder.RootId || claimed == info.Id || folders.IsRoot(claimed)))
+            {
+                continue;
+            }
+
             var isFolder = child.Attributes.HasFlag(FileAttributes.Directory);
             if (info.Id == folder.RootId && !isFolder && child.Name == FolderHeader.FileName)
             {
@@ -114,9 +123,18 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
     public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
-        if (info.Id is not { Length: > 0 } id || folders.IsRoot(id))
+        if (info.Id is not { Length: > 0 } id)
         {
             return await base.GetInfoAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (folders.IsRoot(id))
+        {
+            // The encrypted folder itself: its own name is plain. It is a folder: anything else answered for its ID is
+            // not it, and is not handed up as an item that needs no decrypting.
+            var root = await base.GetInfoAsync(info, cancellationToken).ConfigureAwait(false);
+
+            return root.IsHeld || root.Attributes.HasFlag(FileAttributes.Directory) ? root : throw NotMadeHere(id);
         }
 
         // With the parent at hand, the name asked about can be said as the Drive has it. Without, the answer's own
@@ -160,6 +178,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         }
 
         var made = await base.CreateDirectoryAsync(ToDrive(info, folder), cancellationToken).ConfigureAwait(false);
+        ThrowIfNotANewItem(made.Id, info.ParentId, folder);
         if (made.Id is { Length: > 0 } madeId)
         {
             // Made in the folder, by this computer: in it, whatever is said of it later.
@@ -191,7 +210,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         var times = new TimesOnly(fileMetadataProvider);
         var upload = await base.CreateFileAsync(ToDrive(info, folder), tempFileName: null, times, times, progressCallback, cancellationToken).ConfigureAwait(false);
 
-        return new EncryptingRevision(upload, folder, info.Name, info.Size);
+        return new EncryptingRevision(upload, folder, info.Name, info.Size, made => ThrowIfNotANewItem(made, info.ParentId, folder));
     }
 
     public override async Task<IDestinationRevision<string>> CreateRevisionAsync(
@@ -204,6 +223,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         Action<Progress>? progressCallback,
         CancellationToken cancellationToken)
     {
+        ThrowIfAFoldersOwnId(info.Id);
         if (await OfItemAsync(info, toChange: true, cancellationToken).ConfigureAwait(false) is not { } folder)
         {
             return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
@@ -218,11 +238,12 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         var times = new TimesOnly(fileMetadataProvider);
         var upload = await base.CreateRevisionAsync(ToDrive(info, folder), ContentFormat.EncryptedSize(size), lastWriteTime, tempFileName: null, times, times, progressCallback, cancellationToken).ConfigureAwait(false);
 
-        return new EncryptingRevision(upload, folder, info.Name, size);
+        return new EncryptingRevision(upload, folder, info.Name, size, _ => { });
     }
 
     public override async Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
+        ThrowIfAFoldersOwnId(info.Id);
         if (await OfItemAsync(info, toChange: false, cancellationToken).ConfigureAwait(false) is not { } folder)
         {
             return await base.OpenFileForReadingAsync(info, cancellationToken).ConfigureAwait(false);
@@ -284,8 +305,11 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         // Nothing to say to the Drive (Proton's client does nothing with it); an item's plain details are not handed over.
     }
 
-    public override async Task HydrateFileAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+    public override async Task HydrateFileAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    {
+        ThrowIfAFoldersOwnId(info.Id);
         await base.HydrateFileAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+    }
 
     public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
         await base.DeleteAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
@@ -293,8 +317,37 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     public override async Task DeletePermanentlyAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
         await base.DeletePermanentlyAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
-    public override async Task DeleteRevisionAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+    public override async Task DeleteRevisionAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    {
+        ThrowIfAFoldersOwnId(info.Id);
         await base.DeleteRevisionAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// An encrypted folder has no content and no versions: only a file has. What is asked of a file under an encrypted
+    /// folder's own ID is refused, where it would otherwise be done as for an item that is in no encrypted folder:
+    /// its content read as it is, or written in plain.
+    /// </summary>
+    private void ThrowIfAFoldersOwnId(string? id)
+    {
+        if (id is { Length: > 0 } && folders.IsRoot(id))
+        {
+            throw NotMadeHere(id);
+        }
+    }
+
+    /// <summary>
+    /// What was just made in an encrypted folder is a new item: the ID the Drive answers with is not the folder's own,
+    /// not that of the folder it was made in, and not another encrypted folder's. Such an answer is refused, not
+    /// handed up as the new item's ID.
+    /// </summary>
+    private void ThrowIfNotANewItem(string? madeId, string? parentId, EncryptedFolder folder)
+    {
+        if (madeId is { Length: > 0 } id && (id == folder.RootId || id == parentId || folders.IsRoot(id)))
+        {
+            throw NotMadeHere(id);
+        }
+    }
 
     /// <summary>An item's details as the Drive has them: its name encrypted, a file's size the encrypted size.</summary>
     /// <exception cref="FileSystemClientException{TId}">The name is not one an encrypted folder can hold.</exception>
@@ -456,7 +509,8 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     }
 
     /// <summary>An upload whose content is encrypted as the uploader reads it.</summary>
-    private sealed class EncryptingRevision(IDestinationRevision<string> upload, EncryptedFolder folder, string plainName, long plainSize) : IDestinationRevision<string>
+    /// <param name="checkMade">Given the ID the Drive answers with for what was uploaded; throws if it is not one a new item can have.</param>
+    private sealed class EncryptingRevision(IDestinationRevision<string> upload, EncryptedFolder folder, string plainName, long plainSize, Action<string?> checkMade) : IDestinationRevision<string>
     {
         public NodeInfo<string> FileInfo => InPlain(upload.FileInfo);
 
@@ -494,8 +548,13 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             }
         }
 
-        public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken) =>
-            InPlain(await upload.FinishAsync(FileContentChecksum.Empty, cancellationToken).ConfigureAwait(false));
+        public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+        {
+            var finished = await upload.FinishAsync(FileContentChecksum.Empty, cancellationToken).ConfigureAwait(false);
+            checkMade(finished.Id);
+
+            return InPlain(finished);
+        }
 
         public ValueTask DisposeAsync() => upload.DisposeAsync();
 

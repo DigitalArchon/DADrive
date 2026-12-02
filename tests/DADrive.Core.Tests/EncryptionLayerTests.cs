@@ -247,6 +247,48 @@ public sealed class EncryptionLayerTests : IDisposable
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task An_item_that_gives_the_encrypted_folders_own_ID_is_never_an_item_of_the_folder()
+    {
+        // An ID is the server's to choose. Everything asked about the folder's own ID is answered as for the folder,
+        // whose name is plain and which has no content: so a file listed inside the folder under that ID, with a name
+        // the folder's key made (replayed from a real item), would be read and written with no encryption at all.
+        var served = "whatever the server likes, never encrypted with the folder's key"u8.ToArray();
+        _drive.Add(Root, File("real", Root, Enc("will.txt"), (await EncryptAsync("the will")).Length));
+        _drive.Add(Root, Folder("papers", Root, Enc("Papers")));
+        _drive.Add(Root, File(Root, Root, Enc("accounts.ods"), served.Length));
+        _drive.Add("papers", File("papers", "papers", Enc("itself.txt"), served.Length));
+        _drive.Content[Root] = served;
+
+        // Not listed, in the folder or below it: not even as held.
+        Assert.Equal(["papers", "real"], (await ListAsync(Root)).Select(i => i.Id).Order());
+        Assert.Empty(await ListAsync(NodeInfo<string>.Directory().WithId("papers").WithParentId(Root).WithName("Papers")));
+
+        // Asked for by that ID as a file: refused, where it was read as it is and written in plain.
+        var asFile = NodeInfo<string>.File().WithId(Root).WithParentId(Root).WithName("accounts.ods").WithSize(served.Length);
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.GetInfoAsync(NodeInfo<string>.Empty().WithId(Root), Ct));
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.OpenFileForReadingAsync(asFile, Ct));
+        var extras = new Extras(DateTime.UtcNow);
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.CreateRevisionAsync(asFile, 20, DateTime.UtcNow, null, extras, extras, null, Ct));
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.DeleteRevisionAsync(asFile, Ct));
+        Assert.Empty(_drive.Uploads);
+
+        // The folder itself, answered as a folder, is still itself: its own name plain.
+        _drive.Add("top", Folder(Root, "top", "Private"));
+        Assert.Equal("Private", (await _client.GetInfoAsync(NodeInfo<string>.Empty().WithId(Root), Ct)).Name);
+
+        // And what is made in the folder is a new item: an answer that gives the folder's ID, or its parent's, for it is refused.
+        foreach (var claimed in new[] { Root, "papers" })
+        {
+            _drive.AnswersWithId = claimed;
+            await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId("papers").WithName("New"), Ct));
+            await using var upload = await _client.CreateFileAsync(NodeInfo<string>.File().WithParentId("papers").WithName("new.txt").WithSize(3), null, extras, extras, null, Ct);
+            await upload.WriteContentAsync(new MemoryStream("new"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await Assert.ThrowsAsync<FileSystemClientException<string>>(() => upload.FinishAsync(FileContentChecksum.Empty, Ct));
+        }
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task A_download_comes_up_in_plain_and_one_that_does_not_open_fails_before_it_counts_as_arrived()
     {
         var plain = EncryptionVectors.Pattern(ContentFormat.FirstPlainSegmentSize + 5000);
@@ -533,6 +575,9 @@ public sealed class EncryptionLayerTests : IDisposable
 
         public bool ReadTwice { get; set; }
 
+        /// <summary>The ID the stand-in gives what is made next, as a server that chooses it; its own count if not set.</summary>
+        public string? AnswersWithId { get; set; }
+
         public Action? BetweenReads { get; set; }
 
         public void Add(string folder, NodeInfo<string> item)
@@ -574,7 +619,7 @@ public sealed class EncryptionLayerTests : IDisposable
             PathsSeen.Add(info.Path);
             Made.Add(info.Copy());
 
-            return Task.FromResult(info.WithId($"made-{++_made}"));
+            return Task.FromResult(info.WithId(AnswersWithId ?? $"made-{++_made}"));
         }
 
         public override Task<IDestinationRevision<string>> CreateFileAsync(NodeInfo<string> info, string? tempFileName, IThumbnailProvider thumbnailProvider, IFileMetadataProvider fileMetadataProvider, Action<Progress>? progressCallback, CancellationToken cancellationToken)
@@ -584,7 +629,7 @@ public sealed class EncryptionLayerTests : IDisposable
             var upload = new Upload(info.Copy(), tempFileName, info.Size);
             Uploads.Add(upload);
 
-            return Task.FromResult<IDestinationRevision<string>>(new Receiving(this, upload, info.Copy().WithId($"made-{++_made}"), thumbnailProvider, fileMetadataProvider));
+            return Task.FromResult<IDestinationRevision<string>>(new Receiving(this, upload, info.Copy().WithId(AnswersWithId ?? $"made-{++_made}"), thumbnailProvider, fileMetadataProvider));
         }
 
         public override Task<IDestinationRevision<string>> CreateRevisionAsync(NodeInfo<string> info, long size, DateTime lastWriteTime, string? tempFileName, IThumbnailProvider thumbnailProvider, IFileMetadataProvider fileMetadataProvider, Action<Progress>? progressCallback, CancellationToken cancellationToken)
