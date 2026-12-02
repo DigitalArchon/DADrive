@@ -1295,7 +1295,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         ThrowIfBadName(name);
         ThrowIfClockHeld();
 
-        return Browse(b => b.CreateFolderAsync(parentId, name, cancellationToken), cancellationToken);
+        return Changing(b => b.CreateFolderAsync(parentId, name, cancellationToken), cancellationToken);
     }
 
     public Task RenameDriveItemAsync(string id, string newName, CancellationToken cancellationToken)
@@ -1303,7 +1303,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         ThrowIfBadName(newName);
         ThrowIfClockHeld();
 
-        return Browse(async b => { await b.RenameAsync(id, newName, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+        return Changing(async b => { await b.RenameAsync(id, newName, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
     }
 
     public Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken)
@@ -1315,11 +1315,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
         }
 
-        return Browse(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+        return Changing(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
     }
 
     public Task TrashDriveItemAsync(string id, CancellationToken cancellationToken) =>
-        Browse(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+        Changing(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
 
     /// <summary>Starts an upload; its progress shows in the state's transfers.</summary>
     public int StartUpload(string localPath, string parentId)
@@ -1580,6 +1580,79 @@ public sealed partial class DADriveService : IAsyncDisposable
         return _backendReady ? backend.Browser : throw new ServiceException(backend.ConnectionProblem ?? "Not connected to the Drive yet");
     }
 
+    /// <summary>A change made through the Drive page: once it is made, the sync folders look at the Drive soon.</summary>
+    private async Task<T> Changing<T>(Func<IDriveBrowser, Task<T>> call, CancellationToken cancellationToken)
+    {
+        var result = await Browse(call, cancellationToken).ConfigureAwait(false);
+        LookSoon();
+
+        return result;
+    }
+
+    /// <summary>When DA Drive itself last changed something on the Drive (a tick count), and whether a look is under way.</summary>
+    private long _ownChangeAt;
+    private int _lookingSoon;
+
+    /// <summary>
+    /// DA Drive itself changed something on the Drive: the sync folders look at the Drive now, not at their next
+    /// reading of its change feed, up to a minute and a half away. A change made on the Drive page inside a sync
+    /// folder then shows in the folder within seconds.
+    /// </summary>
+    /// <remarks>
+    /// Two looks: one at once, and one when the engine is sure to read the change feed again (it reads it at most
+    /// once in its throttle time, so the first look may find it read just before the change). However many changes
+    /// are made, one run of this is under way at a time, and Proton is asked no more often than the engine's own
+    /// throttle allows.
+    /// </remarks>
+    private void LookSoon()
+    {
+        Interlocked.Exchange(ref _ownChangeAt, Environment.TickCount64);
+        if (Interlocked.Exchange(ref _lookingSoon, 1) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                long seen;
+                do
+                {
+                    seen = Interlocked.Read(ref _ownChangeAt);
+                    await Task.Delay(_folderOptions.LookAfterOwnChange ?? TimeSpan.FromSeconds(2), _stopping.Token).ConfigureAwait(false);
+                    var throttle = LookNow();
+                    await Task.Delay(throttle + TimeSpan.FromSeconds(1), _stopping.Token).ConfigureAwait(false);
+                    LookNow();
+                }
+                while (Interlocked.Read(ref _ownChangeAt) != seen);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _lookingSoon, 0);
+            }
+        });
+    }
+
+    /// <summary>Asks every engine for a pass; answers with the longest of their change-feed throttle times.</summary>
+    private TimeSpan LookNow()
+    {
+        var throttle = TimeSpan.Zero;
+        lock (_lock)
+        {
+            foreach (var engine in _engines.Values)
+            {
+                engine.LookNow();
+                throttle = engine.EventsThrottle > throttle ? engine.EventsThrottle : throttle;
+            }
+        }
+
+        return throttle;
+    }
+
     private async Task<T> Browse<T>(Func<IDriveBrowser, Task<T>> call, CancellationToken cancellationToken)
     {
         var browser = Browser();
@@ -1651,6 +1724,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     // What was put on the Drive from the Drive page shows in how much of it is used.
                     _ = RefreshStorageAsync(used);
+                    LookSoon();
                 }
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)

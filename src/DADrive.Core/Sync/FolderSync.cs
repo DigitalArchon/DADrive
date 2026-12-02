@@ -37,6 +37,18 @@ public sealed record FolderSyncOptions
     /// <summary>How often the Drive's change feed is looked at. Proton's 90 seconds if not given (tests shorten it).</summary>
     public TimeSpan? EventsPollingInterval { get; init; }
 
+    /// <summary>
+    /// The least time between two readings of the Drive's change feed, whatever asks for one. Proton's 20 seconds if
+    /// not given (tests shorten it).
+    /// </summary>
+    public TimeSpan? EventsThrottleInterval { get; init; }
+
+    /// <summary>
+    /// How soon after a change made through the Drive page the sync folders look at the Drive, so that the change
+    /// reaches them without waiting for the next reading of the change feed: two seconds if not given.
+    /// </summary>
+    public TimeSpan? LookAfterOwnChange { get; init; }
+
     /// <summary>The background check for silent corruption; its defaults if not given (tests shorten them).</summary>
     public Integrity.IntegrityCheckOptions? Integrity { get; init; }
 
@@ -187,7 +199,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         Directory.CreateDirectory(_stateDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-        var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload, _options.EventsPollingInterval);
+        var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload, _options.EventsPollingInterval, _options.EventsThrottleInterval);
 
         // The journal reads what the Drive says as it says it; the change records' layer (when given) sits above it, so
         // the engine sees only what a DA Drive recorded, and what the engine changes is recorded.
@@ -358,6 +370,18 @@ public sealed class FolderSync : IAsyncDisposable
         _agent?.Synchronize();
     }
 
+    /// <summary>
+    /// Asks the engine for a pass now, nothing more: a pass reads the Drive's change feed, unless it was read within
+    /// the last <see cref="EventsThrottle"/>. For after DA Drive itself changed something on the Drive.
+    /// </summary>
+    public void LookNow() => _agent?.Synchronize();
+
+    /// <summary>The least time between two readings of the Drive's change feed, as this engine is set up.</summary>
+    public TimeSpan EventsThrottle => _options.EventsThrottleInterval ?? ProtonEventsThrottle;
+
+    /// <summary>Proton's setting (EventsThrottleInterval in its Windows app's settings file).</summary>
+    private static readonly TimeSpan ProtonEventsThrottle = TimeSpan.FromSeconds(20);
+
     public async ValueTask DisposeAsync()
     {
         await StopAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -367,7 +391,7 @@ public sealed class FolderSync : IAsyncDisposable
     /// The engine's timings come from the settings file of Proton's Windows app (built in), with the engine's
     /// records directory and anything a caller changes on top.
     /// </summary>
-    internal static (AppConfig App, DriveApiConfig DriveApi) LoadEngineConfiguration(string stateDirectory, TimeSpan? minDelayBeforeFileUpload, TimeSpan? eventsPollingInterval = null)
+    internal static (AppConfig App, DriveApiConfig DriveApi) LoadEngineConfiguration(string stateDirectory, TimeSpan? minDelayBeforeFileUpload, TimeSpan? eventsPollingInterval = null, TimeSpan? eventsThrottleInterval = null)
     {
         var overrides = new Dictionary<string, string?>
         {
@@ -383,6 +407,11 @@ public sealed class FolderSync : IAsyncDisposable
         if (eventsPollingInterval is { } interval)
         {
             overrides["DriveApi:EventsPollingInterval"] = interval.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (eventsThrottleInterval is { } throttle)
+        {
+            overrides["DriveApi:EventsThrottleInterval"] = throttle.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         using var settings = Assembly.GetExecutingAssembly().GetManifestResourceStream("ProtonDrive.config.json")

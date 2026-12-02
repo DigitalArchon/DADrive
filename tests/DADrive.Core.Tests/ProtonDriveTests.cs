@@ -96,6 +96,46 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task A_change_made_on_the_Drive_page_reaches_the_sync_folder_without_waiting_for_the_change_feed_to_be_read()
+    {
+        // The change feed is read every ten minutes here (every minute and a half as shipped): only the look the
+        // service asks for after its own change can bring these changes down in time.
+        using var drive = new ProtonDriveHarness
+        {
+            Options = options => options with
+            {
+                EventsPollingInterval = TimeSpan.FromMinutes(10),
+                EventsThrottleInterval = TimeSpan.FromSeconds(2),
+                LookAfterOwnChange = TimeSpan.FromMilliseconds(200),
+            },
+        };
+        await using var service = await drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(drive.Folder.Combine("Sync here")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "first name.txt"), "made here");
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "first name.txt"), "the local file uploaded");
+        await drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // Renamed on the Drive page; a folder made there; a file put there; the file trashed there.
+        var file = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "first name.txt");
+        await service.RenameDriveItemAsync(file.Id, "renamed on the page.txt", Ct);
+        await drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "renamed on the page.txt")) && !File.Exists(Path.Combine(local, "first name.txt")), "the rename here");
+
+        await service.CreateDriveFolderAsync(remote, "Made on the page", Ct);
+        await drive.WaitUntilAsync(() => Directory.Exists(Path.Combine(local, "Made on the page")), "the new folder here");
+
+        var elsewhere = drive.Folder.Combine("put there.txt");
+        await ProtonDriveHarness.WriteOldAsync(elsewhere, "put on the Drive from its page");
+        service.StartUpload(elsewhere, remote);
+        await drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "put there.txt")), "the uploaded file here");
+
+        await service.TrashDriveItemAsync(file.Id, Ct);
+        await drive.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "renamed on the page.txt")), "the removal here");
+        Assert.Empty(drive.Proton.Unexpected);
+    }
+
+    [Fact]
     public async Task Transfers_from_the_drive_page_run_a_few_at_a_time_and_can_be_stopped_and_failures_stay_until_cleared()
     {
         await using var service = await _drive.StartServiceAsync();
