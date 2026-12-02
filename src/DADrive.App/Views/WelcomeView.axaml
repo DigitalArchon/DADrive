@@ -33,7 +33,7 @@
       <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding Starting}">
         <controls:BusyDots IsActive="{Binding Starting}" VerticalAlignment="Center" />
         <TextBlock Grid.Column="1" Margin="10,0,0,0" Classes="wrap" VerticalAlignment="Center"
-                   Text="Starting… If your desktop asks to unlock its keyring (or wallet), unlock it." />
+                   Text="Starting… If your desktop asks to unlock its keyring (or wallet), unlock it. Its question may have opened behind this window: look for it in the taskbar." />
       </Grid>
 
       <StackPanel Spacing="10" IsVisible="{Binding CanSignIn}">
