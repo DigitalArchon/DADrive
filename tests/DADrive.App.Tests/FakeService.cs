@@ -105,6 +105,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.StartListing => StartListing(((RemoteIdRequest)parameters!).Id),
             Methods.ListingPage => Page((ListingPageRequest)parameters!),
+            Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",
             Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
@@ -114,6 +115,9 @@ internal sealed class FakeService : IServiceClient
 
         return Task.FromResult((T?)result);
     }
+
+    /// <summary>The versions the Drive keeps of a file, by the file's ID, the newest first.</summary>
+    public Dictionary<string, List<DriveVersionInfo>> Versions { get; } = [];
 
     private readonly List<string> _listings = [];
 

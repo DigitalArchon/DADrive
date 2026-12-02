@@ -52,6 +52,20 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    private async void DownloadVersion(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { } model || (sender as Control)?.DataContext is not VersionItemViewModel version || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+        {
+            return;
+        }
+
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Download this version into which folder?" });
+        if (folders.Count > 0 && folders[0].TryGetLocalPath() is { } path)
+        {
+            await model.DownloadVersionAsync(version, path);
+        }
+    }
+
     private async void Download(object? sender, RoutedEventArgs e)
     {
         if (Model is not { } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)

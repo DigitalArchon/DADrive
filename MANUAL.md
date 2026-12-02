@@ -170,6 +170,26 @@ The Drive page shows your whole Drive. You can open folders, upload, download, r
 and delete without syncing anything. An item DA Drive cannot read or cannot verify is shown
 as **Unreadable item**, without a name (see [Held items](#held-items)).
 
+**Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
+how many, is Proton's to decide and depends on your plan). Select a file and choose
+**Versions…** to see them, the newest first, with the time and size Proton gives for each.
+- **Download…** saves that version into a folder you choose, under the file's name with the
+  version's time in it, so that it stands beside the file and never replaces anything. It is
+  checked as any download is: every block against what your account signed when the version
+  was made.
+- **Restore** makes an earlier version the file's newest again, after asking. DA Drive
+  downloads the old version and puts it on your Drive as a *new* version: the ones in between
+  stay, so a restore can itself be undone, and the file changes in every sync folder that
+  holds it as after any edit.
+- In an [encrypted folder](#encrypted-folders) every version is encrypted as the file is.
+  Here they are listed, downloaded decrypted and restored like any others; a computer that
+  does not have the folder's key gets none of them.
+
+Do not restore a version in Proton's web app if the file is in a sync folder: that brings
+back something signed earlier than what your computers have seen, which is exactly what a
+server rolling a file back looks like, and DA Drive holds it. (And for a file in an encrypted
+folder, the web app can only hand you the encrypted bytes.)
+
 ### Checking your Drive
 
 The Account page has **Check my Drive**. It reads every file and folder on your Drive the way
@@ -734,9 +754,9 @@ metadata, and guards for what already passed. Still to do:
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
   are, so a later swap by the server is held again.
-- **Keeping a version you restored yourself.** Restoring an old version of a file in Proton's
-  web app looks to DA Drive like a rollback, and the file is held. Until accepting is built,
-  restore by downloading the old version and saving it over the file instead.
+- **Keeping a version you restored in Proton's web app.** That looks to DA Drive like a
+  rollback, and the file is held, with no way yet to accept it. Restore in DA Drive instead
+  ([Versions of a file](#the-drive-page)): it puts the old version up as a new one.
 - **Other people's keys,** before any sharing is built: pinned the first time they are seen,
   with a change treated as a warning.
 

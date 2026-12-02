@@ -35,6 +35,47 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
     public bool ShowsFileIcon => !IsFolder && !IsHeld;
 }
 
+/// <summary>One of the versions the Drive keeps of a file, as a line of the versions list.</summary>
+public sealed class VersionItemViewModel(DriveVersionInfo info, string fileName)
+{
+    public DriveVersionInfo Info { get; } = info;
+
+    public bool IsCurrent => Info.Current;
+
+    /// <summary>An earlier version can be made the newest again; the one the file is now cannot.</summary>
+    public bool CanRestore => !Info.Current;
+
+    public string WhenText => (Info.CreatedUtc is { } made ? made.ToLocalTime().ToString("f", System.Globalization.CultureInfo.CurrentCulture) : "Time not known")
+        + (Info.Current ? " (the file as it is now)" : string.Empty);
+
+    public string AgoText => Info.CreatedUtc is { } made ? Desktop.Ago(made) : string.Empty;
+
+    public string SizeText => Info.StoredBytes is { } bytes ? Desktop.Bytes(bytes) + " on the Drive" : string.Empty;
+
+    /// <summary>The name a download of this version gets: the file's, with the version's time in it, so that it stands beside the file.</summary>
+    public string DownloadName
+    {
+        get
+        {
+            var stamp = Info.CreatedUtc is { } made
+                ? made.ToLocalTime().ToString("yyyy-MM-dd HH.mm.ss", System.Globalization.CultureInfo.InvariantCulture)
+                : "earlier version";
+            var extension = System.IO.Path.GetExtension(fileName);
+            var stem = System.IO.Path.GetFileNameWithoutExtension(fileName);
+            var name = $"{stem} ({stamp}){extension}";
+
+            // A name may be 255 bytes: the stem gives way, the time and the extension stay.
+            while (System.Text.Encoding.UTF8.GetByteCount(name) > 255 && stem.Length > 1)
+            {
+                stem = stem[..^1];
+                name = $"{stem.TrimEnd()} ({stamp}){extension}";
+            }
+
+            return name;
+        }
+    }
+}
+
 public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand cancel)
 {
     /// <summary>What the line was made from: while the service says the same, the line stays as it is.</summary>
@@ -114,17 +155,38 @@ public sealed partial class DriveViewModel : PageViewModel
     [ObservableProperty]
     public partial bool HasTransfers { get; set; }
 
-    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash" or "move".</summary>
+    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move" or "versions".</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsPrompting))]
+    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsPrompting))]
     public partial string Mode { get; set; } = string.Empty;
+
+    /// <summary>The versions the Drive keeps of <see cref="Target"/>, the newest first.</summary>
+    public ObservableCollection<VersionItemViewModel> Versions { get; } = [];
+
+    [ObservableProperty]
+    public partial bool IsLoadingVersions { get; set; }
+
+    /// <summary>The version asked to be made the newest again, until that is confirmed or left.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsConfirmingRestore), nameof(RestoreQuestion))]
+    public partial VersionItemViewModel? RestoreCandidate { get; set; }
+
+    public bool IsShowingVersions => Mode == "versions";
+
+    public bool IsConfirmingRestore => RestoreCandidate is not null;
+
+    public string VersionsHeading => Target is { } item ? $"Versions of \"{DisplayText.Safe(item.Name)}\"" : "Versions";
+
+    public string RestoreQuestion => RestoreCandidate is { } version && Target is { } item
+        ? $"Make the version of {version.WhenText} the newest version of \"{DisplayText.Safe(item.Name)}\" again? It is put on your Drive as a new version: the ones since stay, so this can be undone. In a synced folder the file on this computer changes too."
+        : string.Empty;
 
     /// <summary>
     /// The item the open prompt is about, taken when it opened: what is confirmed is what the prompt named, whatever
     /// is selected by then.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading))]
+    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(RestoreQuestion))]
     public partial DriveItemViewModel? Target { get; set; }
 
     /// <summary>The folder a new folder goes into: the one shown when it was asked for.</summary>
@@ -293,11 +355,73 @@ public sealed partial class DriveViewModel : PageViewModel
         }
     }
 
+    /// <summary>Shows the versions the Drive keeps of the selected file.</summary>
+    [RelayCommand]
+    private async Task StartVersionsAsync()
+    {
+        if (Selected is not { IsFolder: false } item)
+        {
+            return;
+        }
+
+        Target = item;
+        Versions.Clear();
+        RestoreCandidate = null;
+        Mode = "versions";
+        IsLoadingVersions = true;
+        try
+        {
+            IReadOnlyList<DriveVersionInfo>? listed = null;
+            if (await TryAsync(async () => listed = await Service.CallAsync<List<DriveVersionInfo>>(Methods.ListVersions, new RemoteIdRequest(item.Info.Id), ChangeLimit)) && listed is not null)
+            {
+                // Still the same question: the prompt may have been closed, or opened for another file, meanwhile.
+                if (Mode == "versions" && ReferenceEquals(Target, item))
+                {
+                    foreach (var version in listed)
+                    {
+                        Versions.Add(new VersionItemViewModel(version, item.Name));
+                    }
+                }
+            }
+            else if (Mode == "versions" && ReferenceEquals(Target, item))
+            {
+                CancelMode();
+            }
+        }
+        finally
+        {
+            IsLoadingVersions = false;
+        }
+    }
+
+    /// <summary>Downloads one version of the file into a folder chosen in the folder dialog, under a name with the version's time in it.</summary>
+    public Task DownloadVersionAsync(VersionItemViewModel version, string localFolder) => Target is { } item
+        ? TryAsync(() => Service.CallAsync(Methods.DownloadVersion, new VersionDownloadRequest(item.Info.Id, version.Info.Id, version.DownloadName, localFolder)))
+        : Task.CompletedTask;
+
+    [RelayCommand]
+    private void AskToRestore(VersionItemViewModel? version) => RestoreCandidate = version is { CanRestore: true } ? version : null;
+
+    [RelayCommand]
+    private void CancelRestore() => RestoreCandidate = null;
+
+    [RelayCommand]
+    private async Task ConfirmRestoreAsync()
+    {
+        if (Target is { } item && RestoreCandidate is { } version
+            && await TryAsync(() => Service.CallAsync(Methods.RestoreVersion, new VersionRestoreRequest(item.Info.Id, version.Info.Id, item.Name))))
+        {
+            CancelMode();
+        }
+    }
+
     [RelayCommand]
     private void CancelMode()
     {
         Mode = string.Empty;
         Target = null;
+        RestoreCandidate = null;
+        Versions.Clear();
     }
 
     [RelayCommand]

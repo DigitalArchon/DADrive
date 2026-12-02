@@ -366,6 +366,72 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task The_versions_of_a_file_are_shown_and_one_is_downloaded_or_restored_only_after_a_yes() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var made = new DateTime(2026, 11, 28, 9, 30, 15, DateTimeKind.Utc);
+        service.Versions["f1"] =
+        [
+            new DriveVersionInfo("v3", made.AddDays(4), 48_900, Current: true),
+            new DriveVersionInfo("v2", made.AddDays(1), 47_100, Current: false),
+            new DriveVersionInfo("v1", made, 12_000, Current: false),
+        ];
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+
+        // Only for a file.
+        drive.Selected = drive.Items.Single(i => i.Name == "Documents");
+        Assert.False(drive.SelectedIsFile);
+        await drive.StartVersionsCommand.ExecuteAsync(null);
+        Assert.False(drive.IsShowingVersions);
+
+        drive.Selected = drive.Items.Single(i => i.Name == "Budget 2026.ods");
+        await drive.StartVersionsCommand.ExecuteAsync(null);
+        Assert.True(drive.IsShowingVersions);
+        Assert.Equal((Methods.ListVersions, (object?)new RemoteIdRequest("f1")), service.Calls[^1]);
+        Assert.Equal(3, drive.Versions.Count);
+        Assert.True(drive.Versions[0].IsCurrent);
+        Assert.False(drive.Versions[0].CanRestore);
+        Assert.True(drive.Versions[2].CanRestore);
+        Headless.Settle();
+        Headless.Screenshot(window, "10b-drive-versions");
+
+        // Downloaded beside the file, under a name with the version's time in it.
+        await drive.DownloadVersionAsync(drive.Versions[2], "/home/jamie/Downloads");
+        var download = Assert.IsType<VersionDownloadRequest>(service.Calls[^1].Parameters);
+        Assert.Equal(Methods.DownloadVersion, service.Calls[^1].Method);
+        Assert.Equal(("f1", "v1", "/home/jamie/Downloads"), (download.Id, download.VersionId, download.LocalFolder));
+        Assert.StartsWith("Budget 2026 (2026-11-28 ", download.Name, StringComparison.Ordinal);
+        Assert.EndsWith(").ods", download.Name, StringComparison.Ordinal);
+
+        // Restoring asks first; nothing is sent until the yes, and the version the file is now cannot be restored.
+        var calls = service.Calls.Count;
+        drive.AskToRestoreCommand.Execute(drive.Versions[0]);
+        Assert.False(drive.IsConfirmingRestore);
+        drive.AskToRestoreCommand.Execute(drive.Versions[2]);
+        Assert.True(drive.IsConfirmingRestore);
+        Assert.Contains("the ones since stay", drive.RestoreQuestion, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "10c-drive-version-restore-question");
+        drive.CancelRestoreCommand.Execute(null);
+        Assert.False(drive.IsConfirmingRestore);
+        Assert.Equal(calls, service.Calls.Count);
+
+        drive.AskToRestoreCommand.Execute(drive.Versions[2]);
+        await drive.ConfirmRestoreCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.RestoreVersion, (object?)new VersionRestoreRequest("f1", "v1", "Budget 2026.ods")), service.Calls[^1]);
+        Assert.False(drive.IsShowingVersions);
+        Assert.Empty(drive.Versions);
+
+        // A name at the longest a name may be still gets its time, within that length.
+        var longest = new VersionItemViewModel(new DriveVersionInfo("v", made, 1, false), new string('あ', 84) + ".txt");
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(longest.DownloadName), 200, 255);
+        Assert.EndsWith(").txt", longest.DownloadName, StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task A_folder_that_cannot_be_read_is_not_left_open_and_a_limit_that_turns_the_brake_off_says_so() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };
