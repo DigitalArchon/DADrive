@@ -9,7 +9,8 @@ public sealed record StorageUse(long UsedBytes, long TotalBytes);
 
 /// <summary>An item in the Drive, as the Drive browser shows it.</summary>
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
+/// <param name="NotEncrypted">In an encrypted folder, and not made by DA Drive for it: shown as Proton has it, and not synced.</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
 public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);
@@ -37,6 +38,9 @@ public interface IDriveBrowser
     /// <summary>Makes a local file's content the file's newest version on the Drive (a new version: the ones before stay).</summary>
     Task UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive keeps no versions");
+
+    /// <summary>Completes once the browser has what it works with (it is made when first asked for).</summary>
+    Task ReadyAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken);
 
@@ -68,6 +72,10 @@ public interface IDriveBrowser
     Task TrashAsync(string id, CancellationToken cancellationToken);
 
     Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken);
+
+    /// <summary>Uploads a local file under a name that is not the local file's own.</summary>
+    Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive takes a file only under its own name");
 
     /// <summary>Downloads a file to a local path that does not exist yet; it appears there only once complete.</summary>
     Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken);

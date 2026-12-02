@@ -630,7 +630,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     declined.GetValueOrDefault(f.Id),
                     NotSyncedIn(f.Id),
                     f.Encrypted,
-                    EncryptionNoteOf(f)))
+                    EncryptionNoteOf(f),
+                    f.Encrypted ? NotEncryptedShownIn(f.Id) : null))
                 .ToList();
 
             var allHeldFolders = Gate.HeldFolderRemovals;
@@ -1393,7 +1394,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         return items
             .OrderByDescending(i => i.IsFolder)
             .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held, i.IsFolder && IsEncryptedFolderOnDrive(i.Id)))
+            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held, i.IsFolder && IsEncryptedFolderOnDrive(i.Id), i.NotEncrypted))
             .ToList();
     }
 

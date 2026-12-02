@@ -410,8 +410,10 @@ public sealed partial class DADriveService
             // First: a transfer still queued under this session finds the view closed, not a folder without its key.
             _browsing?.Close();
             _browsing = null;
+            _foreign = null;
             _encrypted.Clear();
             _notOurs.Clear();
+            _notOursShown.Clear();
             _headerNotices.Clear();
             _toPlace.Clear();
             if (forget)
@@ -556,6 +558,7 @@ public sealed partial class DADriveService
         {
             _encrypted.Remove(removed.RemoteFolderId);
             _notOurs.Remove(removed.Id);
+            _notOursShown.Remove(removed.Id);
             _headerNotices.Remove(removed.Id);
             _headerPutBack.Remove(removed.Id);
         }
@@ -773,12 +776,9 @@ public sealed partial class DADriveService
             notes.Add(header.Text);
         }
 
-        if (_notOurs.TryGetValue(folder.Id, out var notOurs) && notOurs.Count > 0)
+        if (NotOursNoteOf(folder.Id) is { } notOurs)
         {
-            // Shown on the Drive page they have no name and cannot be opened; Proton's own web app shows them as they are.
-            notes.Add(notOurs.Count == 1
-                ? "One item in this folder on the Drive was not made by DA Drive (added or renamed on the web, or by the server), so it is not synced. Look at it in Proton's web app: there it can be moved out of the folder or removed."
-                : $"{notOurs.Count} items in this folder on the Drive were not made by DA Drive (added or renamed on the web, or by the server), so they are not synced. Look at them in Proton's web app: there they can be moved out of the folder or removed.");
+            notes.Add(notOurs);
         }
 
         return notes.Count == 0 ? null : string.Join(" ", notes);
@@ -826,6 +826,8 @@ public sealed partial class DADriveService
             // There from now on, for this session: only then is anything counted for the folder.
             _notOurs.TryAdd(folder.Id, new Dictionary<string, ForeignReason>((kept ?? []).Take(FolderWitness.CountedAtMost), StringComparer.Ordinal));
         }
+
+        NameNotOursSoon(folder.Id);
     }
 
     private FolderUpkeep? _notOursUpkeep;
@@ -835,6 +837,7 @@ public sealed partial class DADriveService
     {
         OnChanged();
         LazyInitializer.EnsureInitialized(ref _notOursUpkeep, () => new FolderUpkeep(SaveNotOursAsync, _stopping.Token)).Ask(folderId, TimeSpan.FromSeconds(1));
+        NameNotOursSoon(folderId);
     }
 
     private Task<TimeSpan?> SaveNotOursAsync(int folderId)
@@ -1463,10 +1466,12 @@ public sealed partial class DADriveService
         lock (_lock)
         {
             _browsing = browsing;
+            _foreign = new ForeignItems(client, browsing, backend.RootFolderId);
         }
 
-        // The view is told what its own listings find inside an encrypted folder, and holds to it.
-        return new EncryptedFileSystemClient(client, browsing, browsing);
+        // The view is told what its own listings find inside an encrypted folder, and holds to it. An item there that
+        // DA Drive did not make is shown as the Drive has it: the user is to see what it is.
+        return new EncryptedFileSystemClient(client, browsing, browsing, showsForeign: true);
     }
 
     /// <summary>How long a folder at the top of the Drive found without the header's name is taken to have none.</summary>

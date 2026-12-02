@@ -122,8 +122,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         Welcome = new WelcomeViewModel(service, ShowMessage);
         Overview = new OverviewViewModel(service, ShowMessage, page => SelectedPage = page);
-        Folders = new FoldersViewModel(service, ShowMessage);
         Drive = new DriveViewModel(service, ShowMessage);
+        Folders = new FoldersViewModel(service, ShowMessage, item =>
+        {
+            SelectedPage = Drive;
+
+            return Drive.ShowAsync(item.ParentId, item.Id);
+        });
         Settings = new SettingsViewModel(service, ShowMessage);
         Account = new AccountViewModel(service, ShowMessage);
         About = new AboutViewModel(service, ShowMessage);

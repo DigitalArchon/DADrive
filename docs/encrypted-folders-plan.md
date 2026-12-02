@@ -363,7 +363,14 @@ files into it. Not in the first version; the manual describes the manual way.
   like `kA3x0…`, which download as data no one can open without the code.
   - Deleting there is a deletion: held if change records are on.
   - Renaming there makes a name that no longer decrypts: held.
-  - Uploading there makes a plain item, which is never synced. The app lists it so the user can move it out or remove it. (DA Drive's own Drive page encrypts what it uploads there.)
+  - Uploading there makes a plain item, which is never synced. The folder's card names it, and
+    the Drive page shows it as it is and can encrypt it into the folder (read as Proton has it,
+    uploaded encrypted, the plain one trashed), download it, move it out or trash it: all
+    through Proton's client below the encryption, and only for an item that is found, at that
+    moment, to be in an encrypted folder this computer can open and not made by that folder's
+    key. Taking one in is the user's decision, asked for with the name shown: it is how
+    something not made with the key gets into the folder, and it is never done unasked.
+    (DA Drive's own Drive page encrypts what it uploads there.)
   - Moving one of DA Drive's items there, into a folder made on the web or to another place
     with a new name, is for the computers that item's removal: it is no longer where and what
     DA Drive made it. As with any removal on the Drive, it is held if change records are on;

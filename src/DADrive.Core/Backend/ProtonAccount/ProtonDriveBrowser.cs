@@ -137,6 +137,8 @@ internal sealed class ProtonDriveBrowser(
         progress?.Report(1);
     }
 
+    public async Task ReadyAsync(CancellationToken cancellationToken) => await clientAsync(cancellationToken).ConfigureAwait(false);
+
     public async Task<bool?> HasNameAsync(string folderId, string name, CancellationToken cancellationToken)
     {
         if (hasNameAsync is null)
@@ -169,10 +171,13 @@ internal sealed class ProtonDriveBrowser(
         {
             if (info.Id is { Length: > 0 } id)
             {
-                // Held (could not be read): shown, but with no name, size or time to show.
-                yield return info.IsHeld
-                    ? new DriveItem(id, folderId, "Unreadable item", info.Attributes.HasFlag(FileAttributes.Directory), null, null, Held: true)
-                    : ToItem(info, id, folderId);
+                // Held (could not be read): shown, but with no name, size or time to show. Held with a name: in an
+                // encrypted folder and not made by DA Drive for it, which the layer below shows as the Drive has it.
+                yield return !info.IsHeld
+                    ? ToItem(info, id, folderId)
+                    : info.Name.Length > 0
+                        ? ToItem(info, id, folderId) with { NotEncrypted = true }
+                        : new DriveItem(id, folderId, "Unreadable item", info.Attributes.HasFlag(FileAttributes.Directory), null, null, Held: true);
             }
         }
     }
@@ -227,7 +232,10 @@ internal sealed class ProtonDriveBrowser(
         await client.DeleteAsync(current, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
+    public Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken) =>
+        UploadAsAsync(localFilePath, Path.GetFileName(localFilePath), parentId, progress, cancellationToken);
+
+    public async Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
@@ -238,7 +246,7 @@ internal sealed class ProtonDriveBrowser(
 
         var info = NodeInfo<string>.File()
             .WithParentId(parentId)
-            .WithName(file.Name)
+            .WithName(name)
             .WithSize(file.Length)
             .WithLastWriteTimeUtc(file.LastWriteTimeUtc);
 
@@ -265,6 +273,15 @@ internal sealed class ProtonDriveBrowser(
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
+        await DownloadToAsync(client, current, localFilePath, progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A file's content, read through a client, to a local path that does not exist yet: it appears there only once
+    /// complete, and never over something that is there.
+    /// </summary>
+    internal static async Task DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
         var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
         var created = false;
 
@@ -338,7 +355,7 @@ internal sealed class ProtonDriveBrowser(
     /// The item as it is now, read through the checked path: an item that cannot be decrypted or verified is refused,
     /// so nothing is moved, renamed, trashed or downloaded unless it checks out.
     /// </summary>
-    private static async Task<NodeInfo<string>> CurrentAsync(IFileSystemClient<string> client, string id, CancellationToken cancellationToken)
+    internal static async Task<NodeInfo<string>> CurrentAsync(IFileSystemClient<string> client, string id, CancellationToken cancellationToken)
     {
         try
         {

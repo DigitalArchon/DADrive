@@ -22,7 +22,9 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
 
     public string ModifiedText => Info.Held
         ? "Held, not synced"
-        : Info.ModifiedUtc is { } modified ? modified.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
+        : Info.NotEncrypted
+            ? "Not encrypted, not synced"
+            : Info.ModifiedUtc is { } modified ? modified.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : string.Empty;
 
     /// <summary>Could not be read, or did not check out: shown, marked, and not synced.</summary>
     public bool IsHeld => Info.Held;
@@ -30,9 +32,18 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
     /// <summary>An encrypted folder: its own name is plain, what is in it is encrypted with a key Proton does not have.</summary>
     public bool IsEncrypted => Info.Encrypted;
 
-    public bool ShowsFolderIcon => IsFolder && !IsHeld;
+    /// <summary>
+    /// In an encrypted folder, and not made by DA Drive for it (put there in Proton's web app, most often): shown as
+    /// the Drive has it, marked, and not synced until it is encrypted into the folder.
+    /// </summary>
+    public bool IsNotEncrypted => Info.NotEncrypted;
 
-    public bool ShowsFileIcon => !IsFolder && !IsHeld;
+    /// <summary>Marked with a warning: held, or not encrypted where everything else is.</summary>
+    public bool IsMarked => IsHeld || IsNotEncrypted;
+
+    public bool ShowsFolderIcon => IsFolder && !IsMarked;
+
+    public bool ShowsFileIcon => !IsFolder && !IsMarked;
 }
 
 /// <summary>One of the versions the Drive keeps of a file, as a line of the versions list.</summary>
@@ -139,7 +150,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public RemoteFolderPickerViewModel MovePicker { get; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(NotEncryptedText), nameof(ShowsNotEncrypted))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     [ObservableProperty]
@@ -157,7 +168,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move" or "versions".</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsPrompting))]
+    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted))]
     public partial string Mode { get; set; } = string.Empty;
 
     /// <summary>The versions the Drive keeps of <see cref="Target"/>, the newest first.</summary>
@@ -186,7 +197,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// is selected by then.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(RestoreQuestion))]
+    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(RestoreQuestion), nameof(EncryptQuestion))]
     public partial DriveItemViewModel? Target { get; set; }
 
     /// <summary>The folder a new folder goes into: the one shown when it was asked for.</summary>
@@ -194,11 +205,38 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public bool IsPrompting => Mode.Length > 0;
 
-    public string TrashQuestion => Target is { } item
-        ? $"Move \"{DisplayText.Safe(item.Name)}\" to your Drive's trash? It can be restored from there. If it is in a synced folder, it is also moved to this computer's Trash."
+    public string TrashQuestion => Target switch
+    {
+        null => string.Empty,
+        { IsNotEncrypted: true } item => $"Move \"{DisplayText.Safe(item.Name)}\" to your Drive's trash? It can be restored from there. It was never synced, so nothing changes on your computers.",
+        var item => $"Move \"{DisplayText.Safe(item.Name)}\" to your Drive's trash? It can be restored from there. If it is in a synced folder, it is also moved to this computer's Trash.",
+    };
+
+    public string MoveHeading => Target switch
+    {
+        null => "Move to:",
+        { IsNotEncrypted: true } item => $"Move \"{DisplayText.Safe(item.Name)}\" out of the encrypted folder, as it is, to a folder that is not encrypted:",
+        var item => $"Move \"{DisplayText.Safe(item.Name)}\" to:",
+    };
+
+    /// <summary>Asked before an item DA Drive did not make is taken into the encrypted folder: from then on it is synced to every computer.</summary>
+    public string EncryptQuestion => Target is { } item
+        ? $"Encrypt \"{DisplayText.Safe(item.Name)}\" into this folder? DA Drive reads it as it is on your Drive, puts it here encrypted under the same name"
+            + (item.IsFolder ? ", with everything in it," : string.Empty)
+            + " and moves the one that is not encrypted to your Drive's trash. From then on it is synced to every computer that syncs this folder. Do this only for something you put there yourself."
         : string.Empty;
 
-    public string MoveHeading => Target is { } item ? $"Move \"{DisplayText.Safe(item.Name)}\" to:" : "Move to:";
+    /// <summary>What the selected item is, when it is one DA Drive did not make, and what can be done about it.</summary>
+    public string NotEncryptedText => Selected is { IsNotEncrypted: true } item
+        ? $"\"{DisplayText.Safe(item.Name)}\" was not made by DA Drive: it was put into this encrypted folder some other way (uploaded or renamed in Proton's web app, most likely). "
+            + "It is here as Proton has it, not encrypted with the folder's key like the rest, and it is not synced to any computer. "
+            + (item.IsFolder
+                ? "Encrypt it into the folder to have it synced, move it out to a folder that is not encrypted, or move it to the trash."
+                : "Encrypt it into the folder to have it synced, download it, move it out to a folder that is not encrypted, or move it to the trash.")
+        : string.Empty;
+
+    /// <summary>The words above are shown while such an item is selected and nothing else is being asked.</summary>
+    public bool ShowsNotEncrypted => SelectedIsNotEncrypted && !IsPrompting;
 
     [ObservableProperty]
     public partial string NameInput { get; set; } = string.Empty;
@@ -206,6 +244,17 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool HasSelection => Selected is not null;
 
     public bool SelectedIsFile => Selected is { IsFolder: false };
+
+    /// <summary>The selected item is in an encrypted folder and was not made by DA Drive for it.</summary>
+    public bool SelectedIsNotEncrypted => Selected is { IsNotEncrypted: true };
+
+    /// <summary>An item like any other: one that can be renamed. (One DA Drive did not make is renamed where it was made.)</summary>
+    public bool SelectedIsOwn => Selected is { IsNotEncrypted: false };
+
+    /// <summary>A file like any other: one whose versions DA Drive can read.</summary>
+    public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotEncrypted: false };
+
+    public bool IsConfirmingEncrypt => Mode == "encrypt";
 
     public bool IsNaming => Mode is "new-folder" or "rename";
 
@@ -222,7 +271,12 @@ public sealed partial class DriveViewModel : PageViewModel
             try
             {
                 var root = await Service.CallAsync<string>(Methods.DriveRoot);
-                Path.Add(new Crumb(root!, "My files"));
+
+                // Unless the page was opened at a place meanwhile (ShowAsync).
+                if (Path.Count == 0)
+                {
+                    Path.Add(new Crumb(root!, "My files"));
+                }
             }
             catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
             {
@@ -259,6 +313,17 @@ public sealed partial class DriveViewModel : PageViewModel
             line => line.Info,
             transfer => new TransferItemViewModel(transfer, new AsyncRelayCommand(() => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(transfer.Id))))));
 
+        // An item taken into its encrypted folder is under another name on the Drive now (and the old one gone): shown.
+        if (_takingIn.Count > 0)
+        {
+            var ended = _takingIn.Where(id => state.Transfers.FirstOrDefault(t => t.Id == id) is not { Status: ActivityStatus.InProgress or ActivityStatus.Waiting }).ToList();
+            _takingIn.ExceptWith(ended);
+            if (ended.Count > 0 && Path.Count > 0 && !IsPrompting)
+            {
+                _ = LoadAsync();
+            }
+        }
+
         HasTransfers = Transfers.Count > 0;
         MoreTransfers = state.Transfers.Count > TransfersShown ? $"and {state.Transfers.Count - TransfersShown} more" : null;
         CanClearTransfers = state.Transfers.Any(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting));
@@ -284,8 +349,70 @@ public sealed partial class DriveViewModel : PageViewModel
     /// selected when the dialog opened: the page may have moved on by the time it closes.
     /// </summary>
     public Task DownloadAsync(DriveItemViewModel item, string localPath) => item is { IsFolder: false } && PlaceOf(localPath) is var (folder, name)
-        ? TryAsync(() => Service.CallAsync(Methods.Download, new DownloadRequest(item.Info.Id, name, folder)))
+        ? TryAsync(() => Service.CallAsync(item.IsNotEncrypted ? Methods.DownloadNotEncrypted : Methods.Download, new DownloadRequest(item.Info.Id, name, folder)))
         : Task.CompletedTask;
+
+    /// <summary>
+    /// Opens the page at a folder on the Drive, with an item in it selected: where a sync folder's card sends the user
+    /// to see an item it tells of.
+    /// </summary>
+    public async Task ShowAsync(string folderId, string itemId)
+    {
+        DrivePathInfo? path = null;
+        if (!await TryAsync(async () => path = await Service.CallAsync<DrivePathInfo>(Methods.DrivePath, new RemoteIdRequest(folderId), ChangeLimit)) || path is not { Folders.Count: > 0 })
+        {
+            return;
+        }
+
+        CancelMode();
+        Path.Clear();
+        foreach (var place in path.Folders)
+        {
+            Path.Add(new Crumb(place.Id, place.Name));
+        }
+
+        if (await LoadAsync() && CurrentId == folderId)
+        {
+            Selected = Items.FirstOrDefault(i => i.Info.Id == itemId);
+            if (Selected is null)
+            {
+                Report("That item is no longer in this folder.");
+            }
+        }
+    }
+
+    /// <summary>The transfers that take an item into its encrypted folder: when one ends, the folder shown is read again.</summary>
+    private readonly HashSet<int> _takingIn = [];
+
+    [RelayCommand]
+    private void StartEncrypt()
+    {
+        if (Selected is { IsNotEncrypted: true } item)
+        {
+            Target = item;
+            Mode = "encrypt";
+        }
+    }
+
+    [RelayCommand]
+    private async Task ConfirmEncryptAsync()
+    {
+        if (Target is not { IsNotEncrypted: true } item)
+        {
+            return;
+        }
+
+        int? transfer = null;
+        if (await TryAsync(async () => transfer = await Service.CallAsync<int>(Methods.EncryptIntoFolder, new NotEncryptedRequest(item.Info.Id, item.Name), ChangeLimit)))
+        {
+            if (transfer is { } id)
+            {
+                _takingIn.Add(id);
+            }
+
+            CancelMode();
+        }
+    }
 
     /// <summary>The folder and the name of a path chosen in the save dialog; nothing if it is not a file's path.</summary>
     private static (string Folder, string Name)? PlaceOf(string localPath)
@@ -338,7 +465,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartRename()
     {
-        if (Selected is { } item)
+        if (Selected is { IsNotEncrypted: false } item)
         {
             Target = item;
             NameInput = item.Name;
@@ -371,7 +498,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartVersionsAsync()
     {
-        if (Selected is not { IsFolder: false } item)
+        if (Selected is not { IsFolder: false, IsNotEncrypted: false } item)
         {
             return;
         }
@@ -463,7 +590,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task ConfirmTrashAsync()
     {
-        if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
+        if (Target is { } item && await TryAsync(() => Service.CallAsync(item.IsNotEncrypted ? Methods.TrashNotEncrypted : Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
         {
             CancelMode();
             await LoadAsync();
@@ -473,7 +600,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task ConfirmMoveAsync()
     {
-        if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId), ChangeLimit)))
+        if (Target is { } item && await TryAsync(() => Service.CallAsync(item.IsNotEncrypted ? Methods.MoveNotEncryptedOut : Methods.MoveDriveItem, new MoveRequest(item.Info.Id, MovePicker.CurrentId), ChangeLimit)))
         {
             CancelMode();
             await LoadAsync();

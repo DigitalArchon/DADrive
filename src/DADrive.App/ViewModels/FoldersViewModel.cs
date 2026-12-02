@@ -45,6 +45,13 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
+    /// <summary>The first of the items in the encrypted folder that DA Drive did not make: what "Show" opens the Drive page at.</summary>
+    public NotEncryptedItemInfo? NotEncrypted => Info.NotEncrypted is { Count: > 0 } items ? items[0] : null;
+
+    public bool HasNotEncrypted => NotEncrypted is not null;
+
+    public string ShowNotEncryptedLabel => Info.NotEncrypted is { Count: > 1 } ? "Show them on the Drive page" : "Show it on the Drive page";
+
     public string RemoveQuestion => Info.Encrypted
         ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both."
         : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
@@ -90,16 +97,25 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     [RelayCommand]
     private Task AskAgainAsync() => owner.AskAgainAsync(Info.Id);
+
+    [RelayCommand]
+    private Task ShowNotEncryptedAsync() => NotEncrypted is { } item ? owner.ShowOnDriveAsync(item) : Task.CompletedTask;
 }
 
 /// <summary>The sync folders, and adding one: a local folder, a Drive folder, and a look at what will happen.</summary>
 public sealed partial class FoldersViewModel : PageViewModel
 {
-    public FoldersViewModel(IServiceClient service, Action<string> report)
+    private readonly Func<NotEncryptedItemInfo, Task>? _showOnDrive;
+
+    /// <param name="showOnDrive">Opens the Drive page at an item a folder's card tells of.</param>
+    public FoldersViewModel(IServiceClient service, Action<string> report, Func<NotEncryptedItemInfo, Task>? showOnDrive = null)
         : base(service, report)
     {
         Picker = new RemoteFolderPickerViewModel(service, report);
+        _showOnDrive = showOnDrive;
     }
+
+    internal Task ShowOnDriveAsync(NotEncryptedItemInfo item) => _showOnDrive?.Invoke(item) ?? Task.CompletedTask;
 
     public override string Title => "Folders";
 

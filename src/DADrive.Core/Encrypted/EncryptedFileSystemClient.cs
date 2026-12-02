@@ -40,7 +40,12 @@ internal sealed class EncryptedFileSystemClientFactory(IRemoteFileSystemClientFa
 /// download with "try again later", before the engine gives the file its name.</para>
 /// <para>The header file at the folder's top is left out of every listing. The folder's own name is plain.</para>
 /// </remarks>
-internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner, IEncryptedFolders folders, IEncryptionWitness? witness) : FileSystemClientDecoratorBase<string>(inner), IEncryptedPlaces
+/// <param name="showsForeign">
+/// For the Drive page: an item not made by DA Drive is listed held as ever, but with what the Drive has for it (its
+/// name, size and time), so that the user can be shown what it is. The sync engine is never given that.
+/// </param>
+internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner, IEncryptedFolders folders, IEncryptionWitness? witness, bool showsForeign = false)
+    : FileSystemClientDecoratorBase<string>(inner), IEncryptedPlaces
 {
     public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -90,9 +95,22 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
                 Tell(w => w.Foreign(folder.RootId, foreign, info.Id, reason, inFolderForSure: true));
             }
 
-            yield return Held(child.Id, info.Id, isFolder);
+            // In a folder this computer cannot open, nothing can be told apart: all of it is held, and nameless.
+            yield return showsForeign && !folder.Locked ? Shown(child, info.Id, folder) : Held(child.Id, info.Id, isFolder);
         }
     }
+
+    /// <summary>
+    /// An item not made by DA Drive, held, with what the Drive has for it. Its name is in plain if it is one DA Drive
+    /// encrypted (then it is the item's size or content that is not ours), else as it is on the Drive.
+    /// </summary>
+    private static NodeInfo<string> Shown(NodeInfo<string> onDrive, string? parentId, EncryptedFolder folder) =>
+        onDrive.Copy()
+            .WithParentId(parentId)
+            .WithName(ForeignItems.NameOf(onDrive, folder))
+            .WithPath(string.Empty)
+            .WithSha1Digest(null)
+            .AsHeld();
 
     public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {

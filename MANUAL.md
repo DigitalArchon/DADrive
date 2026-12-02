@@ -657,18 +657,39 @@ folder instead: a server that hid the header would otherwise get every new file 
 
 **What is not yours in it.** Anything in the folder that was not made by a DA Drive with the
 folder's key (uploaded or renamed on the web or a phone, or put there by the server) is never
-synced. The folder's card says how many such items there are. The Drive page shows them as
-held, without a name; Proton's web app shows them as they are, and is where to move them out
-or remove them.
-- Uploading there on the web makes a plain file in an encrypted folder. Move it out, or
-  upload it through DA Drive instead.
+synced. The folder's card says what it is: one item by its name, several by their number and
+the name of one. **Show it on the Drive page** opens the Drive page at the folder it is in,
+with the item selected. There it is listed as it is on your Drive, marked **Not encrypted,
+not synced**, and can be dealt with:
+- **Encrypt into this folder…** takes it in, after asking: DA Drive reads it as it is on your
+  Drive (checked as any download is), puts it in the same place encrypted under the same
+  name, and only then moves the one that was not encrypted to your Drive's trash. From then on
+  it is synced to every computer that syncs the folder, so do this only for something you put
+  there yourself. A folder is taken in with everything in it. If the encrypted folder already
+  has a folder of that name the two are put together, and nothing is written over: whatever
+  has the name of something already there is left where it was, in plain, and you are told
+  how many items that is. A file whose name is taken is not taken in at all: rename or remove
+  one of the two first.
+- **Download…** saves it as Proton has it, wherever you choose.
+- **Move…** moves it, as it is, out of the encrypted folder to a folder that is not encrypted.
+- **Move to trash** moves it to your Drive's trash. It was never synced, so nothing changes on
+  your computers.
+
+It cannot be renamed or have its versions shown here: it is not an item DA Drive made. Its
+name is shown because Proton's own checks passed for it, as for any name DA Drive shows; an
+item that fails those is held, without a name, as anywhere. A computer that does not have the
+folder's code is shown none of this: everything in the folder is held there.
+- Uploading there on the web makes a plain file in an encrypted folder. Encrypt it into the
+  folder, or move it out.
 - Renaming one of your items there makes it "not yours" until you give it its name back.
 - Deleting one of your items there is a deletion, as in any folder: held if change records
-  are on. Moving one into a folder made on the web is, for your computers, the same thing.
+  are on. Moving one into a folder made on the web is, for your computers, the same thing;
+  encrypting that folder into the encrypted folder brings the item back among its own.
 
 **The Drive page** works inside an encrypted folder as anywhere: it lists it in plain, and
 what you upload, make, rename or move there is encrypted on the way. An item cannot be moved
-into or out of an encrypted folder (download it and upload it instead). On a computer that
+into or out of an encrypted folder (download it and upload it instead), except one that was
+never encrypted: see above. On a computer that
 does not have the code, the folder's items show as held, and nothing can be put into it from
 there. A folder that is not synced on that computer is marked as encrypted in the list all the
 same: when the top of your Drive is listed, each folder there is asked whether it holds a

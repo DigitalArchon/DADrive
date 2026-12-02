@@ -74,7 +74,16 @@ public sealed record FolderInfo(
     int Declined = 0,
     string? NotSynced = null,
     bool Encrypted = false,
-    string? EncryptionNote = null);
+    string? EncryptionNote = null,
+    IReadOnlyList<NotEncryptedItemInfo>? NotEncrypted = null);
+
+/// <summary>
+/// An item in an encrypted folder on the Drive that DA Drive did not make for it (put there in Proton's web app, most
+/// often): it is not synced, and the app shows it so that it can be encrypted into the folder, moved out or removed.
+/// </summary>
+/// <param name="ParentId">The Drive folder it is in: the Drive page is opened there to show it.</param>
+/// <param name="Name">Its name as it is on the Drive. A name Proton's own checks passed, like any name shown.</param>
+public sealed record NotEncryptedItemInfo(string Id, string ParentId, string Name, bool IsFolder);
 
 public sealed record ActivityInfo(
     int FolderId,
@@ -192,7 +201,16 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 /// <param name="Encrypted">The item is an encrypted folder (its own name is plain; what is in it is not).</param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false);
+/// <param name="NotEncrypted">
+/// The item is in an encrypted folder and was not made by DA Drive for it: it is as Proton has it (its name is shown,
+/// having passed Proton's own checks), not synced, and handled only by the requests made for such items.
+/// </param>
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false);
+
+/// <summary>A folder on the Drive and the folders above it, from "My files" down, for opening the Drive page there.</summary>
+public sealed record DrivePathInfo(IReadOnlyList<DrivePlaceInfo> Folders);
+
+public sealed record DrivePlaceInfo(string Id, string Name);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was here, not synced.</summary>
 /// <param name="Problem">What is wrong, in words for the user.</param>
@@ -311,6 +329,25 @@ public static class Methods
     public const string Upload = "upload";
     public const string Download = "download";
 
+    /// <summary>The folders from "My files" down to a folder (<see cref="RemoteIdRequest"/>): a <see cref="DrivePathInfo"/>.</summary>
+    public const string DrivePath = "drivePath";
+
+    /// <summary>
+    /// For an item in an encrypted folder that DA Drive did not make (<see cref="DriveItemInfo.NotEncrypted"/>): it
+    /// is read as Proton has it, put into the folder encrypted under its name, and the one that was not is moved to the
+    /// Drive's trash. A folder is taken in with all that is in it. A transfer (<see cref="NotEncryptedRequest"/>).
+    /// </summary>
+    public const string EncryptIntoFolder = "encryptIntoFolder";
+
+    /// <summary>Downloads such an item as Proton has it (<see cref="DownloadRequest"/>): a transfer.</summary>
+    public const string DownloadNotEncrypted = "downloadNotEncrypted";
+
+    /// <summary>Moves such an item out of the encrypted folder, to a folder that is not encrypted (<see cref="MoveRequest"/>).</summary>
+    public const string MoveNotEncryptedOut = "moveNotEncryptedOut";
+
+    /// <summary>Moves such an item to the Drive's trash (<see cref="RemoteIdRequest"/>).</summary>
+    public const string TrashNotEncrypted = "trashNotEncrypted";
+
     /// <summary>Stops a transfer from the Drive page, running or waiting (<see cref="TransferIdRequest"/>).</summary>
     public const string CancelTransfer = "cancelTransfer";
 
@@ -391,6 +428,10 @@ public sealed record MoveRequest(string Id, string NewParentId);
 public sealed record UploadRequest(string LocalPath, string ParentId);
 
 public sealed record DownloadRequest(string Id, string Name, string LocalFolder);
+
+/// <summary>An item in an encrypted folder that DA Drive did not make, to encrypt into the folder.</summary>
+/// <param name="Name">Its name, for showing what is being done.</param>
+public sealed record NotEncryptedRequest(string Id, string Name);
 
 /// <summary>One of the versions the Drive keeps of a file.</summary>
 /// <param name="CreatedUtc">When the Drive says it was made (the server's word).</param>

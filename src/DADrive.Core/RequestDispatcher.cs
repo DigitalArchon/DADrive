@@ -209,6 +209,32 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
             }
 
+            case Methods.DrivePath:
+                return Protocol.ToNode(await service.DrivePathAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.EncryptIntoFolder:
+            {
+                var request = Params<NotEncryptedRequest>();
+                return JsonValue.Create(service.StartEncryptIntoFolder(request.Id, request.Name));
+            }
+
+            case Methods.DownloadNotEncrypted:
+            {
+                var request = Params<DownloadRequest>();
+                return JsonValue.Create(service.StartDownloadNotEncrypted(request.Id, request.Name, request.LocalFolder));
+            }
+
+            case Methods.MoveNotEncryptedOut:
+            {
+                var request = Params<MoveRequest>();
+                await service.MoveNotEncryptedOutAsync(request.Id, request.NewParentId, ct);
+                return null;
+            }
+
+            case Methods.TrashNotEncrypted:
+                await service.TrashNotEncryptedAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
             case Methods.ListVersions:
                 return Protocol.ToNode(await service.ListDriveVersionsAsync(Params<RemoteIdRequest>().Id, ct));
 

@@ -38,14 +38,32 @@
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding SelectedIsFile}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
-        <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsFile}" />
-        <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding HasSelection}" />
+        <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" />
+        <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" />
         <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding HasSelection}" />
         <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Content="Refresh" Command="{Binding RefreshCommand}" />
       </WrapPanel>
+
+      <!-- An item in an encrypted folder that DA Drive did not make: what it is, and what can be done about it. -->
+      <Border Classes="attention" IsVisible="{Binding ShowsNotEncrypted}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding NotEncryptedText}" />
+          <Button Grid.Column="1" Margin="12,0,0,0" Classes="accent" Content="Encrypt into this folder…" Command="{Binding StartEncryptCommand}" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+
+      <Border Classes="notice" IsVisible="{Binding IsConfirmingEncrypt}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding EncryptQuestion}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Encrypt it" Command="{Binding ConfirmEncryptCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
 
       <!-- Naming: a new folder, or a new name. -->
       <Border Classes="notice" IsVisible="{Binding IsNaming}">
@@ -189,7 +207,7 @@
                 <Panel Margin="0,0,12,0">
                   <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" IsVisible="{Binding ShowsFolderIcon}" />
                   <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
-                  <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsHeld}" />
+                  <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" />
                 </Panel>
                 <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />

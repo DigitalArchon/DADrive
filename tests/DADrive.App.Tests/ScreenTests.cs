@@ -366,6 +366,117 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task An_item_not_made_by_DA_Drive_is_shown_from_its_folders_card_and_dealt_with_on_the_Drive_page() => Headless.RunAsync(async () =>
+    {
+        var changed = new DateTime(2026, 12, 2, 4, 30, 0, DateTimeKind.Utc);
+        var service = new FakeService
+        {
+            State = FakeService.Busy() with
+            {
+                Code = new CodeInfo(true, true, "9XQ4", null),
+                Folders =
+                [
+                    new FolderInfo(
+                        1, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true,
+                        EncryptionNote: "The file \"wg0.conf\" in this folder on the Drive was not made by DA Drive (added or renamed in Proton's web app, most likely): it is not encrypted like the rest, so it is not synced. Show it to encrypt it into the folder, move it out or remove it.",
+                        NotEncrypted: [new NotEncryptedItemInfo("w1", "papers", "wg0.conf", false)]),
+                ],
+            },
+        };
+        service.Drive["papers"] =
+        [
+            new DriveItemInfo("s1", "papers", "Scans", true, null, changed),
+            new DriveItemInfo("w1", "papers", "wg0.conf", false, 312, changed, NotEncrypted: true),
+            new DriveItemInfo("k1", "papers", "Will.odt", false, 48_000, changed),
+        ];
+        service.Paths["papers"] = new DrivePathInfo([new DrivePlaceInfo("root", "My files"), new DrivePlaceInfo("vault", "Vault"), new DrivePlaceInfo("papers", "Papers")]);
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = model.Folders;
+        var card = model.Folders.Folders.Single();
+        Assert.True(card.HasNotEncrypted);
+        Headless.Settle();
+        Headless.Screenshot(window, "07h-folders-not-encrypted-item");
+
+        // From the card to the item itself: the Drive page, at the folder it is in, with it selected and said what it is.
+        await card.ShowNotEncryptedCommand.ExecuteAsync(null);
+        Assert.Same(drive, model.SelectedPage);
+        Assert.Equal((Methods.DrivePath, (object?)new RemoteIdRequest("papers")), service.Calls.First(c => c.Method == Methods.DrivePath));
+        Assert.Equal(["My files", "Vault", "Papers"], drive.Path.Select(c => c.Name));
+        Assert.Equal("wg0.conf", drive.Selected?.Name);
+        Assert.True(drive.Selected!.IsNotEncrypted && drive.Selected.IsMarked && !drive.Selected.IsHeld);
+        Assert.Equal("Not encrypted, not synced", drive.Selected.ModifiedText);
+        Assert.True(drive.ShowsNotEncrypted);
+        Assert.StartsWith("\"wg0.conf\" was not made by DA Drive", drive.NotEncryptedText, StringComparison.Ordinal);
+        Assert.Contains("not synced to any computer", drive.NotEncryptedText, StringComparison.Ordinal);
+
+        // What cannot be done to it is not offered: a new name, or its versions.
+        Assert.True(drive.SelectedIsFile && drive.HasSelection);
+        Assert.False(drive.SelectedIsOwn || drive.SelectedIsOwnFile);
+        var before = service.Calls.Count;
+        drive.StartRenameCommand.Execute(null);
+        await drive.StartVersionsCommand.ExecuteAsync(null);
+        Assert.False(drive.IsPrompting);
+        Assert.Equal(before, service.Calls.Count);
+        Headless.Settle();
+        Headless.Screenshot(window, "10d-drive-not-encrypted-item");
+
+        // Encrypted into the folder only after a yes that says what that means; the folder is read again when it is done.
+        var item = drive.Selected;
+        drive.StartEncryptCommand.Execute(null);
+        Assert.True(drive.IsConfirmingEncrypt);
+        Assert.False(drive.ShowsNotEncrypted);
+        Assert.Contains("synced to every computer that syncs this folder. Do this only for something you put there yourself.", drive.EncryptQuestion, StringComparison.Ordinal);
+        Assert.Equal(before, service.Calls.Count);
+        Headless.Settle();
+        Headless.Screenshot(window, "10e-drive-encrypt-question");
+        drive.CancelModeCommand.Execute(null);
+        Assert.Equal(before, service.Calls.Count);
+        drive.Selected = item;
+        drive.StartEncryptCommand.Execute(null);
+        await drive.ConfirmEncryptCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.EncryptIntoFolder, (object?)new NotEncryptedRequest("w1", "wg0.conf")), service.Calls[^1]);
+        Assert.False(drive.IsPrompting);
+        var listings = service.Calls.Count(c => c.Method == Methods.StartListing);
+        service.Set(service.State with { Transfers = [new TransferInfo(41, "wg0.conf", TransferDirection.Upload, ActivityStatus.InProgress, 0.4, null)] });
+        Assert.Equal(listings, service.Calls.Count(c => c.Method == Methods.StartListing));
+        service.Set(service.State with { Transfers = [new TransferInfo(41, "wg0.conf", TransferDirection.Upload, ActivityStatus.Done, 1, null)] });
+        Headless.Settle();
+        Assert.Equal(listings + 1, service.Calls.Count(c => c.Method == Methods.StartListing));
+
+        // Downloaded, moved out and trashed by the requests made for such an item, each saying what it does to it.
+        drive.Selected = drive.Items.Single(i => i.Name == "wg0.conf");
+        item = drive.Selected;
+        await drive.DownloadAsync(item, "/home/jamie/Downloads/wg0 as it is.conf");
+        Assert.Equal((Methods.DownloadNotEncrypted, (object?)new DownloadRequest("w1", "wg0 as it is.conf", "/home/jamie/Downloads")), service.Calls[^1]);
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Assert.Equal("Move \"wg0.conf\" out of the encrypted folder, as it is, to a folder that is not encrypted:", drive.MoveHeading);
+        await drive.ConfirmMoveCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.MoveNotEncryptedOut, (object?)new MoveRequest("w1", "root")), service.Calls.Last(c => c.Method is Methods.MoveNotEncryptedOut or Methods.MoveDriveItem));
+        drive.Selected = drive.Items.Single(i => i.Name == "wg0.conf");
+        drive.StartTrashCommand.Execute(null);
+        Assert.Contains("It was never synced, so nothing changes on your computers.", drive.TrashQuestion, StringComparison.Ordinal);
+        await drive.ConfirmTrashCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.TrashNotEncrypted, (object?)new RemoteIdRequest("w1")), service.Calls.Last(c => c.Method is Methods.TrashNotEncrypted or Methods.TrashDriveItem));
+
+        // An item like any other beside it is handled as ever, with nothing said.
+        drive.Selected = drive.Items.Single(i => i.Name == "Will.odt");
+        Assert.False(drive.ShowsNotEncrypted);
+        Assert.True(drive.SelectedIsOwn && drive.SelectedIsOwnFile);
+        await drive.DownloadAsync(drive.Selected, "/home/jamie/Downloads/Will.odt");
+        Assert.Equal(Methods.Download, service.Calls[^1].Method);
+        drive.StartTrashCommand.Execute(null);
+        await drive.ConfirmTrashCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.TrashDriveItem, service.Calls.Last(c => c.Method is Methods.TrashNotEncrypted or Methods.TrashDriveItem).Method);
+
+        // An item that has gone meanwhile: the page opens at its folder, and says so.
+        service.Drive["papers"].RemoveAll(i => i.Id == "w1");
+        await drive.ShowAsync("papers", "w1");
+        Assert.Null(drive.Selected);
+        Assert.Equal("That item is no longer in this folder.", model.Message);
+    });
+
+    [Fact]
     public Task The_versions_of_a_file_are_shown_and_one_is_downloaded_or_restored_only_after_a_yes() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };
@@ -787,12 +898,14 @@ public sealed class ScreenTests
             Code = new CodeInfo(true, true, "9XQ4", null),
             Folders =
             [
-                new FolderInfo(1, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true, EncryptionNote: "One item in this folder on the Drive was not made by DA Drive (added or renamed on the web, or by the server), so it is not synced. Look at it on the Drive page."),
+                new FolderInfo(1, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true, EncryptionNote: "The file \"wg0.conf\" in this folder on the Drive was not made by DA Drive (added or renamed in Proton's web app, most likely): it is not encrypted like the rest, so it is not synced. Show it to encrypt it into the folder, move it out or remove it.", NotEncrypted: [new NotEncryptedItemInfo("w1", "vault", "wg0.conf", false)]),
                 new FolderInfo(2, "/home/jamie/Everything", "root", "My files", false, FolderStatus.UpToDate, null, EncryptionNote: "An encrypted folder is inside this folder on the Drive. It is not synced through here: an encrypted folder is synced only as a sync folder of its own."),
             ],
         });
         Assert.Equal([true, false], folders.Folders.Select(f => f.IsEncrypted));
         Assert.All(folders.Folders, f => Assert.True(f.HasEncryptionNote));
+        Assert.Equal([true, false], folders.Folders.Select(f => f.HasNotEncrypted));
+        Assert.Equal("Show it on the Drive page", folders.Folders[0].ShowNotEncryptedLabel);
         Assert.Contains("forgets the folder's key", folders.Folders[0].RemoveQuestion, StringComparison.Ordinal);
         Assert.DoesNotContain("key", folders.Folders[1].RemoveQuestion, StringComparison.Ordinal);
         Headless.Screenshot(window, "07g-folders-encrypted-cards");
