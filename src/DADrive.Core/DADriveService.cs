@@ -121,6 +121,12 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>Files the engine has held back because they had only just changed, and when it said so.</summary>
     private readonly Dictionary<(int FolderId, string Folder, string Name), DateTime> _heldBack = [];
+
+    /// <summary>What each sync folder's engine keeps failing to sync, for a reason that does not pass by itself.</summary>
+    private readonly Sync.FailingItems _failing = new();
+
+    /// <summary>Whether a look is due at whether what is kept in <see cref="_failing"/> has lapsed. Under the lock.</summary>
+    private bool _failingLapseDue;
     private readonly Dictionary<int, TransferInfo> _transfers = [];
 
     /// <summary>Whether the list of sync folders was read from the disk as it was written, at this start: only then does an item's absence from it mean anything.</summary>
@@ -848,6 +854,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _accountNotice = null;
                 _activity.Clear();
                 _heldBack.Clear();
+                _failing.Forget();
                 _transfers.Clear();
 
                 // Signed out: nothing more goes to or comes from that account.
@@ -2881,6 +2888,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 _listingFailures.Remove(failure);
             }
+
+            _failing.Forget(folderId);
         }
 
         var stopped = engine is null || await engine.StopAsync(EngineStopLimit).ConfigureAwait(false);
@@ -3611,6 +3620,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             parts.Add(skipped);
         }
 
+        if (_failing.Describe(folderId) is { } notSynced)
+        {
+            parts.Add(notSynced);
+        }
+
         var failing = _listingFailures
             .Where(f => f.Key.FolderId == folderId && DateTime.UtcNow - f.Value.Since >= ListingFailureShownAfter)
             .OrderBy(f => f.Key.Path, StringComparer.Ordinal)
@@ -3676,6 +3690,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
 
         var heldBack = IsHeldBack(item);
+        var path = item.RelativeParentFolderPath is { Length: > 0 } below ? Path.Combine(below, item.Name) : item.Name;
+        _failing.Record(
+            folderId,
+            path,
+            failed: item.Status is SyncActivityItemStatus.Failed,
+            ended: item.Status is not SyncActivityItemStatus.InProgress,
+            item.ErrorCode,
+            item.ErrorMessage);
+        WatchFailingLapse();
         lock (_lock)
         {
             // Any later news of a held-back file (it went up, failed, was removed) ends its wait.
@@ -3715,6 +3738,38 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// An item that was failing and of which the engine says no more (it was deleted, most likely) stops being told of
+    /// after a while, with nothing else changing then: so while any is kept, the app is told again now and then.
+    /// </summary>
+    private void WatchFailingLapse()
+    {
+        lock (_lock)
+        {
+            if (_failingLapseDue || !_failing.Any())
+            {
+                return;
+            }
+
+            _failingLapseDue = true;
+        }
+
+        _ = Task.Delay(Sync.FailingItems.ForgottenAfter + TimeSpan.FromSeconds(1), _stopping.Token).ContinueWith(
+            _ =>
+            {
+                lock (_lock)
+                {
+                    _failingLapseDue = false;
+                }
+
+                OnChanged();
+                WatchFailingLapse();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnRanToCompletion,
+            TaskScheduler.Default);
     }
 
     private static bool IsHeldBack(SyncActivityItem<long> item) =>

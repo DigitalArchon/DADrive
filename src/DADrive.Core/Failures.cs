@@ -67,6 +67,9 @@ internal static class Failures
     /// <summary>Why the sync engine could not do something, from what it reported.</summary>
     public static string Describe(FileSystemErrorCode code, string? message) => OwnRefusal(message) ?? Describe(code);
 
+    /// <summary>Whether an error is one of the refusals DA Drive itself makes (which are shown where the user can answer them).</summary>
+    public static bool IsOwnRefusal(string? message) => OwnRefusal(message) is not null;
+
     // The refusal's own words are what is shown: never the text around it, which may be the server's.
     private static string? OwnRefusal(string? message) =>
         message is null ? null : OwnRefusals.FirstOrDefault(refusal => message.Contains(refusal, StringComparison.Ordinal)) is { } own ? Sentence(own) : null;

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+
+namespace DADrive.Core.Sync;
+
+/// <summary>
+/// The items a sync folder's engine fails to sync for a reason that does not pass by itself: a file this computer does
+/// not let it read, a name the Drive cannot hold. The engine tries such an item again about every minute and fails
+/// again; the activity list shows each failure, but the folder would say "up to date" beside it. This is what lets the
+/// folder say what in it is not synced.
+/// </summary>
+/// <remarks>
+/// Failures that pass (a file in use, a change during the transfer, Proton not reached) are not kept, nor are the
+/// refusals DA Drive itself makes, which are shown where the user can answer them. An item is forgotten when the engine
+/// syncs it, and when the engine has said nothing of it for <see cref="ForgottenAfter"/>: it says nothing more of a
+/// failing file that is deleted.
+/// </remarks>
+internal sealed class FailingItems(TimeProvider? clock = null)
+{
+    /// <summary>The engine tries a failing item again about every minute; three with nothing said, and it is no longer failing.</summary>
+    public static readonly TimeSpan ForgottenAfter = TimeSpan.FromMinutes(3);
+
+    /// <summary>The most items kept track of; with more failing, the folder is described by these.</summary>
+    private const int Kept = 1000;
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly Lock _lock = new();
+    private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset Last, string Why)> _items = [];
+
+    /// <summary>The engine said something of an item.</summary>
+    /// <param name="failed">Whether it failed; if not, whether it <paramref name="ended"/> (synced, skipped, stopped) or is only being tried.</param>
+    /// <returns>Whether what the folder says may have changed.</returns>
+    public bool Record(int folderId, string path, bool failed, bool ended, FileSystemErrorCode code, string? message)
+    {
+        var why = failed && !Failures.IsOwnRefusal(message) ? Lasting(code) : null;
+        lock (_lock)
+        {
+            if (why is not null)
+            {
+                if (!_items.ContainsKey((folderId, path)) && _items.Count >= Kept)
+                {
+                    return false;
+                }
+
+                var known = _items.TryGetValue((folderId, path), out var was) && was.Why == why;
+                _items[(folderId, path)] = (_clock.GetUtcNow(), why);
+
+                return !known;
+            }
+
+            // Being tried again says nothing yet: the item stays as it was until that try ends.
+            return (failed || ended) && _items.Remove((folderId, path));
+        }
+    }
+
+    /// <summary>A sync folder is no longer synced (removed, stopped): nothing in it is failing.</summary>
+    public void Forget(int? folderId = null)
+    {
+        lock (_lock)
+        {
+            foreach (var key in _items.Keys.Where(k => folderId is null || k.FolderId == folderId).ToList())
+            {
+                _items.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>Whether anything is kept, in any folder: while there is, what the folders say may lapse.</summary>
+    public bool Any()
+    {
+        lock (_lock)
+        {
+            return _items.Count > 0;
+        }
+    }
+
+    /// <summary>What in a sync folder is not synced, in words for the user; null if nothing.</summary>
+    public string? Describe(int folderId)
+    {
+        List<KeyValuePair<(int FolderId, string Path), (DateTimeOffset Last, string Why)>> failing;
+        lock (_lock)
+        {
+            var now = _clock.GetUtcNow();
+            foreach (var lapsed in _items.Where(i => now - i.Value.Last > ForgottenAfter).Select(i => i.Key).ToList())
+            {
+                _items.Remove(lapsed);
+            }
+
+            failing = [.. _items.Where(i => i.Key.FolderId == folderId).OrderBy(i => i.Key.Path, StringComparer.Ordinal)];
+        }
+
+        if (failing.Count == 0)
+        {
+            return null;
+        }
+
+        var (path, why) = (failing[0].Key.Path, failing[0].Value.Why);
+
+        return failing.Count == 1
+            ? $"An item here is not synced: {path} ({why}). It is tried again every minute or so."
+            : $"{failing.Count} items here are not synced, {path} among them ({why}). They are tried again every minute or so.";
+    }
+
+    /// <summary>Why, for a failure that does not pass by itself; null for one that does, or that is told of elsewhere.</summary>
+    private static string? Lasting(FileSystemErrorCode code) => code switch
+    {
+        FileSystemErrorCode.UnauthorizedAccess => "this computer does not allow it to be read or changed",
+        FileSystemErrorCode.LocalStorageError => "it could not be read or written on this computer",
+        FileSystemErrorCode.InvalidName => "its name cannot be used",
+        FileSystemErrorCode.TooManyChildren => "the folder it is in holds too many items",
+        FileSystemErrorCode.FreeSpaceExceeded => "there is not enough space",
+        _ => null,
+    };
+}

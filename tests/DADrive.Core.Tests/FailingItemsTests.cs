@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Core.Sync;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+
+namespace DADrive.Core.Tests;
+
+public sealed class FailingItemsTests
+{
+    private const FileSystemErrorCode NotAllowed = FileSystemErrorCode.UnauthorizedAccess;
+
+    [Fact]
+    public void An_item_that_fails_for_a_lasting_reason_is_told_of_until_it_is_synced()
+    {
+        var failing = new FailingItems(new ManualTime());
+        Assert.Null(failing.Describe(1));
+
+        Assert.True(failing.Record(1, "Papers/sealed.pdf", failed: true, ended: true, NotAllowed, null));
+        Assert.Equal(
+            "An item here is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed). It is tried again every minute or so.",
+            failing.Describe(1));
+        Assert.Null(failing.Describe(2));
+
+        // Tried again and failing again: nothing new to say. Being tried is not yet being synced.
+        Assert.False(failing.Record(1, "Papers/sealed.pdf", failed: false, ended: false, FileSystemErrorCode.Unknown, null));
+        Assert.False(failing.Record(1, "Papers/sealed.pdf", failed: true, ended: true, NotAllowed, null));
+        Assert.NotNull(failing.Describe(1));
+
+        // More of them: counted, one named.
+        failing.Record(1, "A too.txt", failed: true, ended: true, FileSystemErrorCode.InvalidName, null);
+        failing.Record(2, "elsewhere.txt", failed: true, ended: true, NotAllowed, null);
+        Assert.Equal("2 items here are not synced, A too.txt among them (its name cannot be used). They are tried again every minute or so.", failing.Describe(1));
+
+        // Synced after all: no longer told of.
+        Assert.True(failing.Record(1, "A too.txt", failed: false, ended: true, FileSystemErrorCode.Unknown, null));
+        Assert.True(failing.Record(1, "Papers/sealed.pdf", failed: false, ended: true, FileSystemErrorCode.Unknown, null));
+        Assert.Null(failing.Describe(1));
+        Assert.NotNull(failing.Describe(2));
+        failing.Forget(2);
+        Assert.False(failing.Any());
+    }
+
+    [Fact]
+    public void What_passes_by_itself_and_what_DA_Drive_itself_holds_is_not_told_of_here()
+    {
+        var failing = new FailingItems(new ManualTime());
+
+        foreach (var passing in new[] { FileSystemErrorCode.SharingViolation, FileSystemErrorCode.TransferAbortedDueToFileChange, FileSystemErrorCode.Offline, FileSystemErrorCode.TimedOut, FileSystemErrorCode.RateLimited, FileSystemErrorCode.IntegrityFailure, FileSystemErrorCode.LastWriteTimeTooRecent })
+        {
+            Assert.False(failing.Record(1, "busy.odt", failed: true, ended: true, passing, null));
+        }
+
+        // A hold of DA Drive's own comes as "not allowed" too; it is shown where the user answers it.
+        Assert.False(failing.Record(1, "damaged.jpg", failed: true, ended: true, NotAllowed, "Held: this file changed on the disk without being edited. Choose Restore or Keep in DA Drive."));
+        Assert.Null(failing.Describe(1));
+
+        // One that failed for a lasting reason and now fails for a passing one is about to be synced, not stuck.
+        failing.Record(1, "sealed.pdf", failed: true, ended: true, NotAllowed, null);
+        Assert.True(failing.Record(1, "sealed.pdf", failed: true, ended: true, FileSystemErrorCode.SharingViolation, null));
+        Assert.Null(failing.Describe(1));
+    }
+
+    [Fact]
+    public void An_item_the_engine_says_no_more_of_is_forgotten_after_a_while()
+    {
+        // A failing file that is deleted: the engine has nothing more to try, and says nothing.
+        var clock = new ManualTime();
+        var failing = new FailingItems(clock);
+        failing.Record(1, "sealed.pdf", failed: true, ended: true, NotAllowed, null);
+
+        // Tried every minute: it stays for as long as it is.
+        for (var minute = 0; minute < 5; minute++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(62));
+            Assert.NotNull(failing.Describe(1));
+            failing.Record(1, "sealed.pdf", failed: true, ended: true, NotAllowed, null);
+        }
+
+        clock.Advance(FailingItems.ForgottenAfter - TimeSpan.FromSeconds(1));
+        Assert.NotNull(failing.Describe(1));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Null(failing.Describe(1));
+        Assert.False(failing.Any());
+    }
+
+    private sealed class ManualTime : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 12, 2, 9, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
+    }
+}
