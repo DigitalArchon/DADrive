@@ -240,6 +240,13 @@ internal sealed class ProtonDriveBrowser(
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
 
+        // Chosen through a link (a file dialog gives the link's path): the file it leads to is what is uploaded, with
+        // that file's size and time. A link's own are the link's, and the upload then failed its check of the content.
+        if (file.LinkTarget is not null && file.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+        {
+            file = target;
+        }
+
         // The SHA-1 lets Proton's client check that what reached the Drive is what was read here. If the file
         // changes in the meantime, the check fails and the upload with it, rather than storing a mix.
         var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };

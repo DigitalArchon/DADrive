@@ -1436,6 +1436,28 @@ public sealed partial class DADriveService : IAsyncDisposable
     public Task TrashDriveItemAsync(string id, CancellationToken cancellationToken) =>
         Changing(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
 
+    /// <summary>
+    /// What says whether a path may be uploaded: a regular file. A test that needs a file whose reading never answers
+    /// (as on a share that is gone) has only a pipe to stand in for it, and sets this aside for that.
+    /// </summary>
+    internal Func<string, bool> UploadsOnlyFiles { get; set; } = IsRegularFile;
+
+    /// <summary>Whether a path names a regular file (through a link to one, too). Looked at without opening it for reading.</summary>
+    private static bool IsRegularFile(string path)
+    {
+        try
+        {
+            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, DADrive.Sync.Linux.Interop.Libc.O_PATH, "open");
+
+            return DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd).Kind == DADrive.Sync.Linux.FileSystem.NodeKind.File;
+        }
+        catch (IOException)
+        {
+            // Not to be looked at: the upload says why when it tries to read it.
+            return true;
+        }
+    }
+
     /// <summary>Starts an upload; its progress shows in the state's transfers.</summary>
     public int StartUpload(string localPath, string parentId)
     {
@@ -1449,6 +1471,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (!File.Exists(localPath))
             {
                 throw new ServiceException("The file to upload is not there");
+            }
+
+            // A file dialog also offers what is not a file: a device (which never ends, as /dev/zero), a pipe (which
+            // waits for someone to write to it), a socket. Seen on a real account: such an upload ran until stopped.
+            if (!UploadsOnlyFiles(localPath))
+            {
+                throw new ServiceException("Only a file can be uploaded: this is a device, a pipe or another special file.");
             }
 
             return browser.UploadAsync(localPath, parentId, progress, ct);

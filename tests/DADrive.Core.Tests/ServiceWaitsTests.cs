@@ -91,7 +91,9 @@ public sealed class ServiceWaitsTests
         var folder = Directory.CreateDirectory(drive.Folder.Combine("sources")).FullName;
 
         // A named pipe nobody writes to: opening it to read waits for good and cannot be interrupted, like a file on a
-        // share that is gone. Three of them take every place transfers have.
+        // share that is gone. Three of them take every place transfers have. (A pipe is not uploaded, as the test
+        // after this one shows: that check is set aside here, the pipe standing in for a file.)
+        service.UploadsOnlyFiles = _ => true;
         var pipes = Enumerable.Range(0, 3).Select(i => Path.Combine(folder, $"stuck {i}")).ToList();
         try
         {
@@ -135,6 +137,40 @@ public sealed class ServiceWaitsTests
                 }
             }
         }
+    }
+
+    [Fact]
+    public async Task Only_a_file_is_uploaded_not_a_device_or_a_pipe_which_a_file_dialog_offers_too()
+    {
+        using var drive = new ProtonDriveHarness();
+        await using var service = await drive.StartServiceAsync();
+        var root = service.DriveRoot()!;
+        var folder = Directory.CreateDirectory(drive.Folder.Combine("sources")).FullName;
+        var pipe = Path.Combine(folder, "a pipe");
+        using (var made = Process.Start("mkfifo", [pipe]))
+        {
+            Assert.True(made.WaitForExit(5_000) && made.ExitCode == 0);
+        }
+
+        // Seen on a real account: /dev/zero went up without end until it was stopped, and a pipe waited for good.
+        foreach (var special in new[] { "/dev/zero", "/dev/null", "/dev/urandom", pipe })
+        {
+            var refused = service.StartUpload(special, root);
+            await drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == refused).Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting), $"{special} refused");
+            var transfer = service.GetState().Transfers.Single(t => t.Id == refused);
+            Assert.Equal((ActivityStatus.Failed, "Only a file can be uploaded: this is a device, a pipe or another special file."), (transfer.Status, transfer.Error));
+        }
+
+        // A link to a file is the file.
+        var real = Path.Combine(folder, "real.txt");
+        await ProtonDriveHarness.WriteOldAsync(real, "a real file");
+        var link = Path.Combine(folder, "a link to it.txt");
+        File.CreateSymbolicLink(link, real);
+        var linked = service.StartUpload(link, root);
+        await drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == linked).Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting), "the link's file uploaded");
+        Assert.Equal((ActivityStatus.Done, null), (service.GetState().Transfers.Single(t => t.Id == linked).Status, service.GetState().Transfers.Single(t => t.Id == linked).Error));
+        Assert.Equal(["a link to it.txt"], (await service.ListDriveAsync(root, Ct)).Select(i => i.Name));
+        Assert.Empty(drive.Proton.Unexpected);
     }
 
     [Fact]
