@@ -514,6 +514,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         lock (_lock)
         {
+            // Read before anything the start sets (a problem with the keyring, the folders): the start sets those
+            // outside this lock, and a state that says "started" must already hold them.
+            var started = _startEnded;
             var declined = Gate.DeclinedRemovals;
             var folders = _folders.Folders.Select(f => new FolderInfo(
                     f.Id,
@@ -563,7 +566,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _signInError,
                     _storage?.UsedBytes,
                     _storage?.TotalBytes,
-                    !_startEnded),
+                    !started),
                 folders,
                 [.. _activity],
                 heldFolders,
