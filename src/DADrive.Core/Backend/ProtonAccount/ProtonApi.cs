@@ -81,12 +81,16 @@ internal sealed class ProtonApi : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly SignatureTimes _signatureTimes;
 
-    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes)
+    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits)
     {
         _services = services;
         HeldItems = heldItems;
         _signatureTimes = signatureTimes;
+        Commits = commits;
     }
+
+    /// <summary>Every upload's last request passes here, so that a stop does not land on it (<see cref="CommitGate"/>).</summary>
+    internal CommitGate Commits { get; }
 
     public IServiceProvider Services => _services;
 
@@ -165,6 +169,7 @@ internal sealed class ProtonApi : IAsyncDisposable
 
         // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>(), settings.EventsShareWindow));
+        var commits = new CommitGate();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
@@ -173,6 +178,10 @@ internal sealed class ProtonApi : IAsyncDisposable
 
             // Every answer's time, for the clock OpenPGP uses (within an allowance of this computer's).
             builder.AdditionalHandlers.Insert(1, new ProtonClockHandler(ProtonClock.Shared));
+
+            // An upload's last request is not sent while a sync folder's engine is being stopped, and one on its way
+            // is waited for briefly before the stop.
+            builder.AdditionalHandlers.Insert(2, new CommitGateHandler(commits));
 
             if (settings.TestNetwork is { } network)
             {
@@ -204,7 +213,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes);
+        return new ProtonApi(provider, heldItems, signatureTimes, commits);
     }
 
     public async ValueTask DisposeAsync()

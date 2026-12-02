@@ -55,6 +55,23 @@ public interface IDriveBrowser
 /// <summary>The Drive account the app works with: Proton, or the in-memory stand-in used for development and tests.</summary>
 public interface IDriveBackend : IAsyncDisposable
 {
+    /// <summary>
+    /// Before a sync folder's engine is stopped: no upload takes its last step from now on, and one that is taking it
+    /// is waited for, briefly, with a moment more for the engine to record it. A stop that lands in between leaves the
+    /// file on the Drive without the engine knowing, and it is then there twice after the next start. Disposing what
+    /// comes back lets uploads finish again.
+    /// </summary>
+    Task<IDisposable> QuietUploadsAsync() => Task.FromResult<IDisposable>(NothingHeld.Instance);
+
+    private sealed class NothingHeld : IDisposable
+    {
+        public static readonly NothingHeld Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
     /// <summary>"proton", or "test" for the stand-in.</summary>
     string Kind { get; }
 

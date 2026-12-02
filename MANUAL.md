@@ -185,6 +185,16 @@ passed every check are shown, and your account's address, if it looks like one.
 When a file was changed on both sides before either change was synced, both versions are
 kept: one under its own name and one renamed. Nothing is overwritten.
 
+**A file can be there twice after a kill or a power cut.** An upload's last step makes the
+file the one on your Drive; DA Drive then records that it went up. If the sync service is
+killed, or the computer loses power, between those two, it does not know the upload was done:
+at the next start it finds the file on both sides, takes them for two files, and keeps both,
+the one on this computer renamed with "Name clash" in its name (or "Edit conflict", for a new
+version of a file). Both hold the same content, and nothing is lost: delete the one you do not
+want. Quitting, pausing, removing a sync folder and signing out do not do this: they wait for
+an upload that is at that step, for a second or two. Only if Proton has not answered by then
+do they go ahead, and the same can happen.
+
 ### Settings
 
 - **Many removals at once**: how many files may be removed or replaced in one sync folder, and

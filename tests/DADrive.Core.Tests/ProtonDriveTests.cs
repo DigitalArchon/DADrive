@@ -95,6 +95,102 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    /// <summary>An upload's last request: the one that makes the new file the one on the Drive.</summary>
+    private static bool IsLastOfAnUpload(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal) && request.RequestUri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal);
+
+    [Fact]
+    public async Task A_stop_as_an_upload_reaches_the_Drive_waits_for_its_answer_and_the_file_is_not_there_twice_afterwards()
+    {
+        // The stop used to cancel the engine at once. Landing between Proton taking an upload's last request and the
+        // engine having the answer, it left the file on the Drive without the engine knowing: at the next start the
+        // engine found a file on each side, took them for two, and kept both, one as "… (# Name clash …)".
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // Proton has taken the last request (the file is on the Drive) and its answer is on its way, for a moment.
+        var taken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (!IsLastOfAnUpload(request))
+            {
+                return null;
+            }
+
+            taken.TrySetResult();
+
+            return answer.Task;
+        };
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "written just before the stop");
+        await taken.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        // The service is stopped at that very moment; the answer comes a little after the stop was asked for.
+        var stop = service.DisposeAsync().AsTask();
+        await Task.Delay(TimeSpan.FromMilliseconds(250), Ct);
+        Assert.False(stop.IsCompleted, "the stop did not wait for the answer on its way");
+        answer.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        _drive.Proton.HoldAnswer = null;
+
+        await using var again = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => again.GetState().Folders.SingleOrDefault()?.Status == FolderStatus.UpToDate, "up to date after the restart");
+        Assert.Equal(["report.txt"], Directory.EnumerateFiles(local).Select(Path.GetFileName));
+        Assert.Equal(["report.txt"], (await again.ListDriveAsync(remote, Ct)).Select(i => i.Name));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task A_stop_whose_upload_gets_no_answer_in_time_goes_ahead_and_the_file_is_then_there_twice_with_nothing_lost()
+    {
+        // The limit that stays (and what a kill or a power cut at that moment does): the stop waits a short, fixed
+        // time. If the answer does not come in it, the engine never learns that the upload was done, and after the
+        // next start the file is on both sides twice, once under a name-clash name. Both hold the same content.
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        var taken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (!IsLastOfAnUpload(request))
+            {
+                return null;
+            }
+
+            taken.TrySetResult();
+
+            return never.Task;
+        };
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "written just before the stop");
+        await taken.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        // The stop still ends, within seconds.
+        var stopped = System.Diagnostics.Stopwatch.StartNew();
+        await service.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.InRange(stopped.Elapsed, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(12));
+        _drive.Proton.HoldAnswer = null;
+        never.TrySetCanceled(Ct);
+
+        await using var again = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(
+            async () => again.GetState().Folders.SingleOrDefault()?.Status == FolderStatus.UpToDate && (await again.ListDriveAsync(remote, Ct)).Count == 2 && Directory.EnumerateFiles(local).Count() == 2,
+            "both kept on both sides");
+        var here = Directory.EnumerateFiles(local).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+        Assert.Contains("report.txt", here);
+        Assert.Contains(here, name => name!.Contains("(# Name clash", StringComparison.Ordinal));
+        foreach (var file in Directory.EnumerateFiles(local))
+        {
+            Assert.Equal("written just before the stop", await File.ReadAllTextAsync(file, Ct));
+        }
+    }
+
     [Fact]
     public async Task Uploading_many_files_does_not_ask_Proton_for_the_storage_use_for_each_of_them()
     {

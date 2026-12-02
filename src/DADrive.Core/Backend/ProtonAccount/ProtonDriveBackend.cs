@@ -97,6 +97,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public IDriveBrowser Browser { get; }
 
+    public Task<IDisposable> QuietUploadsAsync() => _api.Commits.QuietAsync();
+
     /// <summary>
     /// Whether a folder holds something of the name: Proton's own question before it names a new file ("is this name
     /// free here?"), answered from the folder's name hashes. One small request, however much the folder holds.

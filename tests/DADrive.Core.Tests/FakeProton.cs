@@ -96,6 +96,12 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>An answer of the test's own for a request, instead of the usual one; null to answer as usual.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? AnswerWith { get; set; }
 
+    /// <summary>
+    /// Holds an answer back until the task it gives ends: the request has been taken by then, and done what it does,
+    /// but its sender does not know yet. Null to answer at once.
+    /// </summary>
+    public Func<HttpRequestMessage, Task?>? HoldAnswer { get; set; }
+
     /// <summary>Every request for the volume's changes: the place in the feed it asked from.</summary>
     public ConcurrentQueue<string> FeedRequests { get; } = new();
 
@@ -164,6 +170,10 @@ internal sealed class FakeProton : HttpMessageHandler
 
         // As a real handler does; Refit reads it when it makes an error.
         response.RequestMessage = request;
+        if (HoldAnswer?.Invoke(request) is { } held)
+        {
+            await held.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         return response;
     }

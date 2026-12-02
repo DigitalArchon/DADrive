@@ -337,6 +337,10 @@ public sealed class FolderSync : IAsyncDisposable
         // Whatever of the engine's was waiting on the guard's reading of the Drive is let go.
         _encryptedInside?.Dispose();
 
+        // Not between an upload reaching the Drive and the engine recording it: that leaves the file there twice
+        // after the next start. Briefly, within fixed limits; uploads may finish again once the engine has stopped.
+        using var quiet = await _backend.QuietUploadsAsync().ConfigureAwait(false);
+
         var stopping = agent.StopAsync();
         try
         {
