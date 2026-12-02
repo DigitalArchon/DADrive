@@ -152,8 +152,9 @@ public sealed class ProtonDriveTests : IDisposable
         // Nothing plain is left of the restore in DA Drive's own folder.
         Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory) && Directory.EnumerateFileSystemEntries(_drive.Paths.RestoreDirectory).Any());
 
-        // A folder has no versions.
-        await Assert.ThrowsAsync<ServiceException>(() => service.ListDriveVersionsAsync(remote, Ct));
+        // A folder has no versions, and that is said in words (on the real account it was "It did not work").
+        var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.ListDriveVersionsAsync(remote, Ct));
+        Assert.Equal("A folder has no versions: the Drive keeps them of files.", refusal.Message);
         Assert.Empty(_drive.Proton.Unexpected);
     }
 

@@ -33,7 +33,7 @@ internal sealed class ProtonDriveBrowser(
         var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
         if (current.Attributes.HasFlag(FileAttributes.Directory))
         {
-            throw new InvalidOperationException("A folder has no versions");
+            throw new DADrive.Ipc.ServiceException("A folder has no versions: the Drive keeps them of files.");
         }
 
         return await versions.ListAsync(fileId, current.RevisionId, cancellationToken).ConfigureAwait(false);
