@@ -166,7 +166,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public partial string ConnectionText { get; set; } = "Starting the sync service…";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsConnecting))]
     public partial bool CanRetry { get; set; }
+
+    /// <summary>
+    /// Waiting for the service: the moving bar on the connection screen moves. A bar that moves while its screen is
+    /// hidden still has the window drawn again for every step of it, for as long as the app runs.
+    /// </summary>
+    public bool IsConnecting => !IsConnected && !CanRetry;
 
     [ObservableProperty]
     public partial string StatusText { get; set; } = string.Empty;
@@ -247,6 +254,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private void NotifyScreens()
     {
         OnPropertyChanged(nameof(ShowConnection));
+        OnPropertyChanged(nameof(IsConnecting));
         OnPropertyChanged(nameof(ShowWelcome));
         OnPropertyChanged(nameof(ShowShell));
         OnPropertyChanged(nameof(ShowMessageOutsideShell));

@@ -303,7 +303,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 _problem = ex is VaultKeyMissingException
                     ? "The keyring has no key for the sign-in stored on this computer. Sign in again to start afresh."
-                    : $"The desktop keyring could not be used ({ex.Message}). You can use DA Drive, but you will have to sign in each time it starts.";
+                    : $"The desktop keyring could not be used ({ex.Message}). You can use DA Drive, but you will have to sign in each time it starts, and encrypted folders and change records cannot be used: their code is kept there.";
                 _logger.LogWarning("The vault could not be opened: {ExceptionType}", ex.GetType().Name);
             }
         }

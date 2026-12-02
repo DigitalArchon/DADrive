@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:DADrive.App.ViewModels"
+             xmlns:services="using:DADrive.App.Services"
              x:Class="DADrive.App.Views.WelcomeView"
              x:DataType="vm:WelcomeViewModel">
   <ScrollViewer>
@@ -21,8 +22,12 @@
         <TextBlock Classes="wrap small" Text="Test Drive: signing in makes a small sample Drive on this computer, for trying DA Drive out. Nothing leaves this computer." />
       </Border>
 
+      <Border Classes="attention" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}">
+        <TextBlock Classes="wrap" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
+      </Border>
+
       <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding Starting}">
-        <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
+        <ProgressBar IsIndeterminate="{Binding Starting}" Width="120" VerticalAlignment="Center" />
         <TextBlock Grid.Column="1" Margin="10,0,0,0" Classes="wrap" VerticalAlignment="Center"
                    Text="Starting… If your desktop asks to unlock its keyring (or wallet), unlock it." />
       </Grid>
@@ -32,12 +37,12 @@
           <TextBlock Text="Sign in with your browser" FontWeight="SemiBold" />
         </Button>
         <TextBlock Classes="wrap small muted"
-                   Text="Your browser opens Proton's own sign-in page. Your password is never given to DA Drive." />
+                   Text="Your browser opens Proton's own sign-in page." />
       </StackPanel>
 
       <StackPanel Spacing="12" IsVisible="{Binding SignInInProgress}">
         <StackPanel Orientation="Horizontal" Spacing="10">
-          <ProgressBar IsIndeterminate="True" Width="120" VerticalAlignment="Center" />
+          <ProgressBar IsIndeterminate="{Binding SignInInProgress}" Width="120" VerticalAlignment="Center" />
           <TextBlock Text="Waiting for you to sign in in your browser…" VerticalAlignment="Center" />
         </StackPanel>
         <StackPanel Orientation="Horizontal" Spacing="8">

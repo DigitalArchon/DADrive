@@ -29,6 +29,13 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial string? SignInError { get; set; }
 
+    /// <summary>
+    /// Something stopping the service from working properly (the keyring that could not be used, for one): said before
+    /// signing in, not only after.
+    /// </summary>
+    [ObservableProperty]
+    public partial string? Problem { get; set; }
+
     [ObservableProperty]
     public partial bool ShowLink { get; set; }
 
@@ -41,6 +48,7 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         Starting = state.Account.Starting;
         SignInUrl = state.Account.SignInUrl;
         SignInError = state.Account.SignInError;
+        Problem = state.Problem;
         IsTestDrive = state.Account.BackendKind == "test";
 
         // The sign-in page opens in the browser by itself, once. Its address carries a key: it is not kept once the

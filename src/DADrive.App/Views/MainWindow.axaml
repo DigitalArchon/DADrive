@@ -14,7 +14,7 @@
     <!-- Connecting to the sync service, or it is not there. -->
     <StackPanel IsVisible="{Binding ShowConnection}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14" MaxWidth="460">
       <TextBlock Classes="h1" Text="DA Drive" HorizontalAlignment="Center" />
-      <ProgressBar IsIndeterminate="True" Width="220" IsVisible="{Binding !CanRetry}" />
+      <ProgressBar IsIndeterminate="{Binding IsConnecting}" Width="220" IsVisible="{Binding !CanRetry}" />
       <TextBlock Text="{Binding ConnectionText}" Classes="muted wrap" TextAlignment="Center" />
       <Button Classes="accent" HorizontalAlignment="Center" IsVisible="{Binding CanRetry}" Command="{Binding RetryCommand}" Content="Try again" />
     </StackPanel>

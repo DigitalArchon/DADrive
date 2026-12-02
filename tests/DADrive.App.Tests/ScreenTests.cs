@@ -67,6 +67,57 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task No_moving_bar_moves_where_it_cannot_be_seen() => Headless.RunAsync(async () =>
+    {
+        // A bar that moves while its screen is hidden still has the whole window drawn again at every step: a third
+        // of a processor for as long as the app runs, and a remote desktop brought to a crawl.
+        var service = new FakeService();
+        var (window, model) = Headless.Open(service);
+
+        void NoneUnseen(string when)
+        {
+            Headless.Settle();
+            var unseen = window.GetVisualDescendants().OfType<ProgressBar>().Where(bar => bar.IsIndeterminate && !bar.IsEffectivelyVisible).ToList();
+            Assert.True(unseen.Count == 0, $"{unseen.Count} moving bar(s) hidden but moving, {when}");
+        }
+
+        // Signed out, nothing under way: nothing moves at all.
+        NoneUnseen("signed out");
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate);
+
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { Starting = true } });
+        NoneUnseen("starting");
+        Assert.Single(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate && bar.IsEffectivelyVisible);
+
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true } });
+        NoneUnseen("waiting for the browser");
+        Assert.Single(window.GetVisualDescendants().OfType<ProgressBar>(), bar => bar.IsIndeterminate && bar.IsEffectivelyVisible);
+
+        // Signed in, on each page in turn.
+        service.Set(FakeService.Busy());
+        foreach (var page in model.Pages)
+        {
+            model.SelectedPage = page;
+            NoneUnseen($"signed in, on {page.GetType().Name}");
+        }
+
+        await Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task The_welcome_screen_says_what_is_wrong_before_signing_in() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        var (window, model) = Headless.Open(service);
+        service.Set(FakeService.SignedOut() with { Problem = "The desktop keyring could not be used." });
+        Headless.Settle();
+
+        Assert.True(model.ShowWelcome);
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text?.Contains("keyring could not be used", StringComparison.Ordinal) == true);
+        await Task.CompletedTask;
+    });
+
+    [Fact]
     public Task The_welcome_screen_asks_for_nothing_to_be_typed() => Headless.RunAsync(async () =>
     {
         // Signing in is on Proton's page in the browser, nowhere else: no password is ever typed into DA Drive.

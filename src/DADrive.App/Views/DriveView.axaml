@@ -131,7 +131,7 @@
     <Border Classes="card" Padding="0">
       <Panel>
         <StackPanel VerticalAlignment="Top" IsVisible="{Binding IsLoading}" ZIndex="1">
-          <ProgressBar IsIndeterminate="True" />
+          <ProgressBar IsIndeterminate="{Binding IsLoading}" />
           <Border Classes="notice" Margin="12" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Spacing="12">
               <TextBlock Classes="small" Text="{Binding LoadingText}" VerticalAlignment="Center" />
