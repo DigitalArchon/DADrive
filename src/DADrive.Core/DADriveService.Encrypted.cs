@@ -1424,21 +1424,30 @@ public sealed partial class DADriveService
             return null;
         }
 
-        BrowsingEncryptedFolders? browsing;
-        lock (_lock)
-        {
-            browsing = _browsing;
-        }
-
-        if (browsing is null)
-        {
-            return notAsked;
-        }
-
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(EncryptedAskLimit + EncryptedAskLimit);
+            BrowsingEncryptedFolders? browsing;
+            lock (_lock)
+            {
+                browsing = _browsing;
+            }
+
+            if (browsing is null)
+            {
+                // The Drive page's view is made when the page first asks the Drive something: asked here, if it has not.
+                await Browser().AncestryAsync(remoteFolderId, limit.Token).WaitAsync(BrowserCallLimit, limit.Token).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    browsing = _browsing;
+                }
+            }
+
+            if (browsing is null)
+            {
+                return notAsked;
+            }
 
             // The folder itself and every folder above it are looked at for a header.
             return await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false) is not { } found

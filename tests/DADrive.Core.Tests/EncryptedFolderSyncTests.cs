@@ -423,7 +423,7 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         // A computer that adds the folder as it now is gets only what is ours, and says the same.
         var (b, bLocal) = await SecondComputerAsync(a.ShowCode(), folder.RemoteFolderId);
         await using var _b = b;
-        await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "kept.txt")) && b.GetState().Folders.Single().EncryptionNote?.StartsWith("3 items", StringComparison.Ordinal) == true, "B has what is ours, and says what is not");
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "kept.txt")) && File.Exists(Path.Combine(bLocal, "Sub", "in.txt")) && b.GetState().Folders.Single().EncryptionNote?.StartsWith("3 items", StringComparison.Ordinal) == true, "B has what is ours, and says what is not");
         Assert.Equal(["Sub", Path.Combine("Sub", "in.txt"), "kept.txt"], Snapshot(bLocal).Keys);
 
         // The name given back on the web: ours again, synced, and one fewer on the card.
