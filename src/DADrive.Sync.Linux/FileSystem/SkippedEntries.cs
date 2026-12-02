@@ -5,9 +5,10 @@ using DADrive.Sync.Linux.Interop;
 namespace DADrive.Sync.Linux.FileSystem;
 
 /// <summary>
-/// What a sync folder's listings left out that the user would expect synced: folders that cannot be read, and names
-/// that are not valid UTF-8 (which the engine's names cannot hold). Kept per folder, as of its latest listing, so that
-/// the app can say what is not backed up.
+/// What a sync folder's listings left out that the user would expect synced: folders that cannot be read, folders
+/// that are another file system (another disk mounted there, a btrfs subvolume), and names that are not valid UTF-8
+/// (which the engine's names cannot hold). Kept per folder, as of its latest listing, so that the app can say what is
+/// not backed up.
 /// </summary>
 internal sealed class SkippedEntries
 {
@@ -15,7 +16,7 @@ internal sealed class SkippedEntries
     private const int FoldersKept = 1000;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, (string[] Unreadable, int BadNames)> _byFolder = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string[] Unreadable, int BadNames, string[] Elsewhere)> _byFolder = new(StringComparer.Ordinal);
     private readonly string _root;
     private readonly HashSet<string> _counting = new(StringComparer.Ordinal);
     private readonly HashSet<string> _changedWhileCounting = new(StringComparer.Ordinal);
@@ -35,22 +36,24 @@ internal sealed class SkippedEntries
     /// <param name="folderPath">The folder's full path.</param>
     /// <param name="unreadable">The names of the folders in it that cannot be read.</param>
     /// <param name="badNames">How many names in it are not valid UTF-8.</param>
-    public void Listed(string folderPath, IReadOnlyCollection<string> unreadable, int badNames)
+    /// <param name="elsewhere">The names of the folders in it that are another file system: another disk, or a btrfs subvolume.</param>
+    public void Listed(string folderPath, IReadOnlyCollection<string> unreadable, int badNames, IReadOnlyCollection<string>? elsewhere = null)
     {
+        elsewhere ??= [];
         var folder = Path.GetRelativePath(_root, folderPath);
         folder = folder == "." ? string.Empty : folder;
         var changed = false;
         lock (_lock)
         {
-            if (unreadable.Count == 0 && badNames == 0)
+            if (unreadable.Count == 0 && badNames == 0 && elsewhere.Count == 0)
             {
                 changed = _byFolder.Remove(folder);
             }
-            else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || !was.Unreadable.SequenceEqual(unreadable))
+            else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || !was.Unreadable.SequenceEqual(unreadable.Order(StringComparer.Ordinal)) || !was.Elsewhere.SequenceEqual(elsewhere.Order(StringComparer.Ordinal)))
             {
                 if (was.Unreadable is not null || _byFolder.Count < FoldersKept)
                 {
-                    _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames);
+                    _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames, [.. elsewhere.Order(StringComparer.Ordinal)]);
                     changed = true;
                 }
             }
@@ -63,8 +66,9 @@ internal sealed class SkippedEntries
     }
 
     /// <summary>
-    /// Something with a name that is not valid UTF-8 came, went or changed in a folder (the watcher saw it; the engine
-    /// is not told, so no listing follows). The folder's such names are counted again, shortly and not on the caller's
+    /// Something that does not take part in sync came, went or changed in a folder: a name that is not valid UTF-8, a
+    /// folder that is another file system, one that cannot be read (the watcher saw it; the engine is not told, so no
+    /// listing follows). The folder is looked at again for what it leaves out, shortly and not on the caller's
     /// thread: many may come at once, as when an old archive is unpacked, and they are counted together.
     /// </summary>
     /// <param name="folderPath">The folder's full path.</param>
@@ -94,26 +98,36 @@ internal sealed class SkippedEntries
             }
 
             var badNames = 0;
+            var unreadable = new List<string>();
+            var elsewhere = new List<string>();
             try
             {
                 using var directory = LinuxFs.OpenDirectoryBelow(_root, folderPath);
-                LinuxFs.ReadNames(directory, () => badNames++);
+                var stat = LinuxFs.Describe(directory);
+                var inSyncRoot = Path.TrimEndingDirectorySeparator(folderPath) == Path.TrimEndingDirectorySeparator(_root);
+                foreach (var name in LinuxFs.ReadNames(directory, () => badNames++))
+                {
+                    if (!SyncExclusions.TryDescribeSyncable(directory.Value, name, stat.Device, inSyncRoot, out _, out var cannotList, out var onAnotherFileSystem))
+                    {
+                        if (cannotList)
+                        {
+                            unreadable.Add(name);
+                        }
+                        else if (onAnotherFileSystem)
+                        {
+                            elsewhere.Add(name);
+                        }
+                    }
+                }
             }
             catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException or ArgumentException)
             {
                 // The folder has gone, or may no longer be read: nothing in it is counted. If it is still there, its
                 // next listing says what it leaves out.
-                badNames = 0;
+                (badNames, unreadable, elsewhere) = (0, [], []);
             }
 
-            string[] unreadable;
-            lock (_lock)
-            {
-                var folder = Path.GetRelativePath(_root, folderPath);
-                unreadable = _byFolder.GetValueOrDefault(folder == "." ? string.Empty : folder).Unreadable ?? [];
-            }
-
-            Listed(folderPath, unreadable, badNames);
+            Listed(folderPath, unreadable, badNames, elsewhere);
 
             lock (_lock)
             {
@@ -131,11 +145,13 @@ internal sealed class SkippedEntries
     public string? Describe()
     {
         List<string> unreadable;
+        List<string> elsewhere;
         List<string> badNameFolders;
         int badNames;
         lock (_lock)
         {
             unreadable = [.. _byFolder.SelectMany(f => f.Value.Unreadable.Select(name => f.Key.Length == 0 ? name : Path.Combine(f.Key, name))).Order(StringComparer.Ordinal)];
+            elsewhere = [.. _byFolder.SelectMany(f => f.Value.Elsewhere.Select(name => f.Key.Length == 0 ? name : Path.Combine(f.Key, name))).Order(StringComparer.Ordinal)];
             badNameFolders = [.. _byFolder.Where(f => f.Value.BadNames > 0).Select(f => f.Key).Order(StringComparer.Ordinal)];
             badNames = _byFolder.Values.Sum(f => f.BadNames);
         }
@@ -148,6 +164,15 @@ internal sealed class SkippedEntries
         else if (unreadable.Count > 1)
         {
             parts.Add($"{unreadable.Count} folders here cannot be read, so they are not synced, {unreadable[0]} among them.");
+        }
+
+        if (elsewhere.Count == 1)
+        {
+            parts.Add($"A folder here is another disk or a btrfs subvolume of its own, so it is not synced: {elsewhere[0]}.");
+        }
+        else if (elsewhere.Count > 1)
+        {
+            parts.Add($"{elsewhere.Count} folders here are other disks or btrfs subvolumes of their own, so they are not synced, {elsewhere[0]} among them.");
         }
 
         if (badNames > 0)

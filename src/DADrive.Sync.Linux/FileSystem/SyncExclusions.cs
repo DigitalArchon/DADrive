@@ -37,11 +37,27 @@ internal static class SyncExclusions
     /// </summary>
     /// <param name="unreadable">Set when the entry is a folder left out because it cannot be listed.</param>
     /// <returns>False if there is no such entry, or it does not take part in sync.</returns>
-    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable)
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable) =>
+        TryDescribeSyncable(dirFd, name, containingDevice, inSyncRoot, out stat, out unreadable, out _);
+
+    /// <param name="elsewhere">
+    /// Set when the entry is a folder left out because it is the start of another file system: another disk or a
+    /// network share mounted there, or a btrfs subvolume of its own. What is in it is the user's all the same, and
+    /// they are told that it is not synced.
+    /// </param>
+    public static bool TryDescribeSyncable(int dirFd, string name, ulong containingDevice, bool inSyncRoot, out NodeStat stat, out bool unreadable, out bool elsewhere)
     {
         unreadable = false;
-        if (!LinuxFs.TryDescribeAt(dirFd, name, out stat, idOnlyOnDevice: containingDevice) || !IsSyncable(name, stat, containingDevice, inSyncRoot))
+        elsewhere = false;
+        if (!LinuxFs.TryDescribeAt(dirFd, name, out stat, idOnlyOnDevice: containingDevice))
         {
+            return false;
+        }
+
+        if (!IsSyncable(name, stat, containingDevice, inSyncRoot))
+        {
+            elsewhere = stat.Kind == NodeKind.Directory && stat.Device != containingDevice;
+
             return false;
         }
 

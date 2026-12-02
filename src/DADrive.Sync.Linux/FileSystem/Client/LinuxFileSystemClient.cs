@@ -127,6 +127,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         var badNames = 0;
         var names = Errors.Mapped(() => LinuxFs.ReadNames(directory, () => badNames++), info.Id);
         var unreadable = new List<string>();
+        var elsewhere = new List<string>();
         var inSyncRoot = IsSyncRoot(directoryStat.Id);
 
         foreach (var name in names)
@@ -135,11 +136,16 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
             NodeStat stat = default;
             var cannotList = false;
-            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList), info.Id))
+            var onAnotherFileSystem = false;
+            if (!Errors.Mapped(() => SyncExclusions.TryDescribeSyncable(directory.Value, name, directoryStat.Device, inSyncRoot, out stat, out cannotList, out onAnotherFileSystem), info.Id))
             {
                 if (cannotList)
                 {
                     unreadable.Add(name);
+                }
+                else if (onAnotherFileSystem)
+                {
+                    elsewhere.Add(name);
                 }
 
                 continue;
@@ -155,7 +161,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
 
         // Listed whole: what it left out is told, replacing what the last listing of it said.
-        _skipped?.Listed(info.Path, unreadable, badNames);
+        _skipped?.Listed(info.Path, unreadable, badNames, elsewhere);
     }
 
     public Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)

@@ -103,7 +103,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly FurtherNames _furtherNames;
     private readonly HashSet<long> _touchedDirectories = [];
 
-    /// <summary>The folders in which something with a name that is not valid UTF-8 came, went or changed since the last flush.</summary>
+    /// <summary>
+    /// The folders in which something that takes no part in sync came, went or changed since the last flush: a name
+    /// that is not valid UTF-8, or a folder that is another file system or may not be read.
+    /// </summary>
     private readonly HashSet<long> _unnamableIn = [];
     private readonly List<WatcherEvent> _batch = [];
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -626,6 +629,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         var name = raw.Directory.Name!;
         var present = TryDescribe(directory, name, out var stat) && stat.Id == raw.TargetId && (stat.Kind == NodeKind.Directory) == isDirectory;
+        if (!present && isDirectory && !directory.Children.TryGetValue(name, out _))
+        {
+            // A folder that takes no part in sync came or went (another file system: a btrfs subvolume made or removed
+            // here; or one that may not be read): no event for the engine, and what the folder leaves out has changed.
+            _unnamableIn.Add(directory.Id);
+        }
 
         if (present)
         {

@@ -93,6 +93,96 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
+    public void What_a_folder_leaves_out_is_said_for_each_kind_and_no_longer_when_it_is_gone()
+    {
+        var skipped = new SkippedEntries(_root);
+        var changes = 0;
+        skipped.Changed += (_, _) => changes++;
+
+        // Another disk mounted in the folder, or a btrfs subvolume of its own: the user's files all the same, and not synced.
+        skipped.Listed(_root, [], 0, ["Backups"]);
+        Assert.Equal("A folder here is another disk or a btrfs subvolume of its own, so it is not synced: Backups.", skipped.Describe());
+        skipped.Listed(In("Work"), [], 0, ["snapshots", "old disk"]);
+        Assert.Equal("3 folders here are other disks or btrfs subvolumes of their own, so they are not synced, Backups among them.", skipped.Describe());
+        Assert.Equal(2, changes);
+
+        // Listed again the same: nothing new to tell. With the other kinds beside it, each is said.
+        skipped.Listed(In("Work"), [], 0, ["old disk", "snapshots"]);
+        Assert.Equal(2, changes);
+        skipped.Listed(_root, ["locked"], 1, ["Backups"]);
+        Assert.Equal(
+            "A folder here cannot be read, so it is not synced: locked. 3 folders here are other disks or btrfs subvolumes of their own, so they are not synced, Backups among them. A name here is not valid text (UTF-8), so it is not synced: it is at the top of this folder.",
+            skipped.Describe());
+
+        // Gone (unmounted, removed): no longer said.
+        skipped.Listed(_root, [], 0);
+        skipped.Listed(In("Work"), [], 0, []);
+        Assert.Null(skipped.Describe());
+    }
+
+    [Fact]
+    public async Task A_btrfs_subvolume_in_a_sync_folder_is_left_out_and_said_also_when_it_is_made_or_removed_while_watching()
+    {
+        using (var top = LinuxFs.OpenDirectory(Interop.Libc.AT_FDCWD, _root))
+        {
+            if (LinuxFs.GetFileSystemType(top, out _) != 0x9123683E || !File.Exists("/usr/bin/btrfs"))
+            {
+                Assert.Skip("Needs a btrfs file system and the btrfs tool");
+            }
+        }
+
+        void Btrfs(params string[] arguments)
+        {
+            using var run = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("btrfs", arguments) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            Assert.True(run.WaitForExit(20_000) && run.ExitCode == 0, $"btrfs {string.Join(' ', arguments)}");
+        }
+
+        // There before the folder is listed (seen on a real computer: left out, as the manual says, and nothing said).
+        File.WriteAllText(In("a.txt"), "a");
+        Btrfs("subvolume", "create", In("Snapshots"));
+        File.WriteAllText(In("Snapshots", "inside.txt"), "the user's file all the same");
+        var skipped = new SkippedEntries(_root);
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), skipped: skipped, syncRootPath: _root);
+        try
+        {
+            Assert.Equal(["a.txt"], (await client.EnumerateAsync(Folder(_root), Ct).ToListAsync(Ct)).Select(e => e.Name));
+            Assert.Equal("A folder here is another disk or a btrfs subvolume of its own, so it is not synced: Snapshots.", skipped.Describe());
+
+            // One made, and one removed, while the folder is watched: no event for the engine, so no listing follows.
+            Directory.CreateDirectory(In("Work"));
+            using var watcher = new DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher(_root, _ => { }, NullLogger.Instance, onUnnamable: skipped.NamesChanged);
+            watcher.Start();
+            await watcher.Ready.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            Btrfs("subvolume", "create", In("Work", "made later"));
+            await SaysAsync("2 folders here are other disks or btrfs subvolumes of their own, so they are not synced, Snapshots among them.");
+            // Removed as its owner removes it: emptied, and then as an empty folder is (deleting it as a subvolume is root's).
+            File.Delete(In("Snapshots", "inside.txt"));
+            Directory.Delete(In("Snapshots"));
+            await SaysAsync("A folder here is another disk or a btrfs subvolume of its own, so it is not synced: Work/made later.");
+            Directory.Delete(In("Work", "made later"));
+            await SaysAsync(null);
+        }
+        finally
+        {
+            foreach (var left in new[] { In("Snapshots"), In("Work", "made later") }.Where(Directory.Exists))
+            {
+                Directory.Delete(left, recursive: true);
+            }
+        }
+
+        async Task SaysAsync(string? wanted)
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            while (skipped.Describe() != wanted)
+            {
+                Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(15), $"still said: {skipped.Describe() ?? "nothing"}");
+                await Task.Delay(50, Ct);
+            }
+        }
+    }
+
+    [Fact]
     public void An_entry_on_another_file_system_is_described_without_its_id()
     {
         // /proc gives no file handles, as FUSE, NFS and CIFS may not: reading its ID would fail, and fail the listing
