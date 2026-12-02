@@ -631,7 +631,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     NotSyncedIn(f.Id),
                     f.Encrypted,
                     EncryptionNoteOf(f),
-                    f.Encrypted ? NotEncryptedShownIn(f.Id) : null))
+                    f.Encrypted ? NotEncryptedShownIn(f.Id) : null,
+                    f.Encrypted ? _encrypted.GetValueOrDefault(f.RemoteFolderId)?.Folder.Key.Check : null))
                 .ToList();
 
             var allHeldFolders = Gate.HeldFolderRemovals;

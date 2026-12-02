@@ -56,6 +56,17 @@ public sealed class FolderKey
             ? new FolderKey(secret.ToArray(), id.ToArray())
             : throw new ArgumentException("A folder key is 32 bytes and a folder ID 16");
 
+    /// <summary>
+    /// Four letters and digits that say which encrypted folder this is: the same on every computer that has the
+    /// folder's key, different for another folder. A folder's header on the Drive says nothing of which Drive folder
+    /// it belongs in, so a server could put one of the user's folders' headers into another: the letters let a second
+    /// computer's first look be compared with the first's. They are made from the folder's ID, which is not secret.
+    /// </summary>
+    public string Check => DADriveCode.CheckLetters(SHA256.HashData([.. Encoding.ASCII.GetBytes("DA Drive folder check v1"), .. _id]));
+
+    /// <summary>The folder's ID as text, for keeping beside the folder on a computer's list.</summary>
+    public string IdText => Convert.ToHexStringLower(_id);
+
     /// <summary>Whether this is the same folder's key (the same secret and ID).</summary>
     public bool Matches(FolderKey other) =>
         CryptographicOperations.FixedTimeEquals(_secret, other._secret) && _id.AsSpan().SequenceEqual(other._id);

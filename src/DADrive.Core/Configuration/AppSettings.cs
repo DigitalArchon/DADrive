@@ -37,7 +37,12 @@ public sealed record AppSettings
 /// The Drive folder is an encrypted folder: names and content go to the Drive encrypted with the folder's key, which is
 /// in the vault. Once set, the folder is never synced as a plain one, whatever the Drive shows.
 /// </param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false)
+/// <param name="EncryptedFolderId">
+/// For an encrypted folder: the folder's own ID from its header (not secret), as it was when the folder was set up
+/// on this computer. A header says nothing of which Drive folder it belongs in; this does, for this computer: a key
+/// that has to be had again from the Drive is taken only from a header with this ID.
+/// </param>
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null)
 {
     public SyncRootIdentity Root => new(LocalPath, LocalFolderId, LocalFileSystemId);
 }

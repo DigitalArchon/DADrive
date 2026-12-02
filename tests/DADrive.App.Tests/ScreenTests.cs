@@ -927,8 +927,26 @@ public sealed class ScreenTests
         await folders.NextCommand.ExecuteAsync(null);
         Assert.Equal("2. Choose the encrypted folder on your Drive", folders.Step2Title);
         await folders.Picker.OpenCommand.ExecuteAsync(folders.Picker.Folders.First(f => f.Name == "Documents"));
+        // Looked at before it is added: a folder this computer's code does not open, or one with another folder's
+        // header, is said then and cannot be added.
+        service.EncryptedPreviews["docs"] = new EncryptedFolderPreview(null, "This computer's DA Drive code does not open that folder. Check the code against the one on the computer that made the folder (Account, DA Drive code): the four letters shown there are the same for the same code.");
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.PreviewEncryptedFolder, (object?)new RemoteIdRequest("docs")), service.Calls[^1]);
+        Assert.Null(folders.PreviewText);
+        Assert.StartsWith("This computer's DA Drive code does not open that folder.", folders.PreviewProblem, StringComparison.Ordinal);
+        Assert.False(folders.CanAdd);
+        Headless.Settle();
+        Headless.Screenshot(window, "07f2-folders-encrypted-not-opened");
+
+        // One it opens: with the folder's four check letters, to compare with its card on the other computers.
+        service.EncryptedPreviews.Remove("docs");
+        folders.BackCommand.Execute(null);
         await folders.NextCommand.ExecuteAsync(null);
         Assert.Contains("opened with your DA Drive code", folders.PreviewText, StringComparison.Ordinal);
+        Assert.Contains("This folder's check letters are K7QP. They are on the folder's card on every computer that syncs it", folders.PreviewText, StringComparison.Ordinal);
+        Assert.True(folders.CanAdd);
+        Headless.Settle();
+        Headless.Screenshot(window, "07f3-folders-encrypted-check-letters");
         await folders.AddCommand.ExecuteAsync(null);
         Assert.Equal((Methods.AddEncryptedFolder, new FolderRequest("/home/jamie/Private", "docs", "Documents")), (service.Calls[^1].Method, (FolderRequest)service.Calls[^1].Parameters!));
 
@@ -938,13 +956,14 @@ public sealed class ScreenTests
             Code = new CodeInfo(true, true, "9XQ4", null),
             Folders =
             [
-                new FolderInfo(1, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true, EncryptionNote: "A file in this folder on the Drive was not made by DA Drive (added or renamed in Proton's web app, most likely): it is not encrypted like the rest, so it is not synced. Show it to encrypt it into the folder, move it out or remove it. Its name there: wg0.conf", NotEncrypted: [new NotEncryptedItemInfo("w1", "vault", "wg0.conf", false)]),
+                new FolderInfo(1, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true, EncryptionNote: "A file in this folder on the Drive was not made by DA Drive (added or renamed in Proton's web app, most likely): it is not encrypted like the rest, so it is not synced. Show it to encrypt it into the folder, move it out or remove it. Its name there: wg0.conf", NotEncrypted: [new NotEncryptedItemInfo("w1", "vault", "wg0.conf", false)], EncryptionCheck: "K7QP"),
                 new FolderInfo(2, "/home/jamie/Everything", "root", "My files", false, FolderStatus.UpToDate, null, EncryptionNote: "An encrypted folder is inside this folder on the Drive. It is not synced through here: an encrypted folder is synced only as a sync folder of its own."),
             ],
         });
         Assert.Equal([true, false], folders.Folders.Select(f => f.IsEncrypted));
         Assert.All(folders.Folders, f => Assert.True(f.HasEncryptionNote));
         Assert.Equal([true, false], folders.Folders.Select(f => f.HasNotEncrypted));
+        Assert.Equal("· Encrypted · check K7QP", folders.Folders[0].EncryptedLabel);
         Assert.Equal("Show it on the Drive page", folders.Folders[0].ShowNotEncryptedLabel);
         Assert.Contains("forgets the folder's key", folders.Folders[0].RemoveQuestion, StringComparison.Ordinal);
         Assert.DoesNotContain("key", folders.Folders[1].RemoveQuestion, StringComparison.Ordinal);

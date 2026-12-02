@@ -616,7 +616,18 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   times since DA Drive started), DA Drive stops and says so: check that your other
   computers show the same four letters for the code.
 - If a computer loses a folder's key (but still has the code), it gets the key again from
-  the header on the Drive when the folder's sync next starts.
+  the header on the Drive when the folder's sync next starts, and only from that folder's
+  own header: each computer writes down which encrypted folder a sync folder is when it is
+  added.
+- **Each encrypted folder has four check letters of its own**, shown on its card
+  (`Encrypted · check K7QP`) and on the recovery sheet, the same on every computer that
+  syncs the folder. A header says nothing of which Drive folder it belongs in, and your code
+  opens all of your headers, so a server could put one of your folders' headers into
+  another: nothing could be read that way, but a computer adding the folder would take the
+  wrong key for it. Before a second computer adds an encrypted folder, DA Drive shows the
+  letters it finds there: they should be the ones on that folder's card on the computer
+  that made it. A header that is the header of another encrypted folder already synced on
+  the computer is refused outright.
 - On the Account page, **DA Drive code**, **Recovery sheet** shows the code and each folder's
   header as text. Keep it with the code in your password manager: with it, a download of the
   folder can be opened even if the Drive's copy of the header is gone.

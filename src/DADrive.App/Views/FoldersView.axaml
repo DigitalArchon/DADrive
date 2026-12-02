@@ -132,7 +132,7 @@
                         <TextBlock Classes="small muted" Text="Synced with" />
                         <PathIcon Data="{StaticResource CloudIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" />
                         <TextBlock Classes="small" Text="{Binding RemoteName, Converter={x:Static services:DisplayText.Converter}}" />
-                        <TextBlock Classes="small" FontWeight="SemiBold" Text="· Encrypted" IsVisible="{Binding IsEncrypted}" />
+                        <TextBlock Classes="small" FontWeight="SemiBold" Text="{Binding EncryptedLabel}" IsVisible="{Binding IsEncrypted}" />
                       </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">

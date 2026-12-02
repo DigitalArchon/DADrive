@@ -226,7 +226,7 @@ public sealed partial class DADriveService
 
             try
             {
-                return await RegisterEncryptedAsync(localPath, root, remoteId, name).ConfigureAwait(false);
+                return await RegisterEncryptedAsync(localPath, root, remoteId, name, key).ConfigureAwait(false);
             }
             catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteId))
             {
@@ -280,6 +280,11 @@ public sealed partial class DADriveService
 
                 header = found.Content;
                 key = FolderHeader.Open(code, header);
+                if (OtherFolderWithThisHeader(key, remoteFolderId) is { } other)
+                {
+                    throw new ServiceException(HeaderOfAnother(other) + " It was not added.");
+                }
+
                 using var names = new NameCipher(key);
                 var (opened, items) = await NamesOpenedAsync(drive, remoteFolderId, names, budget.Token).ConfigureAwait(false);
                 if (items > 0 && opened == 0)
@@ -306,7 +311,7 @@ public sealed partial class DADriveService
             Keep(remoteFolderId, key, header);
             try
             {
-                return await RegisterEncryptedAsync(localPath, root, remoteFolderId, remoteFolderName).ConfigureAwait(false);
+                return await RegisterEncryptedAsync(localPath, root, remoteFolderId, remoteFolderName, key).ConfigureAwait(false);
             }
             catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteFolderId))
             {
@@ -333,7 +338,7 @@ public sealed partial class DADriveService
             return new RecoverySheet(
                 code.ToString(),
                 [.. _folders.Folders.Where(f => f.Encrypted && _encrypted.ContainsKey(f.RemoteFolderId))
-                    .Select(f => new RecoverySheetFolder(f.RemoteFolderName, FolderHeader.ToText(_encrypted[f.RemoteFolderId].Header)))]);
+                    .Select(f => new RecoverySheetFolder(f.RemoteFolderName, FolderHeader.ToText(_encrypted[f.RemoteFolderId].Header), _encrypted[f.RemoteFolderId].Folder.Key.Check))]);
         }
     }
 
@@ -479,6 +484,12 @@ public sealed partial class DADriveService
     {
         if (KeptKeyOf(folder) is { } kept)
         {
+            if (folder.EncryptedFolderId is null)
+            {
+                // Set up before a folder's own ID was written down beside it: written down now, from the key kept here.
+                RememberEncryptedFolderId(folder, kept.Key);
+            }
+
             return (kept, null);
         }
 
@@ -504,6 +515,20 @@ public sealed partial class DADriveService
             }
 
             var key = FolderHeader.Open(code, found.Content);
+
+            // A header says nothing of which Drive folder it belongs in, and the Drive could serve another of the
+            // user's folders' headers here (the code opens them all). This computer wrote down which folder this one
+            // is when it was set up: a key is taken only from that folder's header.
+            if (folder.EncryptedFolderId is { } own && !string.Equals(own, key.IdText, StringComparison.Ordinal))
+            {
+                return (null, notHere + "The header file in the folder on the Drive opens with your DA Drive code, but it is not this folder's own: it is another encrypted folder's, or one made anew. The key is not taken from it. Another of your computers that syncs this folder puts the right header back; or it can be put back from your recovery sheet.");
+            }
+
+            if (OtherFolderWithThisHeader(key, folder.RemoteFolderId) is { } other)
+            {
+                return (null, notHere + HeaderOfAnother(other));
+            }
+
             using (var names = new NameCipher(key))
             {
                 var (opened, items) = await NamesOpenedAsync(drive, folder.RemoteFolderId, names, limit.Token).ConfigureAwait(false);
@@ -511,6 +536,11 @@ public sealed partial class DADriveService
                 {
                     return (null, notHere + NotThisFoldersHeader);
                 }
+            }
+
+            if (folder.EncryptedFolderId is null)
+            {
+                RememberEncryptedFolderId(folder, key);
             }
 
             Keep(folder.RemoteFolderId, key, found.Content);
@@ -533,6 +563,79 @@ public sealed partial class DADriveService
             _logger.LogInformation("An encrypted folder's header could not be read to have its key again: {ExceptionType}", ex.GetType().Name);
 
             return (null, notHere + "The Drive could not be asked for the folder's header just now; it is tried again when DA Drive next starts, or when you pause and resume the folder.");
+        }
+    }
+
+    private static string HeaderOfAnother(string otherName) =>
+        $"That folder's header file is the header of \"{otherName}\", another of your encrypted folders synced on this computer: each folder has a header of its own, so the Drive is not showing this folder as it was made.";
+
+    /// <summary>The name of another encrypted folder set up on this computer whose key and ID this is; null if none.</summary>
+    private string? OtherFolderWithThisHeader(FolderKey key, string remoteFolderId)
+    {
+        lock (_lock)
+        {
+            var other = _encrypted.FirstOrDefault(e => e.Key != remoteFolderId && e.Value.Folder.Key.Id.SequenceEqual(key.Id)).Key;
+
+            return other is null ? null : _folders.Folders.FirstOrDefault(f => f.RemoteFolderId == other)?.RemoteFolderName ?? "another folder";
+        }
+    }
+
+    /// <summary>Writes down, beside a sync folder set up before that was done, which encrypted folder it is. Called holding <see cref="_changes"/>.</summary>
+    private void RememberEncryptedFolderId(SyncFolder folder, FolderKey key)
+    {
+        try
+        {
+            SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? f with { EncryptedFolderId = key.IdText } : f)] });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ServiceException)
+        {
+            // Written down at the next start instead.
+            _logger.LogInformation("Which encrypted folder a sync folder is could not be written down this time ({ExceptionType})", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// What is learned of an encrypted folder on the Drive before it is added here: its check letters (the same as on
+    /// its card on every computer that syncs it), or why it cannot be opened on this computer.
+    /// </summary>
+    public async Task<EncryptedFolderPreview> PreviewEncryptedFolderAsync(string remoteFolderId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (backend, code) = ReadyForEncryptedFolder();
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(EncryptedAskLimit + EncryptedAskLimit);
+            var drive = RawClient(backend);
+            if (await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false) is not { } found)
+            {
+                return new EncryptedFolderPreview(null, "That folder has no header file, so it cannot be opened as an encrypted folder: it is not one, or its header was removed.");
+            }
+
+            var key = FolderHeader.Open(code, found.Content);
+
+            return OtherFolderWithThisHeader(key, remoteFolderId) is { } other
+                ? new EncryptedFolderPreview(null, HeaderOfAnother(other))
+                : new EncryptedFolderPreview(key.Check, null);
+        }
+        catch (FolderHeaderException ex)
+        {
+            return new EncryptedFolderPreview(null, ex.Problem == FolderHeaderProblem.NotOpened
+                ? "This computer's DA Drive code does not open that folder. Check the code against the one on the computer that made the folder (Account, DA Drive code): the four letters shown there are the same for the same code."
+                : ex.Message);
+        }
+        catch (ServiceException ex)
+        {
+            return new EncryptedFolderPreview(null, ex.Message);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new EncryptedFolderPreview(null, "The Drive did not answer in time. Try again.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogInformation("An encrypted folder could not be looked at before adding it: {ExceptionType}", ex.GetType().Name);
+
+            return new EncryptedFolderPreview(null, "That folder could not be read on the Drive. Try again.");
         }
     }
 
@@ -706,10 +809,10 @@ public sealed partial class DADriveService
         }
     }
 
-    private async Task<FolderInfo> RegisterEncryptedAsync(string localPath, SyncRootIdentity root, string remoteFolderId, string remoteFolderName)
+    private async Task<FolderInfo> RegisterEncryptedAsync(string localPath, SyncRootIdentity root, string remoteFolderId, string remoteFolderName, FolderKey key)
     {
         var id = FirstUnusedFolderId(_folders.NextId);
-        var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Encrypted: true);
+        var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Encrypted: true, EncryptedFolderId: key.IdText);
         SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
         _foldersNotice = null;
         StartRecordsForNewFolder(folder);

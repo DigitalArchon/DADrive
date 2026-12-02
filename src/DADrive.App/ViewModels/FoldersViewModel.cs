@@ -45,6 +45,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
+    /// <summary>What is said beside the Drive folder's name: that it is encrypted, with its four check letters once this computer has its key.</summary>
+    public string EncryptedLabel => Info.EncryptionCheck is { } check ? $"· Encrypted · check {check}" : "· Encrypted";
+
     /// <summary>The first of the items in the encrypted folder that DA Drive did not make: what "Show" opens the Drive page at.</summary>
     public NotEncryptedItemInfo? NotEncrypted => Info.NotEncrypted is { Count: > 0 } items ? items[0] : null;
 
@@ -285,7 +288,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 await PreviewAsync();
             }
-            else
+            else if (Kind == FolderKind.NewEncrypted)
             {
                 // Nothing to ask the service before it is done: what will happen is the same whatever is in the folders.
                 PreviewProblem = null;
@@ -293,9 +296,12 @@ public sealed partial class FoldersViewModel : PageViewModel
                     ? $"A new folder \"{DisplayText.Name(NewFolderName.Trim())}\" is made at the top of your Drive, and everything in the local folder goes up into it encrypted, with a key Proton never has. "
                         + "Proton still sees the folder's own name, how many items it holds, how they nest, their sizes, roughly how long their names are, which of them have the same name, and when they change; it sees no name and no content inside it, and its own apps cannot open anything there.\n\n"
                         + "Opening the folder takes your DA Drive code. Keep the code and the recovery sheet (Account, DA Drive code) somewhere safe: without the code, nobody can open the folder, Proton included."
-                    : $"\"{DisplayText.Name(Picker.CurrentName)}\" is opened with your DA Drive code and synced here in plain: its files are decrypted as they come down, and what you put in the local folder goes up encrypted.\n\n"
-                        + "It must be an encrypted folder another of your computers made, at the top of your Drive. If your code does not open it, it is not added. Choose a local folder that is empty: files already in it are not matched with the ones on the Drive, and would be kept beside them under another name.";
+                    : string.Empty;
                 CanAdd = true;
+            }
+            else
+            {
+                await PreviewEncryptedAsync();
             }
         }
     }
@@ -329,6 +335,48 @@ public sealed partial class FoldersViewModel : PageViewModel
             IsBusy = false;
         }
     }
+
+    /// <summary>
+    /// Before an encrypted folder another computer made is added here, it is looked at: whether this computer's code
+    /// opens it, and its four check letters, which are the same on every computer that syncs it.
+    /// </summary>
+    private async Task PreviewEncryptedAsync()
+    {
+        PreviewText = null;
+        PreviewProblem = null;
+        CanAdd = false;
+        IsBusy = true;
+        var (id, name) = (Picker.CurrentId, Picker.CurrentName);
+        try
+        {
+            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, new RemoteIdRequest(id), TimeSpan.FromSeconds(90));
+            if (Step != 3 || Picker.CurrentId != id)
+            {
+                return;
+            }
+
+            if (preview?.Check is not { } check)
+            {
+                PreviewProblem = preview?.Problem ?? "That folder could not be looked at. Try again.";
+
+                return;
+            }
+
+            PreviewText = $"\"{DisplayText.Name(name)}\" is opened with your DA Drive code and synced here in plain: its files are decrypted as they come down, and what you put in the local folder goes up encrypted.\n\n"
+                + $"This folder's check letters are {check}. They are on the folder's card on every computer that syncs it: if a card there shows other letters, this is not that folder as it was made, and it should not be added.\n\n"
+                + "Choose a local folder that is empty: files already in it are not matched with the ones in the folder, and go up as new ones.";
+            CanAdd = true;
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            PreviewProblem = ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
 
     private async Task PreviewAsync()
     {

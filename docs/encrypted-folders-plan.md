@@ -522,6 +522,14 @@ What differs from the plan above, or was settled only while building:
 - **A header says nothing of which folder it belongs in**, so when a folder is added (or its
   key is had again) the names at its top are tried with the key the header gives: if there
   are items and none opens, the header is another folder's and the folder is not added.
+  That check says nothing for an empty folder, or one a server has put an item of the other
+  folder into. So besides: each computer writes down the folder's own ID (from its header)
+  beside the sync folder when it is added, and takes a key again only from a header with
+  that ID; a header whose ID is that of another encrypted folder synced on the computer is
+  refused; the Drive page applies the names check before treating a folder as open; and each
+  folder has four check letters made from its ID, shown on its card, on the recovery sheet
+  and before a folder is added, so that a second computer's first look (which has nothing
+  else to go by) can be compared with the first computer's.
 - **A key lost on a computer** (the vault item gone) is had again from the folder's header
   with the code when the folder's sync starts, as on the day it was added. Keys left in the
   vault for folders not on the list are deleted at start.

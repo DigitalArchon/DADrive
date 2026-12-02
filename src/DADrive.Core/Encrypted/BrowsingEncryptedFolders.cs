@@ -78,6 +78,9 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     private int _plainScopes;
     private int _plainLooked;
 
+    /// <summary>How many of a folder's names are looked at to tell whether a header found in it is its own.</summary>
+    private const int NamesLookedAt = 300;
+
     private volatile bool _closed;
 
     /// <summary>What listings found could no longer all be remembered: a server can list any number of items.</summary>
@@ -439,9 +442,28 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
         var cancellationToken = limit.Token;
         byte[]? header = null;
         var encrypted = false;
+
+        // The names of the first items beside the header: a header says nothing of which folder it belongs in, the
+        // items do. One that the code opens but that opens none of the folder's names is another folder's header.
+        var names = new List<string>();
         await foreach (var child in _drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
         {
             if (child.IsHeld || child.Attributes.HasFlag(FileAttributes.Directory) || child.Name != FolderHeader.FileName)
+            {
+                if (!child.IsHeld && names.Count < NamesLookedAt)
+                {
+                    names.Add(child.Name);
+                }
+
+                if (encrypted && names.Count >= NamesLookedAt)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (encrypted)
             {
                 continue;
             }
@@ -463,7 +485,10 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
                 }
             }
 
-            break;
+            if (names.Count >= NamesLookedAt)
+            {
+                break;
+            }
         }
 
         EncryptedFolder? folder = null;
@@ -475,6 +500,14 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
                 try
                 {
                     key = FolderHeader.Open(code, header);
+
+                    // The code opens it. If the folder holds items and the key opens the name of none of them, it is
+                    // not this folder's header (another of the user's folders', served here): locked, as with no key.
+                    using var cipher = new NameCipher(key);
+                    if (names.Count > 0 && !names.Any(name => cipher.TryDecrypt(name, out _)))
+                    {
+                        key = null;
+                    }
                 }
                 catch (FolderHeaderException)
                 {

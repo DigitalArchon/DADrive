@@ -75,7 +75,8 @@ public sealed record FolderInfo(
     string? NotSynced = null,
     bool Encrypted = false,
     string? EncryptionNote = null,
-    IReadOnlyList<NotEncryptedItemInfo>? NotEncrypted = null);
+    IReadOnlyList<NotEncryptedItemInfo>? NotEncrypted = null,
+    string? EncryptionCheck = null);
 
 /// <summary>
 /// An item in an encrypted folder on the Drive that DA Drive did not make for it (put there in Proton's web app, most
@@ -310,6 +311,9 @@ public static class Methods
     /// <summary>Syncs an encrypted folder another computer made (<see cref="FolderRequest"/>); answers with the folder.</summary>
     public const string AddEncryptedFolder = "addEncryptedFolder";
 
+    /// <summary>Looks at an encrypted folder on the Drive before it is added here (<see cref="RemoteIdRequest"/>): an <see cref="EncryptedFolderPreview"/>.</summary>
+    public const string PreviewEncryptedFolder = "previewEncryptedFolder";
+
     /// <summary>Answers with the code and each encrypted folder's header, to keep somewhere safe (<see cref="RecoverySheet"/>).</summary>
     public const string ShowRecoverySheet = "showRecoverySheet";
 
@@ -392,7 +396,15 @@ public sealed record RecoverySheet(string Code, IReadOnlyList<RecoverySheetFolde
 }
 
 /// <param name="Header">The folder's header, as text. Of no use without the code.</param>
-public sealed record RecoverySheetFolder(string Name, string Header);
+/// <param name="Check">The folder's four check letters: the same on every computer that syncs it.</param>
+public sealed record RecoverySheetFolder(string Name, string Header, string? Check = null);
+
+/// <summary>What is learned of an encrypted folder on the Drive before it is added on this computer.</summary>
+/// <param name="Check">
+/// The folder's four check letters, from its header: the same as on the folder's card on every computer that syncs
+/// it. Null when the folder cannot be opened here (then <paramref name="Problem"/> says why).
+/// </param>
+public sealed record EncryptedFolderPreview(string? Check, string? Problem);
 
 /// <summary>The DA Drive code, as typed or pasted. Never logged.</summary>
 public sealed record CodeRequest(string Code)

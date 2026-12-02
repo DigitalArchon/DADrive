@@ -98,9 +98,12 @@ public sealed class DADriveCode
         return bytes.Count == Bytes && bits == 0 ? new DADriveCode([.. bytes]) : null;
     }
 
-    private static string CheckOf(byte[] secret)
+    private static string CheckOf(byte[] secret) =>
+        CheckLetters(HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 3, Encoding.ASCII.GetBytes("DA Drive"), Encoding.ASCII.GetBytes("code check v1")));
+
+    /// <summary>Four letters and digits of the code's alphabet from the first twenty bits of what is given.</summary>
+    internal static string CheckLetters(ReadOnlySpan<byte> derived)
     {
-        var derived = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 3, Encoding.ASCII.GetBytes("DA Drive"), Encoding.ASCII.GetBytes("code check v1"));
         var bits = (derived[0] << 16) | (derived[1] << 8) | derived[2];
 
         return string.Create(4, bits, static (text, value) =>

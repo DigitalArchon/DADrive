@@ -108,6 +108,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.EncryptIntoFolder => 41,
+            Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",
@@ -118,6 +119,9 @@ internal sealed class FakeService : IServiceClient
 
         return Task.FromResult((T?)result);
     }
+
+    /// <summary>What looking at an encrypted folder before adding it says, by the folder's ID; check letters K7QP if not given.</summary>
+    public Dictionary<string, EncryptedFolderPreview> EncryptedPreviews { get; } = [];
 
     /// <summary>What a folder DA Drive did not make holds, by the folder's ID.</summary>
     public Dictionary<string, NotEncryptedSurvey> Surveys { get; } = [];
