@@ -6,7 +6,9 @@ using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using DADrive.Core.Backend;
 using DADrive.Core.Configuration;
+using DADrive.Core.Encrypted;
 using DADrive.Core.Sync;
+using DADrive.Encryption;
 using DADrive.Sync.Journal;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
@@ -38,8 +40,10 @@ internal sealed class EngineHarness : IAsyncDisposable
     private readonly long _rootFolderId;
     private FolderSync? _sync;
 
-    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal)
+    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal, FakeDrive? drive = null, FolderKey? encrypted = null)
     {
+        Drive = drive ?? new FakeDrive();
+        EncryptionKey = encrypted;
         LocalRoot = _folder.Combine("sync");
         TrashPath = _folder.Combine("Trash");
         Directory.CreateDirectory(LocalRoot);
@@ -70,7 +74,17 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>The safety gate in front of removals on either side.</summary>
     public RemovalGate Gate { get; }
 
-    public FakeDrive Drive { get; } = new();
+    /// <summary>The Drive: this computer's own, or one it shares with another harness (another of the user's computers).</summary>
+    public FakeDrive Drive { get; }
+
+    /// <summary>The folder's key when the sync folder is an encrypted one: the Drive then holds only what was encrypted with it.</summary>
+    public FolderKey? EncryptionKey { get; }
+
+    /// <summary>What the encryption layer said it found in the folder that DA Drive did not make.</summary>
+    public RecordingWitness Witness { get; } = new();
+
+    /// <summary>The Drive IDs of the encrypted folders the (plain) sync folder found inside itself.</summary>
+    public IReadOnlyCollection<string> EncryptedInside => _sync?.EncryptedInside ?? [];
 
     /// <summary>The local folder being synced.</summary>
     public string LocalRoot { get; }
@@ -86,9 +100,16 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>Creates the folders, lets <paramref name="prepare"/> fill either side, then starts syncing.</summary>
     /// <param name="brakeOptions">When the mass-removal brake engages; the app's defaults if not given.</param>
     /// <param name="journal">Whether to keep a change journal.</param>
-    public static async Task<EngineHarness> StartAsync(Action<EngineHarness>? prepare = null, RemovalBrakeOptions? brakeOptions = null, bool journal = false)
+    /// <param name="drive">A Drive shared with another harness; its own if not given.</param>
+    /// <param name="encrypted">The key of the encrypted folder the sync folder is; a plain sync folder if not given.</param>
+    public static async Task<EngineHarness> StartAsync(
+        Action<EngineHarness>? prepare = null,
+        RemovalBrakeOptions? brakeOptions = null,
+        bool journal = false,
+        FakeDrive? drive = null,
+        FolderKey? encrypted = null)
     {
-        var harness = new EngineHarness(brakeOptions, journal);
+        var harness = new EngineHarness(brakeOptions, journal, drive, encrypted);
         try
         {
             prepare?.Invoke(harness);
@@ -139,7 +160,11 @@ internal sealed class EngineHarness : IAsyncDisposable
 
                 // Proton waits four seconds after a file was last written before uploading it. Shortened so tests finish.
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
-            });
+            })
+        {
+            Encrypted = EncryptionKey is null ? null : new EncryptedFolder(Drive.RootId, EncryptionKey),
+            EncryptionWitness = Witness,
+        };
 
         sync.RootGone += (_, _) =>
         {
@@ -186,7 +211,7 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         while (Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(timeoutSeconds))
         {
-            if (SnapshotsEqual(LocalSnapshot(), Drive.Snapshot()))
+            if (SnapshotsEqual(LocalSnapshot(), DriveSnapshot()))
             {
                 equalSince ??= Stopwatch.GetTimestamp();
                 if (Stopwatch.GetElapsedTime(equalSince.Value) >= AgreementTime && Status == SyncStatus.Idle)
@@ -204,7 +229,61 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         Assert.Fail(
             $"Local folder and Drive did not converge within {timeoutSeconds} s (status {Status}).\n" +
-            $"LOCAL:\n{Describe(LocalSnapshot())}\nDRIVE:\n{Describe(Drive.Snapshot())}\nENGINE LOG (tail):\n{_log.Tail(120)}");
+            $"LOCAL:\n{Describe(LocalSnapshot())}\nDRIVE:\n{Describe(DriveSnapshot())}\nENGINE LOG (tail):\n{_log.Tail(120)}");
+    }
+
+    /// <summary>
+    /// What is on the Drive as the user's computers mean it: for an encrypted folder, names and content decrypted with
+    /// the folder's key and the header left out. An item that does not decrypt is listed as it is on the Drive, marked
+    /// "(not ours)", so that it is seen to be there and never taken for a plain item.
+    /// </summary>
+    public SortedDictionary<string, string?> DriveSnapshot()
+    {
+        if (EncryptionKey is not { } key)
+        {
+            return Drive.Snapshot();
+        }
+
+        using var names = new NameCipher(key);
+        var result = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        Collect(Drive.RootId, string.Empty);
+
+        return result;
+
+        void Collect(string folderId, string prefix)
+        {
+            foreach (var item in Drive.ListFolder(folderId))
+            {
+                if (folderId == Drive.RootId && !item.IsFolder && item.Name == FolderHeader.FileName)
+                {
+                    continue;
+                }
+
+                if (!names.TryDecrypt(item.Name, out var name))
+                {
+                    result[prefix + item.Name + " (not ours)"] = null;
+                    continue;
+                }
+
+                if (item.IsFolder)
+                {
+                    result[prefix + name] = null;
+                    Collect(item.Id, prefix + name + "/");
+                    continue;
+                }
+
+                try
+                {
+                    using var plain = new DecryptingReadStream(new MemoryStream(Drive.ReadContent(item.Id)), key);
+                    using var reader = new StreamReader(plain);
+                    result[prefix + name] = reader.ReadToEnd();
+                }
+                catch (ContentNotOpenedException)
+                {
+                    result[prefix + name + " (content not ours)"] = null;
+                }
+            }
+        }
     }
 
     /// <summary>Waits until <paramref name="condition"/> holds, failing with the engine's recent log if it does not in time.</summary>
@@ -294,6 +373,52 @@ internal sealed class EngineHarness : IAsyncDisposable
                 {
                     // Gone or being replaced at this instant; the next look will see it.
                 }
+            }
+        }
+    }
+
+    /// <summary>Keeps what the encryption layer reports, as the service will to tell the user.</summary>
+    internal sealed class RecordingWitness : IEncryptionWitness
+    {
+        private readonly List<(string Id, ForeignReason Reason)> _foreign = [];
+
+        public IReadOnlyList<(string Id, ForeignReason Reason)> ForeignSeen
+        {
+            get
+            {
+                lock (_foreign)
+                {
+                    return [.. _foreign];
+                }
+            }
+        }
+
+        public int HeadersListed { get; private set; }
+
+        public void Foreign(string rootId, string id, string? parentId, ForeignReason reason, bool inFolderForSure)
+        {
+            lock (_foreign)
+            {
+                if (!_foreign.Contains((id, reason)))
+                {
+                    _foreign.Add((id, reason));
+                }
+            }
+        }
+
+        public void Passed(string rootId, string id)
+        {
+            lock (_foreign)
+            {
+                _foreign.RemoveAll(f => f.Id == id);
+            }
+        }
+
+        public void Header(string rootId, string headerId, bool listed)
+        {
+            if (listed)
+            {
+                HeadersListed++;
             }
         }
     }

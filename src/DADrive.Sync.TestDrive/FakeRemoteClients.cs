@@ -265,13 +265,13 @@ public sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDisposa
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(300);
 
-    private readonly FakeDrive _drive;
+    private readonly FakeDrive.EventReader _events;
     private readonly Lock _deliveryLock = new();
     private Timer? _timer;
 
     public FakeRemoteEventLogClient(FakeDrive drive)
     {
-        _drive = drive;
+        _events = drive.OpenEvents();
     }
 
     public event EventHandler<EventLogEntriesReceivedEventArgs<string>>? LogEntriesReceived;
@@ -306,7 +306,7 @@ public sealed class FakeRemoteEventLogClient : IEventLogClient<string>, IDisposa
         // One delivery at a time, so events reach the engine in the order they happened.
         lock (_deliveryLock)
         {
-            var events = _drive.TakeEvents();
+            var events = _events.Take();
             if (events.Count > 0)
             {
                 LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(events));

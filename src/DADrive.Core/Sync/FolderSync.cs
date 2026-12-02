@@ -16,6 +16,7 @@ using Proton.Drive.Shared;
 using Proton.Drive.Shared.Configuration;
 using Proton.Drive.Shared.Threading;
 using DADrive.Core.Backend;
+using DADrive.Core.Encrypted;
 using DADrive.Core.Configuration;
 using DADrive.Sync.Journal;
 using DADrive.Sync.Linux.FileSystem;
@@ -103,6 +104,7 @@ public sealed class FolderSync : IAsyncDisposable
     private readonly ILogger _logger;
     private SyncAgent? _agent;
     private SkippedEntries? _skipped;
+    private EncryptedFolderGuard? _encryptedInside;
 
     public FolderSync(
         SyncFolder folder,
@@ -147,7 +149,19 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Raised when what the folder's listings leave out, that the user would expect synced, changes.</summary>
     public event EventHandler? SkippedChanged;
 
+    /// <summary>Raised when an encrypted folder is found inside this (plain) sync folder: it is not synced through it.</summary>
+    public event EventHandler? EncryptedInsideChanged;
+
     public SyncFolder Folder => _folder;
+
+    /// <summary>The encrypted Drive folder this sync folder is, with its key; null for a plain sync folder. Set before the engine starts.</summary>
+    internal EncryptedFolder? Encrypted { get; init; }
+
+    /// <summary>Told what the encryption layer finds in the folder that DA Drive did not make.</summary>
+    internal IEncryptionWitness? EncryptionWitness { get; init; }
+
+    /// <summary>The Drive IDs of the encrypted folders found inside this plain sync folder, which are not synced through it.</summary>
+    public IReadOnlyCollection<string> EncryptedInside => _encryptedInside?.Found ?? [];
 
     /// <summary>What the folder's listings leave out that the user would expect synced, in words; null if nothing.</summary>
     public string? Skipped => _skipped?.Describe();
@@ -168,8 +182,27 @@ public sealed class FolderSync : IAsyncDisposable
 
         // The journal reads what the Drive says as it says it; the change records' layer (when given) sits above it, so
         // the engine sees only what a DA Drive recorded, and what the engine changes is recorded.
-        IRemoteFileSystemClientFactory remoteFiles = new JournalingRemoteFileSystemClientFactory(_backend.FileSystemClients, _journal);
-        IRemoteEventLogClientFactory remoteEvents = new JournalingRemoteEventLogClientFactory(_backend.EventLogClients, _journal);
+        //
+        // Right on the Drive's own clients, below all of that: for an encrypted sync folder, the second layer of
+        // encryption, so that everything above works with plain names and content; for any other, the guard that keeps
+        // it out of an encrypted folder found inside it.
+        var driveFiles = _backend.FileSystemClients;
+        var driveEvents = _backend.EventLogClients;
+        if (Encrypted is { } encrypted)
+        {
+            driveFiles = new EncryptedFileSystemClientFactory(driveFiles, new OneEncryptedFolder(encrypted), EncryptionWitness);
+            driveEvents = new EncryptedEventLogClientFactory(driveEvents, encrypted, EncryptionWitness);
+        }
+        else
+        {
+            _encryptedInside = new EncryptedFolderGuard(Path.Combine(_stateDirectory, "encrypted-inside.json"), _logger);
+            _encryptedInside.Changed += (_, _) => EncryptedInsideChanged?.Invoke(this, EventArgs.Empty);
+            driveFiles = _encryptedInside.Wrap(driveFiles);
+            driveEvents = _encryptedInside.Wrap(driveEvents);
+        }
+
+        IRemoteFileSystemClientFactory remoteFiles = new JournalingRemoteFileSystemClientFactory(driveFiles, _journal);
+        IRemoteEventLogClientFactory remoteEvents = new JournalingRemoteEventLogClientFactory(driveEvents, _journal);
         remoteFiles = _filesLayer?.Invoke(remoteFiles) ?? remoteFiles;
         remoteEvents = _eventsLayer?.Invoke(remoteEvents) ?? remoteEvents;
         var guardedRemote = new GuardedRemoteFileSystemClientFactory(remoteFiles, _gate, _folder.Id);

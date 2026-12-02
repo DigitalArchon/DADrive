@@ -27,7 +27,10 @@ public sealed class FakeDrive
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Node> _nodes = [];
-    private readonly List<EventLogEntry<string>> _pendingEvents = [];
+    // Every change, in order, until every reader of the events has taken it: each engine on this Drive (each of the
+    // user's computers, in a test with two) reads all of them, at its own pace.
+    private readonly List<EventLogEntry<string>> _events = [];
+    private readonly List<WeakReference<EventReader>> _readers = [];
     private int _nextId;
 
     public FakeDrive()
@@ -415,15 +418,50 @@ public sealed class FakeDrive
         }
     }
 
-    internal List<EventLogEntry<string>> TakeEvents()
+    /// <summary>A reader of the Drive's change events with a place of its own in them, starting at the oldest still kept.</summary>
+    internal EventReader OpenEvents()
     {
         lock (_lock)
         {
-            var events = _pendingEvents.ToList();
-            _pendingEvents.Clear();
+            var reader = new EventReader(this);
+            _readers.Add(new WeakReference<EventReader>(reader));
+
+            return reader;
+        }
+    }
+
+    private List<EventLogEntry<string>> TakeEvents(EventReader reader)
+    {
+        lock (_lock)
+        {
+            var events = _events.Skip(reader.Position).ToList();
+            reader.Position = _events.Count;
+
+            // What every reader still there has taken is dropped.
+            _readers.RemoveAll(r => !r.TryGetTarget(out _));
+            var taken = _readers.Min(r => r.TryGetTarget(out var other) ? other.Position : int.MaxValue);
+            if (taken is > 0 and < int.MaxValue)
+            {
+                _events.RemoveRange(0, taken);
+                foreach (var r in _readers)
+                {
+                    if (r.TryGetTarget(out var other))
+                    {
+                        other.Position -= taken;
+                    }
+                }
+            }
 
             return events;
         }
+    }
+
+    internal sealed class EventReader(FakeDrive drive)
+    {
+        internal int Position { get; set; }
+
+        /// <summary>The events since this reader last took any.</summary>
+        public List<EventLogEntry<string>> Take() => drive.TakeEvents(this);
     }
 
     private static string ThrowIfFolderNamed(Node? existing, string name)
@@ -640,7 +678,7 @@ public sealed class FakeDrive
     {
         Version++;
 
-        _pendingEvents.Add(new EventLogEntry<string>(changeType)
+        _events.Add(new EventLogEntry<string>(changeType)
         {
             Name = node.Name,
             Path = node.Name,

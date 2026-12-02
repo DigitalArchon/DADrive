@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Encryption;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+
+namespace DADrive.Core.Encrypted;
+
+/// <summary>An encrypted folder on the Drive, as the layer needs it: which folder it is, and its key.</summary>
+internal sealed class EncryptedFolder : IDisposable
+{
+    public EncryptedFolder(string rootId, FolderKey key)
+    {
+        RootId = rootId;
+        Key = key;
+        Names = new NameCipher(key);
+    }
+
+    /// <summary>The Drive ID of the encrypted folder itself. Its own name is plain; everything below it is encrypted.</summary>
+    public string RootId { get; }
+
+    public FolderKey Key { get; }
+
+    public NameCipher Names { get; }
+
+    public void Dispose() => Names.Dispose();
+}
+
+/// <summary>
+/// Says which encrypted folder an item on the Drive is in, for a client's view of the Drive. A sync engine's view is of
+/// one folder, which is encrypted or not as a whole (<see cref="OneEncryptedFolder"/>); the Drive page's is of the
+/// whole Drive, where each item's folder has to be found.
+/// </summary>
+internal interface IEncryptedFolders
+{
+    /// <summary>Whether the item is an encrypted folder itself (the folder holding the header): its own name is plain.</summary>
+    bool IsRoot(string id);
+
+    /// <summary>The encrypted folder that the children of this folder belong to: the folder itself if it is one, or the one it is somewhere inside. Null if none.</summary>
+    ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, CancellationToken cancellationToken);
+
+    /// <summary>The encrypted folder this item is inside, when its parent is not at hand. Null if none (an encrypted folder itself is in none).</summary>
+    ValueTask<EncryptedFolder?> OfItemAsync(string itemId, CancellationToken cancellationToken);
+}
+
+/// <summary>A sync engine's view: one sync folder, encrypted as a whole. Everything the engine names is inside it.</summary>
+internal sealed class OneEncryptedFolder(EncryptedFolder folder) : IEncryptedFolders
+{
+    public bool IsRoot(string id) => id == folder.RootId;
+
+    public ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, CancellationToken cancellationToken) => new(folder);
+
+    public ValueTask<EncryptedFolder?> OfItemAsync(string itemId, CancellationToken cancellationToken) => new(IsRoot(itemId) ? null : folder);
+}
+
+/// <summary>Why an item in an encrypted folder is not passed on.</summary>
+internal enum ForeignReason
+{
+    /// <summary>Its name is not one DA Drive encrypted for the folder: made on the web, renamed there, or put there by the server.</summary>
+    Name,
+
+    /// <summary>No encrypted file has its size.</summary>
+    Size,
+
+    /// <summary>Its content did not open with the folder's key: changed, cut short, or not encrypted for this folder.</summary>
+    Content,
+}
+
+/// <summary>What the layer notices and the service tells the user of. Called from the engine's threads: answer at once.</summary>
+internal interface IEncryptionWitness
+{
+    /// <summary>
+    /// An item in the encrypted folder is not what DA Drive made there. From a listing, it is known to be in the folder
+    /// (<paramref name="inFolderForSure"/>); from the change feed, only its parent's ID is known, which may be anywhere on the Drive.
+    /// </summary>
+    void Foreign(string rootId, string id, string? parentId, ForeignReason reason, bool inFolderForSure);
+
+    /// <summary>An item of the folder passed: if it was listed as foreign before, it no longer is.</summary>
+    void Passed(string rootId, string id);
+
+    /// <summary>The header file was seen in a listing of the encrypted folder, or the feed said something of it.</summary>
+    void Header(string rootId, string headerId, bool listed);
+}

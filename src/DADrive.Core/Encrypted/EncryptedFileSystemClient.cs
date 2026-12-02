@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime.CompilerServices;
+using DADrive.Encryption;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
+using Proton.Drive.Shared.Extensions;
+using Proton.Drive.Shared.IO;
+
+namespace DADrive.Core.Encrypted;
+
+/// <summary>Gives clients whose view of an encrypted folder is in plain (see <see cref="EncryptedFileSystemClient"/>).</summary>
+internal sealed class EncryptedFileSystemClientFactory(IRemoteFileSystemClientFactory inner, IEncryptedFolders folders, IEncryptionWitness? witness) : IRemoteFileSystemClientFactory
+{
+    public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) =>
+        new EncryptedFileSystemClient(inner.CreateClient(parameters), folders, witness);
+}
+
+/// <summary>
+/// The second layer of encryption, for encrypted folders: it sits right on Proton's client, below everything else DA
+/// Drive has (the change journal, change records, the removal gate, the sync engine), so that all of those see plain
+/// names and content, and Proton's client and servers see only what was encrypted with the folder's key.
+/// </summary>
+/// <remarks>
+/// <para>Going to the Drive: names are encrypted, sizes turned into encrypted sizes, content encrypted as it is read.
+/// Thumbnails, photo details and the plain content's SHA-1 are not passed on at all.</para>
+/// <para>Coming from the Drive: names are decrypted, sizes turned back, content decrypted as it is written. An item
+/// whose name does not decrypt, or whose size no encrypted file has, was not made by DA Drive for the folder: it is
+/// shown as held (not synced, never taken as removed) and the witness is told. Content that does not open fails the
+/// download with "try again later", before the engine gives the file its name.</para>
+/// <para>The header file at the folder's top is left out of every listing. The folder's own name is plain.</para>
+/// </remarks>
+internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner, IEncryptedFolders folders, IEncryptionWitness? witness) : FileSystemClientDecoratorBase<string>(inner)
+{
+    public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var folder = info.Id is { Length: > 0 } id ? await folders.OfChildrenAsync(id, cancellationToken).ConfigureAwait(false) : null;
+        await foreach (var child in base.EnumerateAsync(info, cancellationToken).ConfigureAwait(false))
+        {
+            if (folder is null || child.IsHeld)
+            {
+                yield return child;
+                continue;
+            }
+
+            var isFolder = child.Attributes.HasFlag(FileAttributes.Directory);
+            if (info.Id == folder.RootId && !isFolder && child.Name == FolderHeader.FileName)
+            {
+                if (child.Id is { Length: > 0 } headerId)
+                {
+                    witness?.Header(folder.RootId, headerId, listed: true);
+                }
+
+                continue;
+            }
+
+            if (ToPlain(child, folder, out var reason) is { } plain)
+            {
+                if (child.Id is { Length: > 0 } passed)
+                {
+                    witness?.Passed(folder.RootId, passed);
+                }
+
+                yield return plain;
+                continue;
+            }
+
+            if (child.Id is { Length: > 0 } foreign)
+            {
+                witness?.Foreign(folder.RootId, foreign, info.Id, reason, inFolderForSure: true);
+            }
+
+            yield return Held(child.Id, info.Id, isFolder);
+        }
+    }
+
+    public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    {
+        if (info.Id is not { Length: > 0 } id || folders.IsRoot(id))
+        {
+            return await base.GetInfoAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        // With the parent at hand, the name asked about can be said as the Drive has it. Without, the answer's own
+        // parent says where the item is; the name is then left out of the question (it is only a cross-check there).
+        var asked = info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false) : null;
+        var fresh = await base.GetInfoAsync(asked is not null ? ToDrive(info, asked) : info.Copy().WithName(string.Empty), cancellationToken).ConfigureAwait(false);
+        if (fresh.IsHeld)
+        {
+            return fresh;
+        }
+
+        var folder = asked ?? await folders.OfItemAsync(id, cancellationToken).ConfigureAwait(false);
+        if (folder is null)
+        {
+            return fresh;
+        }
+
+        if (ToPlain(fresh, folder, out var reason) is { } plain)
+        {
+            witness?.Passed(folder.RootId, id);
+
+            return plain;
+        }
+
+        witness?.Foreign(folder.RootId, id, fresh.ParentId ?? info.ParentId, reason, inFolderForSure: true);
+
+        throw NotMadeHere(id);
+    }
+
+    public override async Task<NodeInfo<string>> CreateDirectoryAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    {
+        if (await OfNewChildAsync(info, cancellationToken).ConfigureAwait(false) is not { } folder)
+        {
+            return await base.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        var made = await base.CreateDirectoryAsync(ToDrive(info, folder), cancellationToken).ConfigureAwait(false);
+
+        return made.Copy().WithName(info.Name);
+    }
+
+    public override async Task<IDestinationRevision<string>> CreateFileAsync(
+        NodeInfo<string> info,
+        string? tempFileName,
+        IThumbnailProvider thumbnailProvider,
+        IFileMetadataProvider fileMetadataProvider,
+        Action<Progress>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        if (await OfNewChildAsync(info, cancellationToken).ConfigureAwait(false) is not { } folder)
+        {
+            return await base.CreateFileAsync(info, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (info.Size < 0)
+        {
+            throw new FileSystemClientException<string>("The size of a file to encrypt must be known before it is uploaded", FileSystemErrorCode.Unknown, info.Id);
+        }
+
+        // Nothing of the file but its encrypted name, encrypted size and times goes down: no thumbnail, no photo details.
+        var times = new TimesOnly(fileMetadataProvider);
+        var upload = await base.CreateFileAsync(ToDrive(info, folder), tempFileName: null, times, times, progressCallback, cancellationToken).ConfigureAwait(false);
+
+        return new EncryptingRevision(upload, folder, info.Name, info.Size);
+    }
+
+    public override async Task<IDestinationRevision<string>> CreateRevisionAsync(
+        NodeInfo<string> info,
+        long size,
+        DateTime lastWriteTime,
+        string? tempFileName,
+        IThumbnailProvider thumbnailProvider,
+        IFileMetadataProvider fileMetadataProvider,
+        Action<Progress>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        if (await OfItemAsync(info, cancellationToken).ConfigureAwait(false) is not { } folder)
+        {
+            return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (size < 0)
+        {
+            throw new FileSystemClientException<string>("The size of a file to encrypt must be known before it is uploaded", FileSystemErrorCode.Unknown, info.Id);
+        }
+
+        var times = new TimesOnly(fileMetadataProvider);
+        var upload = await base.CreateRevisionAsync(ToDrive(info, folder), ContentFormat.EncryptedSize(size), lastWriteTime, tempFileName: null, times, times, progressCallback, cancellationToken).ConfigureAwait(false);
+
+        return new EncryptingRevision(upload, folder, info.Name, size);
+    }
+
+    public override async Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    {
+        if (await OfItemAsync(info, cancellationToken).ConfigureAwait(false) is not { } folder)
+        {
+            return await base.OpenFileForReadingAsync(info, cancellationToken).ConfigureAwait(false);
+        }
+
+        var source = await base.OpenFileForReadingAsync(ToDrive(info, folder), cancellationToken).ConfigureAwait(false);
+        if (!ContentFormat.TryPlainSize(source.Size, out var plainSize))
+        {
+            await source.DisposeAsync().ConfigureAwait(false);
+            if (info.Id is { Length: > 0 } id)
+            {
+                witness?.Foreign(folder.RootId, id, info.ParentId, ForeignReason.Size, inFolderForSure: true);
+            }
+
+            throw NotMadeHere(info.Id);
+        }
+
+        return new DecryptingSource(source, folder, plainSize, () =>
+        {
+            if (info.Id is { Length: > 0 } id)
+            {
+                witness?.Foreign(folder.RootId, id, info.ParentId, ForeignReason.Content, inFolderForSure: true);
+            }
+        });
+    }
+
+    public override async Task MoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
+    {
+        var (from, to) = await OfMoveAsync(info, destinationInfo, cancellationToken).ConfigureAwait(false);
+        await base.MoveAsync(from is null ? info : ToDrive(info, from), to is null ? destinationInfo : ToDrive(destinationInfo, to), cancellationToken).ConfigureAwait(false);
+    }
+
+    public override async Task MoveAsync(IReadOnlyList<NodeInfo<string>> sourceNodes, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
+    {
+        // Several items to one folder: each keeps its name, so only the items' own details need saying as the Drive has them.
+        var sources = new List<NodeInfo<string>>(sourceNodes.Count);
+        EncryptedFolder? to = null;
+        foreach (var source in sourceNodes)
+        {
+            (var from, to) = await OfMoveAsync(source, destinationInfo, cancellationToken).ConfigureAwait(false);
+            sources.Add(from is null ? source : ToDrive(source, from));
+        }
+
+        await base.MoveAsync(sources, to is null ? destinationInfo : ToDrive(destinationInfo, to), cancellationToken).ConfigureAwait(false);
+    }
+
+    public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        await base.DeleteAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+
+    public override async Task DeletePermanentlyAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        await base.DeletePermanentlyAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+
+    public override async Task DeleteRevisionAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        await base.DeleteRevisionAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+
+    /// <summary>An item's details as the Drive has them: its name encrypted, a file's size the encrypted size.</summary>
+    /// <exception cref="FileSystemClientException{TId}">The name is not one an encrypted folder can hold.</exception>
+    internal static NodeInfo<string> ToDrive(NodeInfo<string> info, EncryptedFolder folder)
+    {
+        var onDrive = info.Copy().WithSha1Digest(null);
+        if (info.Name.Length > 0)
+        {
+            if (!NameCipher.CanEncrypt(info.Name))
+            {
+                throw new FileSystemClientException<string>("The name is longer than an encrypted folder can hold, or is not a name", FileSystemErrorCode.InvalidName, info.Id);
+            }
+
+            onDrive = onDrive.WithName(folder.Names.Encrypt(info.Name));
+        }
+
+        return !info.Attributes.HasFlag(FileAttributes.Directory) && info.Size >= 0
+            ? onDrive.WithSize(ContentFormat.EncryptedSize(info.Size))
+            : onDrive;
+    }
+
+    /// <summary>An item's details in plain, or null if the item is not one DA Drive made for the folder.</summary>
+    internal static NodeInfo<string>? ToPlain(NodeInfo<string> onDrive, EncryptedFolder folder, out ForeignReason reason)
+    {
+        reason = ForeignReason.Name;
+        if (!folder.Names.TryDecrypt(onDrive.Name, out var name))
+        {
+            return null;
+        }
+
+        // The SHA-1 the Drive holds is of the encrypted content: of no use above. The encryption checks the content itself.
+        var plain = onDrive.Copy().WithName(name).WithSha1Digest(null);
+        if (onDrive.Attributes.HasFlag(FileAttributes.Directory) || onDrive.Size < 0)
+        {
+            return plain;
+        }
+
+        reason = ForeignReason.Size;
+
+        return ContentFormat.TryPlainSize(onDrive.Size, out var size) ? plain.WithSize(size) : null;
+    }
+
+    internal static NodeInfo<string> Held(string? id, string? parentId, bool isFolder) =>
+        (isFolder ? NodeInfo<string>.Directory() : NodeInfo<string>.File()).WithId(id).WithParentId(parentId).AsHeld();
+
+    /// <summary>"Try again later": the engine leaves its own records as they are, and nothing is written or removed.</summary>
+    internal static FileSystemClientException<string> NotMadeHere(string? id) =>
+        new("The item was not made by DA Drive for this encrypted folder, or was changed since", FileSystemErrorCode.IntegrityFailure, id);
+
+    private async ValueTask<EncryptedFolder?> OfNewChildAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false) : null;
+
+    private async ValueTask<EncryptedFolder?> OfItemAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    {
+        if (info.Id is { Length: > 0 } id && folders.IsRoot(id))
+        {
+            return null;
+        }
+
+        if (info.ParentId is { Length: > 0 } parent)
+        {
+            return await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false);
+        }
+
+        return info.Id is { Length: > 0 } known ? await folders.OfItemAsync(known, cancellationToken).ConfigureAwait(false) : null;
+    }
+
+    private async ValueTask<NodeInfo<string>> AsOnDriveAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        await OfItemAsync(info, cancellationToken).ConfigureAwait(false) is { } folder ? ToDrive(info, folder) : info;
+
+    /// <summary>
+    /// The encrypted folder an item is in and the one it is to go to. They must be the same (or none): an item moved
+    /// across an encrypted folder's edge would be a plain one inside, an encrypted one outside, or one under another
+    /// folder's key. Downloading and uploading is the way across.
+    /// </summary>
+    private async ValueTask<(EncryptedFolder? From, EncryptedFolder? To)> OfMoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
+    {
+        var from = await OfItemAsync(info, cancellationToken).ConfigureAwait(false);
+        var to = destinationInfo.ParentId is { Length: > 0 } parent
+            ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false)
+            : from;
+        if (from?.RootId != to?.RootId)
+        {
+            throw new FileSystemClientException<string>(
+                "An item cannot be moved into or out of an encrypted folder: it would be left in the wrong form there",
+                FileSystemErrorCode.UnauthorizedAccess,
+                info.Id);
+        }
+
+        return (from, to);
+    }
+
+    /// <summary>Passes on a file's times and nothing else of it: an encrypted folder's files have no thumbnails and no photo details.</summary>
+    private sealed class TimesOnly(IFileMetadataProvider times) : IThumbnailProvider, IFileMetadataProvider
+    {
+        public DateTime CreationTimeUtc => times.CreationTimeUtc;
+
+        public DateTime LastWriteTimeUtc => times.LastWriteTimeUtc;
+
+        public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken) =>
+            Task.FromResult<ReadOnlyMemory<byte>?>(null);
+
+        public Task<FileMetadata?> GetMetadataAsync() => Task.FromResult<FileMetadata?>(null);
+
+        public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
+    }
+
+    /// <summary>An upload whose content is encrypted as the uploader reads it.</summary>
+    private sealed class EncryptingRevision(IDestinationRevision<string> upload, EncryptedFolder folder, string plainName, long plainSize) : IDestinationRevision<string>
+    {
+        public NodeInfo<string> FileInfo => InPlain(upload.FileInfo);
+
+        public NodeInfo<string> BackupInfo
+        {
+            get => upload.BackupInfo;
+            set => upload.BackupInfo = value;
+        }
+
+        public bool ImmediateHydrationRequired => upload.ImmediateHydrationRequired;
+
+        // The SHA-1 the engine could hand over is of the plain content: not passed on, so not worth working out.
+        public bool ChecksumVerificationEnabled => false;
+
+        public bool CanGetContentStream => false;
+
+        public Stream GetContentStream() => throw new NotSupportedException("An encrypted upload is read from the file, not written to");
+
+        public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
+        {
+            // The source is the engine's to close.
+            var encrypting = new EncryptingReadStream(source, folder.Key, plainSize, leaveOpen: true);
+            await using (encrypting.ConfigureAwait(false))
+            {
+                try
+                {
+                    await upload.WriteContentAsync(encrypting, FileContentChecksum.Empty, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (encrypting.HasFailed && ex is not OperationCanceledException)
+                {
+                    // The file changed under the upload (whatever the uploader made of the failed read): the engine takes
+                    // it up again, as a new upload with a new salt.
+                    throw new FileSystemClientException<string>("The file changed while it was being encrypted for upload", FileSystemErrorCode.TransferAbortedDueToFileChange, upload.FileInfo.Id);
+                }
+            }
+        }
+
+        public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken) =>
+            InPlain(await upload.FinishAsync(FileContentChecksum.Empty, cancellationToken).ConfigureAwait(false));
+
+        public ValueTask DisposeAsync() => upload.DisposeAsync();
+
+        private NodeInfo<string> InPlain(NodeInfo<string> onDrive) => onDrive.Copy().WithName(plainName).WithSize(plainSize).WithSha1Digest(null);
+    }
+
+    /// <summary>A download whose content is decrypted as it is written, and counts as arrived only once it opened to its end.</summary>
+    private sealed class DecryptingSource(ISourceRevision source, EncryptedFolder folder, long plainSize, Action notOpened) : ISourceRevision
+    {
+        public long Size => plainSize;
+
+        public bool CanGetContentStream => source.CanGetContentStream;
+
+        public CancellationToken AbortionToken => source.AbortionToken;
+
+        public DateTime CreationTimeUtc => source.CreationTimeUtc;
+
+        public DateTime LastWriteTimeUtc => source.LastWriteTimeUtc;
+
+        // The Drive's SHA-1 is of the encrypted content. The engine is given none; the encryption checks every byte.
+        public Task<FileContentChecksum> GetContentChecksumAsync(CancellationToken cancellationToken) => Task.FromResult(FileContentChecksum.Empty);
+
+        public Stream GetContentStream() => new DecryptingReadStream(source.GetContentStream(), folder.Key, source.Size);
+
+        public Task CheckReadabilityAsync(CancellationToken cancellationToken) => source.CheckReadabilityAsync(cancellationToken);
+
+        public async Task CopyContentToAsync(Stream destination, CancellationToken cancellationToken)
+        {
+            // The destination is the engine's to close.
+            var decrypting = new DecryptingWriteStream(destination, folder.Key);
+            await using (decrypting.ConfigureAwait(false))
+            {
+                try
+                {
+                    await source.CopyContentToAsync(decrypting, cancellationToken).ConfigureAwait(false);
+                    await decrypting.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (decrypting.HasRefused && ex is not OperationCanceledException)
+                {
+                    // Whatever the downloader made of the failed write: the content is not this folder's, or not whole.
+                    notOpened();
+
+                    throw new FileSystemClientException("The content on the Drive does not open with this encrypted folder's key", FileSystemErrorCode.IntegrityFailure);
+                }
+            }
+        }
+
+        public bool TryGetFileHasChanged(out bool hasChanged) => source.TryGetFileHasChanged(out hasChanged);
+
+        // Whatever the Drive holds beside the content was not put there by DA Drive: none of it is passed up.
+        public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken) =>
+            Task.FromResult<ReadOnlyMemory<byte>?>(null);
+
+        public Task<FileMetadata?> GetMetadataAsync() => Task.FromResult<FileMetadata?>(null);
+
+        public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
+
+        public void Dispose() => source.Dispose();
+
+        public ValueTask DisposeAsync() => source.DisposeAsync();
+    }
+}

@@ -195,8 +195,13 @@ are themselves locked under the code.) The local side does not change at all.
   the header file left out. An item whose name does not decrypt (made on the web or by the server)
   is held through the existing held-item mechanism: not synced, never taken as removed, and listed
   for the user as "made outside DA Drive, not encrypted".
-- **Change feed:** names decrypted and sizes turned, as for listings; entries that do not
-  decrypt are dropped and the item held.
+- **Change feed:** names decrypted and sizes turned, as for listings. The feed is the whole
+  Drive's, and an entry says only its parent's ID, so the rule needs no knowledge of the tree:
+  an entry that carries a name is passed on only if the name decrypts with this folder's key.
+  Everything else is dropped: items elsewhere on the Drive (which the engine ignores anyway),
+  the header, and items in the folder that DA Drive did not make. The engine never hears of
+  those, so nothing is downloaded, renamed or removed because of them, and no name ever
+  reaches it as the Drive has it.
 - **Upload:** name encrypted; the engine's plain stream is encrypted on the way.
   - The encrypted size is worked out up front. A file that grows or shrinks while it is read
     ends the upload (Proton's uploader checks the size it was told); the engine tries again.
@@ -238,18 +243,22 @@ are themselves locked under the code.) The local side does not change at all.
 - **An encrypted Drive folder found inside a plain sync folder** (a sync folder of the whole
   Drive sees every one; elsewhere, one moved there) is never synced through it: not as plain
   files, and not as encrypted ones.
-  - Every engine's view of the Drive gets a small guard, plain folders' included. When a
-    listing of a folder shows a header file in it, the guard holds everything in that folder
-    (the existing held-item mechanism: nothing is downloaded, and nothing is taken as removed),
-    remembers the folder, and from then on shows the folder itself as held and refuses any
-    upload into it, as DA Drive already does for a folder the server planted.
-  - The local folder of that name stays as it is (empty, if it was new). The app says what it
-    is: an encrypted folder, synced only as a sync folder of its own from the top of the Drive.
+  - Every plain engine's view of the Drive gets a small guard. When a listing of a folder
+    shows a header file in it, or the change feed tells of one, the guard holds everything in
+    that folder (the existing held-item mechanism: nothing is downloaded, and nothing is taken
+    as removed), remembers the folder with the sync folder's state, and from then on shows the
+    folder itself as held, drops what the feed says of it, and refuses anything made in it,
+    moved into or out of it, or removed from it, the folder itself included.
+  - A listing is read through before any of it is passed to the engine: the header may come
+    last, and the items before it must not have gone out as files to download by then.
+  - The local folder of that name stays as it is: empty if the engine had made it before the
+    header was seen, and not made at all otherwise. The app says what it is: an encrypted
+    folder, synced only as a sync folder of its own from the top of the Drive.
   - A header the server plants in a plain folder therefore stops that folder syncing, loudly;
     a server can stop a folder syncing in any case. Nothing local is removed.
   - A file called `.dadrive-encrypted` on the computer is never uploaded from a plain sync
-    folder (one more name the sync leaves out, like the desktop's Trash folders, and listed
-    on the card): it would switch the folder off for every other computer.
+    folder: it would switch the folder off for every other computer. The upload is refused,
+    and shows among the folder's failed items with the reason.
 - **A sync folder set up as encrypted is never treated as plain**, whatever the Drive shows:
   with the header gone, hidden or changed, it goes on encrypting with the key it has, and
   puts the header back.
