@@ -39,10 +39,11 @@ internal static class Failures
     ];
 
     /// <summary>An exception from a request the app made (the Drive page, a transfer), in words for the user.</summary>
-    public static string Describe(Exception exception) => exception switch
+    /// <param name="toDrive">Whether something was going up to the Drive (true) or coming down (false), where that is known.</param>
+    public static string Describe(Exception exception, bool? toDrive = null) => exception switch
     {
         ServiceException or HeldItemException => exception.Message,
-        FileSystemClientException failure => OwnRefusal(failure.Message) ?? Describe(failure.ErrorCode),
+        FileSystemClientException failure => Describe(failure.ErrorCode, failure.Message, toDrive),
         CryptographicException => "It could not be read or verified, so DA Drive leaves it as it is.",
         HttpRequestException => "Proton could not be reached. Try again in a moment.",
         TimeoutException => "The Drive did not answer in time.",

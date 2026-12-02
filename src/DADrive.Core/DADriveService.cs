@@ -1983,7 +1983,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
-                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex) } : t);
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }) } : t);
             }
             finally
             {
