@@ -18,6 +18,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private readonly ILocalFolderRemovalWitness? _removalWitness;
     private readonly FurtherNames? _furtherNames;
     private readonly IWatchingObserver? _watchingObserver;
+    private readonly DateTime? _staleTemporariesBefore;
     private readonly Lock _lock = new();
     private DirectoryTreeWatcher? _watcher;
     private IRootDirectory<long>? _rootDirectory;
@@ -31,8 +32,10 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         ILoggerFactory loggerFactory,
         ILocalFolderRemovalWitness? removalWitness = null,
         FurtherNames? furtherNames = null,
-        IWatchingObserver? watchingObserver = null)
+        IWatchingObserver? watchingObserver = null,
+        DateTime? staleTemporariesBefore = null)
     {
+        _staleTemporariesBefore = staleTemporariesBefore;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<LinuxEventLogClient>();
         _removalWitness = removalWitness;
@@ -85,7 +88,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private DirectoryTreeWatcher StartWatcher(IRootDirectory<long> rootDirectory)
     {
         DirectoryTreeWatcher? watcher = null;
-        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder));
+        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder), _staleTemporariesBefore);
         try
         {
             watcher.Start();

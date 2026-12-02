@@ -77,6 +77,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
     private readonly string _rootPath;
     private readonly Action<string>? _onUnnamable;
+    private readonly DateTime? _staleTemporariesBefore;
     private readonly long _expectedRootId;
     private readonly Action<IReadOnlyList<WatcherEvent>> _onEvents;
     private readonly ILogger _logger;
@@ -124,9 +125,21 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// Told the full path of a folder in which something with a name that is not valid UTF-8 came, went or changed.
     /// Called on the watcher's own thread: it must not wait.
     /// </param>
-    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger, long expectedRootId = 0, FurtherNames? furtherNames = null, Action<string>? onUnnamable = null)
+    /// <param name="staleTemporariesBefore">
+    /// When this run of the folder's sync began: an unfinished download last written before it was left by an earlier
+    /// run, and is removed where the folder's reading comes across it (see <see cref="StaleTemporaries"/>). Null: none is.
+    /// </param>
+    public DirectoryTreeWatcher(
+        string rootPath,
+        Action<IReadOnlyList<WatcherEvent>> onEvents,
+        ILogger logger,
+        long expectedRootId = 0,
+        FurtherNames? furtherNames = null,
+        Action<string>? onUnnamable = null,
+        DateTime? staleTemporariesBefore = null)
     {
         _onUnnamable = onUnnamable;
+        _staleTemporariesBefore = staleTemporariesBefore;
         _rootPath = rootPath;
         _onEvents = onEvents;
         _logger = logger;
@@ -1100,6 +1113,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
             foreach (var name in names)
             {
+                if (_staleTemporariesBefore is { } before && StaleTemporaries.TryRemove(directory.Fd, name, before))
+                {
+                    _logger.LogInformation("An unfinished download left by an earlier run was removed");
+
+                    continue;
+                }
+
                 if (!TryDescribe(directory, name, out var stat))
                 {
                     continue;

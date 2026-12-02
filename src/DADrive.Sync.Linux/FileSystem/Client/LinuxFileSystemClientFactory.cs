@@ -71,16 +71,24 @@ internal sealed class LinuxEventLogClientFactory : ILocalEventLogClientFactory
     private readonly ILocalFolderRemovalWitness? _removalWitness;
     private readonly FurtherNames? _furtherNames;
     private readonly IWatchingObserver? _watchingObserver;
+    private readonly DateTime? _staleTemporariesBefore;
 
     /// <param name="furtherNames">The sync folder's further names, shared with its file client factory.</param>
     /// <param name="watchingObserver">Told when watching the folder stops and when it starts again.</param>
-    public LinuxEventLogClientFactory(ILoggerFactory loggerFactory, ILocalFolderRemovalWitness? removalWitness = null, FurtherNames? furtherNames = null, IWatchingObserver? watchingObserver = null)
+    /// <param name="staleTemporariesBefore">When this run of the folder's sync began: unfinished downloads from before it are removed.</param>
+    public LinuxEventLogClientFactory(
+        ILoggerFactory loggerFactory,
+        ILocalFolderRemovalWitness? removalWitness = null,
+        FurtherNames? furtherNames = null,
+        IWatchingObserver? watchingObserver = null,
+        DateTime? staleTemporariesBefore = null)
     {
+        _staleTemporariesBefore = staleTemporariesBefore;
         _loggerFactory = loggerFactory;
         _removalWitness = removalWitness;
         _furtherNames = furtherNames;
         _watchingObserver = watchingObserver;
     }
 
-    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames, _watchingObserver);
+    public IRootableEventLogClient<long> Create() => new LinuxEventLogClient(_loggerFactory, _removalWitness, _furtherNames, _watchingObserver, _staleTemporariesBefore);
 }

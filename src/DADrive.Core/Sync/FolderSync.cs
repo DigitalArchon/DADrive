@@ -268,7 +268,8 @@ public sealed class FolderSync : IAsyncDisposable
                 _folder.Id,
                 LocalTreeCounter.Count,
                 _uploadRefusal),
-            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this)),
+            // Unfinished downloads from before this moment were left by an earlier run (one that was killed): removed.
+            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow),
             rootDeletion,
             new NoFolderProtection(),
             new NoFileConsistencyGuard(),
