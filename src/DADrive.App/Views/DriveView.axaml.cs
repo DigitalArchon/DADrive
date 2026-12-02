@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -54,29 +55,43 @@ public sealed partial class DriveView : UserControl
 
     private async void DownloadVersion(object? sender, RoutedEventArgs e)
     {
-        if (Model is not { } model || (sender as Control)?.DataContext is not VersionItemViewModel version || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+        if (Model is not { Target: { } file } model || (sender as Control)?.DataContext is not VersionItemViewModel version)
         {
             return;
         }
 
-        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Download this version into which folder?" });
-        if (folders.Count > 0 && folders[0].TryGetLocalPath() is { } path)
+        if (await SaveAsAsync("Save this version as", version.DownloadName) is { } path)
         {
-            await model.DownloadVersionAsync(version, path);
+            await model.DownloadVersionAsync(file, version, path);
         }
     }
 
     private async void Download(object? sender, RoutedEventArgs e)
     {
-        if (Model is not { } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+        if (Model is not { Selected: { IsFolder: false } file } model)
         {
             return;
         }
 
-        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Download into which folder?" });
-        if (folders.Count > 0 && folders[0].TryGetLocalPath() is { } path)
+        if (await SaveAsAsync("Save as", file.Name) is { } path)
         {
-            await model.DownloadAsync(path);
+            await model.DownloadAsync(file, path);
         }
+    }
+
+    /// <summary>
+    /// Asks where to save a download and under what name, offering <paramref name="name"/>. The dialog is asked not to
+    /// offer to replace a file that is there: DA Drive writes over nothing, and the service says so if the name is taken.
+    /// </summary>
+    private async Task<string?> SaveAsAsync(string title, string name)
+    {
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanSave: true } storage)
+        {
+            return null;
+        }
+
+        var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions { Title = title, SuggestedFileName = name, ShowOverwritePrompt = false });
+
+        return file?.TryGetLocalPath();
     }
 }

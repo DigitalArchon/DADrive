@@ -1447,7 +1447,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         });
     }
 
-    /// <summary>Starts a download into a local folder; the file appears there under its name once complete.</summary>
+    /// <summary>
+    /// Starts a download into a local folder, under the name asked for (the file's own, or another the user chose);
+    /// the file appears there once complete. Nothing that is there is written over.
+    /// </summary>
     public int StartDownload(string id, string name, string localFolder)
     {
         ThrowIfBadName(name);
@@ -1464,7 +1467,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             if (File.Exists(target) || Directory.Exists(target))
             {
-                throw new ServiceException($"There is already something called \"{name}\" in that folder");
+                throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download again under another name.");
             }
 
             return browser.DownloadAsync(id, target, progress, ct);
@@ -1501,7 +1504,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             if (File.Exists(target) || Directory.Exists(target))
             {
-                throw new ServiceException($"There is already something called \"{name}\" in that folder");
+                throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download again under another name.");
             }
 
             return browser.DownloadVersionAsync(id, versionId, target, progress, ct);

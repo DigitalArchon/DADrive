@@ -279,10 +279,22 @@ public sealed partial class DriveViewModel : PageViewModel
     public Task UploadAsync(string localPath, string folderId) =>
         TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, folderId)));
 
-    /// <summary>Downloads the selected file into a folder chosen in the folder dialog.</summary>
-    public Task DownloadAsync(string localFolder) => Selected is { IsFolder: false } item
-        ? TryAsync(() => Service.CallAsync(Methods.Download, new DownloadRequest(item.Info.Id, item.Name, localFolder)))
+    /// <summary>
+    /// Downloads a file to the place and under the name chosen in the save dialog. The file is the one that was
+    /// selected when the dialog opened: the page may have moved on by the time it closes.
+    /// </summary>
+    public Task DownloadAsync(DriveItemViewModel item, string localPath) => item is { IsFolder: false } && PlaceOf(localPath) is var (folder, name)
+        ? TryAsync(() => Service.CallAsync(Methods.Download, new DownloadRequest(item.Info.Id, name, folder)))
         : Task.CompletedTask;
+
+    /// <summary>The folder and the name of a path chosen in the save dialog; nothing if it is not a file's path.</summary>
+    private static (string Folder, string Name)? PlaceOf(string localPath)
+    {
+        var folder = System.IO.Path.GetDirectoryName(localPath);
+        var name = System.IO.Path.GetFileName(localPath);
+
+        return string.IsNullOrEmpty(folder) || string.IsNullOrEmpty(name) ? null : (folder, name);
+    }
 
     [RelayCommand]
     private async Task OpenAsync(DriveItemViewModel? item)
@@ -394,9 +406,12 @@ public sealed partial class DriveViewModel : PageViewModel
         }
     }
 
-    /// <summary>Downloads one version of the file into a folder chosen in the folder dialog, under a name with the version's time in it.</summary>
-    public Task DownloadVersionAsync(VersionItemViewModel version, string localFolder) => Target is { } item
-        ? TryAsync(() => Service.CallAsync(Methods.DownloadVersion, new VersionDownloadRequest(item.Info.Id, version.Info.Id, version.DownloadName, localFolder)))
+    /// <summary>
+    /// Downloads one version of a file to the place and under the name chosen in the save dialog (which offers
+    /// <see cref="VersionItemViewModel.DownloadName"/>). The file is the one whose versions were shown when the dialog opened.
+    /// </summary>
+    public Task DownloadVersionAsync(DriveItemViewModel item, VersionItemViewModel version, string localPath) => PlaceOf(localPath) is var (folder, name)
+        ? TryAsync(() => Service.CallAsync(Methods.DownloadVersion, new VersionDownloadRequest(item.Info.Id, version.Info.Id, name, folder)))
         : Task.CompletedTask;
 
     [RelayCommand]

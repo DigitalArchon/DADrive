@@ -170,11 +170,16 @@ The Drive page shows your whole Drive. You can open folders, upload, download, r
 and delete without syncing anything. An item DA Drive cannot read or cannot verify is shown
 as **Unreadable item**, without a name (see [Held items](#held-items)).
 
+**Download…** asks where to save the selected file and under what name, offering the file's
+own. DA Drive never writes over a file that is already there: choose a name that is taken and
+the download fails, saying so, and the file that was there is left as it was.
+
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose
 **Versions…** to see them, the newest first, with the time and size Proton gives for each.
-- **Download…** saves that version into a folder you choose, under the file's name with the
-  version's time in it, so that it stands beside the file and never replaces anything. It is
+- **Download…** asks where to save that version and under what name. The name offered is the
+  file's with the version's time in it (`Budget (2026-11-28 09.30.15).ods`), so that it can
+  stand beside the file; as with any download, nothing that is there is written over. It is
   checked as any download is: every block against what your account signed when the version
   was made.
 - **Restore** makes an earlier version the file's newest again, after asking. DA Drive

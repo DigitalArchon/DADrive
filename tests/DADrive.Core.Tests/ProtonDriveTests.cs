@@ -124,6 +124,17 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.False(File.Exists(Path.Combine(downloads, "nothing.txt")));
         Assert.Empty(Directory.EnumerateFiles(downloads, ".~*"));
 
+        // The file as it is now, saved under a name of the user's own; and that too is never written over.
+        var saved = service.StartDownload(fileId!, "報告 as it is now.txt", downloads);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == saved && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the file downloaded under another name");
+        Assert.Equal(texts[2], await File.ReadAllTextAsync(Path.Combine(downloads, "報告 as it is now.txt"), Ct));
+        await File.WriteAllTextAsync(Path.Combine(downloads, "mine.txt"), "something of the user's", Ct);
+        var over = service.StartDownload(fileId!, "mine.txt", downloads);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == over && t.Status == ActivityStatus.Failed), "refused over the user's file");
+        Assert.Contains("does not write over it", service.GetState().Transfers.Single(t => t.Id == over).Error, StringComparison.Ordinal);
+        Assert.Equal("something of the user's", await File.ReadAllTextAsync(Path.Combine(downloads, "mine.txt"), Ct));
+        Assert.Empty(Directory.EnumerateFiles(downloads, ".~*"));
+
         // Restored: a fourth version with the first one's content, the three before it kept; it comes down to the sync
         // folder as any change does, and nothing is held.
         var restored = service.StartRestoreVersion(fileId!, oldest.Id, "report.txt");

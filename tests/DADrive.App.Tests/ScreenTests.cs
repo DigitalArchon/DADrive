@@ -398,13 +398,27 @@ public sealed class ScreenTests
         Headless.Settle();
         Headless.Screenshot(window, "10b-drive-versions");
 
-        // Downloaded beside the file, under a name with the version's time in it.
-        await drive.DownloadVersionAsync(drive.Versions[2], "/home/jamie/Downloads");
-        var download = Assert.IsType<VersionDownloadRequest>(service.Calls[^1].Parameters);
-        Assert.Equal(Methods.DownloadVersion, service.Calls[^1].Method);
-        Assert.Equal(("f1", "v1", "/home/jamie/Downloads"), (download.Id, download.VersionId, download.LocalFolder));
-        Assert.StartsWith("Budget 2026 (2026-11-28 ", download.Name, StringComparison.Ordinal);
-        Assert.EndsWith(").ods", download.Name, StringComparison.Ordinal);
+        // The save dialog is offered the file's name with the version's time in it.
+        var offered = drive.Versions[2].DownloadName;
+        Assert.StartsWith("Budget 2026 (2026-11-28 ", offered, StringComparison.Ordinal);
+        Assert.EndsWith(").ods", offered, StringComparison.Ordinal);
+
+        // Saved where the dialog said, under the name it said: the one offered, or the user's own.
+        var file = drive.Target!;
+        await drive.DownloadVersionAsync(file, drive.Versions[2], "/home/jamie/Downloads/" + offered);
+        Assert.Equal((Methods.DownloadVersion, (object?)new VersionDownloadRequest("f1", "v1", offered, "/home/jamie/Downloads")), service.Calls[^1]);
+        await drive.DownloadVersionAsync(file, drive.Versions[1], "/mnt/usb stick/予算 before the cuts.ods");
+        Assert.Equal((Methods.DownloadVersion, (object?)new VersionDownloadRequest("f1", "v2", "予算 before the cuts.ods", "/mnt/usb stick")), service.Calls[^1]);
+
+        // The file as it is now: the same, and it is the file chosen when the dialog opened, whatever is selected since.
+        var chosen = drive.Selected!;
+        drive.Selected = drive.Items.Single(i => i.Name == "Documents");
+        await drive.DownloadAsync(chosen, "/home/jamie/Desktop/Budget, a copy.ods");
+        Assert.Equal((Methods.Download, (object?)new DownloadRequest("f1", "Budget, a copy.ods", "/home/jamie/Desktop")), service.Calls[^1]);
+        var asked = service.Calls.Count;
+        await drive.DownloadAsync(drive.Selected!, "/home/jamie/Desktop/Documents");
+        Assert.Equal(asked, service.Calls.Count);
+        drive.Selected = chosen;
 
         // Restoring asks first; nothing is sent until the yes, and the version the file is now cannot be restored.
         var calls = service.Calls.Count;
