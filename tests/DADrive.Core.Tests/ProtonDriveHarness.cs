@@ -113,6 +113,7 @@ internal sealed class ProtonDriveHarness : IDisposable
                 Trash = new DesktopTrash(TrashPath),
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
                 EventsPollingInterval = TimeSpan.FromSeconds(1),
+                MissingLookEvery = TimeSpan.FromMilliseconds(300),
                 Integrity = Integrity,
                 Records = Records,
             }));

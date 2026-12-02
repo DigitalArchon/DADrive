@@ -58,6 +58,9 @@ public sealed record FolderSyncOptions
     /// <summary>How long a sync folder's disk is given to answer while its engine starts; half a minute if not given.</summary>
     public TimeSpan? StartLimit { get; init; }
 
+    /// <summary>How often a sync folder that is not where it was is looked for again; ten seconds if not given.</summary>
+    public TimeSpan? MissingLookEvery { get; init; }
+
     /// <summary>Runs before a folder's engine starts, given the folder's path: tests put a disk that does not answer here.</summary>
     internal Func<string, Task>? BeforeEngineStart { get; init; }
 
@@ -445,6 +448,8 @@ public sealed class FolderSync : IAsyncDisposable
         public void WatchingResumed() => owner.WatchingProblem?.Invoke(owner, null);
 
         public void UnnamableSeen(string folderPath) => owner._skipped?.NamesChanged(folderPath);
+
+        public void RootGone() => owner.RootGone?.Invoke(owner, EventArgs.Empty);
     }
 
     /// <summary>

@@ -16,4 +16,11 @@ internal interface IWatchingObserver
     /// </summary>
     /// <param name="folderPath">The folder's full path.</param>
     void UnnamableSeen(string folderPath);
+
+    /// <summary>
+    /// The sync folder itself is no longer at its path (moved, renamed, removed, or its disk unplugged and an empty
+    /// folder left there), and watching has ended. The engine is told of a removal it does nothing with, so this is
+    /// what says it. Must not wait.
+    /// </summary>
+    void RootGone();
 }

@@ -163,9 +163,11 @@ are synced to the other. Some details:
   are already here, choose an empty Drive folder. The preview before adding says how many
   names are on both sides. This also applies when you add a folder again: after signing out
   and in, after removing it from the list, or after moving it to another disk.
-- If a sync folder is missing when DA Drive starts (an unplugged disk, a folder renamed
-  while DA Drive was not running), that folder's syncing stops and you are asked. It is never
-  taken as "everything in it was deleted".
+- If a sync folder is not where it was (an unplugged disk, a folder renamed or moved away,
+  whether DA Drive was running or not), that folder's syncing stops and its card says
+  "Missing": put it back, or remove it from the list. It is never taken as "everything in it
+  was deleted", and an empty folder found in its place is not synced instead of it. DA Drive
+  looks for the folder every ten seconds and goes on syncing it by itself once it is back.
 - DA Drive notices changes by watching each folder inside a sync folder, and Linux limits how
   many folders one user can watch (`fs.fanotify.max_user_marks`, shared by all sync folders).
   If watching a sync folder fails, on that limit or otherwise, the folder says so, and DA

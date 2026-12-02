@@ -46,4 +46,95 @@ public sealed class NotSyncedTests : IDisposable
             "the file on the Drive");
         Assert.Empty(_drive.Proton.Unexpected);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_sync_folder_moved_away_while_syncing_is_said_and_nothing_is_removed_from_the_Drive(bool anEmptyFolderInItsPlace)
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        for (var i = 0; i < 5; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"paper {i}.txt"), $"paper {i}");
+        }
+
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 5 && service.GetState().Status == OverallStatus.UpToDate, "all five up");
+
+        // Moved somewhere else (or an unplugged disk's empty mount point left in its place), seen on a real account:
+        // nothing was removed, rightly, but the folder went on saying "syncing" and nothing else.
+        var away = local + " moved away";
+        Directory.Move(local, away);
+        if (anEmptyFolderInItsPlace)
+        {
+            Directory.CreateDirectory(local);
+        }
+
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Missing, "the folder said to be missing");
+        Assert.StartsWith("The folder is not where it was", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+        Assert.Equal(OverallStatus.NeedsAttention, service.GetState().Status);
+        Assert.Equal(5, (await service.ListDriveAsync(remote, Ct)).Count);
+        Assert.Equal(5, Directory.GetFiles(away).Length);
+        if (anEmptyFolderInItsPlace)
+        {
+            // What is put into the folder that is not the one set up goes nowhere, and what changes on the Drive
+            // does not come down into it.
+            await File.WriteAllTextAsync(Path.Combine(local, "in the wrong folder.txt"), "x", Ct);
+        }
+
+        await service.TrashDriveItemAsync((await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "paper 4.txt").Id, Ct);
+
+        // Put back: it syncs again by itself. What changed on the Drive meanwhile comes down, and the folder is watched
+        // again: a file written into it goes up. (A file written into it while it was away goes up too, as after any
+        // start, but only on the engine's next pass a minute later: not waited for here.)
+        if (anEmptyFolderInItsPlace)
+        {
+            Assert.Equal(["in the wrong folder.txt"], Directory.EnumerateFileSystemEntries(local).Select(Path.GetFileName));
+            Directory.Delete(local, recursive: true);
+        }
+
+        Directory.Move(away, local);
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single() is { Status: FolderStatus.UpToDate, Problem: null } && !File.Exists(Path.Combine(local, "paper 4.txt")),
+            "the folder syncing again once it is back");
+        await File.WriteAllTextAsync(Path.Combine(local, "written once back.txt"), "back", Ct);
+        await _drive.WaitUntilAsync(
+            async () => (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order().SequenceEqual(["paper 0.txt", "paper 1.txt", "paper 2.txt", "paper 3.txt", "written once back.txt"]),
+            "a file written into the folder once it is back going up");
+        Assert.Equal(5, Directory.GetFiles(local).Length);
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+    [Fact]
+    public async Task A_sync_folder_missing_when_DA_Drive_starts_is_synced_once_it_is_back()
+    {
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        var away = local + " unplugged";
+        string remote;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "paper.txt"), "paper");
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+            await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1 && service.GetState().Status == OverallStatus.UpToDate, "the file up");
+        }
+
+        // As a disk not plugged in: its empty mount point is where the folder was.
+        Directory.Move(local, away);
+        Directory.CreateDirectory(local);
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Missing, "the folder said to be missing");
+            Assert.Single(await service.ListDriveAsync(remote, Ct));
+
+            Directory.Delete(local);
+            Directory.Move(away, local);
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single() is { Status: FolderStatus.UpToDate, Problem: null }, "the folder syncing once it is back");
+            await File.WriteAllTextAsync(Path.Combine(local, "second.txt"), "second", Ct);
+            await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 2, "a file written into it going up");
+            Assert.True(File.Exists(Path.Combine(local, "paper.txt")));
+            Assert.Empty(_drive.Proton.Unexpected);
+        }
+    }
 }

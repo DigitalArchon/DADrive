@@ -24,6 +24,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private IRootDirectory<long>? _rootDirectory;
     private CancellationTokenSource _enabled = new();
     private int _failures;
+    private bool _rootGoneSaid;
     private string _rootPath = string.Empty;
 
     /// <param name="furtherNames">Shared with the folder's file client, which leaves further names out of its listings.</param>
@@ -61,6 +62,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
             _rootDirectory = rootDirectory;
             _rootPath = rootDirectory.Path;
             _failures = 0;
+            _rootGoneSaid = false;
             _watcher = StartWatcher(rootDirectory);
         }
     }
@@ -245,6 +247,21 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         if (events.Any(e => e.Change == WatcherChange.Failed))
         {
             OnWatchingFailed(watcher);
+        }
+
+        if (watcher.RootIsGone)
+        {
+            bool current;
+            lock (_lock)
+            {
+                current = _watcher == watcher && !_rootGoneSaid;
+                _rootGoneSaid |= current;
+            }
+
+            if (current)
+            {
+                _watchingObserver?.RootGone();
+            }
         }
     }
 }

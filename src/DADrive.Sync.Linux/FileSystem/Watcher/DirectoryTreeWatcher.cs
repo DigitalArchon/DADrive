@@ -165,6 +165,9 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// </summary>
     public int FailureErrno { get; private set; }
 
+    /// <summary>Watching ended because the folder is no longer at its path; set before the events that say so are handed on.</summary>
+    public bool RootIsGone { get; private set; }
+
     /// <summary>For tests: an error number to fail with once the tree has been read, by root path; null for none.</summary>
     internal static Func<string, int?>? FailAfterScan { get; set; }
 
@@ -1289,6 +1292,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         _logger.LogWarning("The watched folder is no longer at its path");
+        RootIsGone = true;
         Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, _root!.Id, IsDirectory: true));
         Flush();
 

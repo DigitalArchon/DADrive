@@ -55,6 +55,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>How long a sync folder's disk is given to answer while its engine starts; every other change waits meanwhile.</summary>
     private static readonly TimeSpan FolderStartLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>How often a sync folder that is not where it was is looked for, and how long its disk is given to answer each time.</summary>
+    private static readonly TimeSpan MissingLookEvery = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan BrowserCallLimit = TimeSpan.FromSeconds(60);
 
     /// <summary>How long the preview of a new sync folder counts the Drive folder's items.</summary>
@@ -117,6 +120,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// the problem is found, so that showing it never waits on the disk under the lock.
     /// </summary>
     private readonly Dictionary<int, (string Message, bool Missing)> _folderProblems = [];
+
+    /// <summary>The sync folders that are not where they were and are being looked for (<see cref="StartWhenBackAsync"/>).</summary>
+    private readonly HashSet<int> _awaitedBack = [];
+
+    /// <summary>Engines whose folder went away before they were taken into use: stopped as soon as they are.</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FolderSync, object> _goneEarly = [];
     private readonly LinkedList<ActivityInfo> _activity = new();
 
     /// <summary>Files the engine has held back because they had only just changed, and when it said so.</summary>
@@ -2951,15 +2960,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             OnChanged();
         };
-        engine.RootGone += (_, _) =>
-        {
-            lock (_lock)
-            {
-                _folderProblems[folder.Id] = ("The folder is not where it was. Put it back, or remove it from the list.", Missing: true);
-            }
-
-            OnChanged();
-        };
+        engine.RootGone += (_, _) => _ = Task.Run(() => StopWhereGoneAsync(folder.Id, engine));
 
         bool started;
         try
@@ -2998,7 +2999,14 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             lock (_lock)
             {
-                _folderProblems[folder.Id] = prepared.Problem is { } why ? (why, Missing: false) : (NotInPlace, Missing: true);
+                if (prepared.Problem is { } why)
+                {
+                    _folderProblems[folder.Id] = (why, Missing: false);
+                }
+                else
+                {
+                    SayMissing(folder.Id);
+                }
             }
 
             _logger.LogWarning(prepared.Problem is null ? "Sync folder {FolderId} is not the folder that was set up; it is not synced" : "Encrypted sync folder {FolderId} cannot be synced as things are", folder.Id);
@@ -3046,11 +3054,169 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _checkRate);
                 _checks[folder.Id] = check;
                 check.Start();
+
+                if (_goneEarly.Remove(engine))
+                {
+                    // Its folder went away while it started: it stops as soon as this change is through.
+                    _ = Task.Run(() => StopWhereGoneAsync(folder.Id, engine));
+                }
+            }
+            else if (inPlace)
+            {
+                _folderProblems[folder.Id] = ("Syncing could not start for this folder.", Missing: false);
             }
             else
             {
-                _folderProblems[folder.Id] = inPlace ? ("Syncing could not start for this folder.", Missing: false) : (NotInPlace, Missing: true);
+                SayMissing(folder.Id);
             }
+        }
+    }
+
+    /// <summary>
+    /// Says that a sync folder is not where it was, and has it looked for until it is back or no longer wanted.
+    /// Called holding <see cref="_lock"/>.
+    /// </summary>
+    private void SayMissing(int folderId)
+    {
+        _folderProblems[folderId] = (NotInPlace, Missing: true);
+        if (_awaitedBack.Add(folderId))
+        {
+            _ = Task.Run(() => StartWhenBackAsync(folderId));
+        }
+    }
+
+    /// <summary>
+    /// A sync folder went from its path while it was syncing (moved, renamed, removed, its disk unplugged): the folder
+    /// says so at once and its engine is stopped, so that nothing is done to whatever is at the path now. Nothing is
+    /// removed from the Drive for it. It syncs again when it is back (<see cref="StartWhenBackAsync"/>).
+    /// </summary>
+    private async Task StopWhereGoneAsync(int folderId, FolderSync engine)
+    {
+        lock (_lock)
+        {
+            if (_engines.GetValueOrDefault(folderId) == engine)
+            {
+                SayMissing(folderId);
+            }
+            else
+            {
+                // Still starting, or already let go of: TakeUp looks here.
+                _goneEarly.AddOrUpdate(engine, this);
+
+                return;
+            }
+        }
+
+        _logger.LogWarning("Sync folder {FolderId} is no longer where it was; it is not synced until it is back", folderId);
+        OnChanged();
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            lock (_lock)
+            {
+                if (_engines.GetValueOrDefault(folderId) != engine)
+                {
+                    return;
+                }
+            }
+
+            await StopEngineAsync(folderId, missing: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Looks every few seconds for a sync folder that is not where it was, and starts syncing it once the folder that
+    /// was set up is at its path again. A disk that does not answer is given a limited time, and is not asked a second
+    /// time while the first look is still out. Ends when the folder syncs, is paused or is taken off the list.
+    /// </summary>
+    private async Task StartWhenBackAsync(int folderId)
+    {
+        var every = _folderOptions.MissingLookEvery ?? MissingLookEvery;
+        Task<bool>? looking = null;
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(every, _stopping.Token).ConfigureAwait(false);
+                if (StillAwaitedBack(folderId) is not { } folder)
+                {
+                    return;
+                }
+
+                looking ??= Task.Run(() => new LinuxRootInspector().IsInPlace(folder.Root));
+                if (await Task.WhenAny(looking, Task.Delay(MissingLookEvery, _stopping.Token)).ConfigureAwait(false) != looking)
+                {
+                    continue;
+                }
+
+                var back = looking.IsCompletedSuccessfully && looking.Result;
+                looking = null;
+                if (!back)
+                {
+                    continue;
+                }
+
+                await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                try
+                {
+                    if (StillAwaitedBack(folderId) is not { } now)
+                    {
+                        return;
+                    }
+
+                    _logger.LogInformation("Sync folder {FolderId} is back where it was", folderId);
+                    await StartEngineAsync(now, _stopping.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _changes.Release();
+                }
+
+                OnChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_lock)
+            {
+                _awaitedBack.Remove(folderId);
+            }
+
+            if (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("Looking for sync folder {FolderId} to come back failed: {ExceptionType}", folderId, ex.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>The folder, if it is still on the list, not paused, not syncing and said to be missing; otherwise it is no longer looked for.</summary>
+    private SyncFolder? StillAwaitedBack(int folderId)
+    {
+        lock (_lock)
+        {
+            var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && problem.Missing)
+            {
+                return folder;
+            }
+
+            _awaitedBack.Remove(folderId);
+
+            return null;
         }
     }
 
@@ -3147,13 +3313,18 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Stops a folder's engine and check; false if the engine did not stop in time and was let go of.</summary>
-    private async Task<bool> StopEngineAsync(int folderId)
+    /// <param name="missing">The engine is stopped because its folder is not where it was: the folder goes on saying so.</param>
+    private async Task<bool> StopEngineAsync(int folderId, bool missing = false)
     {
         FolderSync? engine;
         lock (_lock)
         {
             _engines.Remove(folderId, out engine);
             _folderProblems.Remove(folderId);
+            if (missing)
+            {
+                SayMissing(folderId);
+            }
             foreach (var failure in _listingFailures.Keys.Where(k => k.FolderId == folderId).ToList())
             {
                 _listingFailures.Remove(failure);
