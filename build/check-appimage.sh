@@ -47,9 +47,15 @@ else
     rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
     (
         export HOME="$home" CARGO_HOME="$home/.cargo" NUGET_PACKAGES="$home/.nuget/packages" RUSTUP_HOME="$rustup_home"
+
+        # No build server may outlive this build: it keeps this environment, and a later build that is handed to it
+        # restores its packages into the other home folder, long after that was deleted (a gigabyte left in the
+        # temporary folder each time, until the disk was full).
+        export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
         "$clone/build/fetch-upstream.sh"
         "$clone/build/build-upstream.sh"
         "$clone/build/build-appimage.sh" --clean "$@" "$second"
+        DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$clone/.dotnet/dotnet" build-server shutdown > /dev/null 2>&1 || true
     ) > "$elsewhere/second-build.log" 2>&1 || {
         echo "the second build, elsewhere, failed:" >&2
         tail -20 "$elsewhere/second-build.log" >&2
