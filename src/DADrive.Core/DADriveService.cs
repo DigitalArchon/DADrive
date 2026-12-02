@@ -1606,6 +1606,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </remarks>
     private void LookSoon()
     {
+        lock (_lock)
+        {
+            // No sync folder, nothing to look with: a folder made on the Drive to be synced next is the usual case.
+            if (_engines.Count == 0)
+            {
+                return;
+            }
+        }
+
         Interlocked.Exchange(ref _ownChangeAt, Environment.TickCount64);
         if (Interlocked.Exchange(ref _lookingSoon, 1) != 0)
         {
