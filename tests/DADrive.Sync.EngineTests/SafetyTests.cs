@@ -208,6 +208,33 @@ public sealed class FolderMissingAtStartupTests
         Assert.Empty(h.Gate.HeldFolderRemovals);
     }
 
+    /// <summary>
+    /// Seen on a real account (2026-12-02): a held removal let go ahead after the question had stood for ten minutes
+    /// was carried out five minutes later. The engine tries an operation that was refused again less and less often
+    /// (up to half an hour apart), and went on waiting after the answer.
+    /// </summary>
+    [Fact]
+    public async Task An_answer_to_a_held_removal_takes_effect_at_once_however_long_the_question_stood()
+    {
+        await using var h = await EngineHarness.StartAsync(MissingFolders.Fill);
+        await h.ConvergeAsync();
+        await h.StopAgentAsync();
+        Directory.Delete(h.Local("docs"), recursive: true);
+        await h.StartAgentAsync();
+
+        // The question stands: the engine asks for the removal again and again, and is refused each time.
+        await h.WaitUntilAsync(() => h.LogLines("Executing Delete Directory") >= 2, "the removal refused twice", timeoutSeconds: 240);
+        var held = Assert.Single(h.Gate.HeldFolderRemovals);
+        Assert.Contains("docs", h.Drive.Snapshot().Keys);
+
+        // The user's answer, as the service passes it on. The second refusal put the next try ten seconds off, and the
+        // pass after that one a minute off.
+        h.Gate.ConfirmRemoval(held.RemoteFolderId);
+        h.SyncNow();
+        await h.WaitUntilAsync(() => !h.Drive.Snapshot().ContainsKey("docs"), "removed from the Drive after the answer", timeoutSeconds: 12);
+        Assert.Contains("docs", h.Drive.TrashSnapshot().Keys);
+    }
+
     [Fact]
     public async Task Files_found_missing_at_startup_are_removed_from_the_drive_into_its_trash()
     {

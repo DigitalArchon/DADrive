@@ -1,0 +1,28 @@
+# Lets DA Drive have a failed operation tried again at the next pass, by forgetting the engine's retry delays (as the
+# engine itself does when it is paused). An operation DA Drive refuses while it waits for the user's answer (a removal
+# held by the brake, a change held by the change records) is retried by the engine less and less often, up to half an
+# hour apart for the Drive; without this, the user's "go ahead" could take that long to have any effect. Seen on a
+# real account: five minutes between the answer and the removal.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+index f8894f3..bb2a6c8 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+@@ -211,6 +211,17 @@ internal class SyncAgent : IDisposable
+         _synchronization.RunAsync();
+     }
+ 
++    /// <summary>
++    /// DA Drive: forgets how long each failed operation was to wait before it is tried again, as pausing does. For when
++    /// the user has answered what an operation was refused for: it is then tried at the next pass, not up to half an
++    /// hour later.
++    /// </summary>
++    public void ForgetRetryDelays()
++    {
++        _localAdapter.Reset();
++        _remoteAdapter.Reset();
++    }
++
+     public async Task<bool> StopAsync()
+     {
+         AvailabilityChanged?.Invoke(this, false);

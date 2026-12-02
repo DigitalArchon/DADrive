@@ -347,8 +347,16 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     public Task StillStopping { get; private set; } = Task.CompletedTask;
 
-    /// <summary>Asks the engine to look for changes now, instead of at its next pass.</summary>
-    public void SyncNow() => _agent?.Synchronize();
+    /// <summary>
+    /// Asks the engine to look for changes now, instead of at its next pass, and to try again now whatever failed
+    /// before: asked for by the user, or after the user answered what something was held for. (The engine tries a
+    /// failed operation again less and less often, up to half an hour apart; an answer must not wait that long.)
+    /// </summary>
+    public void SyncNow()
+    {
+        _agent?.ForgetRetryDelays();
+        _agent?.Synchronize();
+    }
 
     public async ValueTask DisposeAsync()
     {

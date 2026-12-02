@@ -126,6 +126,12 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public string Local(params string[] parts) => Path.Combine([LocalRoot, .. parts]);
 
+    /// <summary>As the service does when the user asks for it, or has answered what something was held for.</summary>
+    public void SyncNow() => _sync?.SyncNow();
+
+    /// <summary>How many lines of the engine's log (those still kept) hold the text.</summary>
+    public int LogLines(string holding) => _log.Count(holding);
+
     /// <summary>The user's "go ahead" for what is held in one direction, as the app sends it: as many as it shows.</summary>
     public void ConfirmHeld(RemovalDirection direction)
     {
@@ -448,6 +454,14 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         public void Dispose()
         {
+        }
+
+        public int Count(string holding)
+        {
+            lock (_lines)
+            {
+                return _lines.Count(line => line.Contains(holding, StringComparison.Ordinal));
+            }
         }
 
         public string Tail(int count)
