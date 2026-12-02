@@ -41,9 +41,10 @@ new password locks the same keys again, and the server keeps the copy locked wit
 
 This is true of any service whose provider also supplies the app, not of Proton alone, and it
 is not a claim that Proton does it. But it is a limit of the design, and no client can remove
-it. DA Drive's own sign-in keeps your password out of pages Proton serves, but the next time
-you sign in on the web, on your phone or in any other Proton app, it passes through Proton's
-code again.
+it. DA Drive's own sign-in keeps your password out of pages Proton serves (when Proton's
+server allows it: on the last real account tried it refused, and only the browser sign-in
+worked; see the manual), but the next time you sign in on the web, on your phone or in any
+other Proton app, it passes through Proton's code again.
 
 So DA Drive's first aim is not to keep your files from Proton, which in the end it cannot,
 but to keep Proton from changing them or slipping files onto your computer unnoticed, which a

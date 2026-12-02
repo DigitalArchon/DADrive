@@ -99,6 +99,13 @@ account in a browser, or an app whose code the server can change), that sign-in 
 exposure, and a server that wanted your password could take it there. It protects you only
 as far as DA Drive is the one place you type your Proton password.
 
+**Proton may refuse it.** When this was last tried on a real account (2 December 2026),
+Proton's server refused to start the password sign-in at all (its answer: 8004), and signing
+in with the browser worked. Other unofficial Proton apps report the same answer, so it may
+be what Proton's servers say to every app that is not Proton's own; that is not confirmed,
+and it is theirs to decide. If you get it, the browser is the only way in, and what is said
+above about your password does not hold for that sign-in.
+
 **Sign in with your browser instead** is still there, for an account whose second step is a
 security key (DA Drive cannot use one yet) and for when Proton asks for a CAPTCHA (DA Drive
 does not show one). Your browser then opens Proton's own sign-in page, where you type your
