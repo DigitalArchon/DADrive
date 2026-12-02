@@ -73,6 +73,22 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
         ProtonClock.Shared.SkewChanged += OnClockChanged;
+        api.Reach.Changed += OnReachChanged;
+    }
+
+    /// <summary>What is said while a started session gets no answer from Proton.</summary>
+    internal const string UnreachableText = "Proton cannot be reached from this computer: it may be offline. Syncing goes on by itself when it can.";
+
+    /// <summary>
+    /// A session that was started goes on getting no answer, or gets one again. (Before it has started, the start says
+    /// what is wrong itself.)
+    /// </summary>
+    private void OnReachChanged(object? sender, EventArgs e)
+    {
+        if (_ready.Task.IsCompletedSuccessfully && Volatile.Read(ref _ended) == 0)
+        {
+            SetConnectionProblem(_api.Reach.Unreachable ? UnreachableText : null);
+        }
     }
 
     public event EventHandler<string>? Ended;
@@ -219,6 +235,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     public async ValueTask DisposeAsync()
     {
         ProtonClock.Shared.SkewChanged -= OnClockChanged;
+        _api.Reach.Changed -= OnReachChanged;
         _authentication.SessionEndedImplicitly -= OnSessionEnded;
         await _stopping.CancelAsync().ConfigureAwait(false);
         _ready.TrySetCanceled();

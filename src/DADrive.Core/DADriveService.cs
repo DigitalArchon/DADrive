@@ -638,7 +638,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
             var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
 
-            var connectionProblem = _backend is not null && !_backendReady ? _backend.ConnectionProblem : null;
+            // Before the session has started, why it has not; once it has, that Proton does not answer any more.
+            var connectionProblem = _backend?.ConnectionProblem;
 
             // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
             // the user signs in again, and the reason is the problem to show.
@@ -2266,9 +2267,44 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (sender is IDriveBackend backend)
         {
             _ = FollowClockAsync(backend);
+            if (backend.ConnectionProblem is not null && _backendReady)
+            {
+                _ = LookWhileUnreachableAsync(backend);
+            }
         }
 
         OnChanged();
+    }
+
+    private int _lookingWhileUnreachable;
+
+    /// <summary>
+    /// While Proton does not answer a started session, the sync folders are asked to look at the Drive now and then:
+    /// that Proton answers again is learned from a request that is answered, and the engine's own next one may be a
+    /// minute and a half away. Each look is the engine's own, no more often than its throttle allows.
+    /// </summary>
+    private async Task LookWhileUnreachableAsync(IDriveBackend backend)
+    {
+        if (Interlocked.Exchange(ref _lookingWhileUnreachable, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            while (_backend == backend && backend.ConnectionProblem is not null)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), _stopping.Token).ConfigureAwait(false);
+                LookNow();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _lookingWhileUnreachable, 0);
+        }
     }
 
     /// <summary>
