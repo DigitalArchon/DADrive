@@ -75,6 +75,78 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task The_versions_the_Drive_keeps_of_a_file_are_listed_downloaded_and_restored_as_a_new_version()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        var report = Path.Combine(local, "report.txt");
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+
+        // Three versions, each synced before the next is written.
+        string[] texts = ["the first draft", "the second draft, longer than the first", "the third and current one"];
+        string? fileId = null;
+        for (var i = 0; i < texts.Length; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(report, texts[i]);
+            var wanted = i + 1;
+            await _drive.WaitUntilAsync(
+                async () => (await service.ListDriveAsync(remote, Ct)).SingleOrDefault(f => f.Name == "report.txt") is { } file
+                    && _drive.Proton.Drive.Find(file.Id)!.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft) == wanted
+                    && service.GetState().Status == OverallStatus.UpToDate,
+                $"version {wanted} on the Drive");
+            fileId ??= (await service.ListDriveAsync(remote, Ct)).Single(f => f.Name == "report.txt").Id;
+        }
+
+        // Listed: the newest first, and which one the file is now.
+        var versions = await service.ListDriveVersionsAsync(fileId!, Ct);
+        Assert.Equal(3, versions.Count);
+        Assert.True(versions[0].Current);
+        Assert.DoesNotContain(versions.Skip(1), v => v.Current);
+        Assert.All(versions, v => Assert.True(v.StoredBytes > 0 && v.CreatedUtc is not null));
+        var onDrive = _drive.Proton.Drive.Find(fileId!)!.Revisions;
+        var oldest = Assert.Single(versions, v => v.Id == onDrive[0].Id);
+
+        // An older one downloaded beside the others: the file itself is untouched, here and on the Drive.
+        var downloads = Directory.CreateDirectory(_drive.Folder.Combine("downloads")).FullName;
+        var fetched = service.StartDownloadVersion(fileId!, oldest.Id, "report (first version).txt", downloads);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == fetched && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the old version downloaded");
+        Assert.Equal(ActivityStatus.Done, service.GetState().Transfers.Single(t => t.Id == fetched).Status);
+        Assert.Equal(texts[0], await File.ReadAllTextAsync(Path.Combine(downloads, "report (first version).txt"), Ct));
+        Assert.Equal(texts[2], await File.ReadAllTextAsync(report, Ct));
+        Assert.Equal(3, onDrive.Count);
+
+        // Never over a file that is there; and a version that is not this file's is refused.
+        var again = service.StartDownloadVersion(fileId!, oldest.Id, "report (first version).txt", downloads);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == again && t.Status == ActivityStatus.Failed), "refused over an existing file");
+        var unknown = service.StartDownloadVersion(fileId!, "no-such-version", "nothing.txt", downloads);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == unknown && t.Status == ActivityStatus.Failed), "refused for a version that is not there");
+        Assert.False(File.Exists(Path.Combine(downloads, "nothing.txt")));
+        Assert.Empty(Directory.EnumerateFiles(downloads, ".~*"));
+
+        // Restored: a fourth version with the first one's content, the three before it kept; it comes down to the sync
+        // folder as any change does, and nothing is held.
+        var restored = service.StartRestoreVersion(fileId!, oldest.Id, "report.txt");
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == restored && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "restored");
+        Assert.Equal(ActivityStatus.Done, service.GetState().Transfers.Single(t => t.Id == restored).Status);
+        Assert.Equal(4, onDrive.Count(r => r.State != FakeDrive.RevisionState.Draft));
+        await _drive.WaitUntilAsync(() => File.ReadAllText(report) == texts[0], "the restored version in the sync folder");
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.Empty(service.GetState().HeldDriveItems ?? []);
+        versions = await service.ListDriveVersionsAsync(fileId!, Ct);
+        Assert.Equal(4, versions.Count);
+        Assert.True(versions[0].Current);
+        Assert.NotEqual(oldest.Id, versions[0].Id);
+
+        // Nothing plain is left of the restore in DA Drive's own folder.
+        Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory) && Directory.EnumerateFileSystemEntries(_drive.Paths.RestoreDirectory).Any());
+
+        // A folder has no versions.
+        await Assert.ThrowsAsync<ServiceException>(() => service.ListDriveVersionsAsync(remote, Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
     public async Task Without_a_keyring_it_says_why_in_plain_words_and_tries_again_only_when_asked()
     {
         // A sign-in made while the keyring worked, kept in the vault.

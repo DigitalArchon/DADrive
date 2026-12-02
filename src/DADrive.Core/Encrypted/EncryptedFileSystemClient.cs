@@ -9,6 +9,16 @@ using Proton.Drive.Shared.IO;
 
 namespace DADrive.Core.Encrypted;
 
+/// <summary>
+/// Says which encrypted folder an item is in, for reading something of the item that the layers on a Drive client do
+/// not read themselves (an older version of a file). Every layer above the one that knows passes the question down.
+/// </summary>
+internal interface IEncryptedPlaces
+{
+    /// <returns>The folder (its key null if this computer cannot open it), or null if the item is in no encrypted folder.</returns>
+    ValueTask<EncryptedFolder?> FolderOfAsync(NodeInfo<string> info, CancellationToken cancellationToken);
+}
+
 /// <summary>Gives clients whose view of an encrypted folder is in plain (see <see cref="EncryptedFileSystemClient"/>).</summary>
 internal sealed class EncryptedFileSystemClientFactory(IRemoteFileSystemClientFactory inner, IEncryptedFolders folders, IEncryptionWitness? witness) : IRemoteFileSystemClientFactory
 {
@@ -30,7 +40,7 @@ internal sealed class EncryptedFileSystemClientFactory(IRemoteFileSystemClientFa
 /// download with "try again later", before the engine gives the file its name.</para>
 /// <para>The header file at the folder's top is left out of every listing. The folder's own name is plain.</para>
 /// </remarks>
-internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner, IEncryptedFolders folders, IEncryptionWitness? witness) : FileSystemClientDecoratorBase<string>(inner)
+internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner, IEncryptedFolders folders, IEncryptionWitness? witness) : FileSystemClientDecoratorBase<string>(inner), IEncryptedPlaces
 {
     public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -345,6 +355,13 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
     private async ValueTask<EncryptedFolder?> OfNewChildAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
         info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, toChange: true, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+
+    /// <summary>
+    /// The encrypted folder an item is in, or null in none: for reading something of the item that this layer does
+    /// not read itself (an older version of a file). As for any read, where the item is cannot be made out for sure
+    /// only by refusing.
+    /// </summary>
+    public ValueTask<EncryptedFolder?> FolderOfAsync(NodeInfo<string> info, CancellationToken cancellationToken) => OfItemAsync(info, toChange: false, cancellationToken);
 
     private async ValueTask<EncryptedFolder?> OfItemAsync(NodeInfo<string> info, bool toChange, CancellationToken cancellationToken)
     {

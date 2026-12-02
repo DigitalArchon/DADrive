@@ -15,8 +15,29 @@ public sealed record DriveItem(string Id, string ParentId, string Name, bool IsF
 public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);
 
 /// <summary>What the Drive browser can do. Everything is by ID: the Drive has no paths.</summary>
+/// <summary>One of the versions the Drive keeps of a file.</summary>
+/// <param name="Id">The version's ID on the Drive.</param>
+/// <param name="CreatedUtc">When the Drive says it was made. The Drive's word, not signed: for show.</param>
+/// <param name="StoredBytes">Its size as stored on the Drive, a little more than the file's own.</param>
+/// <param name="Current">Whether it is the file as it is now.</param>
+public sealed record DriveVersion(string Id, DateTime? CreatedUtc, long? StoredBytes, bool Current);
+
 public interface IDriveBrowser
 {
+    /// <summary>The versions the Drive keeps of a file, the newest first; null where the Drive has none to list.</summary>
+    Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DriveVersion>?>(null);
+
+    /// <summary>
+    /// Downloads one version of a file to a local path that does not exist yet; it appears there only once complete
+    /// and checked. A version in an encrypted folder comes out decrypted, or not at all.
+    /// </summary>
+    Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive keeps no versions");
+
+    /// <summary>Makes a local file's content the file's newest version on the Drive (a new version: the ones before stay).</summary>
+    Task UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive keeps no versions");
+
     Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken);
 
     /// <summary>A folder's items one by one, as they are read (a large folder takes a while).</summary>

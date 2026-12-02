@@ -918,6 +918,74 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task Older_versions_of_a_file_in_an_encrypted_folder_are_listed_downloaded_in_plain_and_restored()
+    {
+        // Proton keeps the versions of a file in an encrypted folder as of any file, each encrypted as the file is.
+        // Its own apps can only hand out the encrypted bytes, and restoring one there looks to DA Drive like a file
+        // rolled back: so the versions are listed, opened and restored here.
+        var (a, aLocal, folder, code) = await FirstComputerAsync(("kept.txt", Secret + " first"));
+        await using var _a = a;
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var file = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "kept.txt");
+        var onDrive = A.Proton.Drive.Find(file.Id)!.Revisions;
+        string[] later = [Secret + " second, and longer", Secret + " third"];
+        for (var i = 0; i < later.Length; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "kept.txt"), later[i]);
+            var wanted = i + 2;
+            await A.WaitUntilAsync(() => onDrive.Count(r => r.State != FakeDrive.RevisionState.Draft) == wanted && a.GetState().Status == OverallStatus.UpToDate, $"version {wanted} on the Drive");
+        }
+
+        // A computer without the folder's key gets no version of it, in any form.
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var locked = Directory.CreateDirectory(B.Folder.Combine("downloads")).FullName;
+        var refused = b.StartDownloadVersion(file.Id, onDrive[0].Id, "kept (first).txt", locked);
+        await B.WaitUntilAsync(() => b.GetState().Transfers.Any(t => t.Id == refused && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "refused without the key");
+        Assert.Equal(ActivityStatus.Failed, b.GetState().Transfers.Single(t => t.Id == refused).Status);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(locked));
+
+        // With the code it syncs the folder, as a second computer of the user's.
+        await b.EnterCodeAsync(code, Ct);
+        var bLocal = Directory.CreateDirectory(B.Folder.Combine("Private on B")).FullName;
+        Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct)).Encrypted);
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "kept.txt")) && File.ReadAllText(Path.Combine(bLocal, "kept.txt")) == later[1], "the third version on B");
+
+        // Listed, the newest first; the first one downloaded comes out in plain, and the file is left as it is.
+        var versions = await a.ListDriveVersionsAsync(file.Id, Ct);
+        Assert.Equal(3, versions.Count);
+        Assert.True(versions[0].Current);
+        var first = versions.Single(v => v.Id == onDrive[0].Id);
+        var downloads = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
+        var fetched = a.StartDownloadVersion(file.Id, first.Id, "kept (first).txt", downloads);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Any(t => t.Id == fetched && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the first version downloaded");
+        Assert.Equal(ActivityStatus.Done, a.GetState().Transfers.Single(t => t.Id == fetched).Status);
+        Assert.Equal(Secret + " first", await File.ReadAllTextAsync(Path.Combine(downloads, "kept (first).txt"), Ct));
+        Assert.Equal(later[1], await File.ReadAllTextAsync(Path.Combine(aLocal, "kept.txt"), Ct));
+
+        // As Proton has that version: nothing of the content shows.
+        var raw = Web.Folder.Combine("raw first version");
+        await web.Browser.DownloadVersionAsync(file.Id, first.Id, raw, null, Ct);
+        Assert.Equal(-1, (await File.ReadAllBytesAsync(raw, Ct)).AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(Secret)));
+
+        // Restored on A: a fourth version on the Drive, encrypted like the others, which reaches A's own folder and B
+        // as any change does. Nothing is held on either.
+        var restored = a.StartRestoreVersion(file.Id, first.Id, "kept.txt");
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Any(t => t.Id == restored && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "restored");
+        Assert.Equal(ActivityStatus.Done, a.GetState().Transfers.Single(t => t.Id == restored).Status);
+        Assert.Equal(4, onDrive.Count(r => r.State != FakeDrive.RevisionState.Draft));
+        await A.WaitUntilAsync(() => File.ReadAllText(Path.Combine(aLocal, "kept.txt")) == Secret + " first", "the restored version in A's folder");
+        await B.WaitUntilAsync(() => File.ReadAllText(Path.Combine(bLocal, "kept.txt")) == Secret + " first", "the restored version on B");
+        Assert.Empty(a.GetState().HeldDriveItems ?? []);
+        Assert.Empty(b.GetState().HeldDriveItems ?? []);
+        var proton = await AsProtonSeesItAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads"));
+        Assert.DoesNotContain(proton.Values, content => content is not null && content.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(Secret)) >= 0);
+        Assert.False(Directory.Exists(A.Paths.RestoreDirectory) && Directory.EnumerateFileSystemEntries(A.Paths.RestoreDirectory).Any());
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
+    [Fact]
     public async Task A_computer_that_never_opened_an_encrypted_folder_shows_it_as_one_at_the_top_of_the_Drive()
     {
         // Seen with two computers on a real account: the second listed the first one's encrypted folder as an ordinary

@@ -251,6 +251,15 @@ public static class Methods
     public const string DeclineMassRemoval = "declineMassRemoval";
     public const string AskAgain = "askAgain";
 
+    /// <summary>The versions the Drive keeps of a file (<see cref="RemoteIdRequest"/>); answers with a list of <see cref="DriveVersionInfo"/>.</summary>
+    public const string ListVersions = "listVersions";
+
+    /// <summary>Downloads one version of a file (<see cref="VersionDownloadRequest"/>); answers with the transfer's number.</summary>
+    public const string DownloadVersion = "downloadVersion";
+
+    /// <summary>Makes an older version of a file its newest again (<see cref="VersionRestoreRequest"/>); answers with the transfer's number.</summary>
+    public const string RestoreVersion = "restoreVersion";
+
     /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
     public const string RetryKeyring = "retryKeyring";
 
@@ -382,3 +391,16 @@ public sealed record MoveRequest(string Id, string NewParentId);
 public sealed record UploadRequest(string LocalPath, string ParentId);
 
 public sealed record DownloadRequest(string Id, string Name, string LocalFolder);
+
+/// <summary>One of the versions the Drive keeps of a file.</summary>
+/// <param name="CreatedUtc">When the Drive says it was made (the server's word).</param>
+/// <param name="StoredBytes">Its size as stored on the Drive: a little more than the file's own.</param>
+/// <param name="Current">Whether it is the file as it is now.</param>
+public sealed record DriveVersionInfo(string Id, DateTime? CreatedUtc, long? StoredBytes, bool Current);
+
+/// <summary>An older version of a file to download beside the others, under a name of its own.</summary>
+public sealed record VersionDownloadRequest(string Id, string VersionId, string Name, string LocalFolder);
+
+/// <summary>An older version of a file to make its newest again.</summary>
+/// <param name="Name">The file's name, for showing what is being restored.</param>
+public sealed record VersionRestoreRequest(string Id, string VersionId, string Name);

@@ -1471,6 +1471,83 @@ public sealed partial class DADriveService : IAsyncDisposable
         });
     }
 
+    // --- Versions of a file
+
+    /// <summary>The versions the Drive keeps of a file, the newest first.</summary>
+    public async Task<IReadOnlyList<DriveVersionInfo>> ListDriveVersionsAsync(string fileId, CancellationToken cancellationToken)
+    {
+        var versions = await Browse(b => b.ListVersionsAsync(fileId, cancellationToken), cancellationToken).ConfigureAwait(false)
+            ?? throw new ServiceException("This Drive keeps no earlier versions of files.");
+
+        return [.. versions.Select(v => new DriveVersionInfo(v.Id, v.CreatedUtc, v.StoredBytes, v.Current))];
+    }
+
+    /// <summary>
+    /// Starts downloading one version of a file into a folder, under a name that is free there; its progress shows in
+    /// the state's transfers. The file on the Drive and in any sync folder is left as it is.
+    /// </summary>
+    public int StartDownloadVersion(string id, string versionId, string name, string localFolder)
+    {
+        ThrowIfBadName(name);
+        var target = Path.Combine(localFolder, name);
+        var browser = Browser();
+
+        return StartTransfer(name, TransferDirection.Download, (progress, ct) =>
+        {
+            if (!Directory.Exists(localFolder))
+            {
+                throw new ServiceException("The folder to download into is not there");
+            }
+
+            if (File.Exists(target) || Directory.Exists(target))
+            {
+                throw new ServiceException($"There is already something called \"{name}\" in that folder");
+            }
+
+            return browser.DownloadVersionAsync(id, versionId, target, progress, ct);
+        });
+    }
+
+    /// <summary>
+    /// Starts making an older version of a file its newest again: the old version is downloaded (and checked, as any
+    /// download is) and put on the Drive as a new version, made and signed now. The versions in between stay, so
+    /// this can itself be undone.
+    /// </summary>
+    /// <remarks>
+    /// Not by asking the Drive to make the old version current, as Proton's web app does. That brings back something
+    /// signed earlier than what every DA Drive of the user's has seen for the file, which is exactly what a server
+    /// rolling a file back looks like: they hold it. A new version is a change like any other, and syncs.
+    /// </remarks>
+    public int StartRestoreVersion(string id, string versionId, string name)
+    {
+        ThrowIfBadName(name);
+        ThrowIfClockHeld();
+        var browser = Browser();
+
+        return StartTransfer(name, TransferDirection.Upload, async (progress, ct) =>
+        {
+            // Plain content, in DA Drive's own folder (cleared at every start), and gone as soon as it has gone up.
+            Directory.CreateDirectory(_paths.RestoreDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var fetched = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
+            try
+            {
+                await browser.DownloadVersionAsync(id, versionId, fetched, new Progress<double>(p => progress.Report(p / 2)), ct).ConfigureAwait(false);
+                await browser.UploadNewVersionAsync(id, fetched, new Progress<double>(p => progress.Report(0.5 + (p / 2))), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(fetched);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("A version downloaded to be restored could not be deleted ({ExceptionType}); it goes at the next start", ex.GetType().Name);
+                }
+            }
+        });
+    }
+
     private static RemovalBrakeOptions BrakeOptions(AppSettings settings) => new()
     {
         Threshold = settings.MassRemovalThreshold,

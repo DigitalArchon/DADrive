@@ -209,6 +209,21 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
             }
 
+            case Methods.ListVersions:
+                return Protocol.ToNode(await service.ListDriveVersionsAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.DownloadVersion:
+            {
+                var request = Params<VersionDownloadRequest>();
+                return JsonValue.Create(service.StartDownloadVersion(request.Id, request.VersionId, request.Name, request.LocalFolder));
+            }
+
+            case Methods.RestoreVersion:
+            {
+                var request = Params<VersionRestoreRequest>();
+                return JsonValue.Create(service.StartRestoreVersion(request.Id, request.VersionId, request.Name));
+            }
+
             case Methods.CancelTransfer:
                 service.CancelTransfer(Params<TransferIdRequest>().Id);
                 return null;

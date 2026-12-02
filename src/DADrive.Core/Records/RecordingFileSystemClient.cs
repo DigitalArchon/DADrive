@@ -18,8 +18,14 @@ internal sealed class RecordingFileSystemClientFactory(IRemoteFileSystemClientFa
 /// was uploaded, as it was read), a rename or move, a removal. Nothing it does can make an operation fail.
 /// </summary>
 /// <param name="records">The records to write to, or null while change records are off (looked up at each change).</param>
-internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records) : FileSystemClientDecoratorBase<string>(inner)
+internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces
 {
+    private readonly Encrypted.IEncryptedPlaces? _places = inner as Encrypted.IEncryptedPlaces;
+
+    /// <summary>Passed down to the layer that knows the encrypted folders; without one, nothing is in an encrypted folder.</summary>
+    public ValueTask<Encrypted.EncryptedFolder?> FolderOfAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        _places is null ? default : _places.FolderOfAsync(info, cancellationToken);
+
     public override async Task<NodeInfo<string>> CreateDirectoryAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
         var made = await base.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);

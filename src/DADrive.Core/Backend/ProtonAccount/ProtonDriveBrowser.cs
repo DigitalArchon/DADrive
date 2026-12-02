@@ -14,10 +14,129 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// to act if it changed in between.
 /// </summary>
 /// <param name="clientAsync">Gives the client once there is a started session to use it with.</param>
+/// <param name="hasNameAsync">Asks whether a folder holds something of a name, without reading the folder.</param>
+/// <param name="versions">Lists and fetches the versions the Drive keeps of a file.</param>
 internal sealed class ProtonDriveBrowser(
     Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync,
-    Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null) : IDriveBrowser
+    Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null,
+    IDriveVersions? versions = null) : IDriveBrowser
 {
+    public async Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken)
+    {
+        if (versions is null)
+        {
+            return null;
+        }
+
+        // The file as it is now first: an item that is held, or not a file, has no versions to offer.
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
+        if (current.Attributes.HasFlag(FileAttributes.Directory))
+        {
+            throw new InvalidOperationException("A folder has no versions");
+        }
+
+        return await versions.ListAsync(fileId, current.RevisionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        if (versions is null)
+        {
+            throw new NotSupportedException("This Drive keeps no versions");
+        }
+
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
+
+        // In an encrypted folder every version is encrypted as the file is: with the folder's key, or not read at all.
+        DADrive.Encryption.FolderKey? key = null;
+        if (client is Encrypted.IEncryptedPlaces places && await places.FolderOfAsync(current, cancellationToken).ConfigureAwait(false) is { } folder)
+        {
+            key = folder.Key ?? throw Encrypted.EncryptedFileSystemClient.LockedHere(fileId);
+        }
+
+        var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+        var created = false;
+        try
+        {
+            await using (var destination = new FileStream(temporary, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous,
+            }))
+            {
+                created = true;
+                if (key is null)
+                {
+                    await versions.DownloadAsync(fileId, versionId, destination, progress, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    try
+                    {
+                        using var decrypting = new DADrive.Encryption.DecryptingWriteStream(destination, key);
+                        await versions.DownloadAsync(fileId, versionId, decrypting, progress, cancellationToken).ConfigureAwait(false);
+
+                        // Only now is it whole: what came before the end is this file's content, but perhaps not all of it.
+                        await decrypting.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (DADrive.Encryption.ContentNotOpenedException)
+                    {
+                        throw Encrypted.EncryptedFileSystemClient.NotMadeHere(fileId);
+                    }
+                }
+
+                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+                destination.Flush(flushToDisk: true);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Never over an existing file: the name must still be free when the download is complete.
+            File.Move(temporary, localFilePath, overwrite: false);
+        }
+        finally
+        {
+            if (created)
+            {
+                File.Delete(temporary);
+            }
+        }
+
+        progress?.Report(1);
+    }
+
+    public async Task UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
+        var file = new FileInfo(localFilePath);
+        var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };
+        var plain = new PlainFile(file);
+
+        // Against the file as it was just looked at: Proton's client refuses if it changed in between.
+        await using var revision = await client.CreateRevisionAsync(
+            current,
+            file.Length,
+            file.LastWriteTimeUtc,
+            tempFileName: null,
+            plain,
+            plain,
+            p => progress?.Report(p.Maximum > 0 ? Math.Clamp(p.Ratio, 0, 1) : 0),
+            cancellationToken).ConfigureAwait(false);
+
+        await using (var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
+        {
+            await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
+        }
+
+        await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
+        progress?.Report(1);
+    }
+
     public async Task<bool?> HasNameAsync(string folderId, string name, CancellationToken cancellationToken)
     {
         if (hasNameAsync is null)

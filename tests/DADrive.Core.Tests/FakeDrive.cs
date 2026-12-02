@@ -209,6 +209,7 @@ internal sealed class FakeDrive
             ("POST", ["drive", "v2", "volumes", VolumeId, "links", var id, "checkAvailableHashes"]) => AvailableHashes(id, json!),
             ("POST", ["drive", "v2", "volumes", VolumeId, "files"]) => CreateFile(json!),
             ("POST", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions"]) => CreateRevision(id, json!),
+            ("GET", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions"]) => RevisionList(id),
             ("GET", ["drive", "v2", "volumes", VolumeId, "links", var id, "revisions", var rev, "verification"]) => Verification(id, rev),
             ("POST", ["drive", "blocks"]) => PrepareBlocks(json!),
             ("PUT", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions", var rev]) => Commit(id, rev, json!),
@@ -872,6 +873,20 @@ internal sealed class FakeDrive
 
         return Ok([]);
     });
+
+    /// <summary>The versions kept of a file: the one it has now and those before it; not one still being uploaded.</summary>
+    private HttpResponseMessage RevisionList(string id) => Get(id, file => Ok(new JsonObject
+    {
+        ["Revisions"] = new JsonArray([.. file.Revisions.Where(r => r.State != RevisionState.Draft).Select(r => (JsonNode)new JsonObject
+        {
+            ["ID"] = r.Id,
+            ["CreateTime"] = r.CreateTime == 0 ? Now() : r.CreateTime,
+            ["Size"] = r.EncryptedSize,
+            ["State"] = (int)r.State,
+            ["ManifestSignature"] = r.ManifestSignature,
+            ["SignatureEmail"] = r.SignatureEmail,
+        })]),
+    }));
 
     private HttpResponseMessage RevisionAnswer(string id, string revisionId, Dictionary<string, string> query) => Get(id, file =>
     {
