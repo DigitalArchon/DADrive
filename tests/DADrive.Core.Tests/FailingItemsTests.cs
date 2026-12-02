@@ -54,6 +54,12 @@ public sealed class FailingItemsTests
         Assert.False(failing.Record(1, "damaged.jpg", failed: true, ended: true, NotAllowed, "Held: this file changed on the disk without being edited. Choose Restore or Keep in DA Drive."));
         Assert.Null(failing.Describe(1));
 
+        // A refusal of DA Drive's own that is asked about nowhere else is said, in its own words, not as "not allowed".
+        Assert.True(failing.Record(2, "Private/put in by mistake.txt", failed: true, ended: true, NotAllowed, "This is an encrypted folder, which is synced only as a sync folder of its own"));
+        Assert.Equal(
+            "An item here is not synced: Private/put in by mistake.txt (it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code). It is tried again every minute or so.",
+            failing.Describe(2));
+
         // One that failed for a lasting reason and now fails for a passing one is about to be synced, not stuck.
         failing.Record(1, "sealed.pdf", failed: true, ended: true, NotAllowed, null);
         Assert.True(failing.Record(1, "sealed.pdf", failed: true, ended: true, FileSystemErrorCode.SharingViolation, null));

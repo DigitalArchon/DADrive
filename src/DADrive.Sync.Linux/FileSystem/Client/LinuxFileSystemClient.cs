@@ -361,7 +361,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive", found);
 
                 // This error code makes the engine leave its records alone and try again later.
-                throw new FileSystemClientException<long>(NeverSynced.Refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.Refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
         }
 

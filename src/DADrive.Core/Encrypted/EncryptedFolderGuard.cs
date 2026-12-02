@@ -463,10 +463,10 @@ internal sealed class EncryptedFolderGuard : IDisposable
 
     /// <summary>As for a held removal: the engine leaves its own records alone and tries again later.</summary>
     private static FileSystemClientException<string> Refused(string? id) =>
-        new("This is an encrypted folder, which is synced only as a sync folder of its own", FileSystemErrorCode.UnauthorizedAccess, id);
+        DADrive.Sync.Safety.Refusal.Of("This is an encrypted folder, which is synced only as a sync folder of its own", FileSystemErrorCode.UnauthorizedAccess, id);
 
     private static FileSystemClientException<string> NotAHeaderFromHere(string? id) =>
-        new($"A file called {FolderHeader.FileName} marks an encrypted folder for DA Drive on every computer: it is not uploaded from a sync folder that is not encrypted", FileSystemErrorCode.UnauthorizedAccess, id);
+        DADrive.Sync.Safety.Refusal.Of($"A file called {FolderHeader.FileName} marks an encrypted folder for DA Drive on every computer: it is not uploaded from a sync folder that is not encrypted", FileSystemErrorCode.UnauthorizedAccess, id);
 
     /// <param name="Encrypted">The folders holding a header.</param>
     /// <param name="Inside">The folders below them.</param>

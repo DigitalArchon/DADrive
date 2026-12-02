@@ -63,7 +63,7 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
             if (_uploadRefusal?.Invoke(info.Id, info.Path) is { } refusal)
             {
                 // As for a held removal: the engine leaves its records alone and tries again later.
-                throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw Refusal.Of(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
 
             return base.OpenFileForReadingAsync(info, cancellationToken);
@@ -88,7 +88,7 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
         {
             if (await _gate.GetLocalReplacementRefusalAsync(_folderId, info.Id, cancellationToken).ConfigureAwait(false) is { } refusal)
             {
-                throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw Refusal.Of(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
 
             return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken)
@@ -116,7 +116,7 @@ public sealed class GuardedLocalFileSystemClientFactory : ILocalFileSystemClient
             if (refusal is not null)
             {
                 // This error code makes the engine leave its own records alone and try the operation again later.
-                throw new FileSystemClientException<long>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw Refusal.Of(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
         }
     }

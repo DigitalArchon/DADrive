@@ -67,7 +67,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             if (!string.IsNullOrEmpty(info.Id)
                 && await _gate.GetRemoteReplacementRefusalAsync(_folderId, info.Id, cancellationToken).ConfigureAwait(false) is { } refusal)
             {
-                throw new FileSystemClientException<string>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw Refusal.Of(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
 
             return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken)
@@ -101,7 +101,7 @@ public sealed class GuardedRemoteFileSystemClientFactory : IRemoteFileSystemClie
             if (refusal is not null)
             {
                 // This error code makes the engine leave its own records alone and try the operation again later.
-                throw new FileSystemClientException<string>(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                throw Refusal.Of(refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
         }
 

@@ -39,7 +39,7 @@ public abstract class EncryptedFolderSyncBase : IDisposable
     /// A folder found away from the top of the Drive is looked at again after two minutes, a header that could not be
     /// put back after five, and a header that is in order every six hours: sooner here.
     /// </summary>
-    private static Sync.FolderSyncOptions Quick(Sync.FolderSyncOptions options) => options with
+    private protected static Sync.FolderSyncOptions Quick(Sync.FolderSyncOptions options) => options with
     {
         EncryptedPlaceRecheck = TimeSpan.FromSeconds(1),
         EncryptedHeaderRetry = TimeSpan.FromSeconds(1),

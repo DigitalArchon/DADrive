@@ -366,7 +366,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         {
             if (!NameCipher.CanEncrypt(info.Name))
             {
-                throw new FileSystemClientException<string>("The name is longer than an encrypted folder can hold, or is not a name", FileSystemErrorCode.InvalidName, info.Id);
+                throw DADrive.Sync.Safety.Refusal.Of("The name is longer than an encrypted folder can hold, or is not a name", FileSystemErrorCode.InvalidName, info.Id);
             }
 
             onDrive = onDrive.WithName(folder.Names.Encrypt(info.Name));
@@ -387,7 +387,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     {
         if (size > ContentFormat.LargestPlainSize)
         {
-            throw new FileSystemClientException<string>("The file is larger than an encrypted folder can hold", FileSystemErrorCode.Unknown, id);
+            throw DADrive.Sync.Safety.Refusal.Of("The file is larger than an encrypted folder can hold", FileSystemErrorCode.Unknown, id);
         }
     }
 
@@ -415,14 +415,14 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     /// <summary>What is said of anything asked of a folder this computer cannot open.</summary>
     internal const string LockedText = "This is an encrypted folder that this computer cannot open (it has no DA Drive code, or not the code the folder was made with): nothing in it can be read or changed from here";
 
-    internal static FileSystemClientException<string> LockedHere(string? id) => new(LockedText, FileSystemErrorCode.UnauthorizedAccess, id);
+    internal static FileSystemClientException<string> LockedHere(string? id) => DADrive.Sync.Safety.Refusal.Of(LockedText, FileSystemErrorCode.UnauthorizedAccess, id);
 
     internal static NodeInfo<string> Held(string? id, string? parentId, bool isFolder) =>
         (isFolder ? NodeInfo<string>.Directory() : NodeInfo<string>.File()).WithId(id).WithParentId(parentId).AsHeld();
 
     /// <summary>"Try again later": the engine leaves its own records as they are, and nothing is written or removed.</summary>
     internal static FileSystemClientException<string> NotMadeHere(string? id) =>
-        new("The item was not made by DA Drive for this encrypted folder, or was changed since", FileSystemErrorCode.IntegrityFailure, id);
+        DADrive.Sync.Safety.Refusal.Of("The item was not made by DA Drive for this encrypted folder, or was changed since", FileSystemErrorCode.IntegrityFailure, id);
 
     private async ValueTask<EncryptedFolder?> OfNewChildAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
         info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, toChange: true, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
@@ -483,7 +483,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             : from;
         if (from?.RootId != to?.RootId)
         {
-            throw new FileSystemClientException<string>(
+            throw DADrive.Sync.Safety.Refusal.Of(
                 "An item cannot be moved into or out of an encrypted folder: it would be left in the wrong form there",
                 FileSystemErrorCode.UnauthorizedAccess,
                 info.Id);

@@ -33,7 +33,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     /// <returns>Whether what the folder says may have changed.</returns>
     public bool Record(int folderId, string path, bool failed, bool ended, FileSystemErrorCode code, string? message)
     {
-        var why = failed && !Failures.IsOwnRefusal(message) ? Lasting(code) : null;
+        var why = !failed ? null : Failures.IsOwnRefusal(message) ? OwnLasting(message!) : Lasting(code);
         lock (_lock)
         {
             if (why is not null)
@@ -101,6 +101,23 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? $"An item here is not synced: {path} ({why}). It is tried again every minute or so."
             : $"{failing.Count} items here are not synced, {path} among them ({why}). They are tried again every minute or so.";
     }
+
+    /// <summary>
+    /// Why, for a refusal of DA Drive's own that the user is asked about nowhere else and that stays until they do
+    /// something about the item; null for the holds that have their own question (a damaged file, many removals).
+    /// </summary>
+    private static string? OwnLasting(string message) =>
+        message.Contains("This is an encrypted folder, which is synced only as a sync folder of its own", StringComparison.Ordinal)
+            ? "it is in an encrypted folder, which is synced only as a sync folder of its own, with your DA Drive code"
+        : message.Contains("marks an encrypted folder for DA Drive on every computer", StringComparison.Ordinal)
+            ? "a file of that name marks an encrypted folder, and is not uploaded from a folder that is not one"
+        : message.Contains("The name is longer than an encrypted folder can hold", StringComparison.Ordinal)
+            ? "its name is longer than an encrypted folder can hold"
+        : message.Contains("The file is larger than an encrypted folder can hold", StringComparison.Ordinal)
+            ? "it is larger than an encrypted folder can hold"
+        : message.Contains(Encrypted.EncryptedFileSystemClient.LockedText, StringComparison.Ordinal)
+            ? "it is in an encrypted folder that this computer cannot open"
+        : null;
 
     /// <summary>Why, for a failure that does not pass by itself; null for one that does, or that is told of elsewhere.</summary>
     private static string? Lasting(FileSystemErrorCode code) => code switch

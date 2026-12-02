@@ -64,6 +64,18 @@ internal sealed class FakeDrive
 
     public Node? Find(string id) => _nodes.GetValueOrDefault(id);
 
+    /// <summary>Every item on the Drive, as it is now.</summary>
+    public IReadOnlyList<Node> All
+    {
+        get
+        {
+            lock (_nodes)
+            {
+                return [.. _nodes.Values];
+            }
+        }
+    }
+
     /// <summary>The active item of that name in the folder, by the name's hash (names themselves are encrypted).</summary>
     public IEnumerable<Node> ChildrenOf(string parentId) => _order.Where(n => n.ParentId == parentId && n.State == LinkState.Active);
 
