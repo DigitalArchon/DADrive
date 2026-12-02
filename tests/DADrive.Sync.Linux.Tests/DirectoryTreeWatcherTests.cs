@@ -547,6 +547,68 @@ public sealed class DirectoryTreeWatcherTests
     }
 
     [Fact]
+    public async Task A_name_that_is_not_text_made_while_watching_is_told_of_until_it_is_gone_or_renamed()
+    {
+        using var folder = new TestFolder();
+        var root = Directory.CreateDirectory(folder.Combine("root")).FullName;
+        Directory.CreateDirectory(Path.Combine(root, "old letters"));
+        var skipped = new DADrive.Sync.Linux.FileSystem.SkippedEntries(root);
+        var events = new List<WatcherEvent>();
+        using var watcher = new DirectoryTreeWatcher(
+            root,
+            batch =>
+            {
+                lock (events)
+                {
+                    events.AddRange(batch);
+                }
+            },
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            onUnnamable: skipped.NamesChanged);
+        watcher.Start();
+        await watcher.Ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Null(skipped.Describe());
+
+        // The engine is told nothing of such a file (its names cannot hold the name), so no listing would count it.
+        Shell("touch \"$1/old letters/$(printf 'caf\\351.txt')\"", root);
+        await SaysAsync("A name here is not valid text (UTF-8), so it is not synced: it is in old letters.");
+        Shell("touch \"$1/$(printf 'na\\357ve')\"", root);
+        await SaysAsync("2 names here are not valid text (UTF-8), so they are not synced; one is at the top of this folder.");
+        lock (events)
+        {
+            Assert.DoesNotContain(events, e => e.Change is WatcherChange.CreatedOrMovedTo);
+        }
+
+        // Given a name that is text, it is a file like any other from then on; removed, it is no longer told of.
+        Shell("mv \"$1/$(printf 'na\\357ve')\" \"$1/naive\"", root);
+        await SaysAsync("A name here is not valid text (UTF-8), so it is not synced: it is in old letters.");
+        lock (events)
+        {
+            Assert.Contains(events, e => e.Change is WatcherChange.CreatedOrMovedTo && e.Name == "naive");
+        }
+
+        Shell("rm \"$1/old letters/$(printf 'caf\\351.txt')\"", root);
+        await SaysAsync(null);
+
+        async Task SaysAsync(string? wanted)
+        {
+            var start = Stopwatch.GetTimestamp();
+            while (skipped.Describe() != wanted)
+            {
+                Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(15), $"still said: {skipped.Describe() ?? "nothing"}");
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            }
+        }
+
+        static void Shell(string command, string argument)
+        {
+            using var process = Process.Start("bash", ["-c", command, "_", argument]);
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+        }
+    }
+
+    [Fact]
     public void A_folder_that_does_not_exist_cannot_be_watched()
     {
         using var folder = new TestFolder();

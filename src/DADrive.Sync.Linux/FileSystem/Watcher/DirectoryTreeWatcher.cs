@@ -76,6 +76,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
     private readonly string _rootPath;
+    private readonly Action<string>? _onUnnamable;
     private readonly long _expectedRootId;
     private readonly Action<IReadOnlyList<WatcherEvent>> _onEvents;
     private readonly ILogger _logger;
@@ -100,6 +101,9 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// </summary>
     private readonly FurtherNames _furtherNames;
     private readonly HashSet<long> _touchedDirectories = [];
+
+    /// <summary>The folders in which something with a name that is not valid UTF-8 came, went or changed since the last flush.</summary>
+    private readonly HashSet<long> _unnamableIn = [];
     private readonly List<WatcherEvent> _batch = [];
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -116,8 +120,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// With an ID given, <see cref="Start"/> fails with ESTALE if the path leads to another folder.
     /// </param>
     /// <param name="furtherNames">Where the further names of files with several are kept, for the file client too.</param>
-    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger, long expectedRootId = 0, FurtherNames? furtherNames = null)
+    /// <param name="onUnnamable">
+    /// Told the full path of a folder in which something with a name that is not valid UTF-8 came, went or changed.
+    /// Called on the watcher's own thread: it must not wait.
+    /// </param>
+    public DirectoryTreeWatcher(string rootPath, Action<IReadOnlyList<WatcherEvent>> onEvents, ILogger logger, long expectedRootId = 0, FurtherNames? furtherNames = null, Action<string>? onUnnamable = null)
     {
+        _onUnnamable = onUnnamable;
         _rootPath = rootPath;
         _onEvents = onEvents;
         _logger = logger;
@@ -468,7 +477,16 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                             }
                             catch (ArgumentException)
                             {
-                                // A name that is not valid UTF-8: the entry is treated as not being there.
+                                // A name that is not valid UTF-8: the entry is treated as not being there, and the
+                                // folder it is in is told of, so that the user can be.
+                                if (raw.UnnamableIn == 0)
+                                {
+                                    raw.UnnamableIn = id;
+                                }
+                                else
+                                {
+                                    raw.UnnamableInOther = id;
+                                }
                             }
                         }
                     }
@@ -512,6 +530,15 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         {
             // Only the root is marked for these: it was renamed, moved or deleted.
             return CheckRootIsInPlace();
+        }
+
+        if (raw.UnnamableIn != 0)
+        {
+            _unnamableIn.Add(raw.UnnamableIn);
+            if (raw.UnnamableInOther != 0)
+            {
+                _unnamableIn.Add(raw.UnnamableInOther);
+            }
         }
 
         if (raw.TargetId == 0)
@@ -1304,6 +1331,33 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _batch.Add(watcherEvent);
     }
 
+    /// <summary>
+    /// Tells of the folders in which a name that is not valid UTF-8 was seen. Such an entry is no event for the engine
+    /// (its names cannot hold it), so without this nothing would say that it is there and not synced.
+    /// </summary>
+    private void ReportUnnamable()
+    {
+        foreach (var id in _unnamableIn)
+        {
+            if (_onUnnamable is null || _stopping || !_directories.TryGetValue(id, out var directory))
+            {
+                continue;
+            }
+
+            var path = directory == _root ? _rootPath : Path.Combine(_rootPath, RelativePath(directory, string.Empty).TrimEnd('/'));
+            try
+            {
+                _onUnnamable(path);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError("A listener of the folder watcher failed: {ExceptionType}", ex.GetType().Name);
+            }
+        }
+
+        _unnamableIn.Clear();
+    }
+
     private void Flush()
     {
         if (_touchedDirectories.Count > 0)
@@ -1312,6 +1366,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         }
 
         _furtherNames.SaveOwnIfChanged();
+
+        if (_unnamableIn.Count > 0)
+        {
+            ReportUnnamable();
+        }
 
         if (_batch.Count == 0)
         {
@@ -1364,6 +1423,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         public Location Directory;
         public Location OldLocation;
         public Location NewLocation;
+
+        /// <summary>The folders in which this event names something by a name that is not valid UTF-8 (0: none).</summary>
+        public long UnnamableIn;
+        public long UnnamableInOther;
     }
 
     private sealed class WatchedDirectory

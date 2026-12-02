@@ -9,4 +9,11 @@ internal interface IWatchingObserver
     void WatchingStopped(string problem);
 
     void WatchingResumed();
+
+    /// <summary>
+    /// Something with a name that is not valid UTF-8 came, went or changed in a folder. The engine is not told of it
+    /// (its names cannot hold such a name), so this is what says that it is there and not synced. Must not wait.
+    /// </summary>
+    /// <param name="folderPath">The folder's full path.</param>
+    void UnnamableSeen(string folderPath);
 }

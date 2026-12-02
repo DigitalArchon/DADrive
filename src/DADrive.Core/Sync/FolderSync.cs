@@ -442,6 +442,8 @@ public sealed class FolderSync : IAsyncDisposable
         public void WatchingStopped(string problem) => owner.WatchingProblem?.Invoke(owner, problem);
 
         public void WatchingResumed() => owner.WatchingProblem?.Invoke(owner, null);
+
+        public void UnnamableSeen(string folderPath) => owner._skipped?.NamesChanged(folderPath);
     }
 
     /// <summary>

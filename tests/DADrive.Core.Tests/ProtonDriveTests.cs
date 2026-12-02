@@ -158,6 +158,45 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_whose_name_is_not_text_made_while_syncing_is_said_on_the_folder_not_passed_over_in_silence()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        Directory.CreateDirectory(Path.Combine(local, "from the old disk"));
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.Null(service.GetState().Folders.Single().NotSynced);
+
+        // Named in Latin-1, as on a disk from an older system: the Drive's names are text, so it cannot go up. Seen on
+        // a real account: the folder said "up to date" and nothing else, with the file on no other computer.
+        Shell("touch \"$1/from the old disk/$(printf 'r\\351sum\\351.txt')\"", local);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "from the old disk", "resume.txt"), "one that can go up");
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().NotSynced == "A name here is not valid text (UTF-8), so it is not synced: it is in from the old disk.",
+            "the name that is not text said on the folder");
+        await _drive.WaitUntilAsync(
+            async () => (await service.ListDriveAsync(remote, Ct)).SingleOrDefault(f => f.Name == "from the old disk") is { } folder
+                && (await service.ListDriveAsync(folder.Id, Ct)).Select(f => f.Name).SequenceEqual(["resume.txt"]),
+            "the file beside it on the Drive, alone");
+
+        // Renamed to a name that is text, it goes up as any file does, and there is nothing more to say.
+        Shell("mv \"$1/from the old disk/$(printf 'r\\351sum\\351.txt')\" \"$1/from the old disk/résumé.txt\"", local);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced is null, "nothing left out");
+        await _drive.WaitUntilAsync(
+            async () => (await service.ListDriveAsync((await service.ListDriveAsync(remote, Ct)).Single().Id, Ct)).Any(f => f.Name == "résumé.txt"),
+            "the renamed file on the Drive");
+        Assert.Empty(_drive.Proton.Unexpected);
+
+        static void Shell(string command, string argument)
+        {
+            using var process = System.Diagnostics.Process.Start("bash", ["-c", command, "_", argument]);
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+        }
+    }
+
+    [Fact]
     public async Task Without_a_keyring_it_says_why_in_plain_words_and_tries_again_only_when_asked()
     {
         // A sign-in made while the keyring worked, kept in the vault.

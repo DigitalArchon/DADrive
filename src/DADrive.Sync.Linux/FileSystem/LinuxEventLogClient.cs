@@ -85,7 +85,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private DirectoryTreeWatcher StartWatcher(IRootDirectory<long> rootDirectory)
     {
         DirectoryTreeWatcher? watcher = null;
-        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames);
+        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder));
         try
         {
             watcher.Start();

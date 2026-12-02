@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using DADrive.Sync.Linux.Interop;
+
 namespace DADrive.Sync.Linux.FileSystem;
 
 /// <summary>
@@ -15,6 +17,8 @@ internal sealed class SkippedEntries
     private readonly Lock _lock = new();
     private readonly Dictionary<string, (string[] Unreadable, int BadNames)> _byFolder = new(StringComparer.Ordinal);
     private readonly string _root;
+    private readonly HashSet<string> _counting = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _changedWhileCounting = new(StringComparer.Ordinal);
 
     /// <param name="root">The sync folder's path: what is described is relative to it.</param>
     public SkippedEntries(string root)
@@ -23,6 +27,9 @@ internal sealed class SkippedEntries
     }
 
     public event EventHandler? Changed;
+
+    /// <summary>How long names that came together are waited for before a folder is counted.</summary>
+    public TimeSpan Settle { get; init; } = TimeSpan.FromMilliseconds(200);
 
     /// <summary>A folder was listed: what it left out, replacing what an earlier listing of it did.</summary>
     /// <param name="folderPath">The folder's full path.</param>
@@ -52,6 +59,71 @@ internal sealed class SkippedEntries
         if (changed)
         {
             Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Something with a name that is not valid UTF-8 came, went or changed in a folder (the watcher saw it; the engine
+    /// is not told, so no listing follows). The folder's such names are counted again, shortly and not on the caller's
+    /// thread: many may come at once, as when an old archive is unpacked, and they are counted together.
+    /// </summary>
+    /// <param name="folderPath">The folder's full path.</param>
+    public void NamesChanged(string folderPath)
+    {
+        lock (_lock)
+        {
+            if (!_counting.Add(folderPath))
+            {
+                _changedWhileCounting.Add(folderPath);
+
+                return;
+            }
+        }
+
+        _ = Task.Run(() => CountAsync(folderPath));
+    }
+
+    private async Task CountAsync(string folderPath)
+    {
+        while (true)
+        {
+            await Task.Delay(Settle).ConfigureAwait(false);
+            lock (_lock)
+            {
+                _changedWhileCounting.Remove(folderPath);
+            }
+
+            var badNames = 0;
+            try
+            {
+                using var directory = LinuxFs.OpenDirectoryBelow(_root, folderPath);
+                LinuxFs.ReadNames(directory, () => badNames++);
+            }
+            catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // The folder has gone, or may no longer be read: nothing in it is counted. If it is still there, its
+                // next listing says what it leaves out.
+                badNames = 0;
+            }
+
+            string[] unreadable;
+            lock (_lock)
+            {
+                var folder = Path.GetRelativePath(_root, folderPath);
+                unreadable = _byFolder.GetValueOrDefault(folder == "." ? string.Empty : folder).Unreadable ?? [];
+            }
+
+            Listed(folderPath, unreadable, badNames);
+
+            lock (_lock)
+            {
+                if (!_changedWhileCounting.Contains(folderPath))
+                {
+                    _counting.Remove(folderPath);
+
+                    return;
+                }
+            }
         }
     }
 
