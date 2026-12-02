@@ -41,6 +41,13 @@ public sealed partial class DADriveService
                 throw new ServiceException("This computer already has your DA Drive code. Show it to copy it to another computer.");
             }
 
+            // An encrypted folder set up here was made with a code: a new one opens nothing of it, and would be shown
+            // (and written on the recovery sheet) as the code of a folder it cannot open.
+            if (HasEncryptedFolders)
+            {
+                throw new ServiceException("An encrypted folder is set up on this computer, so you already have a DA Drive code: the one that folder was made with. Paste that code here (from another of your computers, or from your recovery sheet). A new code would not open the folder.");
+            }
+
             var code = DADriveCode.New();
             KeepCode(code, backend);
             shown = code.ToString();

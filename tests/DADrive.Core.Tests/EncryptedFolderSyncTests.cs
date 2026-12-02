@@ -772,6 +772,43 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task The_code_gone_from_a_computer_that_syncs_an_encrypted_folder_the_folder_syncs_on_and_only_its_own_code_is_taken_again()
+    {
+        var (a, aLocal, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var header = FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!;
+        await a.DisposeAsync();
+
+        // Seen on a real account: the code is no longer kept here (its two items are gone from the vault), the
+        // folder's own key still is.
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(A.Keyring, A.Paths.VaultDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        vault.Delete("code-secret");
+        vault.Delete("code-account");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "made without the code.txt"), Secret + "made without the code");
+
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _a = a;
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, header));
+        await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("made without the code.txt")), "the file up, encrypted as before");
+        Assert.DoesNotContain(await web.Browser.ListAsync(folder.RemoteFolderId, Ct), i => i.Name.Contains("made", StringComparison.Ordinal));
+        Assert.False(a.GetState().Code!.Held);
+        Assert.Null(a.GetState().Folders.Single().Problem);
+
+        // "Create a code" is what the page offers a computer without one. A new code would not open this folder, and
+        // would be shown and printed as its code: refused, and so is another code pasted.
+        Assert.Contains("the one that folder was made with", (await Assert.ThrowsAsync<ServiceException>(() => a.CreateCodeAsync(Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("does not open the encrypted folders set up on this computer", (await Assert.ThrowsAsync<ServiceException>(() => a.EnterCodeAsync(DADriveCode.New().ToString(), Ct))).Message, StringComparison.Ordinal);
+        Assert.False(a.GetState().Code!.Held);
+
+        // Its own code is taken, and is the one shown from then on.
+        await a.EnterCodeAsync(code, Ct);
+        Assert.True(a.GetState().Code!.Held);
+        Assert.Equal(code, a.ShowCode());
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task Without_its_key_and_without_a_header_that_gives_it_an_encrypted_folder_is_not_synced_and_never_as_a_plain_one()
     {
