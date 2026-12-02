@@ -135,14 +135,29 @@ internal sealed class ProtonDriveHarness : IDisposable
         }
     }
 
-    /// <summary>A file with a modification time a minute ago, so the engine does not hold it back as just changed.</summary>
+    /// <summary>
+    /// A file with a modification time a minute ago, so the engine does not hold it back as just changed. It is
+    /// written elsewhere and moved into place, as an editor saves: the sync folder sees it once, complete. Written
+    /// in place and given its time afterwards, the engine is already uploading it by then, drops that upload because
+    /// the file changed under it, and does not look again for a minute.
+    /// </summary>
     public static async Task WriteOldAsync(string path, string text) => await WriteOldAsync(path, System.Text.Encoding.UTF8.GetBytes(text));
 
     public static async Task WriteOldAsync(string path, byte[] content)
     {
-        await File.WriteAllBytesAsync(path, content, Ct);
-        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
+        var staged = Path.Combine(Staging.Value, Guid.NewGuid().ToString("N"));
+        await File.WriteAllBytesAsync(staged, content, Ct);
+        File.SetLastWriteTimeUtc(staged, DateTime.UtcNow.AddMinutes(-1));
+        File.Move(staged, path, overwrite: true);
     }
+
+    /// <summary>Beside the tests' folders, so on their file system (a move, not a copy) and in no sync folder.</summary>
+    private static readonly Lazy<string> Staging = new(() =>
+    {
+        using var probe = new TestFolder();
+
+        return Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(probe.Path)!, $".staged-{Environment.ProcessId}")).FullName;
+    });
 
     private ProtonApiSettings Settings() => new()
     {
