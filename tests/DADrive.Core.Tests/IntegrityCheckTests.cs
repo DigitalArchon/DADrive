@@ -81,18 +81,20 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
     [Fact]
     public async Task Most_files_gone_at_once_are_forgotten_only_when_the_next_pass_finds_the_same()
     {
+        // Passes only when asked for here: on a timer, one already under way while the files go is the first to find
+        // them gone, and the pass waited for next is then the second.
         Files("a", 25);
-        await StartAndWaitForRecordsAsync(25);
+        await StartAndWaitForRecordsAsync(25, interval: TimeSpan.FromDays(1));
 
         foreach (var file in Directory.GetFiles(Path.Combine(Root, "a")).Order().Take(20))
         {
             File.Delete(file);
         }
 
-        await NextPassAsync();
+        await PassNowAsync();
         Assert.Equal(25, _records.Count);
 
-        await NextPassAsync();
+        await PassNowAsync();
         Assert.Equal(5, _records.Count);
     }
 
@@ -168,7 +170,7 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         }
     }
 
-    private async Task StartAndWaitForRecordsAsync(int count)
+    private async Task StartAndWaitForRecordsAsync(int count, TimeSpan? interval = null)
     {
         _check = new IntegrityCheck(
             Root,
@@ -176,7 +178,7 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
             new IntegrityCheckOptions
             {
                 StartDelay = TimeSpan.Zero,
-                Interval = TimeSpan.FromMilliseconds(300),
+                Interval = interval ?? TimeSpan.FromMilliseconds(300),
                 Recheck = TimeSpan.FromMilliseconds(100),
                 BytesPerSecond = 0,
                 OnBattery = () => false,
@@ -192,6 +194,19 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         {
             Assert.True(start.Elapsed < Wait, $"{_records.Count} records of {count}");
             await Task.Delay(50, Ct);
+        }
+    }
+
+    /// <summary>One pass, begun now and waited for to its end; for a check started with an interval it never reaches.</summary>
+    private async Task PassNowAsync()
+    {
+        Assert.Null(_records.PassStartedUtc);
+        _records.MakePassDue();
+        var start = Stopwatch.StartNew();
+        while (_records.LastPassFinishedUtc is null || _records.PassStartedUtc is not null)
+        {
+            Assert.True(start.Elapsed < Wait, "no pass finished");
+            await Task.Delay(20, Ct);
         }
     }
 
