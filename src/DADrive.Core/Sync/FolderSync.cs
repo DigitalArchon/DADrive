@@ -61,6 +61,9 @@ public sealed record FolderSyncOptions
     /// <summary>How often a sync folder that is not where it was is looked for again; ten seconds if not given.</summary>
     public TimeSpan? MissingLookEvery { get; init; }
 
+    /// <summary>How often the Drive is asked whether a sync folder's Drive folder, found gone from the Drive, is back; two minutes if not given.</summary>
+    public TimeSpan? DriveFolderLookEvery { get; init; }
+
     /// <summary>Runs before a folder's engine starts, given the folder's path: tests put a disk that does not answer here.</summary>
     internal Func<string, Task>? BeforeEngineStart { get; init; }
 
@@ -166,6 +169,12 @@ public sealed class FolderSync : IAsyncDisposable
     public event EventHandler? RootGone;
 
     /// <summary>
+    /// The folder on the Drive that this one is synced with is gone from the Drive: deleted there, or moved to the
+    /// Drive's trash. Said by Proton's engine, which does nothing more with the pair from then on.
+    /// </summary>
+    public event EventHandler? DriveFolderGone;
+
+    /// <summary>
     /// Raised when changes in the folder stop being noticed (watching it failed), with why; and with null when
     /// watching it has started again.
     /// </summary>
@@ -248,7 +257,7 @@ public sealed class FolderSync : IAsyncDisposable
 
         var userService = _userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
-        var rootDeletion = new RootDeletionReporter(_ => RootGone?.Invoke(this, EventArgs.Empty));
+        var rootDeletion = new RootDeletionReporter(_ => DriveFolderGone?.Invoke(this, EventArgs.Empty));
         var none = new NoTelemetry();
         var nothing = new NoFileExtras();
 

@@ -137,4 +137,59 @@ public sealed class NotSyncedTests : IDisposable
             Assert.Empty(_drive.Proton.Unexpected);
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_sync_folders_Drive_folder_moved_to_the_trash_is_said_nothing_is_removed_here_and_it_syncs_again_once_restored(bool whileStopped)
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        for (var i = 0; i < 5; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"paper {i}.txt"), $"paper {i}");
+        }
+
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 5 && service.GetState().Status == OverallStatus.UpToDate, "all five up");
+
+        // Not from the Drive page here: what is synced on this computer is not thrown away there with one click.
+        Assert.Contains("is synced with", (await Assert.ThrowsAsync<ServiceException>(() => service.TrashDriveItemAsync(remote, Ct))).Message, StringComparison.Ordinal);
+
+        // From Proton's web app, then; with DA Drive running, or while it is not.
+        var web = await _drive.SignInAsync();
+        if (whileStopped)
+        {
+            await service.DisposeAsync();
+        }
+
+        await web.Browser.TrashAsync(remote, Ct);
+        if (whileStopped)
+        {
+            service = await _drive.StartServiceAsync(signIn: false);
+        }
+
+        await using var _ = service;
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem?.Contains("is no longer there", StringComparison.Ordinal) == true, "the folder saying its Drive folder is gone");
+        var shown = service.GetState().Folders.Single();
+        Assert.Equal(FolderStatus.Missing, shown.Status);
+        Assert.Contains("Nothing is removed from this computer", shown.Problem, StringComparison.Ordinal);
+        Assert.Equal(OverallStatus.NeedsAttention, service.GetState().Status);
+
+        // A file made meanwhile stays here; nothing is removed here; and it goes on saying so (it is asked again
+        // several times in this second).
+        await File.WriteAllTextAsync(Path.Combine(local, "made meanwhile.txt"), "made meanwhile", Ct);
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        Assert.Equal(6, Directory.GetFiles(local).Length);
+        Assert.Contains("is no longer there", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+
+        // Restored from the trash: it syncs again by itself, with what was made meanwhile.
+        _drive.Proton.Drive.Find(remote)!.State = FakeDrive.LinkState.Active;
+        await _drive.WaitUntilAsync(
+            async () => service.GetState().Folders.Single() is { Problem: null } && (await service.ListDriveAsync(remote, Ct)).Count == 6,
+            "the folder syncing again once its Drive folder is back");
+        Assert.Equal(6, Directory.GetFiles(local).Length);
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
 }

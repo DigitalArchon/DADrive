@@ -114,6 +114,7 @@ internal sealed class ProtonDriveHarness : IDisposable
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
                 EventsPollingInterval = TimeSpan.FromSeconds(1),
                 MissingLookEvery = TimeSpan.FromMilliseconds(300),
+                DriveFolderLookEvery = TimeSpan.FromMilliseconds(500),
                 Integrity = Integrity,
                 Records = Records,
             }));

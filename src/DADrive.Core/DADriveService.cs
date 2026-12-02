@@ -38,6 +38,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>The most folders that failed to list kept track of, over all sync folders.</summary>
     private const int ListingFailuresKept = 1000;
 
+    private const string DriveFolderGoneText = "The folder on your Drive that this one is synced with is no longer there: it was deleted on the Drive, or moved to the Drive's trash. Nothing is removed from this computer because of that. Restore it from the trash in Proton's web app and syncing goes on by itself, or remove this folder from the list.";
+
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
 
@@ -123,6 +125,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>The sync folders that are not where they were and are being looked for (<see cref="StartWhenBackAsync"/>).</summary>
     private readonly HashSet<int> _awaitedBack = [];
+
+    /// <summary>The sync folders whose Drive folder is gone from the Drive and is being asked for (<see cref="StartWhenOnDriveAgainAsync"/>).</summary>
+    private readonly HashSet<int> _awaitedOnDrive = [];
 
     /// <summary>Engines whose folder went away before they were taken into use: stopped as soon as they are.</summary>
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FolderSync, object> _goneEarly = [];
@@ -1448,8 +1453,17 @@ public sealed partial class DADriveService : IAsyncDisposable
         await Changing(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task TrashDriveItemAsync(string id, CancellationToken cancellationToken) =>
-        Changing(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+    public async Task TrashDriveItemAsync(string id, CancellationToken cancellationToken)
+    {
+        // What a sync folder here is synced with is not thrown away with one click on the Drive page: the folder
+        // would stop syncing, with its files left here and their copies in the trash.
+        if (_folders.Folders.FirstOrDefault(f => f.RemoteFolderId == id) is { } synced)
+        {
+            throw new ServiceException($"That Drive folder is synced with {synced.LocalPath} on this computer. To throw it away, take the folder off the list of sync folders first (Folders page).");
+        }
+
+        await Changing(async b => { await b.TrashAsync(id, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// What says whether a path may be uploaded: a regular file. A test that needs a file whose reading never answers
@@ -2878,6 +2892,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             return new PreparedEngine(folder, null, null, Started: false, InPlace: false, null);
         }
 
+        // Proton's engine starts on a folder that is in the Drive's trash as on any other, and then says nothing and
+        // syncs nothing: asked first, and said.
+        if (await DriveFolderStateAsync(folder.RemoteFolderId, backend, cancellationToken).ConfigureAwait(false) == DriveFolderState.Gone)
+        {
+            return new PreparedEngine(folder, null, null, Started: false, InPlace: true, null, DriveFolderGoneText);
+        }
+
         // A sync folder set up as encrypted is never synced as a plain one: without its key, or away from the top of
         // the Drive, it is not synced at all, and its card says why.
         EncryptedFolder? encrypted = null;
@@ -2961,6 +2982,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             OnChanged();
         };
         engine.RootGone += (_, _) => _ = Task.Run(() => StopWhereGoneAsync(folder.Id, engine));
+        engine.DriveFolderGone += (_, _) => _ = Task.Run(() => StopWhereDriveFolderGoneAsync(folder.Id, engine));
 
         bool started;
         try
@@ -2999,7 +3021,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             lock (_lock)
             {
-                if (prepared.Problem is { } why)
+                if (prepared.Problem == DriveFolderGoneText)
+                {
+                    SayDriveFolderGone(folder.Id);
+                }
+                else if (prepared.Problem is { } why)
                 {
                     _folderProblems[folder.Id] = (why, Missing: false);
                 }
@@ -3216,12 +3242,178 @@ public sealed partial class DADriveService : IAsyncDisposable
         lock (_lock)
         {
             var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
-            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && problem.Missing)
+            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && problem.Message == NotInPlace)
             {
                 return folder;
             }
 
             _awaitedBack.Remove(folderId);
+
+            return null;
+        }
+    }
+
+    /// <summary>How long the Drive is given to say whether a sync folder's Drive folder is there.</summary>
+    private static readonly TimeSpan DriveFolderAskLimit = TimeSpan.FromSeconds(10);
+
+    private enum DriveFolderState
+    {
+        There,
+
+        /// <summary>Deleted on the Drive, or in its trash.</summary>
+        Gone,
+
+        /// <summary>The Drive did not say. Never taken for either of the others.</summary>
+        Unknown,
+    }
+
+    /// <summary>Whether a sync folder's Drive folder is on the Drive, asked of the Drive with a limit.</summary>
+    private async Task<DriveFolderState> DriveFolderStateAsync(string remoteFolderId, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(DriveFolderAskLimit);
+            await RawClient(backend).GetInfoAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), limit.Token)
+                .WaitAsync(DriveFolderAskLimit + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+
+            return DriveFolderState.There;
+        }
+        catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
+        {
+            return DriveFolderState.Gone;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Whether a sync folder's Drive folder is there could not be asked: {ExceptionType}", ex.GetType().Name);
+
+            return DriveFolderState.Unknown;
+        }
+    }
+
+    /// <summary>
+    /// Says that a sync folder's Drive folder is gone from the Drive, and has the Drive asked now and then whether it
+    /// is back. Called holding <see cref="_lock"/>.
+    /// </summary>
+    private void SayDriveFolderGone(int folderId)
+    {
+        _folderProblems[folderId] = (DriveFolderGoneText, Missing: true);
+        if (_awaitedOnDrive.Add(folderId))
+        {
+            _ = Task.Run(() => StartWhenOnDriveAgainAsync(folderId));
+        }
+    }
+
+    /// <summary>
+    /// The Drive folder a sync folder is synced with was deleted on the Drive or moved to its trash, while syncing:
+    /// the folder says so and its engine is stopped. Nothing is removed from this computer. It syncs again once the
+    /// folder is back on the Drive (<see cref="StartWhenOnDriveAgainAsync"/>).
+    /// </summary>
+    private async Task StopWhereDriveFolderGoneAsync(int folderId, FolderSync engine)
+    {
+        _logger.LogWarning("The Drive folder of sync folder {FolderId} is gone from the Drive; it is not synced until it is back", folderId);
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            lock (_lock)
+            {
+                if (_engines.GetValueOrDefault(folderId) != engine)
+                {
+                    return;
+                }
+            }
+
+            await StopEngineAsync(folderId, driveFolderGone: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Asks the Drive every couple of minutes whether a sync folder's Drive folder, found gone, is back (restored from
+    /// the trash), and starts syncing the folder once it is. Ends when the folder syncs, is paused or is taken off
+    /// the list.
+    /// </summary>
+    private async Task StartWhenOnDriveAgainAsync(int folderId)
+    {
+        var every = _folderOptions.DriveFolderLookEvery ?? TimeSpan.FromMinutes(2);
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(every, _stopping.Token).ConfigureAwait(false);
+                if (StillAwaitedOnDrive(folderId) is not { } folder)
+                {
+                    return;
+                }
+
+                if (_backend is not { } backend || !_backendReady
+                    || await DriveFolderStateAsync(folder.RemoteFolderId, backend, _stopping.Token).ConfigureAwait(false) != DriveFolderState.There)
+                {
+                    continue;
+                }
+
+                await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                try
+                {
+                    if (StillAwaitedOnDrive(folderId) is not { } now)
+                    {
+                        return;
+                    }
+
+                    _logger.LogInformation("The Drive folder of sync folder {FolderId} is on the Drive again", folderId);
+                    lock (_lock)
+                    {
+                        _folderProblems.Remove(folderId);
+                    }
+
+                    await StartEngineAsync(now, _stopping.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _changes.Release();
+                }
+
+                OnChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_lock)
+            {
+                _awaitedOnDrive.Remove(folderId);
+            }
+
+            if (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("Asking for the Drive folder of sync folder {FolderId} failed: {ExceptionType}", folderId, ex.GetType().Name);
+            }
+        }
+    }
+
+    private SyncFolder? StillAwaitedOnDrive(int folderId)
+    {
+        lock (_lock)
+        {
+            var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && problem.Message == DriveFolderGoneText)
+            {
+                return folder;
+            }
+
+            _awaitedOnDrive.Remove(folderId);
 
             return null;
         }
@@ -3321,7 +3513,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>Stops a folder's engine and check; false if the engine did not stop in time and was let go of.</summary>
     /// <param name="missing">The engine is stopped because its folder is not where it was: the folder goes on saying so.</param>
-    private async Task<bool> StopEngineAsync(int folderId, bool missing = false)
+    /// <param name="driveFolderGone">The engine is stopped because the folder's Drive folder is gone from the Drive: the folder goes on saying so.</param>
+    private async Task<bool> StopEngineAsync(int folderId, bool missing = false, bool driveFolderGone = false)
     {
         FolderSync? engine;
         lock (_lock)
@@ -3331,6 +3524,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (missing)
             {
                 SayMissing(folderId);
+            }
+            else if (driveFolderGone)
+            {
+                SayDriveFolderGone(folderId);
             }
             foreach (var failure in _listingFailures.Keys.Where(k => k.FolderId == folderId).ToList())
             {
