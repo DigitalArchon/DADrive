@@ -1,7 +1,9 @@
 # Plan: encrypted folders
 
-Written 2026-12-01. Status: **agreed** the same day, after a review and with the decisions at
-the end settled (what changed on the way is listed there too).
+Written 2026-12-01. Status: **built** (2026-12-02), phases E0 to E4 and the documentation of
+E5, each reviewed and tested as described under Phases. **Not yet run against a real Proton
+account, and not yet at scale:** the manual lists what to try first. What changed between the
+plan and what was built is listed at the end.
 
 ## Goal
 
@@ -466,3 +468,37 @@ and a review then found three ways past them.
 - **Long names (D7):** names over 175 bytes are written in a denser form, so every name Linux allows syncs. The limit in the Linux file layer is gone, and with it the only change to the local side.
 - **Drive page (D5):** everything it does works inside an encrypted folder from the start, through the same encryption, which finds the folder's key by walking up to the top of the Drive.
 - **Modification times (D2):** left visible; hiding them is a maybe for the future.
+
+## As built (2026-12-02)
+
+What differs from the plan above, or was settled only while building:
+
+- **The header is not hidden from every view by name alone.** A sync engine's and the Drive
+  page's listings leave it out at the top of an encrypted folder; a file of that name anywhere
+  else in the folder is an item DA Drive did not make, and is held.
+- **A plain sync folder's guard** remembers every folder below an encrypted one, reads them
+  from the Drive when the header is first seen, and holds back everything (calls and the
+  feed) until it has. If its record is lost it reads the sync folder again before passing
+  anything on. A local `.dadrive-encrypted` is refused at upload, not left out by the file
+  layer.
+- **The change feed** passes an entry on only if its name decrypts. Items in the folder that
+  DA Drive did not make are counted on the folder's card once the Drive confirms where they
+  are.
+- **The Drive page** finds out whether a folder at the top of the Drive is encrypted by
+  listing it for its header, and keeps that for five minutes (twenty seconds before anything
+  is put into a folder it took for plain). With the code but without the folder set up here,
+  it opens the folder's header and works in it all the same; without the code the folder is
+  locked.
+- **A folder moved away from the top** is looked at again every two minutes while it is
+  away, since its engine is stopped and nothing else would say when it is back.
+- **Uploads** do not pass on the plain content's SHA-1, so Proton's own check that what
+  arrived is what was read does not run for them; the encryption's own check does (a file
+  that changes size, or between two reads, ends the upload).
+- **Not built:** adding an encrypted folder with a header from the recovery sheet when the
+  Drive has none (the sheet's header works with `dadrive decrypt`, and any computer that syncs
+  the folder puts the header back); a way in the app to make a plain sync folder forget an
+  encrypted folder it once found (removing and re-adding the sync folder does).
+- **Known limits found in review:** an item of DA Drive's that is moved on the web into a
+  folder made there, or moved and renamed, is for the computers a removal (held if change
+  records are on, else to the desktop's Trash through the usual brake). A size check on its
+  own refuses almost nothing: nearly every size is some encrypted file's size.

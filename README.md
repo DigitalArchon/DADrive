@@ -81,6 +81,14 @@ the changes it makes, locked with a code only your computers know, and a change 
 made (on the web, on a phone, or by the server itself) is held for you to look at. Your other
 computers' changes go through without asking.
 
+**For the files that matter most, an encrypted folder** adds a second layer of encryption
+with a key Proton never has: inside it, every name and every file's content is encrypted on
+your computer before Proton's own encryption is applied, so not even a server that has your
+password can read them. On your computers it is an ordinary sync folder with plain files.
+`dadrive decrypt` opens a download of such a folder with your code alone. It has been tested
+only against a stand-in for Proton's servers so far: the manual says what to try first on a
+real account.
+
 Some of this is still in progress, and some of it no client can do. The
 [manual](MANUAL.md#how-far-it-goes) has the full list, attack by attack.
 
@@ -147,6 +155,8 @@ DADRIVE_BACKEND=test "$out/app/dadrive"
 - [The corruption-check plan](docs/integrity-plan.md).
 - [Change records](docs/change-records.md): how DA Drive's computers vouch for each other's
   changes, and what they cannot do.
+- [Encrypted folders](docs/encrypted-folders-plan.md): the design and its limits, and
+  [their format](docs/encrypted-folders-format.md), byte for byte.
 
 ## How it is built
 

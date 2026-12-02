@@ -545,6 +545,124 @@ turn records on on the one and join on the rest.
 - They need a Proton account and the desktop keyring; they are not available with the Test
   Drive.
 
+### Encrypted folders
+
+**Written for someone deciding what to put in one.** Not yet tried against a real Proton
+account: see "Before you rely on it" below.
+
+**What they are.** Proton encrypts your files with keys it gives your account, and whoever
+has your password (or serves the page you type it into) has those keys. An encrypted folder
+adds a second layer with a key Proton never has: inside it, every name and every file's
+content is encrypted on your computer with the folder's own key before Proton's encryption is
+applied. On your computers running DA Drive the folder is an ordinary sync folder with plain
+files; nothing has to be mounted or unlocked. On Proton's side, and in Proton's own apps,
+there are only names like `kA3x0…` and files nobody can open.
+
+| Proton, or whoever controls its servers | A plain sync folder | An encrypted folder |
+|---|---|---|
+| Reads content and names | Only with your password | **Never** |
+| Learns file types | Yes | No |
+| Sees how many items there are, how they nest, when they change | Yes | **Yes, still** |
+| Sees each file's size and each name's length | Yes | **Yes, to the byte** |
+| Sees which items in the folder share a name | Only with your password | Yes |
+| Sees the folder's own name | Yes | Yes |
+| Adds or changes a file | Held, unless it has your password | **Cannot**: only what was made with the folder's key opens |
+| Swaps two files, puts an old version back, removes one | Caught by [change records](#change-records) | Caught by change records only |
+
+Sizes, name lengths and the shape of the tree can together give away a well-known set of
+files (a published archive, an album) without a name or a byte being read. Files on your own
+computer stay plain: that is what full-disk encryption is for.
+
+**The key.** Each encrypted folder has a random key of its own, kept on your Drive in a small
+file in the folder (`.dadrive-encrypted`, the **header**), locked with your
+[DA Drive code](#change-records). So opening a folder takes the code and the header.
+- Each computer keeps the header and the key in its keyring-protected vault. If the header
+  is removed from the Drive or replaced there, DA Drive puts its copy back and says so on the
+  folder's card.
+- On the Account page, **DA Drive code**, **Recovery sheet** shows the code and each folder's
+  header as text. Keep it with the code in your password manager: with it, a download of the
+  folder can be opened even if the Drive's copy of the header is gone.
+- **If you lose the code and every computer that had it, the files in your encrypted folders
+  are gone.** Proton cannot help. The same goes for losing the header together with every
+  computer and every recovery sheet that had it.
+
+**Making one.** Folders, **Add a folder**, choose the folder on this computer, then **A new
+encrypted Drive folder** and give it a name. It is made at the top of your Drive; the name is
+the one thing about it that is not encrypted, so choose one that says nothing. What is in the
+local folder goes up encrypted. Nothing is uploaded until the header has been written to the
+Drive and read back.
+
+**On your other computers.** Paste the code there (Account, DA Drive code), then Folders,
+**Add a folder**, **An encrypted Drive folder from another computer**, and pick it. You say
+that it is encrypted; DA Drive does not work that out from what the Drive shows. If the folder
+has no header, or your code does not open it, it is not added at all, and never as a plain
+folder instead: a server that hid the header would otherwise get every new file unencrypted.
+
+**The rules.**
+- **Only at the top of your Drive, and a sync folder of its own.** Never inside another
+  folder, and never inside another sync folder. A computer that syncs the whole Drive as one
+  sync folder cannot also have an encrypted folder.
+- **Found inside a plain sync folder** (as on a computer that syncs the whole Drive), an
+  encrypted folder is not synced through it at all: nothing in it is downloaded, nothing goes
+  into it, and it is not removed or moved. That folder's card says so. A file called
+  `.dadrive-encrypted` is never uploaded from a plain sync folder.
+- **Moved away from the top** (on the web, or by the server), it is not synced until it is
+  moved back; nothing on your computer is removed.
+- **No converting in place.** Encrypting a plain Drive folder where it is would leave its
+  plain versions in Proton's version history and trash. To protect files already on your
+  Drive: make a new encrypted folder, move the files into it on your computer, then delete
+  the old Drive folder and empty Proton's trash. Even then, Proton's own backups are out of
+  anyone's reach.
+- **No changing the code.** A new code would only lock the folder's key again, while the old
+  header stays in Proton's version history. For a new code, make a new encrypted folder under
+  it and move the files across.
+- **Modification times are not hidden.**
+
+**What is not yours in it.** Anything in the folder that was not made by a DA Drive with the
+folder's key (uploaded or renamed on the web or a phone, or put there by the server) is never
+synced. The folder's card says how many such items there are, and the Drive page shows them
+as held.
+- Uploading there on the web makes a plain file in an encrypted folder. Move it out, or
+  upload it through DA Drive instead.
+- Renaming one of your items there makes it "not yours" until you give it its name back.
+- Deleting one of your items there is a deletion, as in any folder: held if change records
+  are on. Moving one into a folder made on the web is, for your computers, the same thing.
+
+**The Drive page** works inside an encrypted folder as anywhere: it lists it in plain, and
+what you upload, make, rename or move there is encrypted on the way. An item cannot be moved
+into or out of an encrypted folder (download it and upload it instead). On a computer that
+does not have the code, the folder shows as encrypted, its items show as held, and nothing can
+be put into it from there.
+
+**Getting your files back without DA Drive's sync.** Download the folder in Proton's web app
+(it gives a zip), then:
+
+    dadrive decrypt Private.zip ~/recovered
+
+It asks for your code (not shown, and never taken on the command line) and writes the plain
+files to a new folder. It needs no sign-in and no network. Leave the zip as it is: some names
+in it are longer than a file system holds. If the download has no `.dadrive-encrypted` file,
+add `--header` with the folder's header from your recovery sheet. Whatever in the download was
+not made by DA Drive for the folder, or was changed, is left out and listed.
+[`tools/dadrive-decrypt.py`](tools/dadrive-decrypt.py) does the same with Python and its
+`cryptography` package alone, for a day when DA Drive is not at hand, and
+[the format](docs/encrypted-folders-format.md) is written down in full.
+
+**How it is encrypted.** Standard constructions only, so that another app can read it with an
+existing library: content with the streaming encryption of Google's Tink (AES-256-GCM in
+segments of 1 MiB, a fresh key for every version of every file), names with AES-SIV, keys
+derived with HKDF-SHA-256. DA Drive's own code for these gives, byte for byte, what Tink
+gives, and passes RFC 5297's and Project Wycheproof's test vectors for AES-SIV.
+
+**Before you rely on it.** Tests never reach Proton, so all of this has run only against a
+stand-in for Proton's servers. On a real account, try first, with files you have elsewhere:
+1. Make an encrypted folder and let a few files sync, among them one with a name longer than
+   175 bytes (60 characters of Chinese, say) and one larger than 4 MB.
+2. Look at the folder in Proton's web app: only unreadable names, and a `.dadrive-encrypted`
+   file.
+3. Add the folder on a second computer and check that the files arrive whole.
+4. Download the folder as a zip on the web and open it with `dadrive decrypt`.
+
 ## How far it goes
 
 The yardstick is the study *End-to-End Encrypted Cloud Storage in the Wild: A Broken
@@ -676,8 +794,9 @@ Only the requests the work needs, to Proton, over HTTPS:
 
 - **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the account
   (its ID, name and Drive), the client ID Proton sees on uploads, when each Drive item was last
-  seen signed, the record of your sync folders' content, the change journal's key, and the
-  change records (the code, what each of your computers recorded, and the changes held), each in
+  seen signed, the record of your sync folders' content, the change journal's key, your DA
+  Drive code, the change records (what each of your computers recorded, and the changes held),
+  and each encrypted folder's key with its header, each in
   a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to
   anything readable: without the keyring, DA Drive cannot keep you signed in, and says so.
 - **A restore under way** (`~/.local/share/dadrive/restore`): the Drive's copy of a file being
