@@ -75,51 +75,24 @@ their own configuration.
 
 ### Signing in
 
-You sign in in DA Drive's own window, with your email (or user name) and password, then the
-code from your authenticator app if your account asks for one, and your second password if
-your account has two. DA Drive signs in with Proton's own sign-in code, as Proton's desktop
-apps do:
+DA Drive opens Proton's own sign-in page in your browser. Your password, your second step and
+any CAPTCHA are entered there, never in DA Drive. When you have signed in, the browser hands
+DA Drive a session of its own, the way Proton's desktop apps sign in. The key password needed
+to unlock your Drive comes along encrypted, with the key to it in the part of the page
+address that browsers never send to a server.
 
-- **Your password is never sent.** DA Drive proves to Proton that you know it (SRP), and
-  Proton checks the proof against what it keeps, which is not the password either. The
-  numbers that proof is made with come from Proton signed, and are checked against Proton's
-  key, built into the code, so a server cannot weaken them.
-- **The password of your keys is worked out here,** from your password (or your second
-  password), and your keys are unlocked here, as Proton's apps do it.
-- **No web page sees your password.** That matters more than it seems: with Proton's usual
-  single password, your password is also what unlocks your encryption keys. A sign-in page
-  that a compromised server sent with a few lines added could take it, and with it, decrypt
-  everything in your Drive, without ever needing to sign in as you; a second factor would not
-  stop that. Typed into DA Drive, the password goes only into code that is open, built
-  reproducibly, and fixed when you install it, not sent fresh by the server each time.
+DA Drive then unlocks your keys and finds your Drive ("My files"). A new account that has
+never used Drive gets one made, as Proton's own apps would.
 
-**This protection is narrow.** It covers only the sign-ins you make in DA Drive. If you ever
-sign in to Proton anywhere else (the web apps for Drive, Mail, Calendar, Pass or the
-account in a browser, or an app whose code the server can change), that sign-in has the same
-exposure, and a server that wanted your password could take it there. It protects you only
-as far as DA Drive is the one place you type your Proton password.
-
-**Proton may refuse it.** When this was last tried on a real account (2 December 2026),
-Proton's server refused to start the password sign-in at all (its answer: 8004), and signing
-in with the browser worked. Other unofficial Proton apps report the same answer, so it may
-be what Proton's servers say to every app that is not Proton's own; that is not confirmed,
-and it is theirs to decide. If you get it, the browser is the only way in, and what is said
-above about your password does not hold for that sign-in.
-
-**Sign in with your browser instead** is still there, for an account whose second step is a
-security key (DA Drive cannot use one yet) and for when Proton asks for a CAPTCHA (DA Drive
-does not show one). Your browser then opens Proton's own sign-in page, where you type your
-password, and the signed-in browser hands DA Drive a session of its own. The key password
-comes along encrypted, with the key to it in the part of the page address that browsers never
-send to a server; but the page itself, which Proton's servers send, has your password. It is
-Proton's server that decides when a CAPTCHA is asked for, so a server set on your password
-could ask for one to send you there: if DA Drive tells you to sign in with your browser and
-you would rather not type your password into a page, wait and try again later.
-
-Either way, DA Drive then unlocks your keys and finds your Drive ("My files"). A new account
-that has never used Drive gets one made, as Proton's own apps would. Your password is kept
-only for the sign-in: it is not stored, and is not written to any log. What you type into a
-sign-in you then cancel, or that runs out of time, is cleared from the window.
+**What that page means for your password.** Proton's servers send the sign-in page, so the
+page has your password as you type it; with Proton's usual single password, that is also what
+unlocks your encryption keys. A server set on having it could take it there, as it could at
+any sign-in to Proton on the web. DA Drive does not try to stop that: an earlier version took
+the password in its own window instead, and Proton's servers refused that sign-in outright
+(their answer: 8004, on 2 December 2026), as other unofficial apps report too. What keeps your
+files from a server that has your password is an [encrypted folder](#encrypted-folders),
+locked with a code that is never typed into any page; what catches such a server changing
+them is [change records](#change-records).
 
 **Signing out** ends the session at Proton and removes everything DA Drive stored for the
 account: the session and keys, the sync folders' records, what was held for your answer, the
@@ -764,13 +737,13 @@ the corruption check.
   folders (columns 12 and 13). It sees your IP address and when DA Drive is active. A client
   could hide file types by sending a generic one, but that breaks icons and previews in
   Proton's own apps, and sizes and times would still show; DA Drive does not.
-- **The sign-in page, wherever you sign in.** DA Drive's own sign-in keeps your password from
-  any page the server sends (see [Signing in](#signing-in)), which stops a compromised server
-  from taking it there and working out your keys. It cannot help with a sign-in anywhere
-  else: Proton's web apps (Drive, Mail, Calendar, Pass, your account) and any app whose code
-  the server can change take the same password in code the server sends, and so does
-  DA Drive's own "sign in with your browser". The study leaves code served by the provider
-  out of scope for the same reason. A server that has your password can also sign as you, so
+- **The sign-in page, wherever you sign in.** You sign in to DA Drive on a page Proton's
+  servers send (see [Signing in](#signing-in)), and Proton's web apps (Drive, Mail, Calendar,
+  Pass, your account) and any app whose code the server can change take the same password in
+  code the server sends. A compromised server could take it there and work out your keys.
+  The study leaves code served by the provider out of scope for the same reason. Only an
+  [encrypted folder](#encrypted-folders) stays closed to it: its key never depends on your
+  password. A server that has your password can also sign as you, so
   every signature check passes for whatever it sends, and your older files stay open to it
   after you change the password (a new password locks the same keys again). What still holds
   then is what DA Drive enforces on its own side: a file from the Drive is never made
@@ -809,7 +782,7 @@ Only the requests the work needs, to Proton, over HTTPS:
 - No telemetry, no crash reports, no analytics, no reports of failed pin checks, no feature
   flags. Proton's code has all of these; they are left out. The same goes for the build and
   the tests: Avalonia's build telemetry and Microsoft's test telemetry are not built in.
-- The browser's sign-in page, when you choose it, is opened through the desktop portal where
+- The browser's sign-in page is opened through the desktop portal where
   there is one, so that its address, which carries a key, is not on a command line other
   users of the computer can read.
 - Requests carry `x-pm-appversion: external-drive-dadrive@<version>-alpha`, as Proton asks of
@@ -849,9 +822,9 @@ Only the requests the work needs, to Proton, over HTTPS:
   disk will not give it, it is left as it is until a restart reads it.
 - All of these folders can be opened only by your user account. The sync service's memory is
   closed to other programs you run, and is never written to a crash dump. The app's window,
-  which takes your password as you type it, is kept out of crash dumps too; its memory is not
-  closed to other programs you run (the desktop's file dialogs need to look the app up), and a
-  program running as you could read your typing anyway.
+  which shows your DA Drive code when you ask for it, is kept out of crash dumps too; its
+  memory is not closed to other programs you run (the desktop's file dialogs need to look the
+  app up).
 
 ### Logs
 

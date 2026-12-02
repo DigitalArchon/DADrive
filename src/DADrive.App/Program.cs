@@ -4,8 +4,8 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using DADrive.App;
 
-// The window takes the password as it is typed (and hands it to the sync service), and "dadrive decrypt" the DA Drive
-// code: if the app crashes, its memory must not be written out as a core file, or handed to the system's crash collector.
+// The window shows the DA Drive code and takes it when it is pasted, and "dadrive decrypt" takes it too: if the app
+// crashes, its memory must not be written out as a core file, or handed to the system's crash collector.
 Program.KeepOutOfCoreDumps();
 
 // "dadrive decrypt": opens a downloaded encrypted folder in the terminal, without the window or the sync service.

@@ -41,14 +41,14 @@ new password locks the same keys again, and the server keeps the copy locked wit
 
 This is true of any service whose provider also supplies the app, not of Proton alone, and it
 is not a claim that Proton does it. But it is a limit of the design, and no client can remove
-it. DA Drive's own sign-in keeps your password out of pages Proton serves (when Proton's
-server allows it: on the last real account tried it refused, and only the browser sign-in
-worked; see the manual), but the next time you sign in on the web, on your phone or in any
-other Proton app, it passes through Proton's code again.
+it. You sign in to DA Drive on Proton's own page in your browser, like any other sign-in to
+Proton on the web: your password passes through Proton's code there too.
 
-So DA Drive's first aim is not to keep your files from Proton, which in the end it cannot,
-but to keep Proton from changing them or slipping files onto your computer unnoticed, which a
-client can enforce on its own side.
+So for an ordinary sync folder, DA Drive's first aim is not to keep your files from Proton,
+which in the end it cannot, but to keep Proton from changing them or slipping files onto your
+computer unnoticed, which a client can enforce on its own side. For the files that must stay
+closed to Proton as well, it has encrypted folders, whose key never depends on your password
+(see below).
 
 ## Why the name doesn't say "Proton Drive"
 
@@ -111,11 +111,8 @@ edited it holds the file and offers to restore the good copy from your Drive.
 **It keeps to itself**
 - No telemetry, no crash reports, no analytics. It talks to Proton only, and only for the
   work itself.
-- You sign in in DA Drive's own window, and your password is never sent: DA Drive proves it
-  to Proton (SRP) and works out the password of your keys itself, as Proton's desktop apps do.
-  No page the server sends ever has it, so a compromised server cannot take it from one and
-  decrypt your Drive with it. That protection is narrow: it covers only sign-ins made in
-  DA Drive, not Proton's web apps or any other place you type the same password (see
+- You sign in on Proton's own page in your browser; DA Drive never sees your password, and
+  gets a session of its own. That page is Proton's code, as at any sign-in on the web (see
   [above](#against-proton-itself-end-to-end-encryption-means-little)).
 - The session, your keys and what DA Drive has learnt about your files are encrypted on disk,
   with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text

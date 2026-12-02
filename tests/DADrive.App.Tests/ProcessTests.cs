@@ -8,8 +8,8 @@ public sealed class ProcessTests
     [Fact]
     public void The_app_takes_itself_out_of_core_dumps_for_good()
     {
-        // The window holds the password as it is typed: a crash must not write it to a core file. Done here to the
-        // test process, which is as good a process as any (and wants no core file either).
+        // The window holds the DA Drive code when it is shown or pasted: a crash must not write it to a core file. Done
+        // here to the test process, which is as good a process as any (and wants no core file either).
         Assert.True(Program.KeepOutOfCoreDumps());
 
         // Soft and hard limit both nothing: the hard one cannot be raised again by the process itself.

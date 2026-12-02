@@ -67,64 +67,22 @@ public sealed class ScreenTests
     });
 
     [Fact]
-    public Task The_password_is_handed_to_the_service_and_forgotten_here_and_what_comes_next_is_asked() => Headless.RunAsync(async () =>
+    public Task The_welcome_screen_asks_for_nothing_to_be_typed() => Headless.RunAsync(async () =>
     {
+        // Signing in is on Proton's page in the browser, nowhere else: no password is ever typed into DA Drive.
         var service = new FakeService();
         var (window, model) = Headless.Open(service);
-        var welcome = model.Welcome;
-
-        welcome.Username = " someone@proton.me ";
-        welcome.Password = "correct horse";
         Headless.Settle();
-        Headless.Screenshot(window, "02b-sign-in-form");
-        await welcome.SignInWithPasswordCommand.ExecuteAsync(null);
 
-        Assert.Equal((Methods.SignInWithPassword, (object?)new PasswordSignInRequest("someone@proton.me", "correct horse")), service.Calls[^1]);
-        Assert.Equal(string.Empty, welcome.Password);
-        Assert.Equal(" someone@proton.me ", welcome.Username);
-        Assert.DoesNotContain("correct horse", service.Calls[^1].Parameters!.ToString(), StringComparison.Ordinal);
+        Assert.True(model.Welcome.CanSignIn);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBox>(), box => box.IsEffectivelyVisible);
 
-        // With Proton: nothing to type until it answers.
+        // Nor while it waits for the browser. (No link is given here: the app would open it in the real browser.)
         service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true } });
-        Assert.True(welcome.IsWorking);
-        Assert.False(welcome.CanSignIn);
-
-        // It asks for the code of the second step, then for the second password.
-        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.Code } });
-        Assert.True(welcome.AsksForCode);
-        Assert.False(welcome.IsWorking);
         Headless.Settle();
-        Headless.Screenshot(window, "02c-sign-in-code");
-        welcome.Code = "123456";
-        await welcome.ContinueCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.ContinueSignIn, (object?)new SignInAnswerRequest("123456")), service.Calls[^1]);
-        Assert.Equal(string.Empty, welcome.Code);
-
-        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.MailboxPassword, SignInError = "That code is not right. Try again." } });
-        Assert.True(welcome.AsksForMailboxPassword);
-
-        // The second password is typed, and then the sign-in is cancelled instead (or runs out of time).
-        welcome.SecondPassword = "second secret";
-        await welcome.CancelCommand.ExecuteAsync(null);
-        Assert.Equal(Methods.CancelSignIn, service.Calls[^1].Method);
-        Assert.Equal(string.Empty, welcome.SecondPassword);
-
-        // Typed and left when the service ends the sign-in by itself: not kept either.
-        welcome.SecondPassword = "second secret";
-        service.Set(FakeService.SignedOut());
-        Assert.Equal(string.Empty, welcome.SecondPassword);
-
-        // The next sign-in asks for the code first, in a box that shows what is in it: the password is not there.
-        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { SignInInProgress = true, SignInAsks = SignInQuestion.Code } });
-        Headless.Settle();
-        Assert.Equal(string.Empty, welcome.Code);
-        Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBox>(), box => box.Text?.Contains("second secret", StringComparison.Ordinal) == true);
-
-        // A password typed and then not used (the browser chosen instead) is not kept.
-        service.Set(FakeService.SignedOut());
-        welcome.Password = "typed and left";
-        await welcome.SignInCommand.ExecuteAsync(null);
-        Assert.Equal(string.Empty, welcome.Password);
+        Assert.False(model.Welcome.CanSignIn);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBox>(), box => box.IsEffectivelyVisible);
+        await Task.CompletedTask;
     });
 
     [Theory]

@@ -7,8 +7,8 @@ side is in the manual, [Change records](../MANUAL.md#change-records).
 
 Every signature check DA Drive makes (see [the hostile-server plan](hostile-server-plan.md))
 assumes the server does not have the user's password. Proton serves the code that takes the
-password everywhere except DA Drive's own sign-in, so a server set on it can capture it, unlock
-the keys, and sign anything as the user. Change records give the user's computers a second key
+password everywhere, the page DA Drive's sign-in opens included, so a server set on it can
+capture it, unlock the keys, and sign anything as the user. Change records give the user's computers a second key
 the server never sees, so they can tell their own changes from anyone else's.
 
 ## Threat model

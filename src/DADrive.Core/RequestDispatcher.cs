@@ -48,15 +48,6 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.CancelSignIn();
                 return null;
 
-            case Methods.SignInWithPassword:
-                var credentials = Params<PasswordSignInRequest>();
-                await service.SignInWithPasswordAsync(credentials.Username, credentials.Password);
-                return null;
-
-            case Methods.ContinueSignIn:
-                await service.ContinueSignInAsync(Params<SignInAnswerRequest>().Answer);
-                return null;
-
             case Methods.SignOut:
                 await service.SignOutAsync(ct);
                 return null;

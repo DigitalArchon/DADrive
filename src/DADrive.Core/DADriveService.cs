@@ -145,9 +145,6 @@ public sealed partial class DADriveService : IAsyncDisposable
     private string? _accountNotice;
     private CancellationTokenSource? _signIn;
 
-    /// <summary>A sign-in with the password waiting for the user's next answer, and what it asks for; null otherwise.</summary>
-    private (IPasswordSignInContinuation Continuation, PasswordSignInNext Next)? _passwordSignIn;
-
     /// <summary>
     /// Whether <see cref="StartAsync"/> has ended. Until then the stored session may still be resumed (opening the keyring
     /// can wait minutes for the user), so a sign-in is not taken: it would make a second session beside it.
@@ -566,13 +563,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _signInError,
                     _storage?.UsedBytes,
                     _storage?.TotalBytes,
-                    !_startEnded,
-                    _passwordSignIn?.Next switch
-                    {
-                        PasswordSignInNext.Code => SignInQuestion.Code,
-                        PasswordSignInNext.MailboxPassword => SignInQuestion.MailboxPassword,
-                        _ => null,
-                    }),
+                    !_startEnded),
                 folders,
                 [.. _activity],
                 heldFolders,
@@ -628,15 +619,6 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     public Task BeginSignInAsync()
     {
-        var cancel = StartSignIn();
-        _ = SignInAsync(cancel);
-
-        return Task.CompletedTask;
-    }
-
-    /// <summary>A sign-in may start: none is under way, nobody is signed in, and the service has started.</summary>
-    private CancellationTokenSource StartSignIn()
-    {
         if (!_startEnded)
         {
             throw new ServiceException("DA Drive is still starting: if your desktop asks to unlock its keyring, unlock it. Then sign in, if you still need to.");
@@ -661,13 +643,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             _signInCancelled = false;
             _signInUrl = null;
             _signInError = null;
-            _passwordSignIn = null;
         }
 
-        cancel.Token.Register(() => _ = Task.Run(() => GiveUpWaitingAsync(cancel)));
         OnChanged();
+        _ = SignInAsync(cancel);
 
-        return cancel;
+        return Task.CompletedTask;
     }
 
     private async Task SignInAsync(CancellationTokenSource cancel)
@@ -709,141 +690,6 @@ public sealed partial class DADriveService : IAsyncDisposable
             _signInCancelled = true;
             signIn.Cancel();
         }
-    }
-
-    /// <summary>
-    /// A sign-in was cancelled, or ran out of time: one waiting for the user's answer is given up (nothing is running
-    /// that would notice), and the half-made session ended.
-    /// </summary>
-    private async Task GiveUpWaitingAsync(CancellationTokenSource cancel)
-    {
-        (IPasswordSignInContinuation Continuation, PasswordSignInNext Next)? waiting = null;
-        lock (_lock)
-        {
-            if (_signIn == cancel)
-            {
-                waiting = _passwordSignIn;
-                _passwordSignIn = null;
-            }
-        }
-
-        if (waiting is { } given)
-        {
-            // The question goes from the screen at once; ending the session at Proton can take some seconds.
-            OnChanged();
-            await given.Continuation.DisposeAsync().ConfigureAwait(false);
-            EndSignIn(cancel, _signInCancelled ? null : "Signing in took too long. Try again.");
-        }
-    }
-
-    /// <summary>
-    /// Starts signing in with the account name and password typed into DA Drive, and returns at once: the state shows
-    /// what is asked next (a code, the second password), or the result.
-    /// </summary>
-    public Task SignInWithPasswordAsync(string username, string password)
-    {
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
-        {
-            throw new ServiceException("Type your email (or user name) and your password");
-        }
-
-        var cancel = StartSignIn();
-        _ = RunPasswordSignInAsync(cancel, async ct =>
-        {
-            await SessionClosedAsync(ct).ConfigureAwait(false);
-
-            return await _provider.SignInWithPasswordAsync(_vault, username.Trim(), password, ct).ConfigureAwait(false);
-        });
-
-        return Task.CompletedTask;
-    }
-
-    /// <summary>Answers what the sign-in with the password asked for (a code, the second password), and returns at once.</summary>
-    public Task ContinueSignInAsync(string answer)
-    {
-        (IPasswordSignInContinuation Continuation, PasswordSignInNext Next) waiting;
-        CancellationTokenSource cancel;
-        lock (_lock)
-        {
-            if (_passwordSignIn is not { } asked || _signIn is not { } signIn)
-            {
-                throw new ServiceException("No sign-in is waiting for that");
-            }
-
-            waiting = asked;
-            cancel = signIn;
-            _passwordSignIn = null;
-            _signInError = null;
-        }
-
-        OnChanged();
-        _ = RunPasswordSignInAsync(cancel, ct => waiting.Continuation.ContinueAsync(answer, ct));
-
-        return Task.CompletedTask;
-    }
-
-    /// <summary>Takes a sign-in step: signed in, the next question, or why not.</summary>
-    private async Task RunPasswordSignInAsync(CancellationTokenSource cancel, Func<CancellationToken, Task<PasswordSignInStep>> step)
-    {
-        PasswordSignInStep result;
-        try
-        {
-            result = await step(cancel.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            EndSignIn(cancel, _signInCancelled ? null : "Signing in took too long. Try again.");
-
-            return;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Signing in with the password failed: {ExceptionType}", ex.GetType().Name);
-            EndSignIn(cancel, ex is SignInException or ServiceException ? ex.Message : $"Signing in failed: {Failures.Describe(ex)}");
-
-            return;
-        }
-
-        if (result.Backend is { } backend)
-        {
-            try
-            {
-                await UseBackendAsync(backend, CancellationToken.None).ConfigureAwait(false);
-                EndSignIn(cancel, null);
-            }
-            catch (Exception ex)
-            {
-                EndSignIn(cancel, ex is ServiceException ? ex.Message : $"Signing in failed: {Failures.Describe(ex)}");
-            }
-
-            return;
-        }
-
-        var givenUp = false;
-        lock (_lock)
-        {
-            if (_signIn == cancel && !cancel.IsCancellationRequested)
-            {
-                _passwordSignIn = (result.Continuation!, result.Next);
-                _signInError = result.Problem;
-            }
-            else
-            {
-                givenUp = true;
-            }
-        }
-
-        if (givenUp)
-        {
-            // Cancelled, or out of time, just as the step came back with its question: nothing else ends this sign-in
-            // (the cancellation found nothing waiting), so it is ended here, or it would stay under way for good.
-            await result.Continuation!.DisposeAsync().ConfigureAwait(false);
-            EndSignIn(cancel, _signInCancelled ? null : "Signing in took too long. Try again.");
-
-            return;
-        }
-
-        OnChanged();
     }
 
     /// <summary>
@@ -1920,7 +1766,6 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _signIn = null;
                 _signInUrl = null;
                 _signInError = error;
-                _passwordSignIn = null;
             }
         }
 

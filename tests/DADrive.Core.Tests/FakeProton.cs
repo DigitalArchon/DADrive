@@ -19,46 +19,9 @@ namespace DADrive.Core.Tests;
 internal sealed class FakeProton : HttpMessageHandler
 {
     public const string Email = "dadrive-test@proton.invalid";
+    public const string KeyPassword = "key-password-from-the-browser";
     public const string SessionId = "session-1";
     public const string UserId = "user-1";
-
-    /// <summary>The account's password (in two-password mode, its second password, which unlocks the keys).</summary>
-    public const string Password = "correct horse battery staple";
-
-    /// <summary>The password to sign in with in two-password mode.</summary>
-    public const string LoginPasswordWhenDual = "the first of two passwords";
-
-    /// <summary>The code an authenticator app would show.</summary>
-    public const string TotpCode = "123456";
-
-    /// <summary>The salt the key password is worked out with, from <see cref="Password"/>.</summary>
-    public static readonly byte[] KeySalt = "salty-salty-salt"u8.ToArray();
-
-    /// <summary>The password the account's keys are locked with: worked out from <see cref="Password"/> as Proton's apps do.</summary>
-    public static readonly string KeyPassword = Encoding.ASCII.GetString(Proton.Cryptography.Srp.SrpClient.HashPassword(Encoding.UTF8.GetBytes(Password), KeySalt)[29..]);
-
-    /// <summary>
-    /// A real SRP modulus, signed by Proton's modulus key (from Proton's dotnet-crypto test data, MIT): the sign-in
-    /// checks it against the key built into Proton's code, so it is checked here for real.
-    /// </summary>
-    public const string SignedModulus = """
-        -----BEGIN PGP SIGNED MESSAGE-----
-        Hash: SHA256
-
-        UwuGCW/iuoTL1FGO4mOGv/NTEnvJVFU3tVFIN0YZOSy5DAXqNfADJYPZko62MJZCI23w0usAc2vYrMNJroCUyX8zCu4PST520cCSyYxhuIDJQsVNm6CuJIOq1qEl5gFoXs3YvZhMTxXt3sjSH4c8XOL0exYGnZUCP2yvLkwlcD3PLgnGbjkn4Z1MY3fVwx+estiB6CC8uXdHJ0w/Rl3zwXv6ycN99rJVIJaXdVrAaFF6GRNkv316OjtDIWBqVAWQ1woaCu6lgLdzG4nS0v1OxdCrZe2RdXBBweCIq8jEusK5tYbbA28DXwS8ntat4HE8/LhbrlVsTT+ioAuc5V0ExA==
-        -----BEGIN PGP SIGNATURE-----
-        Version: ProtonMail
-        Comment: https://protonmail.com
-
-        wl4EARYIABAFAlwB1j8JEDUFhcTpUY8mAAC19gD/e6Zlyhp7vEvHpSxwO3sA
-        W9VEifu7lX6cMzHJERu3UHkBAO8alVbq0yo2Gi1utT506E0oLEFsufIn0Qi0
-        XdTwqnEL
-        =jJ38
-        -----END PGP SIGNATURE-----
-        """;
-
-    private static readonly byte[] SrpSalt = "srp-salt-1"u8.ToArray();
-    private Proton.Cryptography.Srp.SrpServerHandshake? _srp;
 
     private readonly string _userKey;
     private readonly string _addressKey;
@@ -115,21 +78,6 @@ internal sealed class FakeProton : HttpMessageHandler
     public string BrowserKeyPassword { get; set; } = KeyPassword;
 
     public bool LoggedOut { get; private set; }
-
-    /// <summary>The account's second step: 0 none, 1 an authenticator app, 2 a security key, 3 either.</summary>
-    public int SecondFactor { get; set; }
-
-    /// <summary>The account has two passwords: one to sign in, and <see cref="Password"/>, which unlocks its keys.</summary>
-    public bool DualPassword { get; set; }
-
-    /// <summary>Proton asks for a CAPTCHA before it takes the password.</summary>
-    public bool CaptchaAtSignIn { get; set; }
-
-    /// <summary>The server sends an SRP modulus of its own (an attack: one Proton did not sign).</summary>
-    public string? ModulusSent { get; set; }
-
-    /// <summary>How many proofs of the password (SRP) the server was sent.</summary>
-    public int PasswordProofsChecked { get; private set; }
 
     public int VolumesCreated { get; private set; }
 
@@ -198,15 +146,6 @@ internal sealed class FakeProton : HttpMessageHandler
             response = route switch
             {
                 ("GET", "/auth/v4/sessions/forks") => NewFork(),
-                ("POST", "/auth/v4/sessions") => Json(new JsonObject { ["Code"] = 1000, ["UID"] = "unauthenticated-1", ["AccessToken"] = "unauthenticated", ["RefreshToken"] = "unauthenticated", ["Scopes"] = new JsonArray() }),
-                ("POST", "/auth/v4/info") => AuthInfo(),
-                ("POST", "/auth/v4") => SignInWithProof(body),
-                ("POST", "/auth/v4/2fa") => SecondStep(body),
-                ("GET", "/core/v4/keys/salts") => Authenticated(request, () => new JsonObject
-                {
-                    ["Code"] = 1000,
-                    ["KeySalts"] = new JsonArray(new JsonObject { ["ID"] = "user-key-1", ["KeySalt"] = Convert.ToBase64String(KeySalt) }),
-                }),
                 ("GET", "/auth/v4/sessions/forks/selector-1") => Fork(),
                 ("POST", "/auth/v4/refresh") => Refresh(body),
                 ("DELETE", "/auth/v4") => LogOut(),
@@ -301,75 +240,6 @@ internal sealed class FakeProton : HttpMessageHandler
 
     private static HttpResponseMessage Error(HttpStatusCode status, int code, string message) =>
         Json(new JsonObject { ["Code"] = code, ["Error"] = message }, status);
-
-    /// <summary>The first half of SRP: the modulus, the salt, and the server's ephemeral value for this password.</summary>
-    private HttpResponseMessage AuthInfo()
-    {
-        var loginPassword = DualPassword ? LoginPasswordWhenDual : Password;
-        using var client = Proton.Cryptography.Srp.SrpClient.Create(Email, Encoding.UTF8.GetBytes(loginPassword), SrpSalt, SignedModulus);
-        var verifier = client.DeriveVerifier(2048);
-        _srp?.Dispose();
-        _srp = Proton.Cryptography.Srp.SrpServerHandshake.Generate(ModulusOf(SignedModulus), verifier, 2048);
-
-        return Json(new JsonObject
-        {
-            ["Code"] = 1000,
-            ["Modulus"] = ModulusSent ?? SignedModulus,
-            ["ServerEphemeral"] = Convert.ToBase64String(_srp.Value.Ephemeral),
-            ["Version"] = 4,
-            ["Salt"] = Convert.ToBase64String(SrpSalt),
-            ["SRPSession"] = "srp-session-1",
-        });
-    }
-
-    /// <summary>The second half of SRP: the client's proof checked against the verifier, and the server's own proof.</summary>
-    private HttpResponseMessage SignInWithProof(string? body)
-    {
-        if (CaptchaAtSignIn)
-        {
-            return Json(new JsonObject { ["Code"] = 9001, ["Error"] = "Human verification required", ["Details"] = new JsonObject { ["HumanVerificationToken"] = "token", ["HumanVerificationMethods"] = new JsonArray("captcha") } }, HttpStatusCode.UnprocessableEntity);
-        }
-
-        var request = JsonNode.Parse(body!)!.AsObject();
-        PasswordProofsChecked++;
-        if (_srp is not { } handshake
-            || !handshake.TryComputeSharedKey(Convert.FromBase64String((string)request["ClientProof"]!), Convert.FromBase64String((string)request["ClientEphemeral"]!), out var serverProof))
-        {
-            return Error(HttpStatusCode.UnprocessableEntity, 8002, "Incorrect login credentials");
-        }
-
-        LoggedOut = false;
-
-        return Json(new JsonObject
-        {
-            ["Code"] = 1000,
-            ["UID"] = SessionId,
-            ["AccessToken"] = AccessToken,
-            ["RefreshToken"] = RefreshToken,
-            ["UserID"] = UserId,
-            ["Scopes"] = SecondFactor == 0 ? Scopes() : new JsonArray("twofactor"),
-            ["ServerProof"] = Convert.ToBase64String(serverProof),
-            ["PasswordMode"] = DualPassword ? 2 : 1,
-            ["2FA"] = new JsonObject { ["Enabled"] = SecondFactor },
-        });
-    }
-
-    private HttpResponseMessage SecondStep(string? body)
-    {
-        var code = (string?)JsonNode.Parse(body!)!["TwoFactorCode"];
-
-        return code == TotpCode
-            ? Json(new JsonObject { ["Code"] = 1000, ["Scopes"] = Scopes() })
-            : Error(HttpStatusCode.UnprocessableEntity, 8002, "Incorrect login credentials");
-    }
-
-    /// <summary>The modulus a signed modulus carries (its signed text, base64).</summary>
-    private static byte[] ModulusOf(string signedModulus)
-    {
-        var lines = signedModulus.Split('\n');
-
-        return Convert.FromBase64String(lines[Array.FindIndex(lines, l => l.Length == 0) + 1].Trim());
-    }
 
     /// <summary>A sign-in in the browser is asked for: nobody has signed in on its page yet, whoever did on an earlier one.</summary>
     private HttpResponseMessage NewFork()
