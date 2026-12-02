@@ -23,6 +23,27 @@
     <!-- Signed out. -->
     <ContentControl IsVisible="{Binding ShowWelcome}" Content="{Binding Welcome}" />
 
+    <!-- Signed in to another account than the one this computer is set up for: asked, before anything is done. -->
+    <StackPanel IsVisible="{Binding ShowOtherAccount}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14" MaxWidth="560" Margin="24">
+      <TextBlock Classes="h1" Text="Which account is this computer for?" />
+      <TextBlock Classes="wrap" Text="{Binding OtherAccountText}" />
+      <TextBlock Classes="wrap muted" Text="{Binding OtherAccountHas}" />
+      <StackPanel Spacing="10" IsVisible="{Binding !IsConfirmingSwitch}">
+        <Button Classes="accent" Content="{Binding SignInAsSetUpLabel}" Command="{Binding SignInAsSetUpAccountCommand}" />
+        <TextBlock Classes="small muted wrap" Text="You are signed out here and asked to sign in again. If your browser is signed in to the other account, sign out of it there first, or use a private window. Nothing set up on this computer changes." />
+        <Button Content="{Binding UseThisLabel}" Command="{Binding AskToUseThisAccountCommand}" />
+      </StackPanel>
+      <Border Classes="attention" IsVisible="{Binding IsConfirmingSwitch}">
+        <StackPanel Spacing="10">
+          <TextBlock Classes="wrap" Text="{Binding SwitchQuestion}" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Cancel" Command="{Binding CancelSwitchCommand}" />
+            <Button Classes="accent" Content="Switch this computer" Command="{Binding UseThisAccountCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
     <!-- Signed in: sidebar and pages. -->
     <Grid IsVisible="{Binding ShowShell}" ColumnDefinitions="232,*">
       <Border Background="{DynamicResource SidebarBrush}">

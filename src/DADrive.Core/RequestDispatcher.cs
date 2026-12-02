@@ -209,6 +209,14 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
             }
 
+            case Methods.SignInAsSetUpAccount:
+                await service.SignInAsSetUpAccountAsync(ct);
+                return null;
+
+            case Methods.UseThisAccount:
+                await service.UseThisAccountAsync(ct);
+                return null;
+
             case Methods.PreviewEncryptedFolder:
                 return Protocol.ToNode(await service.PreviewEncryptedFolderAsync(Params<RemoteIdRequest>().Id, ct));
 

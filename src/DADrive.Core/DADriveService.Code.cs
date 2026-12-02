@@ -143,6 +143,7 @@ public sealed partial class DADriveService
     /// </summary>
     public async Task ForgetCodeAsync(CancellationToken cancellationToken)
     {
+        ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -210,8 +211,13 @@ public sealed partial class DADriveService
             }
             else if (account != backend.AccountId)
             {
-                // Another account's: of no use here.
-                ForgetCodeKept();
+                // Another account's: of no use here, and not this account's to delete. (Which account this is, is the
+                // server's word. The user is asked which account the computer is for before anything of it goes: see
+                // AnotherAccountThanSetUp.)
+                lock (_lock)
+                {
+                    _codeProblem = "The DA Drive code kept on this computer is another Proton account's. It is not used. To use a code with this account, forget that one first.";
+                }
 
                 return;
             }
@@ -291,6 +297,7 @@ public sealed partial class DADriveService
     /// <summary>The account the code is kept for. Called with the change lock held.</summary>
     private IDriveBackend BackendForCode()
     {
+        ThrowIfOtherAccount();
         var backend = _backend;
         if (backend is null || !_backendReady)
         {

@@ -731,9 +731,21 @@ header (one small request each, which does not read the folder). If DA Drive can
 for sure where a folder is on the Drive, it changes nothing in it and says so.
 
 **Signing out, and another account.** Signing out forgets the code and the folders' keys on
-that computer; the code and each folder's header on the Drive open them again. If a session
-ends and you sign in to a different account on the same computer, the first account's code
-and keys are forgotten there in the same way: have the code somewhere else before you do.
+that computer; the code and each folder's header on the Drive open them again. A computer is
+set up for one Proton account. If a session ends and the next sign-in turns out to be for
+another account (your browser was signed in to another account of yours, most often), DA
+Drive asks before anything else: **Which account is this computer for?** Until you answer,
+nothing is synced and nothing is removed: not the sync folders, not the code, not the
+folders' keys.
+- **Sign in as the first account instead** signs you out again and keeps everything as it
+  is. Sign out of the other account in your browser first, or use a private window.
+- **Use this computer for the account signed in** switches the computer over, after saying
+  what goes: the first account's sync folders are taken off the list (their files stay where
+  they are), and its code and folder keys are removed from this computer, as at a sign-out.
+  Have the code and the recovery sheet somewhere else before you do.
+
+Which account a sign-in is for is something the server says, so DA Drive asks you and never
+acts on it by itself.
 
 **Getting your files back without DA Drive's sync.** Download the folder in Proton's web app
 (it gives a zip), then:

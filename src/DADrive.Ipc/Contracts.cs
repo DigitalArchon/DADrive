@@ -61,7 +61,19 @@ public sealed record AccountInfo(
     long? UsedBytes,
     long? TotalBytes,
     bool Starting = false,
-    bool KeyringUnavailable = false);
+    bool KeyringUnavailable = false,
+    OtherAccountInfo? OtherAccount = null);
+
+/// <summary>
+/// The account signed in is not the one this computer is set up for. Nothing is synced and nothing of the set-up is
+/// removed until the user says which account the computer is for: sign in as the one it is set up for
+/// (<see cref="Methods.SignInAsSetUpAccount"/>), or switch it to this one (<see cref="Methods.UseThisAccount"/>).
+/// </summary>
+/// <param name="SetUpFor">The address of the account the computer is set up for, as it was when it last signed in; null if not known.</param>
+/// <param name="Folders">How many sync folders are set up for it.</param>
+/// <param name="EncryptedFolders">How many of them are encrypted folders (their keys are kept here).</param>
+/// <param name="HasCode">Whether that account's DA Drive code is kept here.</param>
+public sealed record OtherAccountInfo(string? SetUpFor, int Folders, int EncryptedFolders, bool HasCode);
 
 public sealed record FolderInfo(
     int Id,
@@ -267,6 +279,19 @@ public static class Methods
     public const string SignIn = "signIn";
     public const string CancelSignIn = "cancelSignIn";
     public const string SignOut = "signOut";
+
+    /// <summary>
+    /// Answers "not the account this computer is set up for": this session is ended and everything set up is kept, for
+    /// the user to sign in again with the account it is for.
+    /// </summary>
+    public const string SignInAsSetUpAccount = "signInAsSetUpAccount";
+
+    /// <summary>
+    /// Answers "not the account this computer is set up for": the computer is switched to the account signed in. The
+    /// other account's sync folders are taken off the list (their files stay), and its DA Drive code and the keys of
+    /// its encrypted folders are removed from this computer.
+    /// </summary>
+    public const string UseThisAccount = "useThisAccount";
     public const string PreviewFolder = "previewFolder";
     public const string AddFolder = "addFolder";
     public const string RemoveFolder = "removeFolder";

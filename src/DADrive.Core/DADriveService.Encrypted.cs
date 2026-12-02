@@ -703,6 +703,7 @@ public sealed partial class DADriveService
 
     private (IDriveBackend Backend, DADriveCode Code) ReadyForEncryptedFolder()
     {
+        ThrowIfOtherAccount();
         if (_foldersUnreadable)
         {
             throw new ServiceException("The list of sync folders could not be read, and adding one would write over it. Restart DA Drive to try reading it again.");
@@ -813,7 +814,7 @@ public sealed partial class DADriveService
     {
         var id = FirstUnusedFolderId(_folders.NextId);
         var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Encrypted: true, EncryptedFolderId: key.IdText);
-        SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
+        SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
         _foldersNotice = null;
         StartRecordsForNewFolder(folder);
 

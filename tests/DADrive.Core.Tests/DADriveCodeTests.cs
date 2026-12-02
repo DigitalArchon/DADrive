@@ -226,9 +226,16 @@ public sealed class DADriveCodeTests : IDisposable
         await using var _ = service;
         Assert.False(service.GetState().Code!.Held);
         Assert.False(service.GetState().Records!.On);
+
+        // Not used, and not deleted either (it may be the only copy, and whose it is was only ever written down):
+        // said, and for the user to forget.
+        Assert.Contains("another Proton account's", service.GetState().Code!.Problem, StringComparison.Ordinal);
         vault = await OpenVaultAsync();
-        Assert.Null(vault.Read("code-secret"));
+        Assert.NotNull(vault.Read("code-secret"));
         Assert.Null(vault.Read("records-code"));
+        await service.ForgetCodeAsync(Ct);
+        Assert.Null((await OpenVaultAsync()).Read("code-secret"));
+        Assert.Equal(new CodeInfo(true, false, null, null), service.GetState().Code);
         AssertNotLogged(code);
     }
 
@@ -259,12 +266,20 @@ public sealed class DADriveCodeTests : IDisposable
         _harness.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
         await _harness.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
 
+        // Not used, and not removed either: the user is asked which account this computer is for (which account a
+        // sign-in is for is the server's word). Until then nothing can be set up.
         Assert.Equal(new CodeInfo(true, false, null, null), service.GetState().Code);
         Assert.False(service.GetState().Records!.On);
+        Assert.Equal(new OtherAccountInfo(FakeProton.Email, Folders: 0, EncryptedFolders: 0, HasCode: true), service.GetState().Account.OtherAccount);
+        Assert.NotNull((await OpenVaultAsync()).Read("code-secret"));
         Assert.Throws<ServiceException>(service.ShowCode);
-        Assert.Contains("Your DA Drive code comes first", (await Assert.ThrowsAsync<ServiceException>(() => service.StartRecordsAsync(Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("set up for another Proton account", (await Assert.ThrowsAsync<ServiceException>(() => service.StartRecordsAsync(Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("set up for another Proton account", (await Assert.ThrowsAsync<ServiceException>(() => service.CreateCodeAsync(Ct))).Message, StringComparison.Ordinal);
 
-        // A new code can be made for this account: the other one is not in the way.
+        // "This computer is for this account": the other one's code goes, and a new code can be made for this one.
+        await service.UseThisAccountAsync(Ct);
+        Assert.Null(service.GetState().Account.OtherAccount);
+        Assert.Null((await OpenVaultAsync()).Read("code-secret"));
         var newer = await service.CreateCodeAsync(Ct);
         Assert.NotEqual(code, newer);
         AssertNotLogged(code);

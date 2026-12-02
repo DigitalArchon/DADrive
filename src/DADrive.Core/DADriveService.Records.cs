@@ -206,6 +206,7 @@ public sealed partial class DADriveService
 
     private async Task TurnOnRecordsAsync(bool joining, CancellationToken cancellationToken)
     {
+        ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {

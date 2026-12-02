@@ -49,7 +49,8 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
 
 /// <param name="NextId">The number the next sync folder gets. It only goes up, signing out included, so that no folder ever gets the number of another's records.</param>
 /// <param name="AccountId">The account the folders are synced with; folders are never synced with another one.</param>
-public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null)
+/// <param name="AccountName">That account's address, as it was when it last signed in here: to say whose the folders are when another account signs in.</param>
+public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null, string? AccountName = null)
 {
     public static SyncFolderList Empty { get; } = new(1, []);
 }

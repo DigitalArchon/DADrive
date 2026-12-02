@@ -671,7 +671,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _storage?.UsedBytes,
                     _storage?.TotalBytes,
                     !started,
-                    _keyringUnavailable && _vault is null),
+                    _keyringUnavailable && _vault is null,
+                    _otherAccount),
                 folders,
                 [.. _activity],
                 heldFolders,
@@ -998,6 +999,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     public async Task<FolderInfo> AddFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
     {
+        ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1034,7 +1036,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             var id = FirstUnusedFolderId(_folders.NextId);
             var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
-            SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId });
+            SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);
 
@@ -1111,6 +1113,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Stops syncing a folder and forgets it. Its files stay where they are, here and on the Drive.</summary>
     public async Task RemoveFolderAsync(int folderId, CancellationToken cancellationToken)
     {
+        ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1169,6 +1172,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     public async Task SetFolderPausedAsync(int folderId, bool paused, CancellationToken cancellationToken)
     {
+        ThrowIfOtherAccount();
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1802,6 +1806,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private IDriveBrowser Browser()
     {
         var backend = _backend ?? throw new ServiceException("Not signed in");
+        ThrowIfOtherAccount();
 
         return _backendReady ? backend.Browser : throw new ServiceException(backend.ConnectionProblem ?? "Not connected to the Drive yet");
     }
@@ -2111,16 +2116,32 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         try
         {
-            KeepFoldersToTheirAccount(backend);
-            TakeUpHeldItems(backend);
-            TakeUpCode(backend);
-            TakeUpEncryptedFolders(backend);
-            TakeUpRecords(backend);
-
-            lock (_lock)
+            if (AnotherAccountThanSetUp(backend) is { } other)
             {
-                _backend = backend;
-                _backendReady = ready.IsCompletedSuccessfully;
+                // Not the account this computer is set up for (the browser was signed in to another, most likely).
+                // Nothing of what is set up is taken up or removed, and nothing is synced, until the user says which
+                // account the computer is for. Which account signed in is the server's word: it is asked about, not acted on.
+                _logger.LogWarning("Signed in to another account than the one this computer is set up for; nothing is synced until the user chooses");
+                lock (_lock)
+                {
+                    _otherAccount = other;
+                    _backend = backend;
+                    _backendReady = ready.IsCompletedSuccessfully;
+                }
+
+                if (ready.IsCompletedSuccessfully)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                TakeIntoUse(backend);
+                lock (_lock)
+                {
+                    _backend = backend;
+                    _backendReady = ready.IsCompletedSuccessfully;
+                }
             }
 
             if (ready.IsCompletedSuccessfully)
@@ -2184,8 +2205,180 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Sync folders are only ever synced with the account they were set up with. Signed in to another one, they are
-    /// taken off the list (their files stay). Called holding <see cref="_changes"/>.
+    /// Removes from this computer what was set up for an account, as a sign-out does, without ending a session: the
+    /// sync folders off the list (their files stay where they are), the engines' own records of them, the DA Drive
+    /// code, the keys of encrypted folders, change records, what was held, the journal and its key, and downloads kept
+    /// for a restore. Called holding <see cref="_changes"/>.
+    /// </summary>
+    private async Task ForgetAccountSetUpAsync()
+    {
+        await StopEnginesAsync().ConfigureAwait(false);
+        foreach (var folder in _folders.Folders)
+        {
+            DeleteEngineState(folder.Id);
+        }
+
+        ForgetLeftovers();
+        ForgetRecords();
+        ForgetCodeKept();
+        LetGoOfEncryptedFolders(forget: true);
+        SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId });
+        lock (_lock)
+        {
+            _records = null;
+            ClearRecordsRunState();
+            _code = null;
+            _codeProblem = null;
+            _activity.Clear();
+            _heldBack.Clear();
+            _failing.Forget();
+            _heldItems = null;
+            ForgetDriveCheck();
+        }
+
+        Gate.Reset();
+        _safety?.Changed();
+        if (_journal is not null)
+        {
+            await _journal.DisposeAsync().ConfigureAwait(false);
+            _journal = null;
+        }
+
+        ChangeJournal.Wipe(_paths.JournalDirectory);
+        _vault?.Delete(ChangeJournal.KeyName);
+        ApplyJournalSetting();
+        ClearRestoreDownloads();
+        _detailedLog?.Set(false);
+        _detailedLog?.Set(_settings.DetailedLog);
+    }
+
+    /// <summary>The account signed in is not the one this computer is set up for, and the user has not yet said which it is for. Under the lock.</summary>
+    private OtherAccountInfo? _otherAccount;
+
+    /// <summary>What is kept from before is taken up for the account that signed in. Called holding <see cref="_changes"/>.</summary>
+    private void TakeIntoUse(IDriveBackend backend)
+    {
+        KeepFoldersToTheirAccount(backend);
+        TakeUpHeldItems(backend);
+        TakeUpCode(backend);
+        TakeUpEncryptedFolders(backend);
+        TakeUpRecords(backend);
+    }
+
+    /// <summary>
+    /// Whether this computer is set up for another account than the one signing in: it has sync folders, or a DA Drive
+    /// code, that were set up with another. With nothing set up there is nothing to ask about.
+    /// </summary>
+    private OtherAccountInfo? AnotherAccountThanSetUp(IDriveBackend backend)
+    {
+        if (backend.Kind != "proton")
+        {
+            return null;
+        }
+
+        var hasCode = false;
+        string? codeAccount = null;
+        try
+        {
+            hasCode = _vault?.Read(CodeSecretItem) is not null;
+            codeAccount = hasCode ? _vault?.ReadString(CodeAccountItem) : null;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or Secrets.VaultItemUnreadableException or IOException or UnauthorizedAccessException)
+        {
+            // Not to be read: not a reason to ask, and never one to delete it.
+        }
+
+        var foldersOfAnother = _folders.AccountId is { } owner && owner != backend.AccountId && _folders.Folders.Count > 0;
+        var codeOfAnother = hasCode && (codeAccount ?? _folders.AccountId) is { } codeOwner && codeOwner != backend.AccountId;
+
+        return foldersOfAnother || codeOfAnother
+            ? new OtherAccountInfo(_folders.AccountName, foldersOfAnother ? _folders.Folders.Count : 0, foldersOfAnother ? _folders.Folders.Count(f => f.Encrypted) : 0, hasCode)
+            : null;
+    }
+
+    private void ThrowIfOtherAccount()
+    {
+        lock (_lock)
+        {
+            if (_otherAccount is not null)
+            {
+                throw new ServiceException("This computer is set up for another Proton account than the one signed in. Say first which account it is for.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The user's answer "sign in as the account this computer is set up for": this session is ended, as one the
+    /// server ended would be, and everything set up stays as it is for that account to sign in again.
+    /// </summary>
+    public Task SignInAsSetUpAccountAsync(CancellationToken cancellationToken)
+    {
+        IDriveBackend backend;
+        string? setUpFor;
+        lock (_lock)
+        {
+            if (_otherAccount is not { } other || _backend is not { } signedIn)
+            {
+                throw new ServiceException("There is nothing to answer: this computer is set up for the account signed in.");
+            }
+
+            (backend, setUpFor) = (signedIn, other.SetUpFor);
+            _otherAccount = null;
+        }
+
+        OnBackendEnded(backend, setUpFor is null
+            ? "Sign in with the Proton account this computer is set up for. If your browser is signed in to another account, sign out of it there first, or use a private window."
+            : $"Sign in as {setUpFor}, the Proton account this computer is set up for. If your browser is signed in to another account, sign out of it there first, or use a private window.");
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The user's answer "this computer is for the account signed in now": what was set up for the other account is
+    /// removed from this computer (its sync folders off the list, their files left where they are; its DA Drive code,
+    /// the keys of its encrypted folders, its change records, journal and held items), and this account is taken into use.
+    /// </summary>
+    public async Task UseThisAccountAsync(CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            IDriveBackend backend;
+            lock (_lock)
+            {
+                if (_otherAccount is null || _backend is not { } signedIn)
+                {
+                    throw new ServiceException("There is nothing to answer: this computer is set up for the account signed in.");
+                }
+
+                backend = signedIn;
+            }
+
+            await ForgetAccountSetUpAsync().ConfigureAwait(false);
+            lock (_lock)
+            {
+                _otherAccount = null;
+                _accountNotice = null;
+            }
+
+            TakeIntoUse(backend);
+            if (_backendReady)
+            {
+                await StartSyncingAsync(backend, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Sync folders are only ever synced with the account they were set up with. Called for the account that is taken
+    /// into use, holding <see cref="_changes"/>: a list left from another account (which by now holds no folder, or
+    /// the user has said to switch) is made this account's.
     /// </summary>
     private void KeepFoldersToTheirAccount(IDriveBackend backend)
     {
@@ -2198,7 +2391,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DeleteEngineState(folder.Id);
             }
 
-            SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId, AccountId = backend.AccountId });
+            SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId, AccountId = backend.AccountId, AccountName = backend.AccountName });
             Gate.Reset();
             _accountNotice = count == 0 ? null : count == 1
                 ? "This is not the account the sync folder was set up with, so it was taken off the list. Its files are untouched."
@@ -2211,9 +2404,10 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             _logger.LogWarning("Signed in to another account; {Count} sync folders taken off the list", count);
         }
-        else if (_folders.AccountId is null)
+        else if (_folders.AccountId is null || _folders.AccountName != backend.AccountName)
         {
-            SaveFolders(_folders with { AccountId = backend.AccountId });
+            // Whose they are, by ID and (for saying so, should another account sign in one day) by address.
+            SaveFolders(_folders with { AccountId = backend.AccountId, AccountName = backend.AccountName });
         }
     }
 
@@ -2247,6 +2441,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>The backend is ready: start syncing. Called holding <see cref="_changes"/>.</summary>
     private async Task StartSyncingAsync(IDriveBackend backend, CancellationToken cancellationToken)
     {
+        lock (_lock)
+        {
+            // Not the account the sync folders are for: nothing of them is synced with this one.
+            if (_otherAccount is not null)
+            {
+                return;
+            }
+        }
+
         _ = KeepStorageUseFreshAsync(backend);
 
         if (backend.ClockSkew is not null)

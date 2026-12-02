@@ -69,6 +69,12 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>The session has been revoked: every authenticated call and every refresh is refused.</summary>
     public bool SessionRevoked { get; set; }
 
+    /// <summary>
+    /// The account the stand-in says a sign-in is for. Another one than <see cref="UserId"/>: the user's browser was
+    /// signed in to another account of theirs; or a server that says so, which is all "which account" ever is.
+    /// </summary>
+    public string AnswersAsUser { get; set; } = UserId;
+
     /// <summary>The access token has expired: the next authenticated call is refused until the session is refreshed.</summary>
     public bool AccessTokenExpired { get; set; }
 
@@ -285,7 +291,7 @@ internal sealed class FakeProton : HttpMessageHandler
             ["AccessToken"] = AccessToken,
             ["RefreshToken"] = RefreshToken,
             ["Scopes"] = Scopes(),
-            ["UserID"] = UserId,
+            ["UserID"] = AnswersAsUser,
             ["LocalID"] = 0,
             ["Payload"] = Convert.ToBase64String([.. nonce, .. ciphertext, .. tag]),
         });
@@ -338,9 +344,9 @@ internal sealed class FakeProton : HttpMessageHandler
         ["Code"] = 1000,
         ["User"] = new JsonObject
         {
-            ["ID"] = UserId,
+            ["ID"] = AnswersAsUser,
             ["Name"] = "dadrive-test",
-            ["Email"] = Email,
+            ["Email"] = AnswersAsUser == UserId ? Email : $"{AnswersAsUser}@proton.invalid",
             ["Type"] = 1,
             ["UsedSpace"] = 1234,
             ["MaxSpace"] = 5_368_709_120L,

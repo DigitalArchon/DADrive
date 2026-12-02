@@ -366,6 +366,52 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task Signed_in_to_another_account_the_app_asks_which_account_the_computer_is_for_before_anything() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService
+        {
+            State = FakeService.Busy() with
+            {
+                Account = FakeService.Busy().Account with { Name = "second@proton.invalid", OtherAccount = new OtherAccountInfo("first@proton.invalid", Folders: 3, EncryptedFolders: 1, HasCode: true) },
+            },
+        };
+        var (window, model) = Headless.Open(service);
+
+        // No pages, no sidebar: only the question, with what is set up here for the other account.
+        Assert.True(model.ShowOtherAccount);
+        Assert.False(model.ShowShell || model.ShowWelcome);
+        Assert.Equal("This computer is set up for first@proton.invalid. You have signed in as second@proton.invalid. Nothing is synced, and nothing has been changed, until you say which account this computer is for.", model.OtherAccountText);
+        Assert.Equal("Set up here for it: 3 sync folders (1 of them encrypted), and its DA Drive code.", model.OtherAccountHas);
+        Assert.Equal("Sign in as first@proton.invalid instead", model.SignInAsSetUpLabel);
+        Headless.Settle();
+        Headless.Screenshot(window, "02c-other-account");
+
+        // Switching the computer over asks first, and says what goes; nothing is sent before the yes.
+        var before = service.Calls.Count;
+        model.AskToUseThisAccountCommand.Execute(null);
+        Assert.True(model.IsConfirmingSwitch);
+        Assert.Contains("That account's DA Drive code and the keys of its encrypted folders are removed from this computer", model.SwitchQuestion, StringComparison.Ordinal);
+        Assert.Contains("Their files stay where they are", model.SwitchQuestion, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "02d-other-account-switch-question");
+        model.CancelSwitchCommand.Execute(null);
+        Assert.False(model.IsConfirmingSwitch);
+        Assert.Equal(before, service.Calls.Count);
+
+        // The usual answer: sign in as the account the computer is set up for. Then the yes to switching, the other time.
+        await model.SignInAsSetUpAccountCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.SignInAsSetUpAccount, service.Calls[^1].Method);
+        model.AskToUseThisAccountCommand.Execute(null);
+        await model.UseThisAccountCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.UseThisAccount, service.Calls[^1].Method);
+
+        // Answered (the service says so): the pages are back.
+        service.Set(service.State with { Account = service.State.Account with { OtherAccount = null } });
+        Assert.False(model.ShowOtherAccount);
+        Assert.True(model.ShowShell);
+    });
+
+    [Fact]
     public Task An_item_not_made_by_DA_Drive_is_shown_from_its_folders_card_and_dealt_with_on_the_Drive_page() => Headless.RunAsync(async () =>
     {
         var changed = new DateTime(2026, 12, 2, 4, 30, 0, DateTimeKind.Utc);

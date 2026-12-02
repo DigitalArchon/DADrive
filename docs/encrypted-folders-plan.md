@@ -568,9 +568,12 @@ What differs from the plan above, or was settled only while building:
   to look for a header (the one at the top again after twenty seconds, before a change).
   With tens of thousands of items in it, a change made from the Drive page below it can
   run into the page's one-minute limit.
-- **Signing in to another account** after a session ended forgets the first account's code
-  and folder keys on that computer, as signing out does; the notice says so afterwards, not
-  before.
+- **Signing in to another account** after a session ended used to forget the first account's
+  code and folder keys there and then, and say so afterwards. Which account a sign-in is
+  for is the server's word, and a browser signed in to the user's other account is an
+  ordinary accident: the user is now asked which account the computer is for, and until
+  then nothing is removed and nothing synced (decided 2026-12-02; keeping several accounts'
+  set-ups side by side was left for later).
 - **Not done:** the watcher's retry delays are still a static that two tests change. (Done
   2026-12-02: an encrypted folder the Drive page has never opened is no longer moved under
   another folder; what is moved below a folder is asked about first.)

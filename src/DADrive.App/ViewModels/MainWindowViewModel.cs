@@ -207,7 +207,70 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public bool ShowWelcome => IsConnected && !IsSignedIn;
 
     /// <summary>Connected and signed in: the sidebar and pages show.</summary>
-    public bool ShowShell => IsConnected && IsSignedIn;
+    public bool ShowShell => IsConnected && IsSignedIn && OtherAccount is null;
+
+    /// <summary>
+    /// Signed in to another account than the one this computer is set up for (the browser was signed in to another,
+    /// most likely): nothing is synced or changed until the user says which account the computer is for.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowOtherAccount), nameof(ShowShell), nameof(ShowMessageOutsideShell), nameof(OtherAccountText), nameof(OtherAccountHas), nameof(SwitchQuestion), nameof(SignInAsSetUpLabel))]
+    public partial OtherAccountInfo? OtherAccount { get; set; }
+
+    /// <summary>The address of the account signed in now.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OtherAccountText), nameof(SwitchQuestion), nameof(UseThisLabel))]
+    public partial string? SignedInAs { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsConfirmingSwitch { get; set; }
+
+    public bool ShowOtherAccount => IsConnected && IsSignedIn && OtherAccount is not null;
+
+    private string SetUpForText => OtherAccount?.SetUpFor is { } address ? DisplayText.Safe(address) : "another Proton account";
+
+    private string SignedInText => SignedInAs is { } address ? DisplayText.Safe(address) : "another account";
+
+    public string OtherAccountText =>
+        $"This computer is set up for {SetUpForText}. You have signed in as {SignedInText}. Nothing is synced, and nothing has been changed, until you say which account this computer is for.";
+
+    /// <summary>What is set up here for the other account, in a sentence.</summary>
+    public string OtherAccountHas => OtherAccount is not { } other
+        ? string.Empty
+        : "Set up here for it: "
+            + (other.Folders switch { 0 => "no sync folders", 1 => "1 sync folder", var n => $"{n} sync folders" })
+            + (other.EncryptedFolders switch { 0 => string.Empty, 1 when other.Folders == 1 => " (an encrypted one)", var n => $" ({n} of them encrypted)" })
+            + (other.HasCode ? ", and its DA Drive code." : ".");
+
+    public string SignInAsSetUpLabel => OtherAccount?.SetUpFor is { } address ? $"Sign in as {DisplayText.Safe(address)} instead" : "Sign in as that account instead";
+
+    public string UseThisLabel => $"Use this computer for {SignedInText}…";
+
+    public string SwitchQuestion => OtherAccount is not { } other
+        ? string.Empty
+        : $"Switch this computer to {SignedInText}? "
+            + (other.Folders > 0 ? $"The sync folders set up for {SetUpForText} are taken off the list here. Their files stay where they are, on this computer and on that account's Drive. " : string.Empty)
+            + (other.HasCode || other.EncryptedFolders > 0
+                ? "That account's DA Drive code and the keys of its encrypted folders are removed from this computer: to open those folders again you will need the code from where you keep it, or the recovery sheet. "
+                : string.Empty)
+            + "This cannot be undone here.";
+
+    /// <summary>Ends this session and keeps everything set up, for signing in again as the account it is for.</summary>
+    [RelayCommand]
+    private Task SignInAsSetUpAccountAsync() => CallAsync(Methods.SignInAsSetUpAccount);
+
+    [RelayCommand]
+    private void AskToUseThisAccount() => IsConfirmingSwitch = true;
+
+    [RelayCommand]
+    private void CancelSwitch() => IsConfirmingSwitch = false;
+
+    [RelayCommand]
+    private async Task UseThisAccountAsync()
+    {
+        await CallAsync(Methods.UseThisAccount);
+        IsConfirmingSwitch = false;
+    }
 
     /// <summary>Shows a message until it is dismissed: an error that goes away by itself can go unread.</summary>
     public void ShowMessage(string message) => Message = message;
@@ -262,6 +325,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsConnecting));
         OnPropertyChanged(nameof(ShowWelcome));
         OnPropertyChanged(nameof(ShowShell));
+        OnPropertyChanged(nameof(ShowOtherAccount));
         OnPropertyChanged(nameof(ShowMessageOutsideShell));
     }
 
@@ -293,6 +357,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         IsSignedIn = state.Account.SignedIn;
+        SignedInAs = state.Account.Name;
+        OtherAccount = state.Account.SignedIn ? state.Account.OtherAccount : null;
+        if (OtherAccount is null)
+        {
+            IsConfirmingSwitch = false;
+        }
+
         IsTestDrive = state.Account.BackendKind == "test";
         Problem = state.Problem;
         StatusText = Describe(state.Status);
@@ -471,6 +542,18 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             banner.Detail = detail;
             banner.Primary = primary;
             banner.Secondary = secondary;
+        }
+    }
+
+    private async Task CallAsync(string method)
+    {
+        try
+        {
+            await _service.CallAsync(method);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            ShowMessage(ex.Message);
         }
     }
 
