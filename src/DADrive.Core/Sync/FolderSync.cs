@@ -195,7 +195,10 @@ public sealed class FolderSync : IAsyncDisposable
         }
         else
         {
-            _encryptedInside = new EncryptedFolderGuard(Path.Combine(_stateDirectory, "encrypted-inside.json"), _logger);
+            // Whether the engine has synced this folder before is asked now, before it makes its own files here.
+            var guardFile = Path.Combine(_stateDirectory, "encrypted-inside.json");
+            var syncedBefore = Directory.EnumerateFileSystemEntries(_stateDirectory).Any(entry => !entry.StartsWith(guardFile, StringComparison.Ordinal));
+            _encryptedInside = new EncryptedFolderGuard(guardFile, _logger, _folder.RemoteFolderId, syncedBefore);
             _encryptedInside.Changed += (_, _) => EncryptedInsideChanged?.Invoke(this, EventArgs.Empty);
             driveFiles = _encryptedInside.Wrap(driveFiles);
             driveEvents = _encryptedInside.Wrap(driveEvents);
@@ -302,6 +305,9 @@ public sealed class FolderSync : IAsyncDisposable
         {
             return true;
         }
+
+        // Whatever of the engine's was waiting on the guard's reading of the Drive is let go.
+        _encryptedInside?.Dispose();
 
         var stopping = agent.StopAsync();
         try

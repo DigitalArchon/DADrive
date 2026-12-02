@@ -93,20 +93,180 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         var later = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance);
         Assert.Equal(["private"], later.Found);
         await Assert.ThrowsAsync<FileSystemClientException<string>>(() => later.Wrap(new Factory(_drive)).CreateClient(default).CreateDirectoryAsync(Folder(null, "private", "New"), Ct));
-
-        // A state file that cannot be read does not stop the folder syncing: what is in it is found again as it is listed.
-        await System.IO.File.WriteAllTextAsync(_folder.Combine("broken.json"), "{ not json", Ct);
-        var afterDamage = new EncryptedFolderGuard(_folder.Combine("broken.json"), NullLogger.Instance);
-        Assert.Empty(afterDamage.Found);
-        Assert.All(await ListAsync(afterDamage.Wrap(new Factory(_drive)).CreateClient(default), "private"), item => Assert.True(item.IsHeld));
-        Assert.Equal(["private"], afterDamage.Found);
     }
 
     [Fact]
     [Trait("Attack", "Encrypted")]
-    public void The_feed_says_nothing_of_an_encrypted_folder_or_of_what_is_in_it()
+    public async Task What_is_below_an_encrypted_folder_at_any_depth_is_guarded_though_the_engine_knew_it_before_the_header_was_seen()
+    {
+        var guard = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance);
+        var client = guard.Wrap(new Factory(_drive)).CreateClient(default);
+        var feed = new Feed();
+        var gated = guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
+        var passed = new List<string?>();
+        gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+
+        // A folder synced as a plain one, three levels deep, before any header was there.
+        _drive.Children["root"] = [Folder("shared", "root", "Shared")];
+        _drive.Children["shared"] = [Folder("sub", "shared", "Sub"), File("x", "shared", "x.txt")];
+        _drive.Children["sub"] = [Folder("deeper", "sub", "Deeper"), File("y", "sub", "y.txt")];
+        _drive.Children["deeper"] = [File("z", "deeper", "z.txt")];
+        Assert.All(await ListAsync(client, "shared"), item => Assert.False(item.IsHeld));
+        Assert.All(await ListAsync(client, "sub"), item => Assert.False(item.IsHeld));
+        Assert.Empty(guard.Found);
+
+        // The header comes (the feed tells of it). The engine never lists "sub" or "deeper" again; what concerns them
+        // names only their own parent. They are guarded all the same.
+        feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "header", ParentId = "shared", Name = FolderHeader.FileName });
+        await guard.ReadyAsync(Ct);
+        Assert.Equal(["shared"], guard.Found);
+
+        var extras = new NoExtras();
+        Task[] refused =
+        [
+            client.CreateFileAsync(File(null, "sub", "new.txt").WithSize(3), null, extras, extras, null, Ct),
+            client.CreateFileAsync(File(null, "deeper", "new.txt").WithSize(3), null, extras, extras, null, Ct),
+            client.CreateDirectoryAsync(Folder(null, "deeper", "New"), Ct),
+            client.CreateRevisionAsync(File("z", "deeper", "z.txt"), 3, default, null, extras, extras, null, Ct),
+            client.OpenFileForReadingAsync(File("y", "sub", "y.txt"), Ct),
+            client.DeleteAsync(File("y", "sub", "y.txt"), Ct),
+            client.DeleteAsync(File("z", "deeper", "z.txt"), Ct),
+            client.DeleteAsync(Folder("deeper", "sub", "Deeper"), Ct),
+            client.MoveAsync(File("z", "deeper", "z.txt"), File("z", "root", "z.txt"), Ct),
+            client.MoveAsync(Folder("sub", "shared", "Sub"), Folder("sub", "root", "Sub"), Ct),
+        ];
+        foreach (var call in refused)
+        {
+            Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() => call)).ErrorCode);
+        }
+
+        Assert.Empty(_drive.Calls);
+        Assert.All(await ListAsync(client, "sub"), item => Assert.True(item.IsHeld));
+        Assert.All(await ListAsync(client, "deeper"), item => Assert.True(item.IsHeld));
+
+        // What the feed says of items at any depth is dropped; a folder made there later, and what is put in it, too.
+        passed.Clear();
+        feed.Raise(
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "new in sub", ParentId = "sub", Name = "kA3x0" },
+            new EventLogEntry<string>(EventLogChangeType.Changed) { Id = "z", ParentId = "deeper", Name = "z.txt" },
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "made later", ParentId = "deeper", Name = "p9Zq", Attributes = FileAttributes.Directory },
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "in it", ParentId = "made later", Name = "q7Lm" },
+            new EventLogEntry<string>(EventLogChangeType.Created) { Id = "elsewhere", ParentId = "root", Name = "plain.txt" });
+        await guard.ReadyAsync(Ct);
+        Assert.Equal(["elsewhere"], passed);
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.CreateFileAsync(File(null, "made later", "new.txt").WithSize(3), null, extras, extras, null, Ct));
+
+        // All of it is remembered: another start has it without reading anything.
+        var later = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance, "root", engineHasState: true);
+        var laterClient = later.Wrap(new Factory(new Scripted())).CreateClient(default);
+        foreach (var parent in new[] { "shared", "sub", "deeper", "made later" })
+        {
+            await Assert.ThrowsAsync<FileSystemClientException<string>>(() => laterClient.CreateFileAsync(File(null, parent, "new.txt").WithSize(3), null, extras, extras, null, Ct));
+        }
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task With_its_record_lost_the_guard_reads_the_sync_folder_again_before_anything_is_passed_on()
+    {
+        _drive.Children["root"] = [Folder("docs", "root", "Documents"), Folder("private", "root", "Private")];
+        _drive.Children["docs"] = [File("a", "docs", "a.txt"), Folder("nested", "docs", "Nested")];
+        _drive.Children["nested"] = [Folder("moved here", "nested", "Moved here")];
+        _drive.Children["moved here"] = [File("header 2", "moved here", FolderHeader.FileName), Folder("inner", "moved here", "kA3x0")];
+        _drive.Children["private"] = [File("header", "private", FolderHeader.FileName), Folder("sub", "private", "p9Zq")];
+        var extras = new NoExtras();
+
+        // The record gone or unreadable, with the engine's own state there: the engine will not list the folders
+        // again, so nothing may be taken to be plain until the guard has read them itself.
+        foreach (var damage in new[] { "missing", "broken" })
+        {
+            var file = _folder.Combine(damage + ".json");
+            if (damage == "broken")
+            {
+                await System.IO.File.WriteAllTextAsync(file, "{ not json", Ct);
+            }
+
+            var release = new TaskCompletionSource();
+            var slow = new Scripted { Children = _drive.Children, Before = release.Task };
+            var guard = new EncryptedFolderGuard(file, NullLogger.Instance, "root", engineHasState: true);
+            var client = guard.Wrap(new Factory(slow)).CreateClient(default);
+            var feed = new Feed();
+            var gated = guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
+            var passed = new List<string?>();
+            gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+
+            // While the Drive has not answered: an upload into what will turn out to be an encrypted folder waits, and
+            // so does everything the feed says.
+            var upload = client.CreateFileAsync(File(null, "sub", "new.txt").WithSize(3), null, extras, extras, null, Ct);
+            var plain = client.CreateDirectoryAsync(Folder(null, "docs", "New"), Ct);
+            feed.Raise(
+                new EventLogEntry<string>(EventLogChangeType.Created) { Id = "new in inner", ParentId = "inner", Name = "q7Lm" },
+                new EventLogEntry<string>(EventLogChangeType.Created) { Id = "b", ParentId = "docs", Name = "b.txt" });
+            await Task.Delay(300, Ct);
+            Assert.False(upload.IsCompleted || plain.IsCompleted);
+            Assert.Empty(passed);
+            Assert.Empty(slow.Calls);
+
+            release.SetResult();
+            await guard.ReadyAsync(Ct);
+            Assert.Equal(["moved here", "private"], guard.Found.Order());
+            Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() => upload)).ErrorCode);
+            await plain;
+            Assert.Equal(["CreateDirectoryAsync"], slow.Calls);
+            Assert.Equal(["b"], passed);
+        }
+
+        // A sync folder's first start has no record yet and nothing to lose: it reads nothing, and writes its record.
+        var first = new EncryptedFolderGuard(_folder.Combine("first.json"), NullLogger.Instance, "root", engineHasState: false);
+        await first.ReadyAsync(Ct);
+        Assert.True(System.IO.File.Exists(_folder.Combine("first.json")));
+    }
+
+    [Fact]
+    public async Task A_header_the_feed_tells_of_elsewhere_on_the_Drive_is_none_of_this_sync_folders_business_and_many_found_at_once_are_all_kept()
+    {
+        // The sync folder is "Documents"; the feed is the whole Drive's.
+        _drive.Children["docs"] = [.. Enumerable.Range(0, 20).Select(i => Folder($"f{i}", "docs", $"Folder {i}"))];
+        for (var i = 0; i < 20; i++)
+        {
+            _drive.Children[$"f{i}"] = [File($"h{i}", $"f{i}", FolderHeader.FileName)];
+        }
+
+        _drive.Parents["private"] = "top";
+        _drive.Parents["top"] = null;
+        _drive.Parents["f3"] = "docs";
+        var guard = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance, "docs");
+        var client = guard.Wrap(new Factory(_drive)).CreateClient(default);
+        var said = 0;
+        guard.Changed += (_, _) => Interlocked.Increment(ref said);
+        var feed = new Feed();
+        guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1)).LogEntriesReceived += (_, _) => { };
+
+        // An encrypted folder made at the top of the Drive, beside the sync folder: not found "inside" it, and not said.
+        feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "header", ParentId = "private", Name = FolderHeader.FileName });
+        await guard.ReadyAsync(Ct);
+        Assert.Empty(guard.Found);
+        Assert.Equal(0, said);
+
+        // One the feed tells of that is in the sync folder is.
+        feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "h3", ParentId = "f3", Name = FolderHeader.FileName });
+        await guard.ReadyAsync(Ct);
+        Assert.Equal(["f3"], guard.Found);
+        Assert.Equal(1, said);
+
+        // Twenty found at once (a first pass over a Drive with many): each is in the record, none lost to another's write.
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(() => ListAsync(client, $"f{i}"), Ct)));
+        Assert.Equal(20, guard.Found.Count);
+        var later = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance, "docs", engineHasState: true);
+        Assert.Equal(20, later.Found.Count);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task The_feed_says_nothing_of_an_encrypted_folder_or_of_what_is_in_it()
     {
         var guard = new EncryptedFolderGuard(null, NullLogger.Instance);
+        guard.Wrap(new Factory(_drive)).CreateClient(default);
         var feed = new Feed();
         var gated = guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
         var passed = new List<string?>();
@@ -119,6 +279,9 @@ public sealed class EncryptedFolderGuardTests : IDisposable
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "docs", ParentId = "root", Name = "Documents", Attributes = FileAttributes.Directory },
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "a", ParentId = "docs", Name = "a.txt" },
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "header", ParentId = "private", Name = FolderHeader.FileName });
+
+        // Kept back while what is below the folder is read from the Drive, then passed on without what concerns it.
+        await guard.ReadyAsync(Ct);
         Assert.Equal(["docs", "a"], passed);
         Assert.Equal(["private"], guard.Found);
 
@@ -172,12 +335,26 @@ public sealed class EncryptedFolderGuardTests : IDisposable
     /// <summary>The Drive's listings as the test sets them; every change asked of it is noted, and none is expected to fail.</summary>
     private sealed class Scripted() : FileSystemClientDecoratorBase<string>(DispatchProxy.Create<IFileSystemClient<string>, NotScripted>())
     {
-        public Dictionary<string, List<NodeInfo<string>>> Children { get; } = [];
+        public Dictionary<string, List<NodeInfo<string>>> Children { get; init; } = [];
+
+        /// <summary>The folder each folder is in, for those the test says it of (null: at the top of the Drive).</summary>
+        public Dictionary<string, string?> Parents { get; } = [];
 
         public List<string> Calls { get; } = [];
 
+        /// <summary>Nothing is answered before this completes: a Drive that takes its time.</summary>
+        public Task Before { get; init; } = Task.CompletedTask;
+
+        public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+        {
+            await Before.WaitAsync(cancellationToken);
+
+            return NodeInfo<string>.Directory().WithId(info.Id).WithParentId(Parents.GetValueOrDefault(info.Id!));
+        }
+
         public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
+            await Before.WaitAsync(cancellationToken);
             await Task.Yield();
             foreach (var child in Children.GetValueOrDefault(info.Id!) ?? [])
             {

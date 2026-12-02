@@ -111,23 +111,39 @@ public sealed class EncryptionLayerTests : IDisposable
         _drive.Add(Root, Folder("papers", Root, Enc("Papers")));
         _drive.Add(Root, File("will", Root, Enc("will.txt"), ContentFormat.EncryptedSize(8)));
 
-        var made = await _client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(Root).WithName("Фото 2026"), Ct);
+        var made = await _client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(Root).WithName("Фото 2026").WithPath("/home/me/Private/Фото 2026"), Ct);
         Assert.Equal(("Фото 2026", "made-1"), (made.Name, made.Id));
         Assert.Equal(Enc("Фото 2026"), _drive.Made[^1].Name);
 
         await _client.MoveAsync(
-            NodeInfo<string>.File().WithId("will").WithParentId(Root).WithName("will.txt").WithSize(8),
-            NodeInfo<string>.File().WithId("will").WithParentId("papers").WithName("testament.txt"),
+            NodeInfo<string>.File().WithId("will").WithParentId(Root).WithName("will.txt").WithSize(8).WithPath("will.txt"),
+            NodeInfo<string>.File().WithId("will").WithParentId("papers").WithName("testament.txt").WithPath("Papers/testament.txt"),
             Ct);
         var (from, to) = _drive.Moved[^1];
         Assert.Equal((Enc("will.txt"), ContentFormat.EncryptedSize(8), Root), (from.Name, from.Size, from.ParentId));
         Assert.Equal((Enc("testament.txt"), "papers"), (to.Name, to.ParentId));
 
-        await _client.DeleteAsync(NodeInfo<string>.File().WithId("will").WithParentId("papers").WithName("testament.txt").WithSize(8), Ct);
+        await _client.DeleteAsync(NodeInfo<string>.File().WithId("will").WithParentId("papers").WithName("testament.txt").WithSize(8).WithPath("Papers/testament.txt"), Ct);
         Assert.Equal((Enc("testament.txt"), ContentFormat.EncryptedSize(8)), (_drive.Deleted[^1].Name, _drive.Deleted[^1].Size));
 
-        // Nothing went down in plain, in any call.
-        Assert.DoesNotContain(_drive.NamesSeen, name => name.Contains("will", StringComparison.Ordinal) || name.Contains("Фото", StringComparison.Ordinal) || name.Contains("testament", StringComparison.Ordinal));
+        // A listing of a folder of ours names it by its ID: not by its plain name, nor by where it is on this computer.
+        await ListAsync(NodeInfo<string>.Directory().WithId("papers").WithParentId(Root).WithName("Papers").WithPath("/home/me/Private/Papers"));
+
+        // Nothing went down in plain, in any call: no name, and no path (which is this computer's).
+        Assert.DoesNotContain(_drive.NamesSeen, name => name.Contains("will", StringComparison.Ordinal) || name.Contains("Фото", StringComparison.Ordinal) || name.Contains("testament", StringComparison.Ordinal) || name.Contains("Papers", StringComparison.Ordinal));
+        Assert.All(_drive.PathsSeen, path => Assert.Equal(string.Empty, path));
+        Assert.True(_drive.PathsSeen.Count >= 5);
+
+        // With neither the item's ID nor its parent's, a sync engine's view still encrypts: everything it does is in
+        // the folder, and nothing may go down in plain for want of an ID. (Proton's client refuses the call next.)
+        await _client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithName("No parent given"), Ct);
+        Assert.Equal(Enc("No parent given"), _drive.Made[^1].Name);
+
+        // A file larger than the format holds is refused as a file, in the way the engine expects.
+        var extras = new Extras(default);
+        var tooLarge = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.CreateFileAsync(NodeInfo<string>.File().WithParentId(Root).WithName("huge.bin").WithSize(long.MaxValue), null, extras, extras, null, Ct));
+        Assert.Contains("larger than an encrypted folder can hold", tooLarge.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.CreateRevisionAsync(NodeInfo<string>.File().WithId("will").WithParentId("papers").WithName("testament.txt"), ContentFormat.LargestPlainSize + 1, default, null, extras, extras, null, Ct));
 
         // A name an encrypted folder cannot hold is refused as a name, before anything is asked of the Drive.
         var calls = _drive.NamesSeen.Count;
@@ -255,6 +271,22 @@ public sealed class EncryptionLayerTests : IDisposable
             Assert.True(destination.CanWrite, "the destination is the engine's to close");
         }
 
+        // Told to the witness as content that opened: only that takes back an earlier "its content is not ours".
+        Assert.Equal(["will"], _witness.Opened);
+        await ListAsync(Root);
+        Assert.Equal(["will"], _witness.Opened);
+        Assert.Contains("will", _witness.PassedIds);
+
+        // A witness that fails is no reason for a listing, a download or the feed to: they go on as if it had not.
+        _witness.Throws = true;
+        Assert.Equal("will.bin", Assert.Single(await ListAsync(Root)).Name);
+        using (var again = await _client.OpenFileForReadingAsync(asked, Ct))
+        {
+            await again.CopyContentToAsync(new MemoryStream(), Ct);
+        }
+
+        _witness.Throws = false;
+
         Assert.Equal((Enc("will.bin"), (long)encrypted.Length), (_drive.Asked[^1].Name, _drive.Asked[^1].Size));
 
         // Changed on the Drive, cut short, or another folder's: "try again later", whatever the downloader made of the
@@ -336,6 +368,30 @@ public sealed class EncryptionLayerTests : IDisposable
             _witness.Foreign);
         Assert.Equal(["header"], _witness.Headers);
 
+        // The shapes Proton's feed has for a removal: the item's ID with its name as the Drive has it. One of ours
+        // passes, in plain; one that is not ours is dropped (the engine never had it); the header's is looked into.
+        passed.Clear();
+        _witness.Headers.Clear();
+        feed.Raise(
+            () => acknowledged++,
+            new EventLogEntry<string>(EventLogChangeType.Deleted) { Id = "will", ParentId = Root, Name = Enc("will.txt") },
+            new EventLogEntry<string>(EventLogChangeType.Deleted) { Id = "web", ParentId = Root, Name = "added on the web.txt" },
+            new EventLogEntry<string>(EventLogChangeType.Deleted) { Id = "header", ParentId = Root, Name = FolderHeader.FileName },
+            new EventLogEntry<string>(EventLogChangeType.DeletedOrMovedFrom) { Id = "gone" });
+        Assert.Equal([("will", "will.txt"), ("gone", null)], passed.Select(e => (e.Id!, e.Name)));
+        Assert.Equal(["header"], _witness.Headers);
+
+        // An entry without a name that is no removal would have the engine take the Drive's sizes for the item's: not
+        // passed. Nor is one that names the encrypted folder itself as a file.
+        passed.Clear();
+        feed.Raise(
+            () => acknowledged++,
+            new EventLogEntry<string>(EventLogChangeType.Changed) { Id = "will", ParentId = Root, Size = ContentFormat.EncryptedSize(8) },
+            new EventLogEntry<string>(EventLogChangeType.Changed) { Id = Root, ParentId = "top", Name = "Private", Size = 5 },
+            new EventLogEntry<string>(EventLogChangeType.Error));
+        Assert.Equal([null], passed.Select(e => e.Id));
+        acknowledged -= 2;
+
         // A batch with nothing of ours still goes on, empty, so that the feed's place moves past it.
         passed.Clear();
         feed.Raise(() => acknowledged++, new EventLogEntry<string>(EventLogChangeType.Created) { Id = "web2", ParentId = Root, Name = "more.txt" });
@@ -349,10 +405,12 @@ public sealed class EncryptionLayerTests : IDisposable
 
     private async Task<byte[]> EncryptAsync(string content) => await EncryptionFormatTests.EncryptAsync(Encoding.UTF8.GetBytes(content), _key);
 
-    private async Task<List<NodeInfo<string>>> ListAsync(string folder)
+    private Task<List<NodeInfo<string>>> ListAsync(string folder) => ListAsync(NodeInfo<string>.Directory().WithId(folder));
+
+    private async Task<List<NodeInfo<string>>> ListAsync(NodeInfo<string> folder)
     {
         var listed = new List<NodeInfo<string>>();
-        await foreach (var child in _client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder), Ct))
+        await foreach (var child in _client.EnumerateAsync(folder, Ct))
         {
             listed.Add(child);
         }
@@ -376,7 +434,19 @@ public sealed class EncryptionLayerTests : IDisposable
 
         void IEncryptionWitness.Foreign(string rootId, string id, string? parentId, ForeignReason reason, bool inFolderForSure) => Foreign.Add((id, reason, inFolderForSure));
 
-        public void Passed(string rootId, string id) => PassedIds.Add(id);
+        public List<string> Opened { get; } = [];
+
+        public bool Throws { get; set; }
+
+        public void Passed(string rootId, string id, bool content)
+        {
+            if (Throws)
+            {
+                throw new InvalidOperationException("The witness failed");
+            }
+
+            (content ? Opened : PassedIds).Add(id);
+        }
 
         public void Header(string rootId, string headerId, bool listed) => Headers.Add(headerId);
     }
@@ -453,6 +523,9 @@ public sealed class EncryptionLayerTests : IDisposable
 
         public List<string> NamesSeen { get; } = [];
 
+        /// <summary>Every path the stand-in was told, in any call: a path is this computer's, and must never be one.</summary>
+        public List<string> PathsSeen { get; } = [];
+
         public bool ReadTwice { get; set; }
 
         public Action? BetweenReads { get; set; }
@@ -475,6 +548,8 @@ public sealed class EncryptionLayerTests : IDisposable
         public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await Task.Yield();
+            NamesSeen.Add(info.Name);
+            PathsSeen.Add(info.Path);
             foreach (var child in _children.GetValueOrDefault(info.Id!) ?? [])
             {
                 yield return child.Copy();
@@ -491,6 +566,7 @@ public sealed class EncryptionLayerTests : IDisposable
         public override Task<NodeInfo<string>> CreateDirectoryAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
             NamesSeen.Add(info.Name);
+            PathsSeen.Add(info.Path);
             Made.Add(info.Copy());
 
             return Task.FromResult(info.WithId($"made-{++_made}"));
@@ -499,6 +575,7 @@ public sealed class EncryptionLayerTests : IDisposable
         public override Task<IDestinationRevision<string>> CreateFileAsync(NodeInfo<string> info, string? tempFileName, IThumbnailProvider thumbnailProvider, IFileMetadataProvider fileMetadataProvider, Action<Progress>? progressCallback, CancellationToken cancellationToken)
         {
             NamesSeen.Add(info.Name);
+            PathsSeen.Add(info.Path);
             var upload = new Upload(info.Copy(), tempFileName, info.Size);
             Uploads.Add(upload);
 
@@ -525,6 +602,7 @@ public sealed class EncryptionLayerTests : IDisposable
         {
             Check(info);
             NamesSeen.Add(destinationInfo.Name);
+            PathsSeen.Add(destinationInfo.Path);
             Moved.Add((info.Copy(), destinationInfo.Copy()));
 
             return Task.CompletedTask;
@@ -533,6 +611,7 @@ public sealed class EncryptionLayerTests : IDisposable
         public override Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
             NamesSeen.Add(info.Name);
+            PathsSeen.Add(info.Path);
             Deleted.Add(info.Copy());
 
             return Task.CompletedTask;
@@ -542,6 +621,7 @@ public sealed class EncryptionLayerTests : IDisposable
         private void Check(NodeInfo<string> info)
         {
             NamesSeen.Add(info.Name);
+            PathsSeen.Add(info.Path);
             Asked.Add(info.Copy());
             var own = Info[info.Id!];
             if (info.Name.Length > 0 && info.Name != own.Name)

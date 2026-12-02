@@ -318,6 +318,7 @@ public sealed class DecryptingWriteStream : Stream
     private readonly ContentDecryptor _decryptor;
     private bool _completed;
     private bool _refused;
+    private bool _broken;
 
     /// <param name="plain">Where the plain content goes. It is not closed by this stream: it is the caller's.</param>
     public DecryptingWriteStream(Stream plain, FolderKey key)
@@ -356,7 +357,10 @@ public sealed class DecryptingWriteStream : Stream
             buffer = buffer[_decryptor.Add(buffer)..];
             if (_decryptor.HasSegment)
             {
-                _plain.Write(Open(last: false).Span);
+                var opened = Open(last: false);
+                _broken = true;
+                _plain.Write(opened.Span);
+                _broken = false;
             }
         }
     }
@@ -372,7 +376,10 @@ public sealed class DecryptingWriteStream : Stream
             buffer = buffer[_decryptor.Add(buffer.Span)..];
             if (_decryptor.HasSegment)
             {
-                await _plain.WriteAsync(Open(last: false), cancellationToken).ConfigureAwait(false);
+                var opened = Open(last: false);
+                _broken = true;
+                await _plain.WriteAsync(opened, cancellationToken).ConfigureAwait(false);
+                _broken = false;
             }
         }
     }
@@ -425,6 +432,12 @@ public sealed class DecryptingWriteStream : Stream
         if (_refused)
         {
             throw new ContentNotOpenedException("The content did not open with this folder's key: nothing more of it is taken");
+        }
+
+        if (_broken)
+        {
+            // A segment was opened and its content did not all reach the destination: going on would leave a hole there.
+            throw new IOException("An earlier write of the decrypted content did not finish: the download has to start again");
         }
 
         if (_completed)

@@ -40,6 +40,13 @@ internal interface IEncryptedFolders
 
     /// <summary>The encrypted folder this item is inside, when its parent is not at hand. Null if none (an encrypted folder itself is in none).</summary>
     ValueTask<EncryptedFolder?> OfItemAsync(string itemId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The encrypted folder to assume for a call that names neither the item nor its parent: for a sync engine's view,
+    /// the one folder it is of (nothing it does is outside it, so nothing may go down in plain for want of an ID); for
+    /// a view of the whole Drive, none.
+    /// </summary>
+    EncryptedFolder? WhenUnknown { get; }
 }
 
 /// <summary>A sync engine's view: one sync folder, encrypted as a whole. Everything the engine names is inside it.</summary>
@@ -50,6 +57,8 @@ internal sealed class OneEncryptedFolder(EncryptedFolder folder) : IEncryptedFol
     public ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, CancellationToken cancellationToken) => new(folder);
 
     public ValueTask<EncryptedFolder?> OfItemAsync(string itemId, CancellationToken cancellationToken) => new(IsRoot(itemId) ? null : folder);
+
+    public EncryptedFolder? WhenUnknown => folder;
 }
 
 /// <summary>Why an item in an encrypted folder is not passed on.</summary>
@@ -74,8 +83,11 @@ internal interface IEncryptionWitness
     /// </summary>
     void Foreign(string rootId, string id, string? parentId, ForeignReason reason, bool inFolderForSure);
 
-    /// <summary>An item of the folder passed: if it was listed as foreign before, it no longer is.</summary>
-    void Passed(string rootId, string id);
+    /// <summary>
+    /// An item of the folder passed. By its name and size (a listing, the feed): if it was listed as foreign for those,
+    /// it no longer is. By its content (a download that opened to its end): it is not foreign at all any more.
+    /// </summary>
+    void Passed(string rootId, string id, bool content);
 
     /// <summary>The header file was seen in a listing of the encrypted folder, or the feed said something of it.</summary>
     void Header(string rootId, string headerId, bool listed);

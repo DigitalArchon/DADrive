@@ -34,8 +34,11 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 {
     public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var folder = info.Id is { Length: > 0 } id ? await folders.OfChildrenAsync(id, cancellationToken).ConfigureAwait(false) : null;
-        await foreach (var child in base.EnumerateAsync(info, cancellationToken).ConfigureAwait(false))
+        var folder = info.Id is { Length: > 0 } id ? await folders.OfChildrenAsync(id, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+
+        // The folder to list is named by its ID; its plain name and path stay here.
+        var asked = folder is null ? info : info.Copy().WithName(string.Empty).WithPath(string.Empty);
+        await foreach (var child in base.EnumerateAsync(asked, cancellationToken).ConfigureAwait(false))
         {
             if (folder is null || child.IsHeld)
             {
@@ -48,7 +51,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             {
                 if (child.Id is { Length: > 0 } headerId)
                 {
-                    witness?.Header(folder.RootId, headerId, listed: true);
+                    Tell(w => w.Header(folder.RootId, headerId, listed: true));
                 }
 
                 continue;
@@ -58,7 +61,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             {
                 if (child.Id is { Length: > 0 } passed)
                 {
-                    witness?.Passed(folder.RootId, passed);
+                    Tell(w => w.Passed(folder.RootId, passed, content: false));
                 }
 
                 yield return plain;
@@ -67,7 +70,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
             if (child.Id is { Length: > 0 } foreign)
             {
-                witness?.Foreign(folder.RootId, foreign, info.Id, reason, inFolderForSure: true);
+                Tell(w => w.Foreign(folder.RootId, foreign, info.Id, reason, inFolderForSure: true));
             }
 
             yield return Held(child.Id, info.Id, isFolder);
@@ -98,12 +101,12 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         if (ToPlain(fresh, folder, out var reason) is { } plain)
         {
-            witness?.Passed(folder.RootId, id);
+            Tell(w => w.Passed(folder.RootId, id, content: false));
 
             return plain;
         }
 
-        witness?.Foreign(folder.RootId, id, fresh.ParentId ?? info.ParentId, reason, inFolderForSure: true);
+        Tell(w => w.Foreign(folder.RootId, id, fresh.ParentId ?? info.ParentId, reason, inFolderForSure: true));
 
         throw NotMadeHere(id);
     }
@@ -165,6 +168,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             throw new FileSystemClientException<string>("The size of a file to encrypt must be known before it is uploaded", FileSystemErrorCode.Unknown, info.Id);
         }
 
+        ThrowIfTooLarge(size, info.Id);
         var times = new TimesOnly(fileMetadataProvider);
         var upload = await base.CreateRevisionAsync(ToDrive(info, folder), ContentFormat.EncryptedSize(size), lastWriteTime, tempFileName: null, times, times, progressCallback, cancellationToken).ConfigureAwait(false);
 
@@ -184,17 +188,27 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             await source.DisposeAsync().ConfigureAwait(false);
             if (info.Id is { Length: > 0 } id)
             {
-                witness?.Foreign(folder.RootId, id, info.ParentId, ForeignReason.Size, inFolderForSure: true);
+                Tell(w => w.Foreign(folder.RootId, id, info.ParentId, ForeignReason.Size, inFolderForSure: true));
             }
 
             throw NotMadeHere(info.Id);
         }
 
-        return new DecryptingSource(source, folder, plainSize, () =>
+        return new DecryptingSource(source, folder, plainSize, opened =>
         {
             if (info.Id is { Length: > 0 } id)
             {
-                witness?.Foreign(folder.RootId, id, info.ParentId, ForeignReason.Content, inFolderForSure: true);
+                Tell(w =>
+                {
+                    if (opened)
+                    {
+                        w.Passed(folder.RootId, id, content: true);
+                    }
+                    else
+                    {
+                        w.Foreign(folder.RootId, id, info.ParentId, ForeignReason.Content, inFolderForSure: true);
+                    }
+                });
             }
         });
     }
@@ -219,6 +233,14 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         await base.MoveAsync(sources, to is null ? destinationInfo : ToDrive(destinationInfo, to), cancellationToken).ConfigureAwait(false);
     }
 
+    public override void SetInSyncState(NodeInfo<string> info)
+    {
+        // Nothing to say to the Drive (Proton's client does nothing with it); an item's plain details are not handed over.
+    }
+
+    public override async Task HydrateFileAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
+        await base.HydrateFileAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+
     public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
         await base.DeleteAsync(await AsOnDriveAsync(info, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
 
@@ -232,7 +254,8 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     /// <exception cref="FileSystemClientException{TId}">The name is not one an encrypted folder can hold.</exception>
     internal static NodeInfo<string> ToDrive(NodeInfo<string> info, EncryptedFolder folder)
     {
-        var onDrive = info.Copy().WithSha1Digest(null);
+        // The path is where the item is on this computer, in plain: no part of what the Drive's client is told.
+        var onDrive = info.Copy().WithSha1Digest(null).WithPath(string.Empty);
         if (info.Name.Length > 0)
         {
             if (!NameCipher.CanEncrypt(info.Name))
@@ -243,9 +266,23 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             onDrive = onDrive.WithName(folder.Names.Encrypt(info.Name));
         }
 
-        return !info.Attributes.HasFlag(FileAttributes.Directory) && info.Size >= 0
-            ? onDrive.WithSize(ContentFormat.EncryptedSize(info.Size))
-            : onDrive;
+        if (info.Attributes.HasFlag(FileAttributes.Directory) || info.Size < 0)
+        {
+            return onDrive;
+        }
+
+        ThrowIfTooLarge(info.Size, info.Id);
+
+        return onDrive.WithSize(ContentFormat.EncryptedSize(info.Size));
+    }
+
+    /// <summary>A file larger than the format holds (4 EiB) is refused as a file, in the way the engine expects a refusal.</summary>
+    private static void ThrowIfTooLarge(long size, string? id)
+    {
+        if (size > ContentFormat.LargestPlainSize)
+        {
+            throw new FileSystemClientException<string>("The file is larger than an encrypted folder can hold", FileSystemErrorCode.Unknown, id);
+        }
     }
 
     /// <summary>An item's details in plain, or null if the item is not one DA Drive made for the folder.</summary>
@@ -277,7 +314,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         new("The item was not made by DA Drive for this encrypted folder, or was changed since", FileSystemErrorCode.IntegrityFailure, id);
 
     private async ValueTask<EncryptedFolder?> OfNewChildAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
-        info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false) : null;
+        info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
 
     private async ValueTask<EncryptedFolder?> OfItemAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
@@ -291,7 +328,25 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             return await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false);
         }
 
-        return info.Id is { Length: > 0 } known ? await folders.OfItemAsync(known, cancellationToken).ConfigureAwait(false) : null;
+        return info.Id is { Length: > 0 } known ? await folders.OfItemAsync(known, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+    }
+
+    /// <summary>Tells the witness, whose trouble is never the engine's: a listing or a download does not fail for it.</summary>
+    private void Tell(Action<IEncryptionWitness> what)
+    {
+        if (witness is null)
+        {
+            return;
+        }
+
+        try
+        {
+            what(witness);
+        }
+        catch (Exception)
+        {
+            // Nothing to do about it here, and nothing of the call depends on it.
+        }
     }
 
     private async ValueTask<NodeInfo<string>> AsOnDriveAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
@@ -383,7 +438,8 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     }
 
     /// <summary>A download whose content is decrypted as it is written, and counts as arrived only once it opened to its end.</summary>
-    private sealed class DecryptingSource(ISourceRevision source, EncryptedFolder folder, long plainSize, Action notOpened) : ISourceRevision
+    /// <param name="ended">Told how a download ended: opened to its end, or not opened.</param>
+    private sealed class DecryptingSource(ISourceRevision source, EncryptedFolder folder, long plainSize, Action<bool> ended) : ISourceRevision
     {
         public long Size => plainSize;
 
@@ -412,11 +468,12 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
                 {
                     await source.CopyContentToAsync(decrypting, cancellationToken).ConfigureAwait(false);
                     await decrypting.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                    ended(true);
                 }
                 catch (Exception ex) when (decrypting.HasRefused && ex is not OperationCanceledException)
                 {
                     // Whatever the downloader made of the failed write: the content is not this folder's, or not whole.
-                    notOpened();
+                    ended(false);
 
                     throw new FileSystemClientException("The content on the Drive does not open with this encrypted folder's key", FileSystemErrorCode.IntegrityFailure);
                 }

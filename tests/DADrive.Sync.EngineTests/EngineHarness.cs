@@ -406,11 +406,12 @@ internal sealed class EngineHarness : IAsyncDisposable
             }
         }
 
-        public void Passed(string rootId, string id)
+        public void Passed(string rootId, string id, bool content)
         {
+            // As the service keeps it: a name that reads right says nothing of content that did not open.
             lock (_foreign)
             {
-                _foreign.RemoveAll(f => f.Id == id);
+                _foreign.RemoveAll(f => f.Id == id && (content || f.Reason != ForeignReason.Content));
             }
         }
 

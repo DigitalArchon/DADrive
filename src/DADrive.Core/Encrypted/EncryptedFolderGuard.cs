@@ -2,6 +2,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using DADrive.Core.Configuration;
 using DADrive.Encryption;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
@@ -19,58 +20,117 @@ namespace DADrive.Core.Encrypted;
 /// <remarks>
 /// <para>
 /// A folder is taken for encrypted when it holds the header file (<see cref="FolderHeader.FileName"/>): seen in a
-/// listing of it, or in the change feed. From then on, and for good (the IDs are kept with the sync folder's state):
+/// listing of it, or in the change feed. From then on, and for good:
 /// </para>
 /// <list type="bullet">
-/// <item>everything in it is shown to the engine as held: nothing is downloaded, and nothing is taken as removed;</item>
+/// <item>everything in it, <b>at any depth</b>, is shown to the engine as held: nothing is downloaded, and nothing is
+/// taken as removed;</item>
 /// <item>the folder itself is shown as held where its parent is listed, and cannot be moved, renamed or removed through
 /// this sync folder;</item>
-/// <item>nothing can be made in it or moved into it;</item>
+/// <item>nothing can be made in it or moved into it, or changed, moved or removed in it;</item>
 /// <item>the feed's entries about it and about what is in it are dropped.</item>
 /// </list>
 /// <para>
-/// And the other way: a file called <see cref="FolderHeader.FileName"/> on the computer is never uploaded from a plain
-/// sync folder. On the Drive it would mark its folder as encrypted for every other computer, and switch it off there.
+/// <b>At any depth</b> is the point of what is kept here. The engine may know folders below the encrypted one from
+/// before the header was seen (a header that came late, or was planted), and the calls and feed entries that concern
+/// them name only their own parent. So when a folder is found encrypted, the folders below it are read from the Drive
+/// once and remembered with it; every folder met in it later is added. Until that reading is done, nothing is passed
+/// on: calls wait for it, and what the feed says is kept back and judged afterwards.
+/// </para>
+/// <para>
+/// What was found is kept with the sync folder's state, written to disk before it is relied on. If that record is
+/// lost or cannot be read while the engine's own state is there (the engine would then not list the folders again),
+/// the guard does not assume there is nothing to guard: the whole sync folder is read from the Drive again first.
 /// </para>
 /// <para>
 /// A listing is read through before any of it is passed on: the header may come last, and by then the engine must not
 /// have been shown the items before it as files to download. A server that plants a header in a plain folder thereby
 /// stops that folder syncing, and the app says so; it can stop a folder syncing in any case. Nothing local is removed.
 /// </para>
+/// <para>
+/// And the other way: a file called <see cref="FolderHeader.FileName"/> on the computer is never uploaded from a plain
+/// sync folder. On the Drive it would mark its folder as encrypted for every other computer, and switch it off there.
+/// </para>
 /// </remarks>
-internal sealed class EncryptedFolderGuard
+internal sealed class EncryptedFolderGuard : IDisposable
 {
+    private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan LongestRetry = TimeSpan.FromMinutes(1);
+
     private readonly string? _stateFile;
+    private readonly string? _rootId;
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
+    private readonly Lock _saving = new();
+    private readonly CancellationTokenSource _stopping = new();
+
+    /// <summary>The folders found to hold a header.</summary>
     private readonly HashSet<string> _encrypted = new(StringComparer.Ordinal);
 
-    /// <param name="stateFile">Where the IDs of the encrypted folders found are kept; null to keep them for this run only.</param>
-    public EncryptedFolderGuard(string? stateFile, ILogger logger)
+    /// <summary>The folders anywhere below one of those.</summary>
+    private readonly HashSet<string> _inside = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Folders whose subtree is still to be read from the Drive: whether they are themselves inside an encrypted folder,
+    /// and whether it was the feed that named them (the feed is the whole Drive's: the folder may be in another sync
+    /// folder, or in none).
+    /// </summary>
+    private readonly Queue<(string Id, bool Inside, bool FromFeed)> _toRead = new();
+
+    /// <summary>Folders the feed said hold a header and that turned out not to be in this sync folder: not asked about again.</summary>
+    private readonly HashSet<string> _elsewhere = new(StringComparer.Ordinal);
+
+    private IFileSystemClient<string>? _drive;
+    private TaskCompletionSource? _reading;
+
+    /// <param name="stateFile">Where what was found is kept; null to keep it for this run only.</param>
+    /// <param name="rootId">The sync folder's own Drive folder: read again from the top if the record was lost.</param>
+    /// <param name="engineHasState">Whether the engine has synced this folder before (and so will not list it all again by itself).</param>
+    public EncryptedFolderGuard(string? stateFile, ILogger logger, string? rootId = null, bool engineHasState = false)
     {
         _stateFile = stateFile;
+        _rootId = rootId;
         _logger = logger;
-        if (stateFile is not null && File.Exists(stateFile))
+        var lost = false;
+        try
         {
-            try
+            if (stateFile is not null && JsonFile.Read<Kept>(stateFile) is { } kept)
             {
-                foreach (var id in JsonSerializer.Deserialize<string[]>(File.ReadAllText(stateFile)) ?? [])
-                {
-                    _encrypted.Add(id);
-                }
+                _encrypted.UnionWith(kept.Encrypted ?? []);
+                _inside.UnionWith(kept.Inside ?? []);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            else
             {
-                // Found again as the folders are listed, or change. Until then they are not guarded: said loudly.
-                logger.LogWarning("The list of encrypted folders found in this sync folder could not be read ({ExceptionType})", ex.GetType().Name);
+                lost = stateFile is not null && engineHasState;
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            logger.LogWarning("What is known of encrypted folders in this sync folder could not be read ({ExceptionType})", ex.GetType().Name);
+            lost = true;
+        }
+
+        if (lost && rootId is not null)
+        {
+            // Nothing is taken on trust: the whole sync folder is read again before anything is passed on.
+            logger.LogWarning("What is known of encrypted folders in this sync folder is lost: its folders are read from the Drive again first");
+            _toRead.Enqueue((rootId, false, false));
+            _reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        else if (stateFile is not null && !File.Exists(stateFile))
+        {
+            // A record from the first start on: its absence later then means it was lost, not that there was never one.
+            Save();
         }
     }
 
     /// <summary>The set of encrypted folders found changed.</summary>
     public event EventHandler? Changed;
 
-    /// <summary>The Drive IDs of the encrypted folders found inside this sync folder.</summary>
+    /// <summary>What the feed said while folders were being read, judged now: passed to the feed's listeners.</summary>
+    private event Action? ReadingDone;
+
+    /// <summary>The Drive IDs of the encrypted folders found by this sync folder's engine.</summary>
     public IReadOnlyCollection<string> Found
     {
         get
@@ -86,7 +146,20 @@ internal sealed class EncryptedFolderGuard
 
     public IRemoteEventLogClientFactory Wrap(IRemoteEventLogClientFactory inner) => new Events(inner, this);
 
-    internal bool IsEncrypted(string? id)
+    public void Dispose()
+    {
+        _stopping.Cancel();
+        TaskCompletionSource? reading;
+        lock (_lock)
+        {
+            reading = _reading;
+        }
+
+        reading?.TrySetCanceled();
+    }
+
+    /// <summary>The folder is an encrypted one, or somewhere inside one.</summary>
+    internal bool IsGuarded(string? id)
     {
         if (id is null)
         {
@@ -95,39 +168,294 @@ internal sealed class EncryptedFolderGuard
 
         lock (_lock)
         {
-            return _encrypted.Contains(id);
+            return _encrypted.Contains(id) || _inside.Contains(id);
         }
     }
 
-    internal void Add(string folderId)
+    /// <summary>Completes when no folder is waiting to be read: until then nothing can be judged.</summary>
+    internal Task ReadyAsync(CancellationToken cancellationToken)
     {
-        string[] all;
+        Task? reading;
         lock (_lock)
         {
-            if (!_encrypted.Add(folderId))
+            reading = _reading?.Task;
+        }
+
+        return reading is null ? Task.CompletedTask : reading.WaitAsync(cancellationToken);
+    }
+
+    private bool IsReading
+    {
+        get
+        {
+            lock (_lock)
             {
+                return _reading is not null;
+            }
+        }
+    }
+
+    /// <summary>The Drive's own client, for reading folders: the first one made for this sync folder.</summary>
+    private void Use(IFileSystemClient<string> drive)
+    {
+        bool start;
+        lock (_lock)
+        {
+            start = _drive is null && _reading is not null;
+            _drive ??= drive;
+        }
+
+        if (start)
+        {
+            _ = Task.Run(ReadPendingAsync);
+        }
+    }
+
+    /// <summary>
+    /// A folder was found to hold a header, or a folder was found inside one: remembered at once, and what is below it
+    /// is to be read. Returns whether anything is now waiting to be read.
+    /// </summary>
+    private bool Add(string folderId, bool header, bool fromFeed = false)
+    {
+        bool start;
+        bool changed;
+        lock (_lock)
+        {
+            var added = !(fromFeed && _elsewhere.Contains(folderId))
+                && (header ? !_inside.Contains(folderId) && _encrypted.Add(folderId) : !_encrypted.Contains(folderId) && _inside.Add(folderId));
+            if (!added)
+            {
+                return _reading is not null;
+            }
+
+            // Seen in a listing of this sync folder: whatever the feed's look said before, it is in it now.
+            _elsewhere.Remove(folderId);
+
+            // One the feed told of is said only once it is known to be in this sync folder (see ReadPendingAsync).
+            changed = header && !fromFeed;
+            _toRead.Enqueue((folderId, true, fromFeed && header));
+            start = _reading is null && _drive is not null;
+            _reading ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        Save();
+        if (changed)
+        {
+            _logger.LogWarning("An encrypted folder is inside this sync folder (ID={FolderId}): it is not synced here", folderId);
+            Raise();
+        }
+
+        if (start)
+        {
+            _ = Task.Run(ReadPendingAsync);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the folders waiting to be read, and what is below them, from the Drive: every folder below an encrypted one
+    /// is remembered as inside it. Tried again, later each time, for as long as the Drive does not answer: until it is
+    /// done nothing is passed on, which is the safe side to stay on.
+    /// </summary>
+    private async Task ReadPendingAsync()
+    {
+        var delay = FirstRetry;
+        while (!_stopping.IsCancellationRequested)
+        {
+            (string Id, bool Inside, bool FromFeed) next;
+            IFileSystemClient<string> drive;
+            TaskCompletionSource? done = null;
+            lock (_lock)
+            {
+                if (_toRead.Count == 0)
+                {
+                    // Nothing left, as seen under the lock that additions are made under: nothing can be missed.
+                    done = _reading;
+                    _reading = null;
+                }
+
+                next = done is null ? _toRead.Peek() : default;
+                drive = _drive!;
+            }
+
+            if (done is not null)
+            {
+                // What the feed said meanwhile goes on first; then whatever waited to call the Drive.
+                ReadingDone?.Invoke();
+                done.TrySetResult();
+
                 return;
             }
 
-            all = [.. _encrypted.Order(StringComparer.Ordinal)];
-        }
-
-        _logger.LogWarning("An encrypted folder is inside this sync folder (ID={FolderId}): it is not synced here", folderId);
-        if (_stateFile is not null)
-        {
             try
             {
-                var temporary = _stateFile + ".new";
-                File.WriteAllText(temporary, JsonSerializer.Serialize(all));
-                File.Move(temporary, _stateFile, overwrite: true);
+                // A header the feed told of may be anywhere on the Drive. If its folder is not in this sync folder, it
+                // is none of this guard's business: forgotten again, and not read.
+                if (next.FromFeed && _rootId is not null && !await IsInThisSyncFolderAsync(drive, next.Id).ConfigureAwait(false))
+                {
+                    lock (_lock)
+                    {
+                        _encrypted.Remove(next.Id);
+                        _elsewhere.Add(next.Id);
+                        _toRead.Dequeue();
+                    }
+
+                    Save();
+
+                    continue;
+                }
+
+                if (next.FromFeed)
+                {
+                    _logger.LogWarning("An encrypted folder is inside this sync folder (ID={FolderId}): it is not synced here", next.Id);
+                    Raise();
+                }
+
+                var inside = next.Inside;
+                var folders = new List<string>();
+                await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(next.Id), _stopping.Token).ConfigureAwait(false))
+                {
+                    if (child.IsHeld || child.Id is not { Length: > 0 } id)
+                    {
+                        continue;
+                    }
+
+                    if (child.Attributes.HasFlag(FileAttributes.Directory))
+                    {
+                        folders.Add(id);
+                    }
+                    else if (!inside && child.Name == FolderHeader.FileName)
+                    {
+                        inside = true;
+                    }
+                }
+
+                var found = false;
+                lock (_lock)
+                {
+                    if (inside && !next.Inside)
+                    {
+                        found = _encrypted.Add(next.Id);
+                    }
+
+                    foreach (var folder in folders)
+                    {
+                        if (inside)
+                        {
+                            _inside.Add(folder);
+                        }
+
+                        // Below a plain folder, only a sync folder being read again from the top goes further down.
+                        if (inside || !next.Inside)
+                        {
+                            _toRead.Enqueue((folder, inside, false));
+                        }
+                    }
+
+                    _toRead.Dequeue();
+                }
+
+                Save();
+                if (found)
+                {
+                    _logger.LogWarning("An encrypted folder is inside this sync folder (ID={FolderId}): it is not synced here", next.Id);
+                    Raise();
+                }
+
+                delay = FirstRetry;
+            }
+            catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.DirectoryNotFound or FileSystemErrorCode.PathNotFound)
+            {
+                // Gone meanwhile: nothing below it to read.
+                lock (_lock)
+                {
+                    _toRead.Dequeue();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+            {
+                _logger.LogWarning("A folder could not be read to see what is inside an encrypted folder ({ExceptionType}); tried again shortly", ex.GetType().Name);
+                try
+                {
+                    await Task.Delay(delay, _stopping.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, LongestRetry.Ticks));
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Whether the folder is the sync folder's own Drive folder or somewhere below it: followed up, folder by folder.</summary>
+    private async Task<bool> IsInThisSyncFolderAsync(IFileSystemClient<string> drive, string folderId)
+    {
+        var current = folderId;
+        for (var depth = 0; depth < 512; depth++)
+        {
+            if (current == _rootId || IsGuarded(current) && current != folderId)
+            {
+                return true;
+            }
+
+            var info = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(current), _stopping.Token).ConfigureAwait(false);
+            if (info.ParentId is not { Length: > 0 } parent || parent == current)
+            {
+                return false;
+            }
+
+            current = parent;
+        }
+
+        return false;
+    }
+
+    /// <summary>Writes what is known to disk, whole and flushed, before it is relied on. One writer at a time, each writing the latest.</summary>
+    private void Save()
+    {
+        if (_stateFile is null)
+        {
+            return;
+        }
+
+        lock (_saving)
+        {
+            Kept kept;
+            lock (_lock)
+            {
+                kept = new Kept([.. _encrypted.Order(StringComparer.Ordinal)], [.. _inside.Order(StringComparer.Ordinal)]);
+            }
+
+            try
+            {
+                JsonFile.Write(_stateFile, kept);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogWarning("The list of encrypted folders found in this sync folder could not be saved ({ExceptionType})", ex.GetType().Name);
+                // Still known for this run. A record that is missing at the next start has the folders read again.
+                _logger.LogWarning("What is known of encrypted folders in this sync folder could not be saved ({ExceptionType})", ex.GetType().Name);
             }
         }
+    }
 
-        Changed?.Invoke(this, EventArgs.Empty);
+    private void Raise()
+    {
+        try
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            // Whoever listens is not the guard's business, and must not end a listing or the feed.
+            _logger.LogWarning("Telling of an encrypted folder found failed ({ExceptionType})", ex.GetType().Name);
+        }
     }
 
     private static bool IsHeader(string? name, FileAttributes attributes) =>
@@ -140,30 +468,59 @@ internal sealed class EncryptedFolderGuard
     private static FileSystemClientException<string> NotAHeaderFromHere(string? id) =>
         new($"A file called {FolderHeader.FileName} marks an encrypted folder for DA Drive on every computer: it is not uploaded from a sync folder that is not encrypted", FileSystemErrorCode.UnauthorizedAccess, id);
 
+    /// <param name="Encrypted">The folders holding a header.</param>
+    /// <param name="Inside">The folders below them.</param>
+    private sealed record Kept(string[]? Encrypted, string[]? Inside);
+
     private sealed class Files(IRemoteFileSystemClientFactory inner, EncryptedFolderGuard guard) : IRemoteFileSystemClientFactory
     {
-        public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => new Client(inner.CreateClient(parameters), guard);
+        public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters)
+        {
+            var drive = inner.CreateClient(parameters);
+            guard.Use(drive);
+
+            return new Client(drive, guard);
+        }
     }
 
     private sealed class Client(IFileSystemClient<string> inner, EncryptedFolderGuard guard) : FileSystemClientDecoratorBase<string>(inner)
     {
         public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             var children = new List<NodeInfo<string>>();
             await foreach (var child in base.EnumerateAsync(info, cancellationToken).ConfigureAwait(false))
             {
                 children.Add(child);
             }
 
-            if (info.Id is { Length: > 0 } id && !guard.IsEncrypted(id) && children.Any(child => !child.IsHeld && IsHeader(child.Name, child.Attributes)))
+            if (info.Id is { Length: > 0 } id)
             {
-                guard.Add(id);
+                if (!guard.IsGuarded(id) && children.Any(child => !child.IsHeld && IsHeader(child.Name, child.Attributes)))
+                {
+                    guard.Add(id, header: true);
+                }
+
+                // Folders met in an encrypted folder now are inside it, as those read when it was found.
+                if (guard.IsGuarded(id))
+                {
+                    foreach (var child in children)
+                    {
+                        if (!child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory) && child.Id is { Length: > 0 } folder)
+                        {
+                            guard.Add(folder, header: false);
+                        }
+                    }
+                }
+
+                // What is below a folder just found is known before any of this listing goes to the engine.
+                await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var all = guard.IsEncrypted(info.Id);
+            var all = guard.IsGuarded(info.Id);
             foreach (var child in children)
             {
-                yield return child.IsHeld || !(all || guard.IsEncrypted(child.Id))
+                yield return child.IsHeld || !(all || guard.IsGuarded(child.Id))
                     ? child
                     : EncryptedFileSystemClient.Held(child.Id, info.Id, child.Attributes.HasFlag(FileAttributes.Directory));
             }
@@ -172,6 +529,7 @@ internal sealed class EncryptedFolderGuard
         // Each refusal comes as the call's failed result, as any other failure of the Drive's would.
         public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             if (Touches(info))
             {
                 throw new FileSystemClientException<string>("This is an encrypted folder, which is synced only as a sync folder of its own", FileSystemErrorCode.IntegrityFailure, info.Id);
@@ -182,6 +540,7 @@ internal sealed class EncryptedFolderGuard
 
         public override async Task<NodeInfo<string>> CreateDirectoryAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfInto(info);
 
             return await base.CreateDirectoryAsync(info, cancellationToken).ConfigureAwait(false);
@@ -195,6 +554,7 @@ internal sealed class EncryptedFolderGuard
             Action<Progress>? progressCallback,
             CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfInto(info);
             if (IsHeader(info.Name, info.Attributes))
             {
@@ -214,6 +574,7 @@ internal sealed class EncryptedFolderGuard
             Action<Progress>? progressCallback,
             CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
 
             return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
@@ -221,6 +582,7 @@ internal sealed class EncryptedFolderGuard
 
         public override async Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
 
             return await base.OpenFileForReadingAsync(info, cancellationToken).ConfigureAwait(false);
@@ -228,6 +590,7 @@ internal sealed class EncryptedFolderGuard
 
         public override async Task MoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
             ThrowIfInto(destinationInfo);
             if (IsHeader(destinationInfo.Name, info.Attributes))
@@ -240,6 +603,8 @@ internal sealed class EncryptedFolderGuard
 
         public override async Task MoveAsync(IReadOnlyList<NodeInfo<string>> sourceNodes, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
+
             // Several items into one folder: the destination is the folder itself.
             foreach (var source in sourceNodes)
             {
@@ -252,21 +617,30 @@ internal sealed class EncryptedFolderGuard
 
         public override async Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
             await base.DeleteAsync(info, cancellationToken).ConfigureAwait(false);
         }
 
         public override async Task DeletePermanentlyAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
             await base.DeletePermanentlyAsync(info, cancellationToken).ConfigureAwait(false);
         }
 
         public override async Task DeleteRevisionAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
+            await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
             await base.DeleteRevisionAsync(info, cancellationToken).ConfigureAwait(false);
         }
+
+        /// <summary>
+        /// The item is an encrypted folder, or in one at any depth: a folder below an encrypted one is itself
+        /// remembered, so its own ID and its parent's say it.
+        /// </summary>
+        private bool Touches(NodeInfo<string> info) => guard.IsGuarded(info.Id) || guard.IsGuarded(info.ParentId);
 
         private void ThrowIfTouched(NodeInfo<string> info)
         {
@@ -279,14 +653,11 @@ internal sealed class EncryptedFolderGuard
         /// <summary>Something to be made in, or moved into, an encrypted folder.</summary>
         private void ThrowIfInto(NodeInfo<string> info)
         {
-            if (guard.IsEncrypted(info.ParentId))
+            if (guard.IsGuarded(info.ParentId))
             {
                 throw Refused(info.Id);
             }
         }
-
-        /// <summary>The item is an encrypted folder, or directly in one.</summary>
-        private bool Touches(NodeInfo<string> info) => guard.IsEncrypted(info.Id) || guard.IsEncrypted(info.ParentId);
     }
 
     private sealed class Events(IRemoteEventLogClientFactory inner, EncryptedFolderGuard guard) : IRemoteEventLogClientFactory
@@ -302,12 +673,16 @@ internal sealed class EncryptedFolderGuard
     {
         private readonly IEventLogClient<string> _inner;
         private readonly EncryptedFolderGuard _guard;
+        private readonly Lock _order = new();
+        private readonly Lock _delivering = new();
+        private readonly Queue<EventLogEntriesReceivedEventArgs<string>> _keptBack = new();
 
         public EventLog(IEventLogClient<string> inner, EncryptedFolderGuard guard)
         {
             _inner = inner;
             _guard = guard;
             _inner.LogEntriesReceived += OnEntries;
+            _guard.ReadingDone += Deliver;
         }
 
         public event EventHandler<EventLogEntriesReceivedEventArgs<string>>? LogEntriesReceived;
@@ -321,33 +696,85 @@ internal sealed class EncryptedFolderGuard
         public void Dispose()
         {
             _inner.LogEntriesReceived -= OnEntries;
+            _guard.ReadingDone -= Deliver;
             (_inner as IDisposable)?.Dispose();
         }
 
         private void OnEntries(object? sender, EventLogEntriesReceivedEventArgs<string> args)
         {
-            // A header among them first: what else the same batch says of its folder is then dropped too.
-            foreach (var entry in args.Entries)
+            lock (_order)
             {
-                if (entry.ParentId is { Length: > 0 } parent && IsHeader(entry.Name, entry.Attributes) && entry.ChangeType is not (EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom))
+                _keptBack.Enqueue(args);
+            }
+
+            Deliver();
+        }
+
+        /// <summary>
+        /// Passes on what the feed said, in order, each batch judged whole: first what it says of headers and of
+        /// folders that are now inside an encrypted folder, then, once what is below those has been read, what is left
+        /// of the batch. While folders are being read, everything waits.
+        /// </summary>
+        private void Deliver()
+        {
+            // One thread at a time, so that batches reach the engine in the order they came (this is called by the feed
+            // and by the end of a reading).
+            lock (_delivering)
+            {
+                DeliverInOrder();
+            }
+        }
+
+        private void DeliverInOrder()
+        {
+            while (true)
+            {
+                EventLogEntriesReceivedEventArgs<string> args;
+                List<EventLogEntry<string>> kept;
+                lock (_order)
                 {
-                    _guard.Add(parent);
+                    if (_guard.IsReading || !_keptBack.TryPeek(out args!))
+                    {
+                        return;
+                    }
+
+                    var reading = false;
+                    foreach (var entry in args.Entries)
+                    {
+                        if (entry.ParentId is not { Length: > 0 } parent || entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom)
+                        {
+                            continue;
+                        }
+
+                        if (IsHeader(entry.Name, entry.Attributes))
+                        {
+                            reading |= _guard.Add(parent, header: true, fromFeed: true);
+                        }
+                        else if (entry.Attributes.HasFlag(FileAttributes.Directory) && entry.Id is { Length: > 0 } folder && _guard.IsGuarded(parent))
+                        {
+                            // A folder made in, or moved into, an encrypted folder: what is in it is inside too.
+                            reading |= _guard.Add(folder, header: false);
+                        }
+                    }
+
+                    if (reading && _guard.IsReading)
+                    {
+                        // Judged when the folders have been read (this is called again then).
+                        return;
+                    }
+
+                    _keptBack.Dequeue();
+                    kept = [.. args.Entries.Where(entry => !_guard.IsGuarded(entry.Id) && !_guard.IsGuarded(entry.ParentId))];
                 }
+
+                LogEntriesReceived?.Invoke(this, kept.Count == args.Entries.Count
+                    ? args
+                    : new EventLogEntriesReceivedEventArgs<string>(kept, args.ConsiderEventsProcessed)
+                    {
+                        VolumeId = args.VolumeId,
+                        Scope = args.Scope,
+                    });
             }
-
-            var kept = args.Entries.Where(entry => !_guard.IsEncrypted(entry.Id) && !_guard.IsEncrypted(entry.ParentId)).ToList();
-            if (kept.Count == args.Entries.Count)
-            {
-                LogEntriesReceived?.Invoke(this, args);
-
-                return;
-            }
-
-            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(kept, args.ConsiderEventsProcessed)
-            {
-                VolumeId = args.VolumeId,
-                Scope = args.Scope,
-            });
         }
     }
 }

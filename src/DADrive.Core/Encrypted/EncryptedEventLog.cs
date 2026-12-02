@@ -68,9 +68,17 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
     /// <summary>The entry in plain, or null if it is not to be passed on.</summary>
     internal EventLogEntry<string>? ToPlain(EventLogEntry<string> entry)
     {
-        if (entry.Id == _folder.RootId || string.IsNullOrEmpty(entry.Name))
+        // The encrypted folder itself: its own name is plain. (An entry that says it is a file is not about it.)
+        if (entry.Id == _folder.RootId)
         {
-            return entry;
+            return entry.Attributes.HasFlag(FileAttributes.Directory) || entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom ? entry : null;
+        }
+
+        // Without a name: a removal, or the feed's own marks. Anything else without a name is not passed on as it is
+        // (the engine would take the sizes in it for the item's, which are the Drive's).
+        if (string.IsNullOrEmpty(entry.Name))
+        {
+            return entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom or EventLogChangeType.Skipped or EventLogChangeType.Error ? entry : null;
         }
 
         var isFolder = entry.Attributes.HasFlag(FileAttributes.Directory);
@@ -78,7 +86,7 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
         {
             if (entry.Id is { Length: > 0 } headerId)
             {
-                _witness?.Header(_folder.RootId, headerId, listed: false);
+                Tell(w => w.Header(_folder.RootId, headerId, listed: false));
             }
 
             return null;
@@ -106,7 +114,7 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
 
         if (entry.Id is { Length: > 0 } id)
         {
-            _witness?.Passed(_folder.RootId, id);
+            Tell(w => w.Passed(_folder.RootId, id, content: false));
         }
 
         // The paths are for the engine's log only, and are as the Drive has them: left out.
@@ -117,7 +125,25 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
     {
         if (entry.Id is { Length: > 0 } id)
         {
-            _witness?.Foreign(_folder.RootId, id, entry.ParentId, reason, inFolderForSure: false);
+            Tell(w => w.Foreign(_folder.RootId, id, entry.ParentId, reason, inFolderForSure: false));
+        }
+    }
+
+    /// <summary>Tells the witness, whose trouble is never the feed's: a batch is delivered whatever it does.</summary>
+    private void Tell(Action<IEncryptionWitness> what)
+    {
+        if (_witness is null)
+        {
+            return;
+        }
+
+        try
+        {
+            what(_witness);
+        }
+        catch (Exception)
+        {
+            // Nothing to do about it here, and nothing of the feed depends on it.
         }
     }
 

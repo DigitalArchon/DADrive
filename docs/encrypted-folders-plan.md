@@ -251,6 +251,16 @@ are themselves locked under the code.) The local side does not change at all.
     moved into or out of it, or removed from it, the folder itself included.
   - A listing is read through before any of it is passed to the engine: the header may come
     last, and the items before it must not have gone out as files to download by then.
+  - **At any depth.** The engine may know folders below the encrypted one from before the
+    header was seen, and what concerns them names only their own parent. So when a folder is
+    found encrypted, the folders below it are read from the Drive once and remembered with it,
+    and every folder met in it later is added. Until that is done nothing is passed on: calls
+    wait, and what the feed says is kept back and judged afterwards.
+  - What was found is written to disk before it is relied on. If that record is lost while
+    the engine's own state is there, the whole sync folder is read from the Drive again before
+    anything is passed on: the guard never assumes there is nothing to guard.
+  - A header the feed tells of elsewhere on the Drive (the feed is the whole Drive's) is
+    looked up, and is none of this sync folder's business if its folder is not in it.
   - The local folder of that name stays as it is: empty if the engine had made it before the
     header was seen, and not made at all otherwise. The app says what it is: an encrypted
     folder, synced only as a sync folder of its own from the top of the Drive.
@@ -352,6 +362,11 @@ files into it. Not in the first version; the manual describes the manual way.
   - Deleting there is a deletion: held if change records are on.
   - Renaming there makes a name that no longer decrypts: held.
   - Uploading there makes a plain item, which is never synced. The app lists it so the user can move it out or remove it. (DA Drive's own Drive page encrypts what it uploads there.)
+  - Moving one of DA Drive's items there, into a folder made on the web or to another place
+    with a new name, is for the computers that item's removal: it is no longer where and what
+    DA Drive made it. As with any removal on the Drive, it is held if change records are on;
+    without them the computers' copies go to the desktop's Trash, through the same brake and
+    questions as any removal. Moving it back, under its name, brings it back.
 - Proton's version history keeps working: each version is a whole encrypted file.
 - Thumbnails: DA Drive uploads none today. When thumbnails are built, encrypted folders must never get any: a rule for later, and a test.
 

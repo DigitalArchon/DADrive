@@ -216,40 +216,52 @@ public sealed class EncryptedFolderTests
 
         // A folder this computer already syncs gets a header (another computer made it an encrypted folder's home, or
         // the server planted one): from then on nothing goes into it or out of it through here, and nothing here is removed.
+        // That holds at any depth: the engine knows the folder's subfolders from before, and what concerns them names
+        // only their own parent.
         var shared = plain.Drive.CreateFolder("Shared");
+        var sub = plain.Drive.CreateFolder("Shared/Sub");
         plain.Drive.PutFile("Shared/x.txt", "synced before");
-        await plain.WaitUntilAsync(() => plain.LocalSnapshot().ContainsKey("Shared/x.txt"), "the folder synced as a plain one");
+        plain.Drive.PutFile("Shared/Sub/y.txt", "synced before, a level down");
+        await plain.WaitUntilAsync(() => plain.LocalSnapshot().ContainsKey("Shared/x.txt") && plain.LocalSnapshot().ContainsKey("Shared/Sub/y.txt"), "the folder synced as a plain one");
         plain.Drive.UploadInto(shared, FolderHeader.FileName, header, DateTime.UtcNow);
         await plain.WaitUntilAsync(() => plain.EncryptedInside.Contains(shared), "the header noticed");
         plain.Drive.UploadInto(shared, names.Encrypt("later.txt"), encrypted, DateTime.UtcNow);
+        plain.Drive.UploadInto(sub, names.Encrypt("later, a level down.txt"), encrypted, DateTime.UtcNow);
         plain.WriteLocal("Shared/put here.txt", "would go up unencrypted");
+        plain.WriteLocal("Shared/Sub/put here too.txt", "would go up unencrypted, a level down");
         File.Delete(plain.Local("Shared", "x.txt"));
+        File.Delete(plain.Local("Shared", "Sub", "y.txt"));
         plain.WriteLocal("Documents/c.txt", "plain again");
         await plain.WaitUntilAsync(() => plain.Drive.Snapshot().ContainsKey("Documents/c.txt"), "the plain file uploaded");
         await plain.SettleAsync();
-        Assert.Equal([FolderHeader.FileName, names.Encrypt("later.txt"), "x.txt"], plain.Drive.ListFolder(shared).Select(i => i.Name).Order(StringComparer.Ordinal));
-        Assert.Equal(["Shared/put here.txt"], plain.LocalSnapshot().Keys.Where(path => path.StartsWith("Shared/", StringComparison.Ordinal)));
+        string[] inShared = [FolderHeader.FileName, "Sub", names.Encrypt("later.txt"), "x.txt"];
+        string[] inSub = [names.Encrypt("later, a level down.txt"), "y.txt"];
+        Assert.Equal(inShared.Order(StringComparer.Ordinal), plain.Drive.ListFolder(shared).Select(i => i.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(inSub.Order(StringComparer.Ordinal), plain.Drive.ListFolder(sub).Select(i => i.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["Shared/Sub", "Shared/Sub/put here too.txt", "Shared/put here.txt"], plain.LocalSnapshot().Keys.Where(path => path.StartsWith("Shared/", StringComparison.Ordinal)));
 
         // Removing its folder here removes nothing on the Drive.
-        File.Delete(plain.Local("Shared", "put here.txt"));
-        Directory.Delete(plain.Local("Shared"));
+        Directory.Delete(plain.Local("Shared"), recursive: true);
         plain.WriteLocal("Documents/d.txt", "still syncing");
         await plain.WaitUntilAsync(() => plain.Drive.Snapshot().ContainsKey("Documents/d.txt"), "the plain file uploaded");
         await plain.SettleAsync();
-        Assert.Equal(3, plain.Drive.ListFolder(shared).Count);
+        Assert.Equal(4, plain.Drive.ListFolder(shared).Count);
+        Assert.Equal(2, plain.Drive.ListFolder(sub).Count);
         Assert.Equal(4, plain.Drive.ListFolder(privateId).Count);
 
         // It is remembered across a restart, with nothing listed again to say so.
         await plain.StopAgentAsync();
-        Directory.CreateDirectory(plain.Local("Shared"));
+        Directory.CreateDirectory(plain.Local("Shared", "Sub"));
         plain.WriteLocal("Shared/after the restart.txt", "would go up unencrypted");
+        plain.WriteLocal("Shared/Sub/after the restart.txt", "would go up unencrypted, a level down");
         plain.WriteLocal("Documents/e.txt", "after the restart");
         await plain.StartAgentAsync();
         Assert.Contains(shared, plain.EncryptedInside);
         Assert.Contains(privateId, plain.EncryptedInside);
         await plain.WaitUntilAsync(() => plain.Drive.Snapshot().ContainsKey("Documents/e.txt"), "the plain file uploaded after the restart");
         await plain.SettleAsync();
-        Assert.Equal(3, plain.Drive.ListFolder(shared).Count);
+        Assert.Equal(4, plain.Drive.ListFolder(shared).Count);
+        Assert.Equal(2, plain.Drive.ListFolder(sub).Count);
         Assert.Equal(4, plain.Drive.ListFolder(privateId).Count);
     }
 
