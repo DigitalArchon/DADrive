@@ -51,6 +51,9 @@ public sealed record FolderSyncOptions
 
     /// <summary>Run when a folder's engine has started (or failed to), before it is taken into use; for tests of what happens in between.</summary>
     internal Func<string, Task>? AfterEngineStart { get; init; }
+
+    /// <summary>How long after an encrypted folder was found moved away from the top of the Drive it is looked at again; two minutes if not given.</summary>
+    public TimeSpan? EncryptedPlaceRecheck { get; init; }
 }
 
 /// <summary>

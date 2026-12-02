@@ -71,6 +71,8 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
         // The encrypted folder itself: its own name is plain. (An entry that says it is a file is not about it.)
         if (entry.Id == _folder.RootId)
         {
+            Tell(w => w.Root(_folder.RootId, entry.ParentId));
+
             return entry.Attributes.HasFlag(FileAttributes.Directory) || entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom ? entry : null;
         }
 

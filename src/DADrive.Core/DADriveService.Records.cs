@@ -3,6 +3,7 @@
 using System.Security.Cryptography;
 using DADrive.Core.Backend;
 using DADrive.Core.Configuration;
+using DADrive.Core.Encrypted;
 using DADrive.Core.Records;
 using DADrive.Ipc;
 using Microsoft.Extensions.Logging;
@@ -304,9 +305,14 @@ public sealed partial class DADriveService
         try
         {
             await backend.WaitUntilReadyAsync(_stopping.Token).ConfigureAwait(false);
-            var client = RawClient(backend);
+            var drive = RawClient(backend);
             foreach (var folder in folders)
             {
+                // An encrypted folder is read as its engine reads it: in plain, without its header, and with what
+                // DA Drive did not make there left out (it comes up held, and is no part of the starting point).
+                var client = folder.Encrypted
+                    ? new EncryptedFileSystemClient(drive, new OneEncryptedFolder(KeyFor(folder, out _) ?? throw new IOException("The encrypted folder's key is not here")), null)
+                    : drive;
                 var pending = new Stack<string>([folder.RemoteFolderId]);
                 while (pending.TryPop(out var current))
                 {
@@ -420,7 +426,7 @@ public sealed partial class DADriveService
     /// <summary>At start, with an account signed in: change records kept from before are taken up again.</summary>
     private void TakeUpRecords(IDriveBackend backend)
     {
-        backend.UseBrowserLayer(client => new RecordingFileSystemClient(client, () => _records));
+        backend.UseBrowserLayer(client => new RecordingFileSystemClient(BrowsingLayer(backend, client), () => _records));
         if (_vault is null || backend.Kind != "proton" || _records is not null)
         {
             return;

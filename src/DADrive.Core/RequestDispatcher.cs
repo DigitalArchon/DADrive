@@ -128,6 +128,17 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.ForgetCodeAsync(ct);
                 return null;
 
+            case Methods.AddNewEncryptedFolder:
+                var made = Params<NewEncryptedFolderRequest>();
+                return Protocol.ToNode(await service.AddNewEncryptedFolderAsync(made.LocalPath, made.Name, ct));
+
+            case Methods.AddEncryptedFolder:
+                var existing = Params<FolderRequest>();
+                return Protocol.ToNode(await service.AddExistingEncryptedFolderAsync(existing.LocalPath, existing.RemoteFolderId, existing.RemoteFolderName, ct));
+
+            case Methods.ShowRecoverySheet:
+                return Protocol.ToNode(service.ShowRecoverySheet());
+
             case Methods.StartRecords:
                 await service.StartRecordsAsync(ct);
                 return null;

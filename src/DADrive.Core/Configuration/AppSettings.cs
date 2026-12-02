@@ -33,7 +33,11 @@ public sealed record AppSettings
 /// <param name="Id">A number of its own, never reused; it also names the folder's engine records.</param>
 /// <param name="LocalFolderId">The file ID the local folder had when it was set up: with <paramref name="LocalFileSystemId"/>, "the folder that was set up".</param>
 /// <param name="LocalFileSystemId">The file system (or btrfs subvolume) it was on; 0 for a folder set up before this was recorded.</param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0)
+/// <param name="Encrypted">
+/// The Drive folder is an encrypted folder: names and content go to the Drive encrypted with the folder's key, which is
+/// in the vault. Once set, the folder is never synced as a plain one, whatever the Drive shows.
+/// </param>
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false)
 {
     public SyncRootIdentity Root => new(LocalPath, LocalFolderId, LocalFileSystemId);
 }

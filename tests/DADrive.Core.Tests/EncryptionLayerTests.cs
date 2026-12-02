@@ -367,6 +367,7 @@ public sealed class EncryptionLayerTests : IDisposable
             [("web", ForeignReason.Name, false), ("will2", ForeignReason.Name, false), ("elsewhere", ForeignReason.Name, false), ("otherKey", ForeignReason.Name, false), ("small", ForeignReason.Size, false)],
             _witness.Foreign);
         Assert.Equal(["header"], _witness.Headers);
+        Assert.Equal(["top"], _witness.RootSeenIn);
 
         // The shapes Proton's feed has for a removal: the item's ID with its name as the Drive has it. One of ours
         // passes, in plain; one that is not ours is dropped (the engine never had it); the header's is looked into.
@@ -449,6 +450,10 @@ public sealed class EncryptionLayerTests : IDisposable
         }
 
         public void Header(string rootId, string headerId, bool listed) => Headers.Add(headerId);
+
+        public List<string?> RootSeenIn { get; } = [];
+
+        public void Root(string rootId, string? parentId) => RootSeenIn.Add(parentId);
     }
 
     /// <summary>What the file's own sources of extras would give, and how often they were asked.</summary>

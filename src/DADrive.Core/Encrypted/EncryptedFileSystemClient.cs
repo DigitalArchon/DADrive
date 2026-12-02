@@ -34,7 +34,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 {
     public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var folder = info.Id is { Length: > 0 } id ? await folders.OfChildrenAsync(id, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+        var folder = info.Id is { Length: > 0 } id ? await folders.OfChildrenAsync(id, toChange: false, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
 
         // The folder to list is named by its ID; its plain name and path stay here.
         var asked = folder is null ? info : info.Copy().WithName(string.Empty).WithPath(string.Empty);
@@ -86,14 +86,14 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         // With the parent at hand, the name asked about can be said as the Drive has it. Without, the answer's own
         // parent says where the item is; the name is then left out of the question (it is only a cross-check there).
-        var asked = info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false) : null;
+        var asked = info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, toChange: false, cancellationToken).ConfigureAwait(false) : null;
         var fresh = await base.GetInfoAsync(asked is not null ? ToDrive(info, asked) : info.Copy().WithName(string.Empty), cancellationToken).ConfigureAwait(false);
         if (fresh.IsHeld)
         {
             return fresh;
         }
 
-        var folder = asked ?? await folders.OfItemAsync(id, cancellationToken).ConfigureAwait(false);
+        var folder = asked ?? await folders.OfItemAsync(id, toChange: false, cancellationToken).ConfigureAwait(false);
         if (folder is null)
         {
             return fresh;
@@ -158,7 +158,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         Action<Progress>? progressCallback,
         CancellationToken cancellationToken)
     {
-        if (await OfItemAsync(info, cancellationToken).ConfigureAwait(false) is not { } folder)
+        if (await OfItemAsync(info, toChange: true, cancellationToken).ConfigureAwait(false) is not { } folder)
         {
             return await base.CreateRevisionAsync(info, size, lastWriteTime, tempFileName, thumbnailProvider, fileMetadataProvider, progressCallback, cancellationToken).ConfigureAwait(false);
         }
@@ -177,7 +177,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
     public override async Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<string> info, CancellationToken cancellationToken)
     {
-        if (await OfItemAsync(info, cancellationToken).ConfigureAwait(false) is not { } folder)
+        if (await OfItemAsync(info, toChange: false, cancellationToken).ConfigureAwait(false) is not { } folder)
         {
             return await base.OpenFileForReadingAsync(info, cancellationToken).ConfigureAwait(false);
         }
@@ -254,6 +254,16 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     /// <exception cref="FileSystemClientException{TId}">The name is not one an encrypted folder can hold.</exception>
     internal static NodeInfo<string> ToDrive(NodeInfo<string> info, EncryptedFolder folder)
     {
+        if (folder.Locked)
+        {
+            // Nothing is said to the Drive about an item in a folder whose key is not here: whatever went there from
+            // this computer would be a plain item in an encrypted folder.
+            throw new FileSystemClientException<string>(
+                "This is an encrypted folder, and this computer does not have its key (your DA Drive code opens it): nothing in it can be read or changed from here",
+                FileSystemErrorCode.UnauthorizedAccess,
+                info.Id);
+        }
+
         // The path is where the item is on this computer, in plain: no part of what the Drive's client is told.
         var onDrive = info.Copy().WithSha1Digest(null).WithPath(string.Empty);
         if (info.Name.Length > 0)
@@ -314,9 +324,9 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         new("The item was not made by DA Drive for this encrypted folder, or was changed since", FileSystemErrorCode.IntegrityFailure, id);
 
     private async ValueTask<EncryptedFolder?> OfNewChildAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
-        info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+        info.ParentId is { Length: > 0 } parent ? await folders.OfChildrenAsync(parent, toChange: true, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
 
-    private async ValueTask<EncryptedFolder?> OfItemAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+    private async ValueTask<EncryptedFolder?> OfItemAsync(NodeInfo<string> info, bool toChange, CancellationToken cancellationToken)
     {
         if (info.Id is { Length: > 0 } id && folders.IsRoot(id))
         {
@@ -325,10 +335,10 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         if (info.ParentId is { Length: > 0 } parent)
         {
-            return await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false);
+            return await folders.OfChildrenAsync(parent, toChange, cancellationToken).ConfigureAwait(false);
         }
 
-        return info.Id is { Length: > 0 } known ? await folders.OfItemAsync(known, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
+        return info.Id is { Length: > 0 } known ? await folders.OfItemAsync(known, toChange, cancellationToken).ConfigureAwait(false) : folders.WhenUnknown;
     }
 
     /// <summary>Tells the witness, whose trouble is never the engine's: a listing or a download does not fail for it.</summary>
@@ -350,7 +360,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     }
 
     private async ValueTask<NodeInfo<string>> AsOnDriveAsync(NodeInfo<string> info, CancellationToken cancellationToken) =>
-        await OfItemAsync(info, cancellationToken).ConfigureAwait(false) is { } folder ? ToDrive(info, folder) : info;
+        await OfItemAsync(info, toChange: true, cancellationToken).ConfigureAwait(false) is { } folder ? ToDrive(info, folder) : info;
 
     /// <summary>
     /// The encrypted folder an item is in and the one it is to go to. They must be the same (or none): an item moved
@@ -359,9 +369,9 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     /// </summary>
     private async ValueTask<(EncryptedFolder? From, EncryptedFolder? To)> OfMoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
     {
-        var from = await OfItemAsync(info, cancellationToken).ConfigureAwait(false);
+        var from = await OfItemAsync(info, toChange: true, cancellationToken).ConfigureAwait(false);
         var to = destinationInfo.ParentId is { Length: > 0 } parent
-            ? await folders.OfChildrenAsync(parent, cancellationToken).ConfigureAwait(false)
+            ? await folders.OfChildrenAsync(parent, toChange: true, cancellationToken).ConfigureAwait(false)
             : from;
         if (from?.RootId != to?.RootId)
         {

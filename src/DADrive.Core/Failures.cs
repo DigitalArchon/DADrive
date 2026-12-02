@@ -25,6 +25,16 @@ internal static class Failures
         "The folder is missing locally but was not seen being removed; it stays on the Drive until the user confirms",
         "Could not tell how much the removal would take away; it is tried again later",
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
+
+        // Encrypted folders (the layer and the guard): what the user can do something about.
+        "This is an encrypted folder, and this computer does not have its key (your DA Drive code opens it): nothing in it can be read or changed from here",
+        "An item cannot be moved into or out of an encrypted folder: it would be left in the wrong form there",
+        "This is an encrypted folder, which is synced only as a sync folder of its own",
+        "marks an encrypted folder for DA Drive on every computer: it is not uploaded from a sync folder that is not encrypted",
+        "The item was not made by DA Drive for this encrypted folder, or was changed since",
+        "The content on the Drive does not open with this encrypted folder's key",
+        "The name is longer than an encrypted folder can hold, or is not a name",
+        "The file is larger than an encrypted folder can hold",
     ];
 
     /// <summary>An exception from a request the app made (the Drive page, a transfer), in words for the user.</summary>
@@ -56,8 +66,14 @@ internal static class Failures
     /// <summary>Why the sync engine could not do something, from what it reported.</summary>
     public static string Describe(FileSystemErrorCode code, string? message) => OwnRefusal(message) ?? Describe(code);
 
+    // The refusal's own words are what is shown: never the text around it, which may be the server's.
     private static string? OwnRefusal(string? message) =>
-        message is null ? null : OwnRefusals.FirstOrDefault(refusal => message.Contains(refusal, StringComparison.Ordinal));
+        message is null ? null : OwnRefusals.FirstOrDefault(refusal => message.Contains(refusal, StringComparison.Ordinal)) is { } own ? Sentence(own) : null;
+
+    private static string Sentence(string refusal) =>
+        refusal.StartsWith("marks an encrypted folder", StringComparison.Ordinal)
+            ? $"A file called {DADrive.Encryption.FolderHeader.FileName} {refusal}."
+            : refusal.EndsWith('.') ? refusal : refusal + ".";
 
     private static string Describe(FileSystemErrorCode code) => code switch
     {

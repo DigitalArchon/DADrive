@@ -104,6 +104,11 @@ public sealed partial class DADriveService
                 throw new ServiceException("Change records are locked with the code. Turn them off on this computer first.");
             }
 
+            if (HasEncryptedFolders)
+            {
+                throw new ServiceException("An encrypted folder synced here is locked with the code. Remove it from the list of sync folders first (its files stay where they are).");
+            }
+
             if (!ForgetCodeKept())
             {
                 throw new ServiceException("The code kept on this computer could not be deleted. Try again.");
@@ -113,6 +118,7 @@ public sealed partial class DADriveService
             {
                 _code = null;
                 _codeProblem = null;
+                _browsing?.Forget();
             }
         }
         finally
@@ -270,6 +276,9 @@ public sealed partial class DADriveService
         {
             _code = code;
             _codeProblem = null;
+
+            // What the Drive page found locked for want of the code is looked at again.
+            _browsing?.Forget();
         }
     }
 

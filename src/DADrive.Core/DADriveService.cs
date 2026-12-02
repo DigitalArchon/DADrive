@@ -7,6 +7,7 @@ using Proton.Drive.Sdk.Sync.Shared.SyncActivity;
 using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Core.Configuration;
+using DADrive.Core.Encrypted;
 using System.Security.Cryptography;
 using DADrive.Core.Integrity;
 using DADrive.Sync.Linux.FileSystem;
@@ -519,7 +520,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     FolderStatusOf(f),
                     _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
                     declined.GetValueOrDefault(f.Id),
-                    NotSyncedIn(f.Id)))
+                    NotSyncedIn(f.Id),
+                    f.Encrypted,
+                    EncryptionNoteOf(f)))
                 .ToList();
 
             var allHeldFolders = Gate.HeldFolderRemovals;
@@ -862,6 +865,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ForgetLeftovers();
             ForgetRecords();
             ForgetCodeKept();
+            LetGoOfEncryptedFolders(forget: true);
 
             if (_foldersUnreadable)
             {
@@ -1045,7 +1049,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             budget.CancelAfter(DriveChecksLimit);
             var (localProblem, root) = await CheckNewFolderWithinAsync(localPath, remoteFolderId, cancellationToken).ConfigureAwait(false);
             var problem = localProblem
-                ?? await CheckDriveFolderOverlapAsync(remoteFolderId, budget.Token).ConfigureAwait(false);
+                ?? await CheckDriveFolderOverlapAsync(remoteFolderId, budget.Token).ConfigureAwait(false)
+                ?? await EncryptedProblemOfPlainAddAsync(remoteFolderId, budget.Token).ConfigureAwait(false);
             if (problem is not null)
             {
                 throw new ServiceException(problem);
@@ -1177,6 +1182,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             Gate.ForgetFolder(folderId);
+            if (removed is not null)
+            {
+                ForgetEncryptedFolder(removed);
+            }
+
             if (_records is { } records && removed is not null)
             {
                 records.ForgetFolder(folderId);
@@ -1420,7 +1430,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         return items
             .OrderByDescending(i => i.IsFolder)
             .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held))
+            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held, i.IsFolder && IsEncryptedFolderOnDrive(i.Id)))
             .ToList();
     }
 
@@ -1444,6 +1454,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         // A move signs the name anew, under the new folder.
         ThrowIfClockHeld();
+        if (IsEncryptedFolderOnDrive(id) && newParentId != DriveRoot())
+        {
+            throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
+        }
 
         return Browse(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
     }
@@ -1931,6 +1945,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             KeepFoldersToTheirAccount(backend);
             TakeUpHeldItems(backend);
             TakeUpCode(backend);
+            TakeUpEncryptedFolders(backend);
             TakeUpRecords(backend);
 
             lock (_lock)
@@ -2233,6 +2248,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 // The code and the change records stay in the vault, for the account they are for, and are taken up
                 // from there by whoever signs in next (which need not be the same account): nothing of them stays in use.
                 LetGoOfRecordsAndCode();
+                LetGoOfEncryptedFolders(forget: false);
 
                 lock (_lock)
                 {
@@ -2376,7 +2392,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>A sync folder's engine as far as its disk has to answer for it: started, or why not.</summary>
-    private sealed record PreparedEngine(SyncFolder Folder, FolderSync? Engine, ContentRecords? Content, bool Started, bool InPlace, string? TrashProblem);
+    /// <param name="Problem">Why no engine was made though the folder is where it was set up (an encrypted folder whose key is not here); null otherwise.</param>
+    private sealed record PreparedEngine(SyncFolder Folder, FolderSync? Engine, ContentRecords? Content, bool Started, bool InPlace, string? TrashProblem, string? Problem = null);
 
     /// <summary>
     /// Everything about starting a folder's engine that waits on the folder's disk. Changes nothing that is shared (but
@@ -2399,6 +2416,19 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (!new LinuxRootInspector().IsInPlace(folder.Root))
         {
             return new PreparedEngine(folder, null, null, Started: false, InPlace: false, null);
+        }
+
+        // A sync folder set up as encrypted is never synced as a plain one: without its key, or away from the top of
+        // the Drive, it is not synced at all, and its card says why.
+        EncryptedFolder? encrypted = null;
+        if (folder.Encrypted)
+        {
+            encrypted = KeyFor(folder, out var keyProblem);
+            var problem = keyProblem ?? await EncryptedPlaceProblemAsync(folder, backend, cancellationToken).ConfigureAwait(false);
+            if (encrypted is null || problem is not null)
+            {
+                return new PreparedEngine(folder, null, null, Started: false, InPlace: true, null, problem);
+            }
         }
 
         // Read and decrypted outside the lock, which the state is read under (called holding _changes, so no other
@@ -2440,7 +2470,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             content,
             (fileId, path) => UploadRefusal(folder.Id, fileId, path),
             recordsLayers.Files,
-            recordsLayers.Events);
+            recordsLayers.Events)
+        {
+            Encrypted = encrypted,
+            EncryptionWitness = encrypted is null ? null : new FolderWitness(this, folder.Id),
+        };
+
+        engine.EncryptedInsideChanged += (_, _) => OnChanged();
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.SkippedChanged += (_, _) => OnChanged();
@@ -2497,7 +2533,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Takes a prepared engine into use, or says on the folder's card why it is not syncing. Called holding <see cref="_changes"/>.</summary>
     private void TakeUp(PreparedEngine prepared)
     {
-        var (folder, engine, content, started, inPlace, trashProblem) = prepared;
+        var (folder, engine, content, started, inPlace, trashProblem, _) = prepared;
         if (_folders.Folders.FirstOrDefault(f => f.Id == folder.Id) is { LocalFileSystemId: 0 } listed && folder.LocalFileSystemId != 0)
         {
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? listed with { LocalFileSystemId = folder.LocalFileSystemId } : f)] });
@@ -2508,10 +2544,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             lock (_lock)
             {
-                _folderProblems[folder.Id] = (NotInPlace, Missing: true);
+                _folderProblems[folder.Id] = prepared.Problem is { } why ? (why, Missing: false) : (NotInPlace, Missing: true);
             }
 
-            _logger.LogWarning("Sync folder {FolderId} is not the folder that was set up; it is not synced", folder.Id);
+            _logger.LogWarning(prepared.Problem is null ? "Sync folder {FolderId} is not the folder that was set up; it is not synced" : "Encrypted sync folder {FolderId} cannot be synced as things are", folder.Id);
 
             return;
         }
@@ -2530,6 +2566,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (started)
             {
                 _engines[folder.Id] = engine;
+                if (folder.Encrypted)
+                {
+                    ScheduleHeaderCheck(folder.Id);
+                }
 
                 // Whatever was said of the folder while it was not syncing is over. Not so a failure of watching it
                 // that came while the engine started: that is of the engine now running, and stays until watching resumes.

@@ -8,12 +8,20 @@ namespace DADrive.Core.Encrypted;
 /// <summary>An encrypted folder on the Drive, as the layer needs it: which folder it is, and its key.</summary>
 internal sealed class EncryptedFolder : IDisposable
 {
-    public EncryptedFolder(string rootId, FolderKey key)
+    /// <param name="locked">
+    /// The folder is encrypted but its key is not at hand (no code here, or not the code that opens it). The key given
+    /// is then one of its own that opens nothing: everything in the folder shows as held, and nothing can go into it.
+    /// </param>
+    public EncryptedFolder(string rootId, FolderKey key, bool locked = false)
     {
         RootId = rootId;
         Key = key;
+        Locked = locked;
         Names = new NameCipher(key);
     }
+
+    /// <summary>Whether this computer cannot open the folder (see the constructor).</summary>
+    public bool Locked { get; }
 
     /// <summary>The Drive ID of the encrypted folder itself. Its own name is plain; everything below it is encrypted.</summary>
     public string RootId { get; }
@@ -36,10 +44,14 @@ internal interface IEncryptedFolders
     bool IsRoot(string id);
 
     /// <summary>The encrypted folder that the children of this folder belong to: the folder itself if it is one, or the one it is somewhere inside. Null if none.</summary>
-    ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, CancellationToken cancellationToken);
+    /// <param name="toChange">
+    /// The answer decides how something goes to the Drive (and not only how it is shown): "none" must then be known
+    /// afresh, since a plain item put into a folder that has meanwhile become encrypted is the one thing never to happen.
+    /// </param>
+    ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, bool toChange, CancellationToken cancellationToken);
 
     /// <summary>The encrypted folder this item is inside, when its parent is not at hand. Null if none (an encrypted folder itself is in none).</summary>
-    ValueTask<EncryptedFolder?> OfItemAsync(string itemId, CancellationToken cancellationToken);
+    ValueTask<EncryptedFolder?> OfItemAsync(string itemId, bool toChange, CancellationToken cancellationToken);
 
     /// <summary>
     /// The encrypted folder to assume for a call that names neither the item nor its parent: for a sync engine's view,
@@ -54,9 +66,9 @@ internal sealed class OneEncryptedFolder(EncryptedFolder folder) : IEncryptedFol
 {
     public bool IsRoot(string id) => id == folder.RootId;
 
-    public ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, CancellationToken cancellationToken) => new(folder);
+    public ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, bool toChange, CancellationToken cancellationToken) => new(folder);
 
-    public ValueTask<EncryptedFolder?> OfItemAsync(string itemId, CancellationToken cancellationToken) => new(IsRoot(itemId) ? null : folder);
+    public ValueTask<EncryptedFolder?> OfItemAsync(string itemId, bool toChange, CancellationToken cancellationToken) => new(IsRoot(itemId) ? null : folder);
 
     public EncryptedFolder? WhenUnknown => folder;
 }
@@ -91,4 +103,7 @@ internal interface IEncryptionWitness
 
     /// <summary>The header file was seen in a listing of the encrypted folder, or the feed said something of it.</summary>
     void Header(string rootId, string headerId, bool listed);
+
+    /// <summary>The feed said something of the encrypted folder itself: renamed, or moved (it belongs at the top of the Drive).</summary>
+    void Root(string rootId, string? parentId);
 }

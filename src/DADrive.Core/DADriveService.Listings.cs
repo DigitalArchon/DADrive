@@ -177,7 +177,7 @@ public sealed partial class DADriveService
                 int count;
                 lock (listing.Gate)
                 {
-                    listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held));
+                    listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id)));
                     count = listing.Items.Count;
                 }
 

@@ -422,6 +422,10 @@ internal sealed class EngineHarness : IAsyncDisposable
                 HeadersListed++;
             }
         }
+
+        public void Root(string rootId, string? parentId)
+        {
+        }
     }
 
     /// <summary>Keeps the engine's log in memory so a failing test can show what the engine was doing.</summary>

@@ -82,7 +82,9 @@ public sealed record FolderInfo(
     FolderStatus Status,
     string? Problem,
     int Declined = 0,
-    string? NotSynced = null);
+    string? NotSynced = null,
+    bool Encrypted = false,
+    string? EncryptionNote = null);
 
 public sealed record ActivityInfo(
     int FolderId,
@@ -199,7 +201,8 @@ public sealed record RecordsComputerInfo(string Name, DateTime LastReadUtc);
 public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, string Name, string Change, DateTime SinceUtc, string Token = "");
 
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false);
+/// <param name="Encrypted">The item is an encrypted folder (its own name is plain; what is in it is not).</param>
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was here, not synced.</summary>
 /// <param name="Problem">What is wrong, in words for the user.</param>
@@ -279,6 +282,15 @@ public static class Methods
     /// <summary>Forgets the DA Drive code on this computer; refused while something here is locked with it.</summary>
     public const string ForgetCode = "forgetCode";
 
+    /// <summary>Makes a new encrypted folder at the top of the Drive and syncs it (<see cref="NewEncryptedFolderRequest"/>); answers with the folder.</summary>
+    public const string AddNewEncryptedFolder = "addNewEncryptedFolder";
+
+    /// <summary>Syncs an encrypted folder another computer made (<see cref="FolderRequest"/>); answers with the folder.</summary>
+    public const string AddEncryptedFolder = "addEncryptedFolder";
+
+    /// <summary>Answers with the code and each encrypted folder's header, to keep somewhere safe (<see cref="RecoverySheet"/>).</summary>
+    public const string ShowRecoverySheet = "showRecoverySheet";
+
     /// <summary>Turns change records on, as the first computer to keep them, with the code this computer has.</summary>
     public const string StartRecords = "startRecords";
 
@@ -334,6 +346,21 @@ public sealed record SignInAnswerRequest(string Answer)
 }
 
 public sealed record TransferIdRequest(int Id);
+
+/// <param name="Name">The new Drive folder's name; it is made at the top of the Drive, and its own name is not encrypted.</param>
+public sealed record NewEncryptedFolderRequest(string LocalPath, string Name);
+
+/// <summary>
+/// The code, and for each encrypted folder set up on this computer its name and its header as text: what
+/// <c>dadrive decrypt</c> needs to open a download of the folder, whatever becomes of the Drive's copy of the header. Never logged.
+/// </summary>
+public sealed record RecoverySheet(string Code, IReadOnlyList<RecoverySheetFolder> Folders)
+{
+    public override string ToString() => $"{nameof(RecoverySheet)} {{ Code = (hidden), Folders = {Folders.Count} }}";
+}
+
+/// <param name="Header">The folder's header, as text. Of no use without the code.</param>
+public sealed record RecoverySheetFolder(string Name, string Header);
 
 /// <summary>The DA Drive code, as typed or pasted. Never logged.</summary>
 public sealed record CodeRequest(string Code)
