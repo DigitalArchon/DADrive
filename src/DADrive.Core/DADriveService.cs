@@ -1671,7 +1671,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             return OverallStatus.Offline;
         }
 
-        if (removalsHeld || folders.Any(f => f.Status is FolderStatus.Missing))
+        if (removalsHeld || folders.Any(f => f.Status is FolderStatus.Missing or FolderStatus.Incomplete))
         {
             return OverallStatus.NeedsAttention;
         }
@@ -1721,7 +1721,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         return engine.Status switch
         {
-            SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing : FolderStatus.UpToDate,
+            SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing : IsIncomplete(folder.Id) ? FolderStatus.Incomplete : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,
             SyncStatus.Paused => FolderStatus.Paused,
             SyncStatus.Failed => FolderStatus.Failed,
@@ -1730,6 +1730,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             _ => FolderStatus.Stopped,
         };
     }
+
+    /// <summary>
+    /// Whether something in a sync folder that should be synced is not, and will not be by waiting: "up to date" is
+    /// not said of it. What is left out by design (links, other disks, temporary files) does not count. Called under the lock.
+    /// </summary>
+    private bool IsIncomplete(int folderId) =>
+        _failing.Describe(folderId) is not null
+        || _listingFailures.Any(f => f.Key.FolderId == folderId && DateTime.UtcNow - f.Value.Since >= ListingFailureShownAfter)
+        || (_engines.TryGetValue(folderId, out var engine) && engine.HasUnreadable);
 
     /// <summary>Why a folder cannot be synced with a Drive folder, or null if it can.</summary>
     /// <summary>

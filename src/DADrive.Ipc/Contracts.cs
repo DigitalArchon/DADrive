@@ -30,6 +30,12 @@ public enum FolderStatus
     Missing,
     Failed,
     Stopped,
+
+    /// <summary>
+    /// Nothing is under way, but not everything is synced: an item keeps failing for a reason that does not pass by
+    /// itself (no room, not allowed, a name that cannot be used), or a folder cannot be read. The card says which.
+    /// </summary>
+    Incomplete,
 }
 
 public enum TransferDirection

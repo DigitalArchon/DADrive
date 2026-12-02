@@ -128,6 +128,8 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         var names = Errors.Mapped(() => LinuxFs.ReadNames(directory, () => badNames++), info.Id);
         var unreadable = new List<string>();
         var elsewhere = new List<string>();
+        var links = 0;
+        var temporaries = 0;
         var inSyncRoot = IsSyncRoot(directoryStat.Id);
 
         foreach (var name in names)
@@ -147,8 +149,18 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 {
                     elsewhere.Add(name);
                 }
+                else if (SkippedEntries.IsLinkOrSpecial(stat))
+                {
+                    links++;
+                }
 
                 continue;
+            }
+
+            if (NeverSynced.IsLeftOutByTheEngine(name, stat.Kind == NodeKind.Directory))
+            {
+                // Listed all the same: it is the engine that leaves these out, by their names.
+                temporaries++;
             }
 
             if (stat.Kind == NodeKind.File && stat.LinkCount > 1 && await IsFurtherNameAsync(directoryStat.Id, name, stat.Id, cancellationToken).ConfigureAwait(false))
@@ -161,7 +173,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         }
 
         // Listed whole: what it left out is told, replacing what the last listing of it said.
-        _skipped?.Listed(info.Path, unreadable, badNames, elsewhere);
+        _skipped?.Listed(info.Path, unreadable, badNames, elsewhere, links, temporaries);
     }
 
     public Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<long> info, CancellationToken cancellationToken)

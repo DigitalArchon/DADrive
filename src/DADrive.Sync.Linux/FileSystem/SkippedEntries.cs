@@ -7,8 +7,9 @@ namespace DADrive.Sync.Linux.FileSystem;
 /// <summary>
 /// What a sync folder's listings left out that the user would expect synced: folders that cannot be read, folders
 /// that are another file system (another disk mounted there, a btrfs subvolume), and names that are not valid UTF-8
-/// (which the engine's names cannot hold). Kept per folder, as of its latest listing, so that the app can say what is
-/// not backed up.
+/// (which the engine's names cannot hold). Counted too is what is left out on purpose and may be taken for backed up:
+/// links and special files, and files with a temporary file's name. Kept per folder, as of its latest listing, so that
+/// the app can say what is not backed up.
 /// </summary>
 internal sealed class SkippedEntries
 {
@@ -16,7 +17,7 @@ internal sealed class SkippedEntries
     private const int FoldersKept = 1000;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, (string[] Unreadable, int BadNames, string[] Elsewhere)> _byFolder = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string[] Unreadable, int BadNames, string[] Elsewhere, int Links, int Temporaries)> _byFolder = new(StringComparer.Ordinal);
     private readonly string _root;
     private readonly HashSet<string> _counting = new(StringComparer.Ordinal);
     private readonly HashSet<string> _changedWhileCounting = new(StringComparer.Ordinal);
@@ -37,7 +38,9 @@ internal sealed class SkippedEntries
     /// <param name="unreadable">The names of the folders in it that cannot be read.</param>
     /// <param name="badNames">How many names in it are not valid UTF-8.</param>
     /// <param name="elsewhere">The names of the folders in it that are another file system: another disk, or a btrfs subvolume.</param>
-    public void Listed(string folderPath, IReadOnlyCollection<string> unreadable, int badNames, IReadOnlyCollection<string>? elsewhere = null)
+    /// <param name="links">How many entries in it are links or special files (pipes, sockets, devices).</param>
+    /// <param name="temporaries">How many files in it have a name the engine leaves out as a temporary file's.</param>
+    public void Listed(string folderPath, IReadOnlyCollection<string> unreadable, int badNames, IReadOnlyCollection<string>? elsewhere = null, int links = 0, int temporaries = 0)
     {
         elsewhere ??= [];
         var folder = Path.GetRelativePath(_root, folderPath);
@@ -45,15 +48,15 @@ internal sealed class SkippedEntries
         var changed = false;
         lock (_lock)
         {
-            if (unreadable.Count == 0 && badNames == 0 && elsewhere.Count == 0)
+            if (unreadable.Count == 0 && badNames == 0 && elsewhere.Count == 0 && links == 0 && temporaries == 0)
             {
                 changed = _byFolder.Remove(folder);
             }
-            else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || !was.Unreadable.SequenceEqual(unreadable.Order(StringComparer.Ordinal)) || !was.Elsewhere.SequenceEqual(elsewhere.Order(StringComparer.Ordinal)))
+            else if (!_byFolder.TryGetValue(folder, out var was) || was.BadNames != badNames || was.Links != links || was.Temporaries != temporaries || !was.Unreadable.SequenceEqual(unreadable.Order(StringComparer.Ordinal)) || !was.Elsewhere.SequenceEqual(elsewhere.Order(StringComparer.Ordinal)))
             {
                 if (was.Unreadable is not null || _byFolder.Count < FoldersKept)
                 {
-                    _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames, [.. elsewhere.Order(StringComparer.Ordinal)]);
+                    _byFolder[folder] = ([.. unreadable.Order(StringComparer.Ordinal)], badNames, [.. elsewhere.Order(StringComparer.Ordinal)], links, temporaries);
                     changed = true;
                 }
             }
@@ -98,6 +101,8 @@ internal sealed class SkippedEntries
             }
 
             var badNames = 0;
+            var links = 0;
+            var temporaries = 0;
             var unreadable = new List<string>();
             var elsewhere = new List<string>();
             try
@@ -107,7 +112,7 @@ internal sealed class SkippedEntries
                 var inSyncRoot = Path.TrimEndingDirectorySeparator(folderPath) == Path.TrimEndingDirectorySeparator(_root);
                 foreach (var name in LinuxFs.ReadNames(directory, () => badNames++))
                 {
-                    if (!SyncExclusions.TryDescribeSyncable(directory.Value, name, stat.Device, inSyncRoot, out _, out var cannotList, out var onAnotherFileSystem))
+                    if (!SyncExclusions.TryDescribeSyncable(directory.Value, name, stat.Device, inSyncRoot, out var entry, out var cannotList, out var onAnotherFileSystem))
                     {
                         if (cannotList)
                         {
@@ -117,6 +122,14 @@ internal sealed class SkippedEntries
                         {
                             elsewhere.Add(name);
                         }
+                        else if (IsLinkOrSpecial(entry))
+                        {
+                            links++;
+                        }
+                    }
+                    else if (NeverSynced.IsLeftOutByTheEngine(name, entry.Kind == NodeKind.Directory))
+                    {
+                        temporaries++;
                     }
                 }
             }
@@ -124,10 +137,10 @@ internal sealed class SkippedEntries
             {
                 // The folder has gone, or may no longer be read: nothing in it is counted. If it is still there, its
                 // next listing says what it leaves out.
-                (badNames, unreadable, elsewhere) = (0, [], []);
+                (badNames, unreadable, elsewhere, links, temporaries) = (0, [], [], 0, 0);
             }
 
-            Listed(folderPath, unreadable, badNames, elsewhere);
+            Listed(folderPath, unreadable, badNames, elsewhere, links, temporaries);
 
             lock (_lock)
             {
@@ -141,6 +154,21 @@ internal sealed class SkippedEntries
         }
     }
 
+    /// <summary>Whether what was described is a link or a special file: there, and not a file or a folder.</summary>
+    public static bool IsLinkOrSpecial(NodeStat entry) => entry.Kind == NodeKind.Other && entry.Device != 0;
+
+    /// <summary>Whether a folder is left out because it cannot be read: something that should be synced and is not.</summary>
+    public bool HasUnreadable
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _byFolder.Values.Any(f => f.Unreadable.Length > 0);
+            }
+        }
+    }
+
     /// <summary>What is left out, in words for the user; null if nothing is.</summary>
     public string? Describe()
     {
@@ -148,8 +176,14 @@ internal sealed class SkippedEntries
         List<string> elsewhere;
         List<string> badNameFolders;
         int badNames;
+        int links;
+        int temporaries;
+        string? firstOnPurpose;
         lock (_lock)
         {
+            links = _byFolder.Values.Sum(f => f.Links);
+            temporaries = _byFolder.Values.Sum(f => f.Temporaries);
+            firstOnPurpose = _byFolder.Where(f => f.Value.Links + f.Value.Temporaries > 0).Select(f => f.Key).Order(StringComparer.Ordinal).FirstOrDefault();
             unreadable = [.. _byFolder.SelectMany(f => f.Value.Unreadable.Select(name => f.Key.Length == 0 ? name : Path.Combine(f.Key, name))).Order(StringComparer.Ordinal)];
             elsewhere = [.. _byFolder.SelectMany(f => f.Value.Elsewhere.Select(name => f.Key.Length == 0 ? name : Path.Combine(f.Key, name))).Order(StringComparer.Ordinal)];
             badNameFolders = [.. _byFolder.Where(f => f.Value.BadNames > 0).Select(f => f.Key).Order(StringComparer.Ordinal)];
@@ -181,6 +215,24 @@ internal sealed class SkippedEntries
             parts.Add(badNames == 1
                 ? $"A name here is not valid text (UTF-8), so it is not synced: it is {where}."
                 : $"{badNames} names here are not valid text (UTF-8), so they are not synced; one is {where}.");
+        }
+
+        if (links + temporaries > 0)
+        {
+            // Not a fault, and never "tried again": said so that nobody takes these for backed up.
+            var what = new List<string>();
+            if (links > 0)
+            {
+                what.Add(links == 1 ? "1 link or special file" : $"{links} links or special files");
+            }
+
+            if (temporaries > 0)
+            {
+                what.Add(temporaries == 1 ? "1 temporary file (a name like .part, .tmp or ~$…)" : $"{temporaries} temporary files (names like .part, .tmp or ~$…)");
+            }
+
+            var where = firstOnPurpose is { Length: > 0 } ? $", in {firstOnPurpose}{(links + temporaries > 1 ? " among other places" : string.Empty)}" : string.Empty;
+            parts.Add($"Left out on purpose, so not on your Drive: {string.Join(" and ", what)}{where}.");
         }
 
         return parts.Count == 0 ? null : string.Join(" ", parts);

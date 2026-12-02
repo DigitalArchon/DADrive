@@ -37,10 +37,15 @@ public sealed class NotSyncedTests : IDisposable
             "the file that may not be read said on the folder");
         Assert.Contains(service.GetState().Activity, a => a.Name == "sealed.pdf" && a.Status == ActivityStatus.Failed);
 
+        // And neither the folder nor the app says "up to date" while it lasts.
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Incomplete, "the folder saying that not all is synced");
+        Assert.Equal(OverallStatus.NeedsAttention, service.GetState().Status);
+
         // Allowed, it goes up when the engine next tries it (within its minute: a change to the file does not bring
         // that forward), and there is nothing more to say.
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced is null, "nothing left out");
+        await _drive.WaitUntilAsync(() => service.GetState() is { Status: OverallStatus.UpToDate } state && state.Folders.Single().Status == FolderStatus.UpToDate, "up to date again");
         await _drive.WaitUntilAsync(
             async () => (await service.ListDriveAsync((await service.ListDriveAsync(remote, Ct)).Single().Id, Ct)).Any(f => f.Name == "sealed.pdf"),
             "the file on the Drive");

@@ -202,6 +202,9 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>What the folder's listings leave out that the user would expect synced, in words; null if nothing.</summary>
     public string? Skipped => _skipped?.Describe();
 
+    /// <summary>Whether a folder in it is left out because it cannot be read.</summary>
+    public bool HasUnreadable => _skipped?.HasUnreadable == true;
+
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
 
     /// <summary>Starts the engine. Returns false if it could not start (the folder is missing or not the one set up, for example).</summary>

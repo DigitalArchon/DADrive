@@ -571,6 +571,20 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         {
             var oldDirectory = Find(raw.OldLocation);
             var newDirectory = Find(raw.NewLocation);
+            if (!isDirectory)
+            {
+                // A download given its final name, say: what its folder leaves out as a temporary file has changed.
+                if (oldDirectory is not null && NeverSynced.IsLeftOutByTheEngine(raw.OldLocation.Name!, isFolder: false))
+                {
+                    _unnamableIn.Add(oldDirectory.Id);
+                }
+
+                if (newDirectory is not null && NeverSynced.IsLeftOutByTheEngine(raw.NewLocation.Name!, isFolder: false))
+                {
+                    _unnamableIn.Add(newDirectory.Id);
+                }
+            }
+
             string? oldPath = null;
             var knownAtOldPlace = false;
 
@@ -632,10 +646,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         var name = raw.Directory.Name!;
         var present = TryDescribe(directory, name, out var stat) && stat.Id == raw.TargetId && (stat.Kind == NodeKind.Directory) == isDirectory;
-        if (!present && isDirectory && !directory.Children.TryGetValue(name, out _))
+        if ((!present && !directory.Children.TryGetValue(name, out _)) || (!isDirectory && NeverSynced.IsLeftOutByTheEngine(name, isFolder: false)))
         {
-            // A folder that takes no part in sync came or went (another file system: a btrfs subvolume made or removed
-            // here; or one that may not be read): no event for the engine, and what the folder leaves out has changed.
+            // Something that takes no part in sync came or went: a folder that is another file system (a btrfs
+            // subvolume made or removed here) or may not be read, a link or special file, a file with a temporary
+            // file's name. What the folder leaves out has changed, and is counted again.
             _unnamableIn.Add(directory.Id);
         }
 

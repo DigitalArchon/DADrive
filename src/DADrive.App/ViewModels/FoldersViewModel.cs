@@ -68,6 +68,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         FolderStatus.Starting => "Starting…",
         FolderStatus.Paused => "Paused",
         FolderStatus.Missing => "Missing",
+        FolderStatus.Incomplete => "Not all synced",
         FolderStatus.Failed => "Problem",
         _ => "Stopped",
     };

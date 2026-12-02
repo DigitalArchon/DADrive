@@ -58,6 +58,44 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
+    public async Task Links_special_files_and_files_named_as_temporary_ones_are_counted_so_that_nobody_takes_them_for_synced()
+    {
+        File.WriteAllText(In("a.txt"), "a");
+        Directory.CreateDirectory(In("Downloads"));
+        File.WriteAllText(In("Downloads", "film.mkv.part"), "half of it");
+        File.WriteAllText(In("Downloads", "~$report.docx"), "lock");
+        File.CreateSymbolicLink(In("Downloads", "Music"), "/somewhere/else");
+        Shell("mkfifo \"$1/Downloads/pipe\"", _root);
+        var skipped = new SkippedEntries(_root) { Settle = TimeSpan.FromMilliseconds(20) };
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), skipped: skipped, syncRootPath: _root);
+
+        await client.EnumerateAsync(Folder(_root), Ct).ToListAsync(Ct);
+        Assert.Null(skipped.Describe());
+
+        // The temporary-named files are listed (it is the engine that leaves them out); the link and the pipe are not.
+        var entries = await client.EnumerateAsync(Folder(In("Downloads")), Ct).ToListAsync(Ct);
+        Assert.Equal(["film.mkv.part", "~$report.docx"], entries.Select(e => e.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            "Left out on purpose, so not on your Drive: 2 links or special files and 2 temporary files (names like .part, .tmp or ~$…), in Downloads among other places.",
+            skipped.Describe());
+        Assert.False(skipped.HasUnreadable);
+
+        // The download finishes and the document is closed: counted again when the watcher says the folder changed.
+        File.Move(In("Downloads", "film.mkv.part"), In("Downloads", "film.mkv"));
+        File.Delete(In("Downloads", "~$report.docx"));
+        File.Delete(In("Downloads", "pipe"));
+        skipped.NamesChanged(In("Downloads"));
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (skipped.Describe() != "Left out on purpose, so not on your Drive: 1 link or special file, in Downloads." && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+        }
+
+        Assert.Equal("Left out on purpose, so not on your Drive: 1 link or special file, in Downloads.", skipped.Describe());
+    }
+
+    [Fact]
     public async Task A_folder_that_cannot_be_read_and_a_name_that_is_not_text_are_left_out_and_told()
     {
         Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");

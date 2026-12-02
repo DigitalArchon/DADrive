@@ -97,7 +97,8 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
     {
         HasFolders = state.Folders.Count > 0;
         var inProgress = state.Activity.Count(a => a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting);
-        var failed = state.Folders.Count(f => f.Status is FolderStatus.Failed or FolderStatus.Missing);
+        var missing = state.Folders.Count(f => f.Status is FolderStatus.Missing);
+        var incomplete = state.Folders.Count(f => f.Status is FolderStatus.Incomplete);
 
         (Headline, HeadlineIcon) = state.Status switch
         {
@@ -114,9 +115,10 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
         Detail = state.Status switch
         {
             OverallStatus.NotSyncing => "Add a folder to keep it in sync with your Drive.",
-            OverallStatus.NeedsAttention when failed > 0 => "A sync folder is missing or has been replaced. See Folders.",
+            OverallStatus.NeedsAttention when missing > 0 => "A sync folder is missing or has been replaced. See Folders.",
             OverallStatus.NeedsAttention when state.HeldFolderRemovals.Count + state.HeldMassRemovals.Count > 0 => "Sync is holding back changes until you say so; see above.",
             OverallStatus.NeedsAttention when state.DamagedFiles is { Count: > 0 } => "A file is damaged on this computer; see above.",
+            OverallStatus.NeedsAttention when incomplete > 0 && state.Problem is null => "Not everything in a sync folder is synced. See Folders: the folder says what, and why.",
             OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
             _ => $"{state.Folders.Count} folder{(state.Folders.Count == 1 ? string.Empty : "s")} synced",
         };

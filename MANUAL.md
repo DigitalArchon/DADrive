@@ -121,6 +121,14 @@ are synced to the other. Some details:
 
 - A file being written is left alone until it has not changed for a few seconds, then
   uploaded. The app shows it as waiting.
+- A folder says "Up to date" only when everything in it that should be synced is. While a
+  file keeps failing for a reason that does not pass by itself (no room left on your Drive or
+  on this computer's disk, a file you may not read, a name that cannot be used), or a folder
+  in it cannot be read, the folder says "Not all synced" and names what is not, and the
+  overview asks for your attention.
+- What is left out on purpose is counted on the folder's card ("Left out on purpose, so not
+  on your Drive: 2 links or special files and 1 temporary file…"), so that nothing is taken
+  for backed up that is not. This does not count against "Up to date".
 - Some things are never synced, on either side:
   - temporary files, as Proton's own app leaves them out: files whose names start with `.~`
     (also the sync engine's own temporary files), `~$` or `~` and end in `.tmp`, and files
