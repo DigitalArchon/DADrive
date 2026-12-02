@@ -421,6 +421,7 @@ public sealed partial class DADriveService
         }
 
         _insideOf.Clear();
+        _topWithoutHeader.Clear();
 
         if (forget)
         {
@@ -1466,6 +1467,108 @@ public sealed partial class DADriveService
 
         // The view is told what its own listings find inside an encrypted folder, and holds to it.
         return new EncryptedFileSystemClient(client, browsing, browsing);
+    }
+
+    /// <summary>How long a folder at the top of the Drive found without the header's name is taken to have none.</summary>
+    private static readonly TimeSpan TopFolderKeptFor = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a listing of the top of the Drive waits to learn which of its folders are encrypted ones.</summary>
+    private static readonly TimeSpan TopFoldersLimit = TimeSpan.FromSeconds(8);
+
+    /// <summary>How many of the top's folders are asked about for one listing: a Drive has few, a server could list any number.</summary>
+    private const int TopFoldersAtMost = 200;
+
+    private readonly ConcurrentDictionary<string, long> _topWithoutHeader = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task> _topAsking = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _topAtOnce = new(4, 4);
+
+    /// <summary>
+    /// For a listing of the top of the Drive: finds which of the folders there are encrypted folders, so that the
+    /// Drive page marks them on a computer that has never opened them (one that another computer made, on a second
+    /// computer). Before, such a folder showed as an ordinary one until it was opened.
+    /// </summary>
+    /// <remarks>
+    /// Each folder is asked one small thing, whether it holds something of the header's name, which does not read the
+    /// folder through. Only where it does is the folder looked at in full, as when it is opened: that look finds the
+    /// header and says whether the code here opens it. A folder without the name is not asked about again for some
+    /// minutes. What is not learnt within the limit is learnt for the next listing; a folder is then shown unmarked,
+    /// as before. Nothing else rests on the mark: adding a folder and changing anything in it look for themselves.
+    /// </remarks>
+    private async Task MarkTopFoldersAsync(IDriveBrowser browser, IReadOnlyCollection<string> folderIds, CancellationToken cancellationToken)
+    {
+        if (_backend is not { Kind: "proton" })
+        {
+            return;
+        }
+
+        var toAsk = folderIds
+            .Where(id => !IsEncryptedFolderOnDrive(id) && !(_topWithoutHeader.TryGetValue(id, out var at) && System.Diagnostics.Stopwatch.GetElapsedTime(at) < TopFolderKeptFor))
+            .Take(TopFoldersAtMost)
+            .Select(id => _topAsking.GetOrAdd(id, AskAsync))
+            .ToList();
+        if (toAsk.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.WhenAll(toAsk).WaitAsync(TopFoldersLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // The asking goes on: the next listing has what it finds.
+            _logger.LogInformation("Not every folder at the top of the Drive could be asked about in time for the listing");
+        }
+
+        async Task AskAsync(string id)
+        {
+            await Task.Yield();
+            try
+            {
+                await _topAtOnce.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                try
+                {
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+                    limit.CancelAfter(EncryptedAskLimit + EncryptedAskLimit);
+                    if (await browser.HasNameAsync(id, FolderHeader.FileName, limit.Token).ConfigureAwait(false) is not { } named)
+                    {
+                        return;
+                    }
+
+                    if (!named)
+                    {
+                        _topWithoutHeader[id] = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                        return;
+                    }
+
+                    BrowsingEncryptedFolders? browsing;
+                    lock (_lock)
+                    {
+                        browsing = _browsing;
+                    }
+
+                    if (browsing is not null)
+                    {
+                        await browsing.OfChildrenAsync(id, toChange: false, limit.Token).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    _topAtOnce.Release();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+            {
+                // Not learnt: the folder shows unmarked, and is asked about again at the next listing.
+                _logger.LogInformation("Whether a folder at the top of the Drive is an encrypted one could not be asked: {ExceptionType}", ex.GetType().Name);
+            }
+            finally
+            {
+                _topAsking.TryRemove(id, out _);
+            }
+        }
     }
 
     /// <summary>Whether the Drive folder is known to be an encrypted folder: one set up here, or one the Drive page has found to be.</summary>

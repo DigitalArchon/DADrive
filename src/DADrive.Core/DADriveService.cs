@@ -1282,6 +1282,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     public async Task<IReadOnlyList<DriveItemInfo>> ListDriveAsync(string folderId, CancellationToken cancellationToken)
     {
         var items = await Browse(b => b.ListAsync(folderId, cancellationToken), cancellationToken).ConfigureAwait(false);
+        if (_backend is { } backend && folderId == backend.RootFolderId)
+        {
+            await MarkTopFoldersAsync(backend.Browser, [.. items.Where(i => i.IsFolder && !i.Held).Select(i => i.Id)], cancellationToken).ConfigureAwait(false);
+        }
 
         return items
             .OrderByDescending(i => i.IsFolder)
@@ -1306,16 +1310,23 @@ public sealed partial class DADriveService : IAsyncDisposable
         return Changing(async b => { await b.RenameAsync(id, newName, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
     }
 
-    public Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken)
+    public async Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken)
     {
         // A move signs the name anew, under the new folder.
         ThrowIfClockHeld();
+        if (newParentId != DriveRoot() && !IsEncryptedFolderOnDrive(id) && _backend is { } backend && _backendReady)
+        {
+            // Whatever is moved below another folder is asked about first, if it is not known yet: an encrypted folder
+            // that this computer has never opened is one all the same.
+            await MarkTopFoldersAsync(backend.Browser, [id], cancellationToken).ConfigureAwait(false);
+        }
+
         if (IsEncryptedFolderOnDrive(id) && newParentId != DriveRoot())
         {
             throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
         }
 
-        return Changing(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
+        await Changing(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
     }
 
     public Task TrashDriveItemAsync(string id, CancellationToken cancellationToken) =>

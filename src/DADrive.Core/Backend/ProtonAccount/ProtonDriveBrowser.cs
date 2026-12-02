@@ -14,8 +14,24 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// to act if it changed in between.
 /// </summary>
 /// <param name="clientAsync">Gives the client once there is a started session to use it with.</param>
-internal sealed class ProtonDriveBrowser(Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync) : IDriveBrowser
+internal sealed class ProtonDriveBrowser(
+    Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync,
+    Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null) : IDriveBrowser
 {
+    public async Task<bool?> HasNameAsync(string folderId, string name, CancellationToken cancellationToken)
+    {
+        if (hasNameAsync is null)
+        {
+            return null;
+        }
+
+        // The browser's own client first, as for anything else asked here: it is made when first asked for, and what
+        // looks at folders for the Drive page is made with it.
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await hasNameAsync(folderId, name, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
     {
         var items = new List<DriveItem>();

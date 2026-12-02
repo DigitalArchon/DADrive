@@ -143,6 +143,10 @@ public sealed partial class DADriveService
     {
         string? problem = null;
         var token = listing.Cancel.Token;
+
+        // The top of the Drive is read whole first, then its folders are asked about, then it is given out: which of
+        // them are encrypted folders is marked from the start. (It is short: the folders a Drive has at its top.)
+        var top = _backend is { } signedIn && folderId == signedIn.RootFolderId ? new List<DriveItem>() : null;
         var enumerator = browser.EnumerateAsync(folderId, token).GetAsyncEnumerator(token);
         var stuck = false;
         try
@@ -171,6 +175,19 @@ public sealed partial class DADriveService
                 if (item.Id.Length > LongestId || item.ParentId.Length > LongestId)
                 {
                     // Not an ID Proton gives: left out, as nothing could be done with it.
+                    continue;
+                }
+
+                if (top is not null)
+                {
+                    top.Add(item);
+                    if (top.Count >= ListingMostItems)
+                    {
+                        problem = $"This folder has more than {ListingMostItems:N0} items; only the first {ListingMostItems:N0} are shown.";
+
+                        break;
+                    }
+
                     continue;
                 }
 
@@ -225,6 +242,29 @@ public sealed partial class DADriveService
         {
             _logger.LogWarning("Listing a Drive folder failed: {ExceptionType}", ex.GetType().Name);
             problem = ex is ServiceException ? ex.Message : "The Drive folder could not be read.";
+        }
+
+        try
+        {
+            if (top is { Count: > 0 } && !token.IsCancellationRequested)
+            {
+                try
+                {
+                    await MarkTopFoldersAsync(browser, [.. top.Where(i => i.IsFolder && !i.Held).Select(i => i.Id)], token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Stopped: what was read is given out all the same, unmarked where not learnt.
+                }
+
+                lock (listing.Gate)
+                {
+                    foreach (var item in top)
+                    {
+                        listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id)));
+                    }
+                }
+            }
         }
         finally
         {

@@ -623,9 +623,10 @@ or remove them.
 what you upload, make, rename or move there is encrypted on the way. An item cannot be moved
 into or out of an encrypted folder (download it and upload it instead). On a computer that
 does not have the code, the folder's items show as held, and nothing can be put into it from
-there. (A folder that is not synced on that computer is marked as encrypted in the list once
-it has been opened there.) If DA Drive cannot make out for sure where a folder is on the
-Drive, it changes nothing in it and says so.
+there. A folder that is not synced on that computer is marked as encrypted in the list all the
+same: when the top of your Drive is listed, each folder there is asked whether it holds a
+header (one small request each, which does not read the folder). If DA Drive cannot make out
+for sure where a folder is on the Drive, it changes nothing in it and says so.
 
 **Signing out, and another account.** Signing out forgets the code and the folders' keys on
 that computer; the code and each folder's header on the Drive open them again. If a session

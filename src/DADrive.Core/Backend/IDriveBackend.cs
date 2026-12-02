@@ -28,6 +28,12 @@ public interface IDriveBrowser
         }
     }
 
+    /// <summary>
+    /// Whether the folder holds something of this name, asked of the Drive in one small request, without reading the
+    /// folder through. Null where that cannot be asked.
+    /// </summary>
+    Task<bool?> HasNameAsync(string folderId, string name, CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
+
     Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken);
 
     /// <summary>The item's ID and those of the folders above it, up to "My files": the item first.</summary>

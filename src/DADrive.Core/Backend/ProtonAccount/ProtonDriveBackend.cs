@@ -69,7 +69,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         FileSystemClients = api.Services.GetRequiredService<IRemoteFileSystemClientFactory>();
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
-        Browser = new ProtonDriveBrowser(BrowserClientAsync);
+        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync);
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
         ProtonClock.Shared.SkewChanged += OnClockChanged;
@@ -96,6 +96,23 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     public IRemoteEventLogClientFactory EventLogClients { get; }
 
     public IDriveBrowser Browser { get; }
+
+    /// <summary>
+    /// Whether a folder holds something of the name: Proton's own question before it names a new file ("is this name
+    /// free here?"), answered from the folder's name hashes. One small request, however much the folder holds.
+    /// </summary>
+    private async Task<bool> HasNameAsync(string folderId, string name, CancellationToken cancellationToken)
+    {
+        if (!Proton.Drive.Sdk.Nodes.NodeUid.TryParse($"{_account.VolumeId}~{folderId}", out var folder) || folder is not { } uid)
+        {
+            throw new ArgumentException("Not a Drive folder's ID", nameof(folderId));
+        }
+
+        var client = _api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.Sdk.ISdkClientFactory>().GetOrCreateClient();
+        var free = await client.GetAvailableNameAsync(uid, name, Proton.Drive.Sdk.Nodes.AvailableNameTarget.File, cancellationToken).ConfigureAwait(false);
+
+        return !string.Equals(free, name, StringComparison.Ordinal);
+    }
 
     public string? ConnectionProblem { get; private set; }
 

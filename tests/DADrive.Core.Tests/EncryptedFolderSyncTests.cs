@@ -918,6 +918,60 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task A_computer_that_never_opened_an_encrypted_folder_shows_it_as_one_at_the_top_of_the_Drive()
+    {
+        // Seen with two computers on a real account: the second listed the first one's encrypted folder as an ordinary
+        // folder until it was opened there. Each folder at the top is now asked one small thing (is the header's name
+        // in it?), and only the one that says yes is read.
+        var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        var plain = await a.CreateDriveFolderAsync(a.DriveRoot(), "Ordinary", Ct);
+        var other = await a.CreateDriveFolderAsync(a.DriveRoot(), "Another ordinary one", Ct);
+
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        int Asked() => B.Proton.Requests.Count(r => r.Uri.AbsolutePath.EndsWith("/checkAvailableHashes", StringComparison.Ordinal));
+        int Read(string id) => B.Proton.Requests.Count(r => r.Uri.AbsolutePath.EndsWith($"/folders/{id}/children", StringComparison.Ordinal));
+        var (askedBefore, plainReadBefore) = (Asked(), Read(plain) + Read(other));
+
+        // Before it has listed anything: it does not move the folder below another one either, though nothing here
+        // has told it yet what the folder is.
+        var refusal = await Assert.ThrowsAsync<ServiceException>(() => b.MoveDriveItemAsync(folder.RemoteFolderId, plain, Ct));
+        Assert.Contains("An encrypted folder stays at the top of your Drive", refusal.Message, StringComparison.Ordinal);
+        askedBefore = Asked();
+
+        // The first thing this computer does with the Drive is list its top: without the code, and never having opened anything.
+        var top = await b.ListDriveAsync(b.DriveRoot(), Ct);
+        Assert.True(top.Single(i => i.Id == folder.RemoteFolderId).Encrypted, "the encrypted folder is not marked");
+        Assert.False(top.Single(i => i.Id == plain).Encrypted);
+        Assert.False(top.Single(i => i.Id == other).Encrypted);
+        Assert.Equal(2, Asked() - askedBefore);
+        Assert.Equal(plainReadBefore, Read(plain) + Read(other));
+
+        // Again at once: the ordinary folders are not asked about a second time, and the page's own way of reading a
+        // folder (in pieces, as the Drive page does) marks it the same.
+        var askedOnce = Asked();
+        Assert.True((await b.ListDriveAsync(b.DriveRoot(), Ct)).Single(i => i.Id == folder.RemoteFolderId).Encrypted);
+        var listing = b.StartListing(b.DriveRoot());
+        ListingPage page;
+        do
+        {
+            page = b.ListingPage(listing, 0);
+            await Task.Delay(20, Ct);
+        }
+        while (!page.Done);
+        Assert.True(page.Items.Single(i => i.Id == folder.RemoteFolderId).Encrypted);
+        Assert.False(page.Items.Single(i => i.Id == plain).Encrypted);
+        Assert.Equal(askedOnce, Asked());
+
+        // With the code it is the same folder, now readable.
+        await b.EnterCodeAsync(code, Ct);
+        await B.WaitUntilAsync(async () => (await b.ListDriveAsync(folder.RemoteFolderId, Ct)).Any(i => i is { Held: false, Name: "kept.txt" }), "readable with the code");
+        Assert.True((await b.ListDriveAsync(b.DriveRoot(), Ct)).Single(i => i.Id == folder.RemoteFolderId).Encrypted);
+        Assert.Empty(B.Proton.Unexpected);
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task Without_the_folders_key_the_Drive_page_shows_it_locked_and_puts_nothing_into_it()
     {

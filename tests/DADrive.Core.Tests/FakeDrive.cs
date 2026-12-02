@@ -206,6 +206,7 @@ internal sealed class FakeDrive
             ("GET", ["drive", "v2", "shares", "my-files"]) => MyFiles(),
             ("POST", ["drive", "v2", "volumes", VolumeId, "links"]) => LinkDetails(json!),
             ("GET", ["drive", "volumes", VolumeId, "links", _, "context"]) => Ok(new JsonObject { ["ContextShareID"] = ShareId }),
+            ("POST", ["drive", "v2", "volumes", VolumeId, "links", var id, "checkAvailableHashes"]) => AvailableHashes(id, json!),
             ("POST", ["drive", "v2", "volumes", VolumeId, "files"]) => CreateFile(json!),
             ("POST", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions"]) => CreateRevision(id, json!),
             ("GET", ["drive", "v2", "volumes", VolumeId, "links", var id, "revisions", var rev, "verification"]) => Verification(id, rev),
@@ -281,6 +282,18 @@ internal sealed class FakeDrive
         _order.Add(node);
 
         return node;
+    }
+
+    /// <summary>Which of the name hashes asked about are free in the folder: Proton's question before a new file is named.</summary>
+    private HttpResponseMessage AvailableHashes(string folderId, JsonObject json)
+    {
+        var free = new JsonArray();
+        foreach (var hash in json["Hashes"]!.AsArray().Select(h => h!.GetValue<string>()).Where(h => !NameTaken(folderId, h)))
+        {
+            free.Add(hash);
+        }
+
+        return Ok(new JsonObject { ["AvailableHashes"] = free, ["PendingHashes"] = new JsonArray() });
     }
 
     private bool NameTaken(string parentId, string? hash, string? except = null) =>

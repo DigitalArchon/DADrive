@@ -538,6 +538,11 @@ What differs from the plan above, or was settled only while building:
   - An encrypted folder that is not set up on that computer is known only by its header. A
     server that leaves the header out of the listing the first time the folder is looked
     at has it taken as plain there. A folder set up on the computer is known by its key.
+    (Since 2026-12-02 the page marks such a folder without its being opened: a listing of
+    the top of the Drive asks each folder there whether it holds the header's name, with
+    Proton's own "is this name free here" request, and reads only a folder that says yes.
+    The mark is for show; a server can answer that falsely as it can hide the header, and
+    adding a folder or changing anything in it still looks for the header itself.)
 - **A very large folder** on the way from an item to the top of the Drive is listed in full
   to look for a header (the one at the top again after twenty seconds, before a change).
   With tens of thousands of items in it, a change made from the Drive page below it can
@@ -545,6 +550,6 @@ What differs from the plan above, or was settled only while building:
 - **Signing in to another account** after a session ended forgets the first account's code
   and folder keys on that computer, as signing out does; the notice says so afterwards, not
   before.
-- **Not done:** the Drive page still lets an encrypted folder it has never opened be moved
-  under another folder (it then is not synced until moved back; nothing in it is at risk).
-  The watcher's retry delays are still a static that two tests change.
+- **Not done:** the watcher's retry delays are still a static that two tests change. (Done
+  2026-12-02: an encrypted folder the Drive page has never opened is no longer moved under
+  another folder; what is moved below a folder is asked about first.)
