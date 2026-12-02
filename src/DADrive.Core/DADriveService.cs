@@ -40,6 +40,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private const string DriveFolderGoneText = "The folder on your Drive that this one is synced with is no longer there: it was deleted on the Drive, or moved to the Drive's trash. Nothing is removed from this computer because of that. Restore it from the trash in Proton's web app and syncing goes on by itself, or remove this folder from the list.";
 
+    private const string RecordDamagedText = "DA Drive's own record of what is synced in this folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. To sync it again, take it off the list and add it again: if its files are already on your Drive, add an empty folder here and let them come down, because adding it over the same files keeps both copies of every file.";
+
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
 
@@ -2865,6 +2867,20 @@ public sealed partial class DADriveService : IAsyncDisposable
         TakeUp(prepared);
     }
 
+    /// <summary>Whether an engine could not start because its own record of the folder (its databases) cannot be read as one.</summary>
+    private static bool IsDamagedRecord(Exception exception)
+    {
+        for (Exception? at = exception; at is not null; at = at.InnerException)
+        {
+            if (at.GetType().Name == "SqliteException")
+            {
+                return true;
+            }
+        }
+
+        return exception is AggregateException many && many.InnerExceptions.Any(IsDamagedRecord);
+    }
+
     /// <summary>A sync folder's engine as far as its disk has to answer for it: started, or why not.</summary>
     /// <param name="Problem">Why no engine was made though the folder is where it was set up (an encrypted folder whose key is not here); null otherwise.</param>
     private sealed record PreparedEngine(SyncFolder Folder, FolderSync? Engine, ContentRecords? Content, bool Started, bool InPlace, string? TrashProblem, string? Problem = null);
@@ -2985,6 +3001,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         engine.DriveFolderGone += (_, _) => _ = Task.Run(() => StopWhereDriveFolderGoneAsync(folder.Id, engine));
 
         bool started;
+        string? startProblem = null;
         try
         {
             started = await engine.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -2993,6 +3010,10 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _logger.LogWarning(ex, "The sync engine for sync folder {FolderId} failed to start", folder.Id);
             started = false;
+            if (IsDamagedRecord(ex))
+            {
+                startProblem = RecordDamagedText;
+            }
         }
 
         if (_folderOptions.AfterEngineStart is { } afterStart)
@@ -3004,7 +3025,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         var inPlace = started || new LinuxRootInspector().IsInPlace(folder.Root);
         var trashProblem = started ? (_folderOptions.Trash ?? new DesktopTrash()).Check(folder.LocalPath) : null;
 
-        return new PreparedEngine(folder, engine, content, started, inPlace, trashProblem);
+        return new PreparedEngine(folder, engine, content, started, inPlace, trashProblem, startProblem);
     }
 
     /// <summary>Takes a prepared engine into use, or says on the folder's card why it is not syncing. Called holding <see cref="_changes"/>.</summary>
@@ -3089,7 +3110,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             else if (inPlace)
             {
-                _folderProblems[folder.Id] = ("Syncing could not start for this folder.", Missing: false);
+                _folderProblems[folder.Id] = (prepared.Problem ?? "Syncing could not start for this folder.", Missing: false);
             }
             else
             {

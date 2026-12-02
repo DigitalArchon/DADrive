@@ -192,6 +192,49 @@ public sealed class SafetyStateTests : IDisposable
     }
 
     [Fact]
+    public async Task A_sync_folder_whose_own_record_is_damaged_is_not_synced_and_says_what_to_do()
+    {
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        string remote;
+        int id;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "paper.txt"), "paper");
+            id = (await service.AddFolderAsync(local, remote, "Sync", Ct)).Id;
+            await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1 && service.GetState().Status == OverallStatus.UpToDate, "the file up");
+        }
+
+        // The engine's databases cut short, as a full disk or a power cut can leave them. Seen on a real account:
+        // the card said "Syncing could not start for this folder." and no more.
+        var databases = Directory.GetFiles(Path.Combine(_drive.Paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture)), "*.sqlite");
+        Assert.NotEmpty(databases);
+        foreach (var database in databases)
+        {
+            using var stream = new FileStream(database, FileMode.Open, FileAccess.Write);
+            stream.SetLength(Math.Min(stream.Length, 1000));
+        }
+
+        foreach (var beside in Directory.GetFiles(Path.GetDirectoryName(databases[0])!, "*.sqlite-*"))
+        {
+            File.Delete(beside);
+        }
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem is not null, "the folder saying why it is not synced");
+            var shown = service.GetState().Folders.Single();
+            Assert.Equal(FolderStatus.Failed, shown.Status);
+            Assert.Contains("own record of what is synced in this folder is damaged", shown.Problem, StringComparison.Ordinal);
+            Assert.Contains("take it off the list and add it again", shown.Problem, StringComparison.Ordinal);
+
+            // Nothing is touched on either side.
+            Assert.Equal(["paper.txt"], Directory.GetFiles(local).Select(Path.GetFileName));
+            Assert.Equal(["paper.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name));
+        }
+    }
+
+    [Fact]
     public async Task A_folder_list_that_cannot_be_read_is_set_aside_and_said_and_its_numbers_are_not_given_out_again()
     {
         int first;
