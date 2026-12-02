@@ -163,36 +163,36 @@ public sealed class ProtonDriveTests : IDisposable
     [Fact]
     public async Task A_folder_whose_watching_fails_while_it_starts_still_says_so()
     {
-        // Holds the service between "the engine has started" and "the engine is in use" until the failure was reported.
-        ProtonDriveHarness? made = null;
-        using var drive = made = new ProtonDriveHarness
+        // Holds the service between "the engine has started" and "the engine is in use" until the failure is on the
+        // folder's card: taking the engine into use must then leave it there.
+        DADriveService? started = null;
+        using var drive = new ProtonDriveHarness
         {
             Options = options => options with
             {
                 AfterEngineStart = async _ =>
                 {
-                    for (var waited = System.Diagnostics.Stopwatch.StartNew(); waited.Elapsed < TimeSpan.FromSeconds(60) && !WatcherFailed();)
+                    for (var waited = System.Diagnostics.Stopwatch.StartNew(); waited.Elapsed < TimeSpan.FromSeconds(60) && !Shown();)
                     {
                         await Task.Delay(20, Ct);
                     }
                 },
             },
         };
-        bool WatcherFailed() => made!.Log.Lines.Any(line => line.Contains("The folder watcher failed", StringComparison.Ordinal));
+        bool Shown() => started?.GetState().Folders.SingleOrDefault()?.Problem?.Contains("limit on watched folders", StringComparison.Ordinal) == true;
 
         var local = Directory.CreateDirectory(drive.Folder.Combine("Sync here")).FullName;
         var failures = 0;
         var delays = DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays;
         DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = root => root == local && Interlocked.Increment(ref failures) == 1 ? 28 /* ENOSPC */ : null;
-        DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = [TimeSpan.FromSeconds(4)];
+        DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = [TimeSpan.FromSeconds(8)];
         try
         {
-            await using var service = await drive.StartServiceAsync();
+            await using var service = started = await drive.StartServiceAsync();
             var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
             await service.AddFolderAsync(local, remote, "Sync", Ct);
 
-            // Adding returns once the engine is in use: the failure came before that, and is on the card.
-            Assert.True(WatcherFailed());
+            // Adding returns once the engine is in use: the failure came before that, and is still on the card.
             Assert.Contains("limit on watched folders", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
             await drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem is null, "watching again");
         }

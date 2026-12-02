@@ -572,6 +572,92 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task An_encrypted_folder_is_added_new_or_from_another_computer_and_its_card_says_what_it_is() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var folders = model.Folders;
+        model.SelectedPage = folders;
+
+        // Without the DA Drive code on this computer an encrypted folder cannot be chosen, and the page says what comes first.
+        folders.StartAddingCommand.Execute(null);
+        Assert.False(folders.CanEncrypt);
+        Assert.True(folders.IsPlain);
+        Headless.Screenshot(window, "07d-folders-add-kind-no-code");
+
+        service.Set(FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null) });
+        Assert.True(folders.CanEncrypt);
+
+        // A new one: a name instead of a place on the Drive (it is always made at the top), and what will happen said plainly.
+        folders.LocalPath = "/home/jamie/Private";
+        folders.IsNewEncrypted = true;
+        Assert.Equal((false, true, "2. Name the new encrypted folder"), (folders.PicksDriveFolder, folders.NamesNewFolder, folders.Step2Title));
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.False(folders.NextCommand.CanExecute(null), "a new encrypted folder needs a name");
+        folders.NewFolderName = " Vault ";
+        Headless.Screenshot(window, "07e-folders-add-new-encrypted");
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.Equal("Vault", folders.RemoteSummary);
+        Assert.Contains("with a key Proton never has", folders.PreviewText, StringComparison.Ordinal);
+        Assert.Contains("Proton still sees the folder's own name", folders.PreviewText, StringComparison.Ordinal);
+        Assert.True(folders.CanAdd);
+        Headless.Screenshot(window, "07f-folders-add-new-encrypted-confirm");
+        await folders.AddCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest("/home/jamie/Private", "Vault")), (service.Calls[^1].Method, (NewEncryptedFolderRequest)service.Calls[^1].Parameters!));
+        Assert.False(folders.IsAdding);
+
+        // One another computer made: picked on the Drive, and said to be encrypted by the user, not worked out.
+        folders.StartAddingCommand.Execute(null);
+        Assert.True(folders.IsPlain);
+        folders.LocalPath = "/home/jamie/Private";
+        folders.IsExistingEncrypted = true;
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.Equal("2. Choose the encrypted folder on your Drive", folders.Step2Title);
+        await folders.Picker.OpenCommand.ExecuteAsync(folders.Picker.Folders.First(f => f.Name == "Documents"));
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.Contains("opened with your DA Drive code", folders.PreviewText, StringComparison.Ordinal);
+        await folders.AddCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AddEncryptedFolder, new FolderRequest("/home/jamie/Private", "docs", "Documents")), (service.Calls[^1].Method, (FolderRequest)service.Calls[^1].Parameters!));
+
+        // Its card: marked as encrypted, with what there is to say of it; a plain folder says when an encrypted one is inside it.
+        service.Set(FakeService.Busy() with
+        {
+            Code = new CodeInfo(true, true, "9XQ4", null),
+            Folders =
+            [
+                new FolderInfo(1, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true, EncryptionNote: "One item in this folder on the Drive was not made by DA Drive (added or renamed on the web, or by the server), so it is not synced. Look at it on the Drive page."),
+                new FolderInfo(2, "/home/jamie/Everything", "root", "My files", false, FolderStatus.UpToDate, null, EncryptionNote: "An encrypted folder is inside this folder on the Drive. It is not synced through here: an encrypted folder is synced only as a sync folder of its own."),
+            ],
+        });
+        Assert.Equal([true, false], folders.Folders.Select(f => f.IsEncrypted));
+        Assert.All(folders.Folders, f => Assert.True(f.HasEncryptionNote));
+        Assert.Contains("forgets the folder's key", folders.Folders[0].RemoveQuestion, StringComparison.Ordinal);
+        Assert.DoesNotContain("key", folders.Folders[1].RemoveQuestion, StringComparison.Ordinal);
+        Headless.Screenshot(window, "07g-folders-encrypted-cards");
+
+        // The recovery sheet: the code and each folder's header, shown when asked and put away when the page is left.
+        var account = model.Account;
+        model.SelectedPage = account;
+        await account.ShowSheetCommand.ExecuteAsync(null);
+        Assert.True(account.IsShowingSheet);
+        Assert.Contains(service.Code, account.RecoverySheet, StringComparison.Ordinal);
+        Assert.Contains("Encrypted folder \"Private\", header:\n" + new string('h', 110), account.RecoverySheet.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        Assert.Contains("dadrive decrypt DOWNLOAD OUTPUT", account.RecoverySheet, StringComparison.Ordinal);
+        Headless.Screenshot(window, "13g-account-recovery-sheet");
+        string? copied = null;
+        account.CopyText = text =>
+        {
+            copied = text;
+
+            return Task.CompletedTask;
+        };
+        await account.CopySheetCommand.ExecuteAsync(null);
+        Assert.Equal(account.RecoverySheet, copied);
+        model.SelectedPage = model.Overview;
+        Assert.Equal((string.Empty, false), (account.RecoverySheet, account.IsShowingSheet));
+    });
+
+    [Fact]
     public Task Change_records_are_turned_on_or_joined_and_a_change_no_DA_Drive_made_is_listed_to_accept() => Headless.RunAsync(async () =>
     {
         var off = new RecordsInfo(true, false, false, null, [], null, null, [], 0);

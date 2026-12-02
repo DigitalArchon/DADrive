@@ -25,7 +25,7 @@
         <Border Classes="notice" IsVisible="{Binding IsConfirmingSignOut}">
           <StackPanel Spacing="10">
             <TextBlock Classes="wrap"
-                       Text="Sign out? Syncing stops and DA Drive forgets your sync folders, your sign-in, and your DA Drive code on this computer (make sure you have the code somewhere else). Your files stay where they are, on this computer and on your Drive." />
+                       Text="Sign out? Syncing stops and DA Drive forgets your sync folders, your sign-in, and on this computer your DA Drive code and the keys of your encrypted folders (make sure you have the code somewhere else: it opens them again). Your files stay where they are, on this computer and on your Drive." />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelSignOutCommand}" />
               <Button Classes="accent" Content="Sign out" Command="{Binding SignOutCommand}" />
@@ -38,7 +38,7 @@
       <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="DA Drive code" />
         <TextBlock Classes="wrap muted"
-                   Text="One code for all your computers that run DA Drive. It is made here, never chosen and never sent anywhere, so Proton cannot have it or guess it. Change records are locked with it. Make it on one computer, keep it in a password manager, and paste it on each of the others." />
+                   Text="One code for all your computers that run DA Drive. It is made here, never chosen and never sent anywhere, so Proton cannot have it or guess it. Change records and encrypted folders are locked with it. Make it on one computer, keep it in a password manager, and paste it on each of the others." />
         <TextBlock Classes="wrap" Text="{Binding CodeStatus}" />
         <TextBlock Classes="wrap small error" Text="{Binding CodeProblem}" IsVisible="{Binding CodeProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanSetUpCode}">
@@ -70,8 +70,20 @@
         </Border>
         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanForgetCode}">
           <Button Content="Show the code" Command="{Binding ShowCodeCommand}" IsVisible="{Binding HasCode}" IsEnabled="{Binding !IsShowingCode}" />
+          <Button Content="Recovery sheet…" Command="{Binding ShowSheetCommand}" IsVisible="{Binding HasCode}" IsEnabled="{Binding !IsShowingSheet}" />
           <Button Content="Forget it on this computer…" Command="{Binding AskToForgetCodeCommand}" IsVisible="{Binding !IsConfirmingForgetCode}" />
         </StackPanel>
+        <Border Classes="notice" IsVisible="{Binding IsShowingSheet}">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="wrap" Text="The code, and the header of each encrypted folder set up on this computer. Keep them together: the code opens a folder only with the folder's header, which is also on your Drive, but could be removed there." />
+            <SelectableTextBlock Text="{Binding RecoverySheet}" FontFamily="monospace" TextWrapping="Wrap" />
+            <TextBlock Classes="wrap small muted" Text="{Binding CopyNote}" IsVisible="{Binding CopyNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="Copy" Command="{Binding CopySheetCommand}" />
+              <Button Content="Hide it" Command="{Binding HideSheetCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
         <Border Classes="notice" IsVisible="{Binding IsConfirmingForgetCode}">
           <StackPanel Spacing="10">
             <TextBlock Classes="wrap"

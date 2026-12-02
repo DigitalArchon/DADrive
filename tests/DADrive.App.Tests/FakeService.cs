@@ -108,6 +108,7 @@ internal sealed class FakeService : IServiceClient
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",
             Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
+            Methods.ShowRecoverySheet => new RecoverySheet(Code, [new RecoverySheetFolder("Private", new string('h', 110))]),
             _ => null,
         };
 

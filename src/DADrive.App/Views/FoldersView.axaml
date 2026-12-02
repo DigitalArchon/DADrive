@@ -30,10 +30,23 @@
             <TextBox Text="{Binding LocalPath}" Watermark="/home/you/Documents" />
             <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose…" Click="ChooseLocalFolder" />
           </Grid>
+          <TextBlock FontWeight="SemiBold" Text="Sync it with" Margin="0,6,0,0" />
+          <RadioButton GroupName="FolderKind" IsChecked="{Binding IsPlain}" Content="A Drive folder" />
+          <RadioButton GroupName="FolderKind" IsChecked="{Binding IsNewEncrypted}" IsEnabled="{Binding CanEncrypt}" Content="A new encrypted Drive folder" />
+          <RadioButton GroupName="FolderKind" IsChecked="{Binding IsExistingEncrypted}" IsEnabled="{Binding CanEncrypt}" Content="An encrypted Drive folder from another computer" />
+          <TextBlock Classes="small muted wrap"
+                     Text="An encrypted folder holds its names and content on your Drive encrypted a second time, with a key Proton never has, even if it had your password. On this computer its files are plain, as in any sync folder. It is always a folder at the top of your Drive, and a sync folder of its own." />
+          <TextBlock Classes="small wrap" IsVisible="{Binding !CanEncrypt}"
+                     Text="An encrypted folder needs your DA Drive code on this computer first: create it, or paste the one your other computers use (Account, DA Drive code)." />
         </StackPanel>
 
         <StackPanel IsVisible="{Binding IsStep2}" Spacing="10">
-          <TextBlock Classes="h2" Text="2. Choose where it goes on your Drive" />
+          <TextBlock Classes="h2" Text="{Binding Step2Title}" />
+          <StackPanel Spacing="8" IsVisible="{Binding NamesNewFolder}">
+            <TextBlock Classes="muted wrap" Text="It is made at the top of your Drive. This name is the one thing of the folder that is not encrypted: Proton can read it, so give it a name that says nothing." />
+            <TextBox Text="{Binding NewFolderName}" Watermark="Name of the new folder" />
+          </StackPanel>
+          <StackPanel Spacing="10" IsVisible="{Binding PicksDriveFolder}">
           <ItemsControl ItemsSource="{Binding Picker.Path}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
@@ -65,11 +78,13 @@
             <PathIcon Data="{StaticResource FolderIcon}" Width="14" Height="14" Foreground="{DynamicResource SystemAccentColor}" />
             <TextBlock Text="{Binding Picker.CurrentName, Converter={x:Static services:DisplayText.NameConverter}}" FontWeight="SemiBold" />
           </StackPanel>
-          <TextBlock Classes="small muted" Text="Double-click a folder to go into it, or make a new one here." />
-          <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="small muted" Text="Double-click a folder to go into it, or make a new one here." IsVisible="{Binding IsPlain}" />
+          <TextBlock Classes="small muted" Text="Choose the encrypted folder itself, at the top of your Drive." IsVisible="{Binding IsExistingEncrypted}" />
+          <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsPlain}">
             <TextBox Text="{Binding Picker.NewFolderName}" Watermark="New folder here…" />
             <Button Grid.Column="1" Margin="8,0,0,0" Content="Create" Command="{Binding Picker.CreateFolderCommand}" />
           </Grid>
+          </StackPanel>
         </StackPanel>
 
         <StackPanel IsVisible="{Binding IsStep3}" Spacing="10">
@@ -78,7 +93,7 @@
             <TextBlock Classes="muted" Text="This computer" Margin="0,0,16,4" />
             <TextBlock Grid.Column="1" Text="{Binding LocalPath, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Row="1" Classes="muted" Text="Your Drive" Margin="0,0,16,0" />
-            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Picker.CurrentName, Converter={x:Static services:DisplayText.NameConverter}}" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RemoteSummary, Converter={x:Static services:DisplayText.NameConverter}}" />
           </Grid>
           <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
           <TextBlock Classes="wrap" Text="{Binding PreviewText}" IsVisible="{Binding PreviewText, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -116,6 +131,7 @@
                         <TextBlock Classes="small muted" Text="Synced with" />
                         <PathIcon Data="{StaticResource CloudIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" />
                         <TextBlock Classes="small" Text="{Binding RemoteName, Converter={x:Static services:DisplayText.Converter}}" />
+                        <TextBlock Classes="small" FontWeight="SemiBold" Text="· Encrypted" IsVisible="{Binding IsEncrypted}" />
                       </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
@@ -125,6 +141,7 @@
                   </Grid>
                   <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                   <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
+                  <TextBlock Classes="wrap small" Text="{Binding EncryptionNote}" IsVisible="{Binding HasEncryptionNote}" />
                   <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasDeclined}">
                     <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
                     <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />
@@ -137,7 +154,7 @@
                   <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">
                     <Grid ColumnDefinitions="*,Auto">
                       <TextBlock Classes="wrap" VerticalAlignment="Center"
-                                 Text="Stop syncing this folder? Its files stay where they are, on this computer and on your Drive." />
+                                 Text="{Binding RemoveQuestion}" />
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
                         <Button Content="Cancel" Command="{Binding CancelRemoveCommand}" />
                         <Button Classes="accent" Content="Stop syncing" Command="{Binding RemoveCommand}" />

@@ -59,6 +59,16 @@ public sealed partial class AccountViewModel
     [ObservableProperty]
     public partial string CopyNote { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The recovery sheet while it is shown: the code, and each encrypted folder's header, to keep together somewhere
+    /// safe. Empty otherwise; like the code, it is not kept by the app longer than it is shown.
+    /// </summary>
+    [ObservableProperty]
+    public partial string RecoverySheet { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsShowingSheet { get; set; }
+
     /// <summary>The buttons that make or take a code are offered: there is none here, and none is being typed.</summary>
     public bool CanSetUpCode => !HasCode && !IsEnteringCode;
 
@@ -75,6 +85,7 @@ public sealed partial class AccountViewModel
         {
             // Nothing of a code that is no longer here stays on the screen.
             HideCode();
+            HideSheet();
         }
 
         if (!CanForgetCode)
@@ -173,9 +184,69 @@ public sealed partial class AccountViewModel
     /// </summary>
     public void PutCodeAway()
     {
+        HideSheet();
         HideCode();
         TypedCode = string.Empty;
         IsEnteringCode = false;
+    }
+
+    [RelayCommand]
+    private Task ShowSheetAsync() => TryAsync(async () =>
+    {
+        var sheet = await Service.CallAsync<RecoverySheet>(Methods.ShowRecoverySheet);
+        RecoverySheet = sheet is null ? string.Empty : SheetText(sheet);
+        IsShowingSheet = RecoverySheet.Length > 0;
+    });
+
+    [RelayCommand]
+    private void HideSheet()
+    {
+        RecoverySheet = string.Empty;
+        IsShowingSheet = false;
+        CopyNote = string.Empty;
+    }
+
+    [RelayCommand]
+    private async Task CopySheetAsync()
+    {
+        if (RecoverySheet.Length == 0 || CopyText is not { } copy)
+        {
+            return;
+        }
+
+        try
+        {
+            await copy(RecoverySheet).WaitAsync(CopyLimit);
+            CopyNote = "Copied. Paste it into your password manager now: other apps can read the clipboard.";
+        }
+        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or NotSupportedException)
+        {
+            CopyNote = "The desktop did not take it. Select the text and copy it yourself.";
+        }
+    }
+
+    /// <summary>The sheet as text to keep: the code, each folder's header, and how to use them without DA Drive's sync.</summary>
+    internal static string SheetText(RecoverySheet sheet)
+    {
+        var text = new System.Text.StringBuilder();
+        text.AppendLine("DA Drive recovery sheet");
+        text.AppendLine();
+        text.AppendLine("Your DA Drive code:");
+        text.AppendLine(sheet.Code);
+        foreach (var folder in sheet.Folders)
+        {
+            text.AppendLine();
+            text.AppendLine($"Encrypted folder \"{Services.DisplayText.Name(folder.Name)}\", header:");
+            text.AppendLine(folder.Header);
+        }
+
+        text.AppendLine();
+        text.AppendLine(sheet.Folders.Count == 0
+            ? "No encrypted folder is set up on this computer."
+            : "To open an encrypted folder downloaded from Proton Drive, without syncing: dadrive decrypt DOWNLOAD OUTPUT (add --header with the folder's header above if the download has no .dadrive-encrypted file).");
+        text.Append("Keep this somewhere safe, such as a password manager. With it and your Proton account, anyone can open your encrypted folders; without the code, nobody can.");
+
+        return text.ToString();
     }
 
     [RelayCommand]

@@ -18,7 +18,7 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
 
     public string Icon => Info.IsFolder ? "FolderIcon" : "FileIcon";
 
-    public string SizeText => Info.IsFolder ? string.Empty : Desktop.Bytes(Info.Size);
+    public string SizeText => Info.IsFolder ? (Info.Encrypted ? "Encrypted" : string.Empty) : Desktop.Bytes(Info.Size);
 
     public string ModifiedText => Info.Held
         ? "Held, not synced"
@@ -26,6 +26,9 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
 
     /// <summary>Could not be read, or did not check out: shown, marked, and not synced.</summary>
     public bool IsHeld => Info.Held;
+
+    /// <summary>An encrypted folder: its own name is plain, what is in it is encrypted with a key Proton does not have.</summary>
+    public bool IsEncrypted => Info.Encrypted;
 
     public bool ShowsFolderIcon => IsFolder && !IsHeld;
 

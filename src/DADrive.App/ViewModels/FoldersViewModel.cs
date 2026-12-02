@@ -37,6 +37,18 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public bool HasNotSynced => Info.NotSynced is not null;
 
+    /// <summary>The Drive folder is an encrypted one: Proton holds its names and content encrypted with a key it does not have.</summary>
+    public bool IsEncrypted => Info.Encrypted;
+
+    /// <summary>What there is to say of the folder's encryption (items DA Drive did not make, a header put back, an encrypted folder inside a plain one); null if nothing.</summary>
+    public string? EncryptionNote => Info.EncryptionNote;
+
+    public bool HasEncryptionNote => Info.EncryptionNote is not null;
+
+    public string RemoveQuestion => Info.Encrypted
+        ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key; your DA Drive code opens the folder again, here or anywhere."
+        : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
+
     public string PauseLabel => Info.Paused ? "Resume" : "Pause";
 
     public string StatusText => Info.Status switch
@@ -122,6 +134,54 @@ public sealed partial class FoldersViewModel : PageViewModel
     [ObservableProperty]
     public partial bool IsBusy { get; set; }
 
+    /// <summary>What the folder being added is synced with: a Drive folder as it is, a new encrypted one, or an encrypted one another computer made.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPlain), nameof(IsNewEncrypted), nameof(IsExistingEncrypted), nameof(PicksDriveFolder), nameof(NamesNewFolder), nameof(RemoteSummary), nameof(Step2Title))]
+    [NotifyCanExecuteChangedFor(nameof(NextCommand))]
+    public partial FolderKind Kind { get; set; }
+
+    public bool IsPlain
+    {
+        get => Kind == FolderKind.Plain;
+        set => Choose(value, FolderKind.Plain);
+    }
+
+    public bool IsNewEncrypted
+    {
+        get => Kind == FolderKind.NewEncrypted;
+        set => Choose(value, FolderKind.NewEncrypted);
+    }
+
+    public bool IsExistingEncrypted
+    {
+        get => Kind == FolderKind.ExistingEncrypted;
+        set => Choose(value, FolderKind.ExistingEncrypted);
+    }
+
+    /// <summary>This computer has the DA Drive code, which an encrypted folder's key is locked with.</summary>
+    [ObservableProperty]
+    public partial bool CanEncrypt { get; set; }
+
+    /// <summary>The name of the new encrypted folder, which is made at the top of the Drive.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RemoteSummary))]
+    [NotifyCanExecuteChangedFor(nameof(NextCommand))]
+    public partial string NewFolderName { get; set; } = string.Empty;
+
+    public bool PicksDriveFolder => Kind != FolderKind.NewEncrypted;
+
+    public bool NamesNewFolder => Kind == FolderKind.NewEncrypted;
+
+    public string Step2Title => Kind switch
+    {
+        FolderKind.NewEncrypted => "2. Name the new encrypted folder",
+        FolderKind.ExistingEncrypted => "2. Choose the encrypted folder on your Drive",
+        _ => "2. Choose where it goes on your Drive",
+    };
+
+    /// <summary>The Drive folder as the last step names it.</summary>
+    public string RemoteSummary => Kind == FolderKind.NewEncrypted ? NewFolderName.Trim() : Picker.CurrentName;
+
     public bool IsAdding => Step > 0;
 
     public bool IsStep1 => Step == 1;
@@ -140,6 +200,14 @@ public sealed partial class FoldersViewModel : PageViewModel
             PreviewText = null;
             PreviewProblem = null;
             CanAdd = false;
+            NewFolderName = string.Empty;
+            Kind = FolderKind.Plain;
+        }
+
+        CanEncrypt = state.Code?.Held == true;
+        if (!CanEncrypt && Step <= 1)
+        {
+            Kind = FolderKind.Plain;
         }
 
         var confirming = Folders.Where(f => f.IsConfirmingRemove).Select(f => f.Info.Id).ToHashSet();
@@ -166,7 +234,17 @@ public sealed partial class FoldersViewModel : PageViewModel
         PreviewText = null;
         PreviewProblem = null;
         CanAdd = false;
+        NewFolderName = string.Empty;
+        Kind = FolderKind.Plain;
         Step = 1;
+    }
+
+    private void Choose(bool chosen, FolderKind kind)
+    {
+        if (chosen)
+        {
+            Kind = kind;
+        }
     }
 
     [RelayCommand]
@@ -181,16 +259,40 @@ public sealed partial class FoldersViewModel : PageViewModel
         if (Step == 1)
         {
             Step = 2;
-            await Picker.StartAsync();
+            if (PicksDriveFolder)
+            {
+                await Picker.StartAsync();
+            }
         }
         else if (Step == 2)
         {
             Step = 3;
-            await PreviewAsync();
+            OnPropertyChanged(nameof(RemoteSummary));
+            if (Kind == FolderKind.Plain)
+            {
+                await PreviewAsync();
+            }
+            else
+            {
+                // Nothing to ask the service before it is done: what will happen is the same whatever is in the folders.
+                PreviewProblem = null;
+                PreviewText = Kind == FolderKind.NewEncrypted
+                    ? $"A new folder \"{DisplayText.Name(NewFolderName.Trim())}\" is made at the top of your Drive, and everything in the local folder goes up into it encrypted, with a key Proton never has. "
+                        + "Proton still sees the folder's own name, how many items it holds, how they nest, their sizes and when they change; it sees no name and no content inside it, and its own apps cannot open anything there.\n\n"
+                        + "Opening the folder takes your DA Drive code. Keep the code and the recovery sheet (Account, DA Drive code) somewhere safe: without the code, nobody can open the folder, Proton included."
+                    : $"\"{DisplayText.Name(Picker.CurrentName)}\" is opened with your DA Drive code and synced here in plain: its files are decrypted as they come down, and what you put in the local folder goes up encrypted.\n\n"
+                        + "It must be an encrypted folder another of your computers made, at the top of your Drive. If your code does not open it, it is not added.";
+                CanAdd = true;
+            }
         }
     }
 
-    private bool CanGoNext() => Step != 1 || LocalPath.Trim().Length > 0;
+    private bool CanGoNext() => Step switch
+    {
+        1 => LocalPath.Trim().Length > 0,
+        2 when Kind == FolderKind.NewEncrypted => NewFolderName.Trim().Length > 0,
+        _ => true,
+    };
 
     [RelayCommand(CanExecute = nameof(CanAdd))]
     private async Task AddAsync()
@@ -198,7 +300,13 @@ public sealed partial class FoldersViewModel : PageViewModel
         IsBusy = true;
         try
         {
-            if (await TryAsync(() => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.CurrentId, Picker.CurrentName), TimeSpan.FromSeconds(90))))
+            Func<Task> add = Kind switch
+            {
+                FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120)),
+                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.CurrentId, Picker.CurrentName), TimeSpan.FromSeconds(120)),
+                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.CurrentId, Picker.CurrentName), TimeSpan.FromSeconds(90)),
+            };
+            if (await TryAsync(add))
             {
                 Step = 0;
             }
@@ -247,4 +355,17 @@ public sealed partial class FoldersViewModel : PageViewModel
             IsBusy = false;
         }
     }
+}
+
+/// <summary>What a sync folder being added is synced with.</summary>
+public enum FolderKind
+{
+    /// <summary>A Drive folder as it is: Proton's own encryption only.</summary>
+    Plain,
+
+    /// <summary>A new encrypted folder, made at the top of the Drive.</summary>
+    NewEncrypted,
+
+    /// <summary>An encrypted folder another of the user's computers made.</summary>
+    ExistingEncrypted,
 }
