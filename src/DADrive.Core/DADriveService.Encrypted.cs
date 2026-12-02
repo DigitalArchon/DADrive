@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using DADrive.Core.Backend;
@@ -24,10 +25,14 @@ public sealed partial class DADriveService
 
     private const string EncryptedNeedsCode = "An encrypted folder needs your DA Drive code on this computer first: create it, or paste the one your other computers use (Account, DA Drive code).";
     private const string MovedAwayPrefix = "This encrypted folder was moved away from the top of your Drive";
+    private const string MovedAwayText = MovedAwayPrefix + ", so it is not synced. Move it back there (on the Drive page or on the web); nothing here was removed.";
     private const string EncryptedAtTopOnly = "An encrypted folder is a folder at the top of your Drive, and a sync folder of its own.";
 
     /// <summary>How long setting an encrypted folder up may take on the Drive: a folder and a small file made and read back.</summary>
     private static readonly TimeSpan EncryptedSetUpLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long one question about an encrypted folder is given on the Drive.</summary>
+    private static readonly TimeSpan EncryptedAskLimit = TimeSpan.FromSeconds(10);
 
     /// <summary>The encrypted folders set up on this computer, by the ID of their Drive folder, with their keys.</summary>
     private readonly Dictionary<string, KeptEncryptedFolder> _encrypted = new(StringComparer.Ordinal);
@@ -35,14 +40,55 @@ public sealed partial class DADriveService
     /// <summary>What each encrypted sync folder's engine found on the Drive that DA Drive did not make there, by sync folder.</summary>
     private readonly Dictionary<int, Dictionary<string, ForeignReason>> _notOurs = [];
 
-    /// <summary>What is said on an encrypted folder's card of its header, when something had to be done about it.</summary>
-    private readonly Dictionary<int, string> _headerNotices = [];
+    /// <summary>One at a time writes down what was found not to be ours (<see cref="SaveNotOurs"/>).</summary>
+    private readonly object _notOursSaving = new();
 
-    /// <summary>The encrypted sync folders whose header on the Drive is about to be looked at.</summary>
-    private readonly HashSet<int> _headerChecks = [];
+    /// <summary>
+    /// Which encrypted folder set up here a Drive folder is in (the folder's ID; empty for none): learned from what the
+    /// engines list and hear, and, for a folder met in no other way, by asking the Drive once.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _insideOf = new(StringComparer.Ordinal);
+
+    /// <summary>The most Drive folders remembered in <see cref="_insideOf"/>; beyond it, it is learned anew.</summary>
+    private const int InsideKnownAtMost = 200_000;
+
+    /// <summary>Items the feed said were not ours, whose folder is not known yet: by that folder, waiting to be placed.</summary>
+    private readonly Dictionary<string, List<(int FolderId, string RootId, string Id, ForeignReason Reason)>> _toPlace = new(StringComparer.Ordinal);
+
+    /// <summary>The most folders waiting to be placed, and items per folder: what is beyond is met when its folder is next listed.</summary>
+    private const int PlacedAtMost = 500;
+
+    /// <summary>How long is left between two questions to the Drive about where a folder is: never a burst of them.</summary>
+    private static readonly TimeSpan PlacingPause = TimeSpan.FromMilliseconds(250);
+
+    private bool _placing;
+
+    /// <summary>What is said on an encrypted folder's card of its header, when something had to be done about it; and whether that is still to be done.</summary>
+    private readonly Dictionary<int, (string Text, bool Unsettled)> _headerNotices = [];
+
+    /// <summary>How many times each folder's header was put back on the Drive since the service started.</summary>
+    private readonly Dictionary<int, int> _headerPutBack = [];
+
+    /// <summary>How many times a header is put back before DA Drive stops: something else keeps changing it.</summary>
+    private const int HeaderPutBackAtMost = 3;
 
     /// <summary>How long after a reason to look at a header the look is taken: several reasons in a row make one look.</summary>
     private static readonly TimeSpan HeaderCheckDelay = TimeSpan.FromSeconds(2);
+
+    /// <summary>How often a header is looked at with no reason to: a server that takes it away need not say so.</summary>
+    private static readonly TimeSpan HeaderCheckEvery = TimeSpan.FromHours(6);
+
+    /// <summary>How long after a header could not be looked at, or put back, it is tried again.</summary>
+    private static readonly TimeSpan HeaderRetryAfter = TimeSpan.FromMinutes(5);
+
+    private FolderUpkeep? _headerUpkeep;
+    private FolderUpkeep? _placeUpkeep;
+
+    /// <summary>The looks taken at encrypted folders' headers: one per folder at a time, however often asked for.</summary>
+    private FolderUpkeep HeaderUpkeep => LazyInitializer.EnsureInitialized(ref _headerUpkeep, () => new FolderUpkeep(CheckHeaderAsync, _stopping.Token));
+
+    /// <summary>The looks taken at where encrypted folders are on the Drive.</summary>
+    private FolderUpkeep PlaceUpkeep => LazyInitializer.EnsureInitialized(ref _placeUpkeep, () => new FolderUpkeep(RecheckEncryptedPlaceAsync, _stopping.Token));
 
     /// <summary>A folder's key as kept here, with the header it came in (which is put back on the Drive if it goes missing there).</summary>
     private sealed record KeptEncryptedFolder(EncryptedFolder Folder, byte[] Header);
@@ -71,20 +117,32 @@ public sealed partial class DADriveService
             budget.CancelAfter(EncryptedSetUpLimit);
             var key = FolderKey.New();
             var header = FolderHeader.Seal(code, key);
-            string remoteId;
+            var drive = RawClient(backend);
+            string? remoteId = null;
             try
             {
-                var drive = RawClient(backend);
+                var there = new HashSet<string>(StringComparer.Ordinal);
                 await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(backend.RootFolderId), budget.Token).ConfigureAwait(false))
                 {
                     if (!child.IsHeld && string.Equals(child.Name, name, StringComparison.Ordinal))
                     {
                         throw new ServiceException($"There is already an item called {name} at the top of your Drive. Choose another name.");
                     }
+
+                    if (child.Id is { Length: > 0 } id)
+                    {
+                        there.Add(id);
+                    }
                 }
 
                 var made = await drive.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(backend.RootFolderId).WithName(name), budget.Token).ConfigureAwait(false);
-                remoteId = made.Id ?? throw new ServiceException("The Drive did not say which folder it made. Try again.");
+                if (made.Id is not { Length: > 0 } madeId || there.Contains(madeId) || madeId == backend.RootFolderId)
+                {
+                    // Not a folder made just now: nothing is done with it, and nothing of it is removed.
+                    throw new ServiceException("The Drive did not answer with a new folder, so the encrypted folder was not set up. Try again.");
+                }
+
+                remoteId = madeId;
 
                 // The key is kept before anything can be encrypted with it, and the header is on the Drive, read back
                 // and found to be the one written, before anything is.
@@ -92,17 +150,45 @@ public sealed partial class DADriveService
                 await UploadAsync(drive, remoteId, existing: null, FolderHeader.FileName, header, budget.Token).ConfigureAwait(false);
                 if (await ReadHeaderAsync(drive, remoteId, budget.Token).ConfigureAwait(false) is not { } onDrive || !onDrive.Content.AsSpan().SequenceEqual(header))
                 {
-                    throw new ServiceException("The new folder's header did not read back from the Drive as it was written, so nothing was put in the folder. Remove the folder on the Drive page and try again.");
+                    throw new ServiceException("The new folder's header did not read back from the Drive as it was written, so nothing was put in the folder.");
                 }
+            }
+            catch (Exception ex) when (remoteId is not null)
+            {
+                // The folder was made and is not an encrypted folder yet: its key is not kept (nothing may be encrypted
+                // with a key whose header is not known to be on the Drive), and the folder is taken away again if it can be.
+                Unkeep(remoteId);
+                var undoing = Task.Run(() => RemoveUnfinishedFolderAsync(drive, backend.RootFolderId, remoteId), CancellationToken.None);
+                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                {
+                    // Stopped by the user: not kept waiting for the Drive.
+                    throw;
+                }
+
+                var removed = await undoing.ConfigureAwait(false);
+                var what = ex switch
+                {
+                    ServiceException => ex.Message,
+                    OperationCanceledException => "The Drive did not answer in time, so the encrypted folder was not set up.",
+                    _ => "The encrypted folder could not be set up on the Drive.",
+                };
+                if (ex is not (ServiceException or OperationCanceledException))
+                {
+                    _logger.LogWarning("An encrypted folder could not be set up: {ExceptionType}", ex.GetType().Name);
+                }
+
+                throw new ServiceException(what + (removed
+                    ? " The folder made for it on the Drive was removed again. Try again."
+                    : $" A folder called {name} may be left at the top of your Drive: remove it on the Drive page, then try again."));
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new ServiceException("The Drive did not answer in time. Look on the Drive page whether the folder was made, remove it there if so, and try again.");
+                throw new ServiceException("The Drive did not answer in time, so the encrypted folder was not set up. Try again.");
             }
             catch (Exception ex) when (ex is not (ServiceException or OperationCanceledException))
             {
                 _logger.LogWarning("An encrypted folder could not be set up: {ExceptionType}", ex.GetType().Name);
-                throw new ServiceException("The encrypted folder could not be set up on the Drive. Look on the Drive page whether it was made, remove it there if so, and try again.");
+                throw new ServiceException("The encrypted folder could not be set up on the Drive. Try again.");
             }
 
             return await RegisterEncryptedAsync(localPath, root, remoteId, name).ConfigureAwait(false);
@@ -151,6 +237,12 @@ public sealed partial class DADriveService
 
                 header = found.Content;
                 key = FolderHeader.Open(code, header);
+                using var names = new NameCipher(key);
+                var (opened, items) = await NamesOpenedAsync(drive, remoteFolderId, names, budget.Token).ConfigureAwait(false);
+                if (items > 0 && opened == 0)
+                {
+                    throw new ServiceException(NotThisFoldersHeader + " It was not added. If it is one of yours, sync something into it from the computer that made it, or take out what was put into it on the web, and try again.");
+                }
             }
             catch (FolderHeaderException ex)
             {
@@ -169,8 +261,16 @@ public sealed partial class DADriveService
             }
 
             Keep(remoteFolderId, key, header);
-
-            return await RegisterEncryptedAsync(localPath, root, remoteFolderId, remoteFolderName).ConfigureAwait(false);
+            try
+            {
+                return await RegisterEncryptedAsync(localPath, root, remoteFolderId, remoteFolderName).ConfigureAwait(false);
+            }
+            catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteFolderId))
+            {
+                // Not on the list after all: its key is not kept either.
+                Unkeep(remoteFolderId);
+                throw;
+            }
         }
         finally
         {
@@ -194,6 +294,33 @@ public sealed partial class DADriveService
         }
     }
 
+    /// <summary>A code pasted on a computer that has encrypted folders set up must be the one their headers open with.</summary>
+    private void ThrowIfNotTheCodeOfFoldersHere(DADriveCode code)
+    {
+        List<KeptEncryptedFolder> kept;
+        lock (_lock)
+        {
+            kept = [.. _encrypted.Values];
+        }
+
+        foreach (var folder in kept)
+        {
+            try
+            {
+                if (FolderHeader.Open(code, folder.Header).Matches(folder.Folder.Key))
+                {
+                    continue;
+                }
+            }
+            catch (FolderHeaderException)
+            {
+                // Not the code it was locked with.
+            }
+
+            throw new ServiceException("That code does not open the encrypted folders set up on this computer, so it is not the code they were made with. Paste the code your other computers show (Account, DA Drive code): the four letters shown there are the same for the same code.");
+        }
+    }
+
     /// <summary>Whether any sync folder here is an encrypted one: the code they are locked with is then not forgotten.</summary>
     private bool HasEncryptedFolders => _folders.Folders.Any(f => f.Encrypted);
 
@@ -209,6 +336,21 @@ public sealed partial class DADriveService
         if (_vault is null || backend.Kind != "proton")
         {
             return;
+        }
+
+        // What is kept of an encrypted folder that is not on the list any more (another account's, or one whose setting
+        // up did not finish) is of no use here, and a key is not left lying about.
+        try
+        {
+            var leftOver = _vault.DeleteAllBut(EncryptedItemPrefix, [.. _folders.Folders.Where(f => f.Encrypted).Select(f => EncryptedItemName(f.RemoteFolderId))]);
+            if (leftOver > 0)
+            {
+                _logger.LogInformation("{Count} keys of encrypted folders that are no longer on the list were deleted", leftOver);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("Keys of encrypted folders no longer on the list could not be deleted ({ExceptionType})", ex.GetType().Name);
         }
 
         foreach (var folder in _folders.Folders.Where(f => f.Encrypted))
@@ -238,12 +380,17 @@ public sealed partial class DADriveService
     {
         lock (_lock)
         {
+            // First: a transfer still queued under this session finds the view closed, not a folder without its key.
+            _browsing?.Close();
+            _browsing = null;
             _encrypted.Clear();
             _notOurs.Clear();
             _headerNotices.Clear();
-            _browsing?.Forget();
-            _browsing = null;
+            _headerPutBack.Clear();
+            _toPlace.Clear();
         }
+
+        _insideOf.Clear();
 
         if (forget)
         {
@@ -258,21 +405,112 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>The key of an encrypted sync folder, for its engine; null (with the reason for its card) when it cannot be had.</summary>
-    private EncryptedFolder? KeyFor(SyncFolder folder, out string? problem)
+    /// <summary>The key of an encrypted sync folder as this computer has it; null if it does not.</summary>
+    private EncryptedFolder? KeptKeyOf(SyncFolder folder)
     {
-        problem = null;
         lock (_lock)
         {
-            if (_encrypted.TryGetValue(folder.RemoteFolderId, out var kept))
+            return _encrypted.GetValueOrDefault(folder.RemoteFolderId)?.Folder;
+        }
+    }
+
+    /// <summary>
+    /// The key of an encrypted sync folder, for its engine; null (with the reason for its card) when it cannot be had.
+    /// A key that is not here any more is had again as it was the first time: from the folder's header on the Drive,
+    /// with the code.
+    /// </summary>
+    private async Task<(EncryptedFolder? Folder, string? Problem)> KeyForAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        if (KeptKeyOf(folder) is { } kept)
+        {
+            return (kept, null);
+        }
+
+        if (_vault is null)
+        {
+            return (null, "DA Drive could not use the desktop keyring this time, where this encrypted folder's key is kept, so the folder is not synced. Nothing is wrong with the folder: it syncs again once the keyring can be used (restart DA Drive).");
+        }
+
+        if (_code is not { } code)
+        {
+            return (null, "This computer has neither this encrypted folder's key nor your DA Drive code, so the folder is not synced. Paste your code (Account, DA Drive code): it opens the folder again.");
+        }
+
+        const string notHere = "This computer no longer has this encrypted folder's key, so the folder is not synced. ";
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(EncryptedAskLimit + EncryptedAskLimit);
+            var drive = RawClient(backend);
+            if (await ReadHeaderAsync(drive, folder.RemoteFolderId, limit.Token).ConfigureAwait(false) is not { } found)
             {
-                return kept.Folder;
+                return (null, notHere + "Its header file is not on the Drive either, so the key cannot be had again from your code. If another of your computers syncs this folder, it puts the header back; restart DA Drive here after that.");
+            }
+
+            var key = FolderHeader.Open(code, found.Content);
+            using (var names = new NameCipher(key))
+            {
+                var (opened, items) = await NamesOpenedAsync(drive, folder.RemoteFolderId, names, limit.Token).ConfigureAwait(false);
+                if (items > 0 && opened == 0)
+                {
+                    return (null, notHere + NotThisFoldersHeader);
+                }
+            }
+
+            Keep(folder.RemoteFolderId, key, found.Content);
+            _logger.LogWarning("The key of encrypted sync folder {FolderId} was not kept here any more; it was had again from the folder's header with the code", folder.Id);
+
+            return (KeptKeyOf(folder), null);
+        }
+        catch (FolderHeaderException ex)
+        {
+            return (null, notHere + (ex.Problem == FolderHeaderProblem.NotOpened
+                ? "The DA Drive code on this computer does not open the folder's header on the Drive: check the code against the one on the computer that made the folder."
+                : ex.Message));
+        }
+        catch (ServiceException ex)
+        {
+            return (null, ex.Message);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("An encrypted folder's header could not be read to have its key again: {ExceptionType}", ex.GetType().Name);
+
+            return (null, notHere + "The Drive could not be asked for the folder's header just now; it is tried again when DA Drive next starts, or when you pause and resume the folder.");
+        }
+    }
+
+    private const string NotThisFoldersHeader = "That folder's header opens with your DA Drive code, but the items in the folder do not open with the key it gives: it is another folder's header, or nothing in the folder was made by DA Drive.";
+
+    /// <summary>
+    /// How the names at the top of a Drive folder fare with a key: of the first few hundred items there (the header
+    /// left out), how many have a name that key encrypted. A header says nothing of which folder it belongs in; the
+    /// items do.
+    /// </summary>
+    private static async Task<(int Opened, int Items)> NamesOpenedAsync(IFileSystemClient<string> drive, string folderId, NameCipher names, CancellationToken cancellationToken)
+    {
+        var opened = 0;
+        var items = 0;
+        await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
+        {
+            if (child.IsHeld || (child.Name == FolderHeader.FileName && !child.Attributes.HasFlag(FileAttributes.Directory)))
+            {
+                continue;
+            }
+
+            items++;
+            if (names.TryDecrypt(child.Name, out _))
+            {
+                opened++;
+            }
+
+            if (items >= 300)
+            {
+                break;
             }
         }
 
-        problem = "This computer no longer has this encrypted folder's key, so it is not synced. Remove it from the list and add it again as an encrypted folder from another computer (your DA Drive code opens it).";
-
-        return null;
+        return (opened, items);
     }
 
     /// <summary>The removed sync folder was an encrypted one: its key is not kept here any longer.</summary>
@@ -288,7 +526,10 @@ public sealed partial class DADriveService
             _encrypted.Remove(removed.RemoteFolderId);
             _notOurs.Remove(removed.Id);
             _headerNotices.Remove(removed.Id);
+            _headerPutBack.Remove(removed.Id);
         }
+
+        _insideOf.Clear();
 
         try
         {
@@ -344,12 +585,67 @@ public sealed partial class DADriveService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning("An encrypted folder's key could not be kept ({ExceptionType})", ex.GetType().Name);
-            throw new ServiceException("The folder's key could not be saved on this computer, so the folder was not set up. Try again.");
+            throw new ServiceException("The folder's key could not be saved on this computer, so the folder was not set up.");
         }
 
         lock (_lock)
         {
             _encrypted[remoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(remoteFolderId, key), header);
+        }
+    }
+
+    /// <summary>A folder whose setting up did not finish: its key is not kept, here or in the vault.</summary>
+    private void Unkeep(string remoteFolderId)
+    {
+        lock (_lock)
+        {
+            _encrypted.Remove(remoteFolderId);
+        }
+
+        try
+        {
+            _vault?.Delete(EncryptedItemName(remoteFolderId));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Deleted at the next start, with whatever else is left over.
+            _logger.LogWarning("The key of a folder that was not set up could not be deleted ({ExceptionType})", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Takes away the Drive folder made a moment ago for an encrypted folder whose setting up did not finish: to the
+    /// trash, and only if it holds nothing but (perhaps) its header. Says whether it is gone.
+    /// </summary>
+    private async Task<bool> RemoveUnfinishedFolderAsync(IFileSystemClient<string> drive, string driveRootId, string remoteFolderId)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            limit.CancelAfter(EncryptedAskLimit);
+            var folder = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), limit.Token).ConfigureAwait(false);
+            if (folder.ParentId != driveRootId || !folder.Attributes.HasFlag(FileAttributes.Directory))
+            {
+                return false;
+            }
+
+            await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), limit.Token).ConfigureAwait(false))
+            {
+                if (child.Name != FolderHeader.FileName || child.Attributes.HasFlag(FileAttributes.Directory))
+                {
+                    return false;
+                }
+            }
+
+            await drive.DeleteAsync(folder, limit.Token).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation("The Drive folder of an encrypted folder that was not set up could not be removed again: {ExceptionType}", ex.GetType().Name);
+
+            return false;
         }
     }
 
@@ -368,31 +664,65 @@ public sealed partial class DADriveService
         return GetState().Folders.Single(f => f.Id == folder.Id);
     }
 
-    /// <summary>
-    /// Why an encrypted sync folder cannot be synced where its Drive folder now is, or null if it can: an encrypted
-    /// folder is a folder at the top of the Drive. One that was moved away is not synced until it is moved back; nothing
-    /// on the computer is removed. If the Drive does not answer in a few seconds, syncing starts: the folder is encrypted
-    /// either way, and the question is asked again at the next start.
-    /// </summary>
-    private async Task<string?> EncryptedPlaceProblemAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    /// <summary>Where an encrypted sync folder's Drive folder is: an encrypted folder is a folder at the top of the Drive.</summary>
+    private enum EncryptedPlace
+    {
+        AtTop,
+
+        /// <summary>Moved under another folder: not synced until it is moved back. Nothing on the computer is removed.</summary>
+        Away,
+
+        /// <summary>The Drive did not say. Never taken for either of the others.</summary>
+        Unknown,
+    }
+
+    private async Task<EncryptedPlace> EncryptedPlaceAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
     {
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(TimeSpan.FromSeconds(10));
-            var onDrive = await RawClient(backend).GetInfoAsync(NodeInfo<string>.Directory().WithId(folder.RemoteFolderId), limit.Token).ConfigureAwait(false);
+            limit.CancelAfter(EncryptedAskLimit);
 
-            return onDrive.ParentId == backend.RootFolderId
-                ? null
-                : MovedAwayPrefix + ", so it is not synced. Move it back there (on the Drive page or on the web); nothing here was removed.";
+            // Not waited for past the limit, whatever the request does with its cancellation.
+            var onDrive = await RawClient(backend).GetInfoAsync(NodeInfo<string>.Directory().WithId(folder.RemoteFolderId), limit.Token)
+                .WaitAsync(EncryptedAskLimit + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+
+            return onDrive.ParentId == backend.RootFolderId ? EncryptedPlace.AtTop : EncryptedPlace.Away;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Where an encrypted folder is on the Drive could not be asked: {ExceptionType}", ex.GetType().Name);
 
-            return null;
+            return EncryptedPlace.Unknown;
         }
     }
+
+    /// <summary>
+    /// Why an encrypted sync folder is not synced where its Drive folder now is, or null if it is: called as its engine
+    /// is about to start. If the Drive does not say where the folder is, a folder that was not known to be away is
+    /// synced (it is encrypted wherever it is) and one that was stays as it was; either way it is asked again shortly.
+    /// </summary>
+    private async Task<string?> EncryptedPlaceProblemAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        var place = await EncryptedPlaceAsync(folder, backend, cancellationToken).ConfigureAwait(false);
+        if (place == EncryptedPlace.AtTop)
+        {
+            return null;
+        }
+
+        PlaceUpkeep.Ask(folder.Id, PlaceRecheckAfter);
+        if (place == EncryptedPlace.Away)
+        {
+            return MovedAwayText;
+        }
+
+        lock (_lock)
+        {
+            return _folderProblems.TryGetValue(folder.Id, out var shown) && shown.Message.StartsWith(MovedAwayPrefix, StringComparison.Ordinal) ? shown.Message : null;
+        }
+    }
+
+    private TimeSpan PlaceRecheckAfter => _folderOptions.EncryptedPlaceRecheck ?? TimeSpan.FromMinutes(2);
 
     /// <summary>What the folder's card says of its encryption beside its status; null if nothing. Called under the lock.</summary>
     private string? EncryptionNoteOf(SyncFolder folder)
@@ -409,74 +739,18 @@ public sealed partial class DADriveService
         var notes = new List<string>(2);
         if (_headerNotices.TryGetValue(folder.Id, out var header))
         {
-            notes.Add(header);
+            notes.Add(header.Text);
         }
 
         if (_notOurs.TryGetValue(folder.Id, out var notOurs) && notOurs.Count > 0)
         {
+            // Shown on the Drive page they have no name and cannot be opened; Proton's own web app shows them as they are.
             notes.Add(notOurs.Count == 1
-                ? "One item in this folder on the Drive was not made by DA Drive (added or renamed on the web, or by the server), so it is not synced. Look at it on the Drive page."
-                : $"{notOurs.Count} items in this folder on the Drive were not made by DA Drive (added or renamed on the web, or by the server), so they are not synced. Look at them on the Drive page.");
+                ? "One item in this folder on the Drive was not made by DA Drive (added or renamed on the web, or by the server), so it is not synced. Look at it in Proton's web app: there it can be moved out of the folder or removed."
+                : $"{notOurs.Count} items in this folder on the Drive were not made by DA Drive (added or renamed on the web, or by the server), so they are not synced. Look at them in Proton's web app: there they can be moved out of the folder or removed.");
         }
 
         return notes.Count == 0 ? null : string.Join(" ", notes);
-    }
-
-    /// <summary>
-    /// An item an engine's feed said was not ours, when only its parent was known: looked up on the Drive, and counted
-    /// only if it is in the encrypted folder (the feed is the whole Drive's).
-    /// </summary>
-    private async Task CountIfInFolderAsync(int folderId, string rootId, string id, ForeignReason reason)
-    {
-        try
-        {
-            if (_backend is not { } backend)
-            {
-                return;
-            }
-
-            // Asked of the Drive as it is: through the Drive page's view an item that is not ours cannot be asked about.
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
-            limit.CancelAfter(BrowserCallLimit);
-            var drive = RawClient(backend);
-            var current = id;
-            var inFolder = false;
-            for (var depth = 0; depth < 512 && !inFolder; depth++)
-            {
-                var info = await drive.GetInfoAsync(NodeInfo<string>.Empty().WithId(current), limit.Token).ConfigureAwait(false);
-                if (info.ParentId is not { Length: > 0 } parent || parent == current)
-                {
-                    break;
-                }
-
-                inFolder = parent == rootId;
-                current = parent;
-            }
-
-            if (!inFolder)
-            {
-                return;
-            }
-
-            lock (_lock)
-            {
-                if (_folders.Folders.Any(f => f.Id == folderId))
-                {
-                    NotOursOf(folderId)[id] = reason;
-                }
-            }
-
-            OnChanged();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
-        {
-            // Not found, or the Drive did not answer: it is met again when its folder is next listed.
-            _logger.LogDebug("Whether an item not made by DA Drive is in an encrypted folder could not be asked: {ExceptionType}", ex.GetType().Name);
-        }
-        catch (OperationCanceledException)
-        {
-            // Stopping.
-        }
     }
 
     /// <summary>Called under the lock.</summary>
@@ -490,6 +764,294 @@ public sealed partial class DADriveService
         return found;
     }
 
+    private string NotOursFile(int folderId) =>
+        Path.Combine(_paths.EngineStateDirectory, folderId.ToString(System.Globalization.CultureInfo.InvariantCulture), "not-ours.json");
+
+    /// <summary>
+    /// What was found not to be ours in an encrypted sync folder is kept with its engine's own records: an engine that
+    /// has synced the folder before does not list it again, so after a restart the card would say nothing of items that
+    /// are still there. Called as the folder's engine is about to start.
+    /// </summary>
+    private void TakeUpNotOurs(SyncFolder folder, bool syncedBefore)
+    {
+        lock (_lock)
+        {
+            if (_notOurs.ContainsKey(folder.Id))
+            {
+                return;
+            }
+        }
+
+        var file = NotOursFile(folder.Id);
+        Dictionary<string, ForeignReason>? kept = null;
+        try
+        {
+            if (syncedBefore)
+            {
+                kept = JsonFile.Read<Dictionary<string, ForeignReason>>(file);
+            }
+            else if (File.Exists(file))
+            {
+                // Listed anew from the top: what is found is found again.
+                File.Delete(file);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            _logger.LogWarning("What was found not to be DA Drive's in an encrypted folder could not be read back ({ExceptionType})", ex.GetType().Name);
+        }
+
+        if (kept is { Count: > 0 })
+        {
+            lock (_lock)
+            {
+                _notOurs.TryAdd(folder.Id, new Dictionary<string, ForeignReason>(kept.Take(FolderWitness.CountedAtMost), StringComparer.Ordinal));
+            }
+        }
+    }
+
+    /// <summary>Writes down what is counted as not ours for a folder, and tells the app: not on the engine's thread.</summary>
+    private void NotOursChanged(int folderId)
+    {
+        OnChanged();
+        _ = Task.Run(() =>
+        {
+            lock (_notOursSaving)
+            {
+                Dictionary<string, ForeignReason>? now;
+                lock (_lock)
+                {
+                    now = _folders.Folders.Any(f => f.Id == folderId) && _notOurs.TryGetValue(folderId, out var found) ? new Dictionary<string, ForeignReason>(found) : null;
+                }
+
+                try
+                {
+                    var file = NotOursFile(folderId);
+                    if (now is { Count: > 0 } && Directory.Exists(Path.GetDirectoryName(file)))
+                    {
+                        JsonFile.Write(file, now);
+                    }
+                    else if (File.Exists(file))
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning("What was found not to be DA Drive's in an encrypted folder could not be written down ({ExceptionType})", ex.GetType().Name);
+                }
+            }
+        });
+    }
+
+    /// <summary>Counts an item as not ours for a folder, or takes it off the count.</summary>
+    private void CountNotOurs(int folderId, string id, ForeignReason? reason)
+    {
+        bool changed;
+        lock (_lock)
+        {
+            if (reason is { } why)
+            {
+                var notOurs = NotOursOf(folderId);
+                changed = _folders.Folders.Any(f => f.Id == folderId) && notOurs.Count < FolderWitness.CountedAtMost && notOurs.TryAdd(id, why);
+            }
+            else
+            {
+                changed = _notOurs.TryGetValue(folderId, out var notOurs) && notOurs.Remove(id);
+            }
+        }
+
+        if (changed)
+        {
+            NotOursChanged(folderId);
+        }
+    }
+
+    /// <summary>A Drive folder is known to be in an encrypted folder set up here (or, with an empty root, in none).</summary>
+    private void LearnInside(string folderId, string rootId)
+    {
+        if (_insideOf.Count >= InsideKnownAtMost)
+        {
+            _insideOf.Clear();
+        }
+
+        _insideOf[folderId] = rootId;
+    }
+
+    /// <summary>
+    /// The feed said an item is not ours, and gave its folder: the feed is the whole Drive's, so the item counts only
+    /// if that folder is in the encrypted folder. A folder not met before is asked about on the Drive, one at a time
+    /// and never in a burst: the feed names every item changed anywhere on the Drive, the plain sync folders' own included.
+    /// </summary>
+    private void PlaceNotOurs(int folderId, string rootId, string id, string? parentId, ForeignReason reason)
+    {
+        if (parentId is not { Length: > 0 } parent)
+        {
+            return;
+        }
+
+        var known = parent == rootId ? rootId : _insideOf.GetValueOrDefault(parent);
+        if (known is not null)
+        {
+            // In this folder: counted. Known to be elsewhere: not counted, and no longer if it was (moved out).
+            CountNotOurs(folderId, id, known == rootId ? reason : null);
+
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (!_toPlace.TryGetValue(parent, out var waiting))
+            {
+                if (_toPlace.Count >= PlacedAtMost)
+                {
+                    return;
+                }
+
+                _toPlace[parent] = waiting = [];
+            }
+
+            if (waiting.Count < PlacedAtMost)
+            {
+                waiting.Add((folderId, rootId, id, reason));
+            }
+
+            if (_placing)
+            {
+                return;
+            }
+
+            _placing = true;
+        }
+
+        _ = Task.Run(PlaceWaitingAsync);
+    }
+
+    private async Task PlaceWaitingAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                string parent;
+                lock (_lock)
+                {
+                    if (_toPlace.Count == 0 || _backend is null || !_backendReady)
+                    {
+                        _toPlace.Clear();
+                        _placing = false;
+
+                        return;
+                    }
+
+                    parent = _toPlace.Keys.First();
+                }
+
+                var root = await EncryptedRootOfAsync(parent).ConfigureAwait(false);
+                List<(int FolderId, string RootId, string Id, ForeignReason Reason)>? waiting;
+                lock (_lock)
+                {
+                    _toPlace.Remove(parent, out waiting);
+                }
+
+                // Not said by the Drive: the items are met again when their folder is next listed.
+                foreach (var (folderId, rootId, id, reason) in root is null ? [] : waiting ?? [])
+                {
+                    CountNotOurs(folderId, id, root == rootId ? reason : null);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("Placing items not made by DA Drive stopped: {ExceptionType}", ex.GetType().Name);
+            }
+
+            lock (_lock)
+            {
+                _toPlace.Clear();
+                _placing = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The encrypted folder set up here that a Drive folder is in (its ID; empty for none), asked of the Drive folder
+    /// by folder upwards and remembered for each folder passed. Null if the Drive did not say.
+    /// </summary>
+    private async Task<string?> EncryptedRootOfAsync(string folderId)
+    {
+        IDriveBackend? backend;
+        lock (_lock)
+        {
+            backend = _backendReady ? _backend : null;
+        }
+
+        if (backend is null)
+        {
+            return null;
+        }
+
+        var drive = RawClient(backend);
+        var passed = new List<string>();
+        var current = folderId;
+        var root = string.Empty;
+        try
+        {
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (_insideOf.TryGetValue(current, out var known))
+                {
+                    root = known;
+                    break;
+                }
+
+                bool isOne;
+                lock (_lock)
+                {
+                    isOne = _encrypted.ContainsKey(current);
+                }
+
+                if (isOne)
+                {
+                    root = current;
+                    break;
+                }
+
+                if (current == backend.RootFolderId)
+                {
+                    break;
+                }
+
+                passed.Add(current);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+                limit.CancelAfter(EncryptedAskLimit);
+                var info = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(current), limit.Token).ConfigureAwait(false);
+                await Task.Delay(PlacingPause, _stopping.Token).ConfigureAwait(false);
+                if (info.ParentId is not { Length: > 0 } parent || passed.Contains(parent))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+        {
+            _logger.LogDebug("Where a Drive folder is could not be asked: {ExceptionType}", ex.GetType().Name);
+
+            return null;
+        }
+
+        foreach (var folder in passed)
+        {
+            LearnInside(folder, root);
+        }
+
+        return root;
+    }
+
     /// <summary>
     /// What an encrypted sync folder's engine tells of what it finds on the Drive. Called on the engine's threads:
     /// everything here answers at once, and anything that asks the Drive is started and not waited for.
@@ -497,47 +1059,45 @@ public sealed partial class DADriveService
     private sealed class FolderWitness(DADriveService service, int folderId) : IEncryptionWitness
     {
         /// <summary>The most items counted for a folder: a server able to make thousands must not be able to fill memory with them.</summary>
-        private const int CountedAtMost = 10_000;
+        internal const int CountedAtMost = 10_000;
 
         public void Foreign(string rootId, string id, string? parentId, ForeignReason reason, bool inFolderForSure)
         {
-            if (!inFolderForSure)
+            if (inFolderForSure)
             {
-                _ = service.CountIfInFolderAsync(folderId, rootId, id, reason);
-
-                return;
+                service.CountNotOurs(folderId, id, reason);
             }
-
-            bool added;
-            lock (service._lock)
+            else
             {
-                var notOurs = service.NotOursOf(folderId);
-                added = notOurs.Count < CountedAtMost && notOurs.TryAdd(id, reason);
-            }
-
-            if (added)
-            {
-                service.OnChanged();
+                service.PlaceNotOurs(folderId, rootId, id, parentId, reason);
             }
         }
 
         public void Passed(string rootId, string id, bool content)
         {
             // A name that reads right says nothing of content that did not open: only content that opened takes that back.
-            bool removed;
+            bool counted;
             lock (service._lock)
             {
-                removed = service._notOurs.TryGetValue(folderId, out var notOurs)
+                counted = service._notOurs.TryGetValue(folderId, out var notOurs)
                     && notOurs.TryGetValue(id, out var reason)
-                    && (content || reason != ForeignReason.Content)
-                    && notOurs.Remove(id);
+                    && (content || reason != ForeignReason.Content);
             }
 
-            if (removed)
+            if (counted)
             {
-                service.OnChanged();
+                service.CountNotOurs(folderId, id, null);
             }
         }
+
+        public void Gone(string rootId, string id)
+        {
+            // Removed on the Drive: no longer there to be counted, whatever it was.
+            service.CountNotOurs(folderId, id, null);
+            service._insideOf.TryRemove(id, out _);
+        }
+
+        public void Inside(string rootId, string folderId) => service.LearnInside(folderId, rootId);
 
         public void Header(string rootId, string headerId, bool listed)
         {
@@ -551,160 +1111,167 @@ public sealed partial class DADriveService
         public void Root(string rootId, string? parentId)
         {
             // Moved, perhaps: away from the top of the Drive (it is then not synced), or back to it.
-            _ = service.RecheckEncryptedPlaceAsync(folderId);
+            service.PlaceUpkeep.Ask(folderId, TimeSpan.FromMilliseconds(500));
         }
     }
 
     /// <summary>
-    /// The Drive said something of an encrypted sync folder's own Drive folder: if it has been moved away from the top
-    /// of the Drive, syncing it stops (nothing on the computer is removed); if it is back, syncing starts again.
+    /// Looks at where an encrypted sync folder's Drive folder is: if it has been moved away from the top of the Drive,
+    /// syncing it stops (nothing on the computer is removed); if it is back, syncing starts again. Says when to look
+    /// again by itself: while the folder is away (its engine is stopped then, so nothing would say when it is back),
+    /// and while the Drive does not say where it is.
     /// </summary>
-    private async Task RecheckEncryptedPlaceAsync(int folderId)
+    private async Task<TimeSpan?> RecheckEncryptedPlaceAsync(int folderId)
     {
+        IDriveBackend? backend;
+        lock (_lock)
+        {
+            backend = _backendReady ? _backend : null;
+        }
+
+        if (backend is null || _folders.Folders.FirstOrDefault(f => f.Id == folderId && f.Encrypted) is not { Paused: false } folder)
+        {
+            // Asked again when the folder's engine is next started.
+            return null;
+        }
+
+        // Asked before anything is held that other work waits for: the Drive answers when it will.
+        EncryptedPlace place;
         try
         {
+            place = await EncryptedPlaceAsync(folder, backend, _stopping.Token).ConfigureAwait(false);
+            if (place == EncryptedPlace.Unknown)
+            {
+                return PlaceRecheckAfter;
+            }
+
             await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            return;
+            return null;
         }
 
         try
         {
-            if (_backend is not { } backend || _folders.Folders.FirstOrDefault(f => f.Id == folderId && f.Encrypted) is not { } folder)
+            if (_backend != backend || _folders.Folders.FirstOrDefault(f => f.Id == folderId && f.Encrypted) is not { Paused: false } listed)
             {
-                return;
+                return null;
             }
 
             bool running;
-            string? shown;
+            bool shownAway;
             lock (_lock)
             {
                 running = _engines.ContainsKey(folderId);
-                shown = _folderProblems.TryGetValue(folderId, out var problem) ? problem.Message : null;
+                shownAway = _folderProblems.TryGetValue(folderId, out var problem) && problem.Message.StartsWith(MovedAwayPrefix, StringComparison.Ordinal);
             }
 
-            var away = await EncryptedPlaceProblemAsync(folder, backend, _stopping.Token).ConfigureAwait(false);
-            if (away is not null && running)
+            if (place == EncryptedPlace.Away)
             {
-                await StopEngineAsync(folderId).ConfigureAwait(false);
-                lock (_lock)
+                if (running)
                 {
-                    _folderProblems[folderId] = (away, Missing: false);
+                    await StopEngineAsync(folderId).ConfigureAwait(false);
+                    lock (_lock)
+                    {
+                        _folderProblems[folderId] = (MovedAwayText, Missing: false);
+                    }
+
+                    _logger.LogWarning("Encrypted sync folder {FolderId} was moved away from the top of the Drive; it is not synced until it is back", folderId);
                 }
 
-                _logger.LogWarning("Encrypted sync folder {FolderId} was moved away from the top of the Drive; it is not synced until it is back", folderId);
+                return PlaceRecheckAfter;
             }
 
-            if (away is not null)
+            if (!running && shownAway)
             {
-                // Its engine is stopped, so nothing will say when it is back: looked at again after a while.
-                var again = _folderOptions.EncryptedPlaceRecheck ?? TimeSpan.FromMinutes(2);
-                _ = Task.Delay(again, _stopping.Token).ContinueWith(
-                    _ => RecheckEncryptedPlaceAsync(folderId),
-                    _stopping.Token,
-                    TaskContinuationOptions.OnlyOnRanToCompletion,
-                    TaskScheduler.Default);
+                _logger.LogInformation("Encrypted sync folder {FolderId} is back at the top of the Drive", folderId);
+                await StartEngineAsync(listed, _stopping.Token).ConfigureAwait(false);
             }
-            else if (away is null && !running && shown is not null && shown.StartsWith(MovedAwayPrefix, StringComparison.Ordinal) && !folder.Paused)
-            {
-                await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
-            }
+
+            return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Whether an encrypted folder is still at the top of the Drive could not be acted on: {ExceptionType}", ex.GetType().Name);
+
+            return PlaceRecheckAfter;
         }
         catch (OperationCanceledException)
         {
-            // Stopping.
+            return null;
         }
         finally
         {
             _changes.Release();
+            OnChanged();
         }
-
-        OnChanged();
     }
 
     /// <summary>
     /// Has an encrypted folder's header on the Drive looked at, shortly: when the folder's sync starts, and whenever
-    /// the Drive's feed says something of the header file.
+    /// the Drive's feed says something of the header file. After that it is looked at every few hours by itself.
     /// </summary>
-    private void ScheduleHeaderCheck(int folderId)
-    {
-        lock (_lock)
-        {
-            if (!_headerChecks.Add(folderId))
-            {
-                return;
-            }
-        }
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(HeaderCheckDelay, _stopping.Token).ConfigureAwait(false);
-                lock (_lock)
-                {
-                    _headerChecks.Remove(folderId);
-                }
-
-                await CheckHeaderAsync(folderId).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Stopping.
-            }
-        });
-    }
+    private void ScheduleHeaderCheck(int folderId) => HeaderUpkeep.Ask(folderId, HeaderCheckDelay);
 
     /// <summary>
     /// The header must never be on this computer only: the folder's key is random, so the code alone opens nothing
     /// without it. If the header is gone from the Drive, or is not one that gives the folder's key, this computer's copy
-    /// is put back, and the folder's card says so. Its removal is never taken as a change to sync.
+    /// is put back, and the folder's card says so. Its removal is never taken as a change to sync. Says when to look again.
     /// </summary>
-    private async Task CheckHeaderAsync(int folderId)
+    private async Task<TimeSpan?> CheckHeaderAsync(int folderId)
     {
         SyncFolder? folder;
         KeptEncryptedFolder? kept;
         IDriveBackend? backend;
         DADriveCode? code;
+        int putBack;
         lock (_lock)
         {
             folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId && f.Encrypted);
             kept = folder is null ? null : _encrypted.GetValueOrDefault(folder.RemoteFolderId);
             backend = _backendReady ? _backend : null;
             code = _code;
+            putBack = _headerPutBack.GetValueOrDefault(folderId);
         }
 
         if (folder is null || kept is null || backend is null)
         {
-            return;
+            // Looked at again when the folder's sync next starts.
+            return null;
         }
 
+        var every = _folderOptions.EncryptedHeaderRecheck ?? HeaderCheckEvery;
+        (NodeInfo<string> File, byte[] Content)? found = null;
+        var read = false;
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
             limit.CancelAfter(EncryptedSetUpLimit);
             var drive = RawClient(backend);
-            var found = await ReadHeaderAsync(drive, folder.RemoteFolderId, limit.Token).ConfigureAwait(false);
+            found = await ReadHeaderAsync(drive, folder.RemoteFolderId, limit.Token).ConfigureAwait(false);
+            read = true;
             if (found is { } onDrive)
             {
                 if (onDrive.Content.AsSpan().SequenceEqual(kept.Header))
                 {
-                    return;
+                    return Settled();
                 }
 
-                // Another of the user's computers may have put its copy back first: other bytes, the same key.
                 try
                 {
+                    // Another of the user's computers may have put its copy back first: other bytes, the same key.
                     if (code is not null && FolderHeader.Open(code, onDrive.Content).Matches(kept.Folder.Key))
                     {
-                        return;
+                        return Settled();
                     }
+                }
+                catch (FolderHeaderException ex) when (ex.Problem == FolderHeaderProblem.NewerVersion)
+                {
+                    // Not written over with an older one: a newer DA Drive of the user's may have put it there.
+                    Say("This folder's header file on the Drive was written by a newer DA Drive than this one, so it is left as it is. Update DA Drive on this computer.", unsettled: true);
+
+                    return every;
                 }
                 catch (FolderHeaderException)
                 {
@@ -712,28 +1279,86 @@ public sealed partial class DADriveService
                 }
             }
 
+            if (putBack >= HeaderPutBackAtMost)
+            {
+                // Something keeps undoing it: another computer that holds another key for this folder, or the server.
+                Say($"This folder's header file on the Drive keeps going missing or being changed after DA Drive puts this computer's copy back ({putBack} times since DA Drive started), so it is no longer put back. Keep the recovery sheet (Account, DA Drive code) somewhere safe: it holds this header. If another of your computers syncs this folder, check that it shows the same four letters for the code.", unsettled: true);
+
+                return every;
+            }
+
             await UploadAsync(drive, folder.RemoteFolderId, found?.File, FolderHeader.FileName, kept.Header, limit.Token).ConfigureAwait(false);
             var when = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
             lock (_lock)
             {
-                _headerNotices[folderId] = found is null
-                    ? $"This folder's header file was gone from the Drive (removed on the web, or by the server). DA Drive put it back from this computer's copy on {when} UTC: without it your code alone could not open the folder."
-                    : $"This folder's header file on the Drive had been changed, not by DA Drive. DA Drive put this computer's copy back on {when} UTC.";
+                _headerPutBack[folderId] = putBack + 1;
             }
 
+            Say(
+                found is null
+                    ? $"This folder's header file was gone from the Drive (removed on the web, or by the server). DA Drive put it back from this computer's copy on {when} UTC: without it your code alone could not open the folder."
+                    : $"This folder's header file on the Drive had been changed, not by DA Drive. DA Drive put this computer's copy back on {when} UTC.",
+                unsettled: false);
             _logger.LogWarning("The header of encrypted sync folder {FolderId} was {What} on the Drive; this computer's copy was put back", folderId, found is null ? "missing" : "changed");
-            OnChanged();
+
+            // Soon again: that it is there now is to be seen, not taken for granted.
+            return HeaderRetry;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
         {
-            // Asked again at the next start, or when the feed next says something of the header.
-            _logger.LogInformation("The header of an encrypted folder could not be checked on the Drive: {ExceptionType}", ex.GetType().Name);
+            _logger.LogInformation("The header of an encrypted folder could not be {What} on the Drive: {ExceptionType}", read ? "put back" : "looked at", ex.GetType().Name);
+            if (read)
+            {
+                // Known to be missing or changed, and not put back: said, not only tried again.
+                Say(
+                    (found is null
+                        ? "This folder's header file is missing from the Drive"
+                        : "This folder's header file on the Drive has been changed, not by DA Drive")
+                    + ", and DA Drive could not put this computer's copy back yet (it keeps trying). Without the header your code alone cannot open the folder: keep the recovery sheet (Account, DA Drive code) somewhere safe, and look at the folder in Proton's web app, where something else may be using the header's name (" + FolderHeader.FileName + ").",
+                    unsettled: true);
+            }
+
+            return HeaderRetry;
         }
         catch (OperationCanceledException)
         {
-            // Stopping.
+            return null;
+        }
+
+        TimeSpan? Settled()
+        {
+            // What had to be done is done (the card goes on saying a header was put back); what was still to do is not any more.
+            bool cleared;
+            lock (_lock)
+            {
+                cleared = _headerNotices.TryGetValue(folderId, out var said) && said.Unsettled && _headerNotices.Remove(folderId);
+            }
+
+            if (cleared)
+            {
+                OnChanged();
+            }
+
+            return every;
+        }
+
+        void Say(string text, bool unsettled)
+        {
+            bool changed;
+            lock (_lock)
+            {
+                changed = !_headerNotices.TryGetValue(folderId, out var said) || said != (text, unsettled);
+                _headerNotices[folderId] = (text, unsettled);
+            }
+
+            if (changed)
+            {
+                OnChanged();
+            }
         }
     }
+
+    private TimeSpan HeaderRetry => _folderOptions.EncryptedHeaderRetry ?? HeaderRetryAfter;
 
     /// <summary>The Drive page's view of encrypted folders, for the session signed in.</summary>
     private BrowsingEncryptedFolders? _browsing;
@@ -759,13 +1384,15 @@ public sealed partial class DADriveService
                     return _encrypted.GetValueOrDefault(id)?.Folder;
                 }
             },
-            () => _code);
+            () => _code,
+            id => _insideOf.TryGetValue(id, out var root) && root.Length > 0 ? root : null);
         lock (_lock)
         {
             _browsing = browsing;
         }
 
-        return new EncryptedFileSystemClient(client, browsing, null);
+        // The view is told what its own listings find inside an encrypted folder, and holds to it.
+        return new EncryptedFileSystemClient(client, browsing, browsing);
     }
 
     /// <summary>Whether the Drive folder is known to be an encrypted folder: one set up here, or one the Drive page has found to be.</summary>
@@ -778,50 +1405,51 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
-    /// Why the Drive folder cannot be added as a plain sync folder, if it is an encrypted one: everything put into it
-    /// from here would go up unencrypted. Looked at within a few seconds; what is not found then is caught when the
-    /// folder is listed for syncing (<see cref="EncryptedFolderGuard"/>), before anything is synced.
+    /// Why the Drive folder cannot be added as a plain sync folder, if it is an encrypted one or inside one: everything
+    /// put into it from here would go up unencrypted. If the Drive does not say, the folder is not added: below the
+    /// top of the Drive nothing else would catch it (a plain sync folder's guard knows only the headers inside it).
     /// </summary>
     private async Task<string?> EncryptedProblemOfPlainAddAsync(string remoteFolderId, CancellationToken cancellationToken)
     {
-        const string refusal = "That Drive folder is an encrypted folder. Add it as \"an encrypted Drive folder from another computer\" instead: as a plain folder, everything put into it here would go up unencrypted.";
+        const string isOne = "That Drive folder is an encrypted folder. Add it as \"an encrypted Drive folder from another computer\" instead: as a plain folder, everything put into it here would go up unencrypted.";
+        const string insideOne = "That Drive folder is inside an encrypted folder. An encrypted folder is synced whole, as a sync folder of its own: add that one as \"an encrypted Drive folder from another computer\".";
+        const string notAsked = "Whether that Drive folder is an encrypted folder, or inside one, could not be asked of the Drive just now, so it was not added. Try again.";
         if (IsEncryptedFolderOnDrive(remoteFolderId))
         {
-            return refusal;
+            return isOne;
         }
 
-        if (_backend is not { Kind: "proton" } backend)
+        if (_backend is not { Kind: "proton" })
         {
             return null;
+        }
+
+        BrowsingEncryptedFolders? browsing;
+        lock (_lock)
+        {
+            browsing = _browsing;
+        }
+
+        if (browsing is null)
+        {
+            return notAsked;
         }
 
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(TimeSpan.FromSeconds(10));
-            var drive = RawClient(backend);
-            var folder = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), limit.Token).ConfigureAwait(false);
-            if (folder.ParentId == backend.RootFolderId)
-            {
-                return await ReadHeaderAsync(drive, remoteFolderId, limit.Token).ConfigureAwait(false) is not null ? refusal : null;
-            }
+            limit.CancelAfter(EncryptedAskLimit + EncryptedAskLimit);
 
-            // Below the top: a folder somewhere inside an encrypted folder is as much a part of it as the folder itself.
-            BrowsingEncryptedFolders? browsing;
-            lock (_lock)
-            {
-                browsing = _browsing;
-            }
-
-            return browsing is not null && await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false) is not null
-                ? "That Drive folder is inside an encrypted folder. An encrypted folder is synced whole, as a sync folder of its own: add that one as \"an encrypted Drive folder from another computer\"."
-                : null;
+            // The folder itself and every folder above it are looked at for a header.
+            return await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false) is not { } found
+                ? null
+                : found.RootId == remoteFolderId ? isOne : insideOne;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Whether a Drive folder is an encrypted one could not be asked before adding it: {ExceptionType}", ex.GetType().Name);
 
-            return null;
+            return notAsked;
         }
     }
 

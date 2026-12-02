@@ -101,6 +101,19 @@ internal interface IEncryptionWitness
     /// </summary>
     void Passed(string rootId, string id, bool content);
 
+    /// <summary>The feed said an item was removed (or moved away): whatever was said of it before is over.</summary>
+    void Gone(string rootId, string id)
+    {
+    }
+
+    /// <summary>
+    /// A folder is known to be in the encrypted folder: it was listed there, or its name is one the folder's key
+    /// encrypted. (With that, an item the feed says is foreign can be placed by its parent without asking the Drive.)
+    /// </summary>
+    void Inside(string rootId, string folderId)
+    {
+    }
+
     /// <summary>The header file was seen in a listing of the encrypted folder, or the feed said something of it.</summary>
     void Header(string rootId, string headerId, bool listed);
 

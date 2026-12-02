@@ -76,6 +76,14 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
             return entry.Attributes.HasFlag(FileAttributes.Directory) || entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom ? entry : null;
         }
 
+        // A removal (an item trashed comes with its name, one deleted for good without): whatever was said of the item
+        // before is over, whether it was ours or not.
+        var removal = entry.ChangeType is EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom;
+        if (removal && entry.Id is { Length: > 0 } gone)
+        {
+            Tell(w => w.Gone(_folder.RootId, gone));
+        }
+
         // Without a name: a removal, or the feed's own marks. Anything else without a name is not passed on as it is
         // (the engine would take the sizes in it for the item's, which are the Drive's).
         if (string.IsNullOrEmpty(entry.Name))
@@ -96,7 +104,11 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
 
         if (!_folder.Names.TryDecrypt(entry.Name, out var name))
         {
-            Foreign(entry, ForeignReason.Name);
+            // Not ours (or not this folder's at all). Its removal is nothing to count.
+            if (!removal)
+            {
+                Foreign(entry, ForeignReason.Name);
+            }
 
             return null;
         }
@@ -106,7 +118,10 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
         {
             if (!ContentFormat.TryPlainSize(encrypted, out var plain))
             {
-                Foreign(entry, ForeignReason.Size);
+                if (!removal)
+                {
+                    Foreign(entry, ForeignReason.Size);
+                }
 
                 return null;
             }
@@ -116,7 +131,14 @@ internal sealed class EncryptedEventLog : IEventLogClient<string>, IDisposable
 
         if (entry.Id is { Length: > 0 } id)
         {
-            Tell(w => w.Passed(_folder.RootId, id, content: false));
+            Tell(w =>
+            {
+                w.Passed(_folder.RootId, id, content: false);
+                if (isFolder && !removal)
+                {
+                    w.Inside(_folder.RootId, id);
+                }
+            });
         }
 
         // The paths are for the engine's log only, and are as the Drive has them: left out.

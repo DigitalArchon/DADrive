@@ -43,7 +43,7 @@
         <StackPanel IsVisible="{Binding IsStep2}" Spacing="10">
           <TextBlock Classes="h2" Text="{Binding Step2Title}" />
           <StackPanel Spacing="8" IsVisible="{Binding NamesNewFolder}">
-            <TextBlock Classes="muted wrap" Text="It is made at the top of your Drive. This name is the one thing of the folder that is not encrypted: Proton can read it, so give it a name that says nothing." />
+            <TextBlock Classes="muted wrap" Text="It is made at the top of your Drive. This name is not encrypted: Proton can read it, so give it a name that says nothing. (Of what is inside, Proton sees how many items there are, how they nest, their sizes and when they change, and no name or content.)" />
             <TextBox Text="{Binding NewFolderName}" Watermark="Name of the new folder" />
           </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding PicksDriveFolder}">

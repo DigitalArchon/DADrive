@@ -559,7 +559,7 @@ public sealed class ScreenTests
         Assert.Equal((string.Empty, false, string.Empty, false), (account.ShownCode, account.IsShowingCode, account.TypedCode, account.IsEnteringCode));
 
         // A code kept here that cannot be read: there is nothing to show, but it can be forgotten (which is the way out).
-        service.Set(FakeService.Busy() with { Records = off, Code = new CodeInfo(true, false, null, "The DA Drive code kept on this computer could not be read. Forget it on this computer, then paste it again.") });
+        service.Set(FakeService.Busy() with { Records = off, Code = new CodeInfo(true, false, null, "The DA Drive code kept on this computer could not be read. Paste it again (from another of your computers, or from where you keep it).") });
         Assert.False(account.HasCode);
         Assert.True(account.CanForgetCode);
         Assert.StartsWith("The DA Drive code kept on this computer could not be read", account.CodeProblem, StringComparison.Ordinal);

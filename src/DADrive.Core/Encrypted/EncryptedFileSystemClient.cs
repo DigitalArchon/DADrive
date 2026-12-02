@@ -61,7 +61,14 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             {
                 if (child.Id is { Length: > 0 } passed)
                 {
-                    Tell(w => w.Passed(folder.RootId, passed, content: false));
+                    Tell(w =>
+                    {
+                        w.Passed(folder.RootId, passed, content: false);
+                        if (isFolder)
+                        {
+                            w.Inside(folder.RootId, passed);
+                        }
+                    });
                 }
 
                 yield return plain;
@@ -97,6 +104,12 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         if (folder is null)
         {
             return fresh;
+        }
+
+        if (folder.Locked)
+        {
+            // Not "an item DA Drive did not make": nothing in the folder can be told from here.
+            throw LockedHere(id);
         }
 
         if (ToPlain(fresh, folder, out var reason) is { } plain)
@@ -258,10 +271,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         {
             // Nothing is said to the Drive about an item in a folder whose key is not here: whatever went there from
             // this computer would be a plain item in an encrypted folder.
-            throw new FileSystemClientException<string>(
-                "This is an encrypted folder, and this computer does not have its key (your DA Drive code opens it): nothing in it can be read or changed from here",
-                FileSystemErrorCode.UnauthorizedAccess,
-                info.Id);
+            throw LockedHere(info.Id);
         }
 
         // The path is where the item is on this computer, in plain: no part of what the Drive's client is told.
@@ -315,6 +325,11 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         return ContentFormat.TryPlainSize(onDrive.Size, out var size) ? plain.WithSize(size) : null;
     }
+
+    /// <summary>What is said of anything asked of a folder this computer cannot open.</summary>
+    internal const string LockedText = "This is an encrypted folder that this computer cannot open (it has no DA Drive code, or not the code the folder was made with): nothing in it can be read or changed from here";
+
+    internal static FileSystemClientException<string> LockedHere(string? id) => new(LockedText, FileSystemErrorCode.UnauthorizedAccess, id);
 
     internal static NodeInfo<string> Held(string? id, string? parentId, bool isFolder) =>
         (isFolder ? NodeInfo<string>.Directory() : NodeInfo<string>.File()).WithId(id).WithParentId(parentId).AsHeld();

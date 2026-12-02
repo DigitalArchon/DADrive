@@ -8,65 +8,182 @@ namespace DADrive.Core.Encrypted;
 
 /// <summary>
 /// Says which encrypted folder an item is in, for the Drive page, whose view is of the whole Drive: an item is in an
-/// encrypted folder when the folder at the top of the Drive that it is in, or under, is one.
+/// encrypted folder when a folder it is in, or under, is one.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A folder at the top is encrypted when it holds a header file. For those set up on this computer the key is at hand.
-/// For any other, the header is read and opened with the DA Drive code, if this computer has it. Without the code, or
-/// with a header the code does not open, the folder is <see cref="EncryptedFolder.Locked"/>: its items are shown held
-/// and nothing in it can be changed (anything put there from here would be a plain item in an encrypted folder).
+/// A folder is encrypted when it holds a header file, wherever on the Drive it is: encrypted folders are made at the
+/// top of the Drive only, but one moved under another folder (in Proton's web app, say) still holds encrypted items,
+/// and a plain item put into it from here is the one thing never to happen. So every folder on the way up is looked at.
+/// For those set up on this computer the key is at hand. For any other, the header is read and opened with the DA Drive
+/// code, if this computer has it. Without the code, or with a header the code does not open, the folder is
+/// <see cref="EncryptedFolder.Locked"/>: its items are shown held and nothing in it can be changed.
 /// </para>
 /// <para>
-/// What is found out about a folder (where it is, whether its top folder is encrypted) is kept for a short while only:
-/// items are moved, and folders made encrypted, by other computers at any time.
+/// A folder found encrypted stays so for this session, whatever the Drive says later, and so does every folder found
+/// inside it: one listed there under a name the folder's key encrypted, or reached from it. One found plain is looked
+/// at again after a while; a folder at the top of the Drive soon, when something is about to go into it: that is
+/// where another computer makes a folder encrypted, at any time. Where the Drive's answers do not add up, nothing is changed.
+/// </para>
+/// <para>
+/// What this cannot do: a folder never listed here since DA Drive started is placed by what the Drive says its parent
+/// is. A server that has the account's keys can say that falsely (one that has not cannot: Proton's own encryption
+/// refuses it), and have a folder inside an encrypted folder taken as plain, until the folder is met in a listing.
 /// </para>
 /// </remarks>
-internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IDisposable
+internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionWitness, IDisposable
 {
-    /// <summary>How long what was found is used to show the Drive.</summary>
-    private static readonly TimeSpan KeptFor = TimeSpan.FromMinutes(5);
+    /// <summary>How long what was found of a folder is used.</summary>
+    internal static readonly TimeSpan KeptFor = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// How long "this folder is not encrypted" is used when something is about to go to the Drive: a plain item put
-    /// into a folder that another computer has just made encrypted is the one thing never to happen.
+    /// How long "this folder at the top of the Drive is not encrypted" is used when something is about to go to the
+    /// Drive: a plain item put into a folder that another computer has just made encrypted is the one thing never to
+    /// happen. (Below the top no folder is made encrypted: one is there only by having been moved.)
     /// </summary>
-    private static readonly TimeSpan PlainKeptFor = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan TopKeptFor = TimeSpan.FromSeconds(20);
 
-    /// <summary>The most folders remembered; beyond it the oldest findings are dropped.</summary>
+    /// <summary>The most folders remembered; beyond it what was found plain is dropped.</summary>
     private const int FoldersKept = 5000;
+
+    /// <summary>The most folders remembered as inside an encrypted folder: those are not dropped for room.</summary>
+    private const int InsideKept = 200_000;
 
     private readonly IFileSystemClient<string> _drive;
     private readonly string _driveRootId;
     private readonly Func<string, EncryptedFolder?> _keptHere;
     private readonly Func<DADriveCode?> _code;
-    private readonly ConcurrentDictionary<string, (string? TopId, DateTime At)> _topOf = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (EncryptedFolder? Folder, DateTime At)> _tops = new(StringComparer.Ordinal);
+    private readonly Func<string, string?>? _insideHere;
+    private readonly TimeProvider _clock;
+
+    /// <summary>The encrypted folder (by its ID) a folder was found to be in, or none, and when. "In one" is for the session.</summary>
+    private readonly ConcurrentDictionary<string, (string? RootId, long At)> _scopeOf = new(StringComparer.Ordinal);
+
+    /// <summary>What a folder was found to be itself when it was looked at for a header, and when.</summary>
+    private readonly ConcurrentDictionary<string, (EncryptedFolder? Folder, long At)> _looked = new(StringComparer.Ordinal);
+
+    private volatile bool _closed;
 
     /// <param name="drive">Proton's client as it is, below the encryption.</param>
     /// <param name="keptHere">The key of an encrypted folder set up on this computer, by the ID of its Drive folder; null if it is not one.</param>
     /// <param name="code">The DA Drive code this computer has, if any.</param>
-    public BrowsingEncryptedFolders(IFileSystemClient<string> drive, string driveRootId, Func<string, EncryptedFolder?> keptHere, Func<DADriveCode?> code)
+    /// <param name="insideHere">The ID of the encrypted folder set up on this computer that a folder is known to be inside (from what its sync has listed); null if not known.</param>
+    /// <param name="clock">What ages are measured with: the system's steady clock unless a test gives its own.</param>
+    public BrowsingEncryptedFolders(
+        IFileSystemClient<string> drive,
+        string driveRootId,
+        Func<string, EncryptedFolder?> keptHere,
+        Func<DADriveCode?> code,
+        Func<string, string?>? insideHere = null,
+        TimeProvider? clock = null)
     {
         _drive = drive;
         _driveRootId = driveRootId;
         _keptHere = keptHere;
         _code = code;
+        _insideHere = insideHere;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public bool IsRoot(string id) =>
-        _keptHere(id) is not null || (_tops.TryGetValue(id, out var found) && found.Folder is not null);
+        _keptHere(id) is not null || (_looked.TryGetValue(id, out var found) && found.Folder is not null);
 
     /// <summary>The Drive page's view is of the whole Drive: an item it cannot place is in no encrypted folder.</summary>
     public EncryptedFolder? WhenUnknown => null;
 
-    public async ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, bool toChange, CancellationToken cancellationToken) =>
-        await TopOfAsync(folderId, toChange, cancellationToken).ConfigureAwait(false) is { } top
-            ? await EncryptedTopAsync(top, toChange, cancellationToken).ConfigureAwait(false)
-            : null;
+    public async ValueTask<EncryptedFolder?> OfChildrenAsync(string folderId, bool toChange, CancellationToken cancellationToken)
+    {
+        ThrowIfClosed();
+        if (folderId == _driveRootId)
+        {
+            return null;
+        }
+
+        var known = _scopeOf.TryGetValue(folderId, out var before) && (before.RootId is not null || Fresh(before.At, KeptFor));
+        if (known && before.RootId is { } inside && await EncryptedHereAsync(inside, KeptFor, cancellationToken).ConfigureAwait(false) is { } pinned)
+        {
+            // In an encrypted folder: for the session, whatever the Drive says of where it is now.
+            ThrowIfClosed();
+
+            return pinned;
+        }
+
+        if (known && before.RootId is null && !toChange)
+        {
+            return null;
+        }
+
+        var found = await FindAsync(folderId, toChange, cancellationToken).ConfigureAwait(false);
+        ThrowIfClosed();
+
+        // Found in an encrypted folder before, and not now (or in another): the Drive has changed its answer.
+        // Nothing goes to the Drive on the strength of that.
+        if (known && before.RootId is not null && before.RootId != found?.RootId && toChange)
+        {
+            throw Unplaceable();
+        }
+
+        Remember(folderId, found?.RootId);
+
+        return found;
+    }
+
+    /// <summary>
+    /// A folder listed inside an encrypted folder, under a name that folder's key encrypted: it is in it, for the
+    /// session. (So a folder the user comes to by opening folders is placed by what was listed, not by asking the Drive
+    /// again where it is.)
+    /// </summary>
+    void IEncryptionWitness.Inside(string rootId, string folderId)
+    {
+        if (!_closed && IsRoot(rootId))
+        {
+            Remember(folderId, rootId);
+        }
+    }
+
+    void IEncryptionWitness.Foreign(string rootId, string id, string? parentId, ForeignReason reason, bool inFolderForSure)
+    {
+        // Shown as held where it is listed; nothing is counted for the Drive page.
+    }
+
+    void IEncryptionWitness.Passed(string rootId, string id, bool content)
+    {
+    }
+
+    void IEncryptionWitness.Header(string rootId, string headerId, bool listed)
+    {
+    }
+
+    void IEncryptionWitness.Root(string rootId, string? parentId)
+    {
+    }
+
+    private void Remember(string folderId, string? rootId)
+    {
+        if (_scopeOf.Count > FoldersKept)
+        {
+            // Only what was found plain is dropped for room.
+            foreach (var (id, was) in _scopeOf)
+            {
+                if (was.RootId is null)
+                {
+                    _scopeOf.TryRemove(id, out _);
+                }
+            }
+        }
+
+        if (_scopeOf.Count >= InsideKept)
+        {
+            return;
+        }
+
+        var now = _clock.GetTimestamp();
+        _scopeOf.AddOrUpdate(folderId, (rootId, now), (_, was) => was.RootId is not null && rootId is null ? was : (rootId, now));
+    }
 
     public async ValueTask<EncryptedFolder?> OfItemAsync(string itemId, bool toChange, CancellationToken cancellationToken)
     {
+        ThrowIfClosed();
         if (itemId == _driveRootId)
         {
             return null;
@@ -81,41 +198,76 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IDisposable
     }
 
     // A folder found is not disposed of when it is dropped from here: a call that got it a moment ago may still be using it.
-    public void Dispose() => Forget();
+    public void Dispose() => Close();
 
     /// <summary>What was found out is forgotten: asked again at the next use.</summary>
     public void Forget()
     {
-        _topOf.Clear();
-        _tops.Clear();
+        _scopeOf.Clear();
+        _looked.Clear();
     }
 
-    /// <summary>The folder at the top of the Drive that this folder is, or is under; null for the Drive's own top, or a folder not under it.</summary>
-    private async ValueTask<string?> TopOfAsync(string folderId, bool toChange, CancellationToken cancellationToken)
+    /// <summary>
+    /// The code this computer has is another now: folders found locked are looked at again at their next use. What was
+    /// found encrypted stays found.
+    /// </summary>
+    public void LookAgainAtLocked()
     {
-        if (folderId == _driveRootId)
+        var longAgo = _clock.GetTimestamp() - (long)(KeptFor.TotalSeconds * 2 * _clock.TimestampFrequency);
+        foreach (var (id, was) in _looked)
         {
-            return null;
+            if (was.Folder is { Locked: true })
+            {
+                _looked.TryUpdate(id, (was.Folder, longAgo), was);
+            }
         }
+    }
 
-        // Where a folder is, is asked afresh before anything goes to the Drive: folders are moved.
-        if (!toChange && _topOf.TryGetValue(folderId, out var known) && Fresh(known.At, KeptFor))
+    /// <summary>
+    /// The session this view was of has ended: from now on it answers nothing. (A transfer still queued under the old
+    /// session would otherwise ask after the folders' keys were let go of, and be told "no encrypted folder here".)
+    /// </summary>
+    public void Close()
+    {
+        _closed = true;
+        Forget();
+    }
+
+    private void ThrowIfClosed()
+    {
+        if (_closed)
         {
-            return known.TopId;
+            throw new FileSystemClientException<string>("The session this was started in has ended", FileSystemErrorCode.Offline, null);
         }
+    }
 
-        // Up from the folder to the top of the Drive. A Drive that names folders in a circle is not followed for ever.
-        var passed = new List<string>();
+    /// <summary>
+    /// The encrypted folder this folder is, or is in: each folder from this one up to the top of the Drive is looked at
+    /// for a header, and the first that has one decides.
+    /// </summary>
+    private async ValueTask<EncryptedFolder?> FindAsync(string folderId, bool toChange, CancellationToken cancellationToken)
+    {
+        var passed = new HashSet<string>(StringComparer.Ordinal);
         var current = folderId;
-        string? top = null;
         for (var depth = 0; depth < 512; depth++)
         {
+            // Known to be one, or to be in one (set up here, or found before): wherever the Drive now says it is.
+            if (await KnownAsync(current, cancellationToken).ConfigureAwait(false) is { } known)
+            {
+                return Found(known);
+            }
+
             passed.Add(current);
             var info = await _drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(current), cancellationToken).ConfigureAwait(false);
-            if (info.ParentId == _driveRootId)
+            var atTop = info.ParentId == _driveRootId;
+            if (await EncryptedHereAsync(current, toChange && atTop ? TopKeptFor : KeptFor, cancellationToken).ConfigureAwait(false) is { } found)
             {
-                top = current;
-                break;
+                return Found(found);
+            }
+
+            if (atTop)
+            {
+                return null;
             }
 
             if (info.ParentId is not { Length: > 0 } parent || passed.Contains(parent))
@@ -123,47 +275,67 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IDisposable
                 break;
             }
 
-            if (!toChange && _topOf.TryGetValue(parent, out var above) && Fresh(above.At, KeptFor))
-            {
-                top = above.TopId;
-                break;
-            }
-
             current = parent;
         }
 
-        if (_topOf.Count > FoldersKept)
-        {
-            _topOf.Clear();
-        }
+        // Not placed: no parent, a circle, or deeper than any Drive is. Shown as it is; nothing is changed on that.
+        return toChange ? throw Unplaceable() : null;
 
-        var now = DateTime.UtcNow;
-        foreach (var folder in passed)
+        EncryptedFolder Found(EncryptedFolder folder)
         {
-            _topOf[folder] = (top, now);
-        }
+            // Every folder passed on the way up is in it too.
+            foreach (var below in passed)
+            {
+                if (below != folder.RootId)
+                {
+                    Remember(below, folder.RootId);
+                }
+            }
 
-        return top;
+            return folder;
+        }
     }
 
-    /// <summary>The encrypted folder a folder at the top of the Drive is, if it is one.</summary>
-    private async ValueTask<EncryptedFolder?> EncryptedTopAsync(string topId, bool toChange, CancellationToken cancellationToken)
+    private static FileSystemClientException<string> Unplaceable() =>
+        new("Where this folder is on the Drive could not be made out for sure, so nothing was changed in it", FileSystemErrorCode.UnauthorizedAccess, null);
+
+    /// <summary>The encrypted folder this folder is known to be, or to be in, from before.</summary>
+    private async ValueTask<EncryptedFolder?> KnownAsync(string folderId, CancellationToken cancellationToken)
     {
-        if (_keptHere(topId) is { } kept)
+        if (_keptHere(folderId) is { } kept)
+        {
+            return kept;
+        }
+
+        if (_looked.TryGetValue(folderId, out var looked) && looked.Folder is { Locked: false })
+        {
+            return looked.Folder;
+        }
+
+        var inside = _scopeOf.TryGetValue(folderId, out var scope) && scope.RootId is not null ? scope.RootId : _insideHere?.Invoke(folderId);
+
+        return inside is null || inside == folderId ? null : await EncryptedHereAsync(inside, KeptFor, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The encrypted folder this folder itself is, if it is one: it holds a header.</summary>
+    private async ValueTask<EncryptedFolder?> EncryptedHereAsync(string folderId, TimeSpan plainKeptFor, CancellationToken cancellationToken)
+    {
+        if (_keptHere(folderId) is { } kept)
         {
             return kept;
         }
 
         // A folder found encrypted stays so here, whatever the Drive shows later (a header that was hidden does not
-        // make it plain). One found plain is looked at again after a while, and soon when something is to go into it.
-        if (_tops.TryGetValue(topId, out var known) && (known.Folder is { Locked: false } || Fresh(known.At, toChange ? PlainKeptFor : KeptFor)))
+        // make it plain). One that was locked is looked at again for a header that opens; one found plain, after a while.
+        var seen = _looked.TryGetValue(folderId, out var before);
+        if (seen && (before.Folder is { Locked: false } || Fresh(before.At, before.Folder is null ? plainKeptFor : KeptFor)))
         {
-            return known.Folder;
+            return before.Folder;
         }
 
         byte[]? header = null;
         var encrypted = false;
-        await foreach (var child in _drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(topId), cancellationToken).ConfigureAwait(false))
+        await foreach (var child in _drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
         {
             if (child.IsHeld || child.Attributes.HasFlag(FileAttributes.Directory) || child.Name != FolderHeader.FileName)
             {
@@ -173,10 +345,18 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IDisposable
             encrypted = true;
             if (child.Size is >= 0 and <= 4096)
             {
-                await using var source = await _drive.OpenFileForReadingAsync(child, cancellationToken).ConfigureAwait(false);
-                using var content = new MemoryStream();
-                await source.CopyContentToAsync(content, cancellationToken).ConfigureAwait(false);
-                header = content.ToArray();
+                try
+                {
+                    // Limited whatever size the Drive gave for it.
+                    await using var source = await _drive.OpenFileForReadingAsync(child, cancellationToken).ConfigureAwait(false);
+                    using var content = new LimitedMemoryStream(4096, () => new InvalidDataException("Not a header DA Drive wrote"));
+                    await source.CopyContentToAsync(content, cancellationToken).ConfigureAwait(false);
+                    header = content.ToArray();
+                }
+                catch (InvalidDataException)
+                {
+                    // Encrypted all the same, and locked.
+                }
             }
 
             break;
@@ -199,26 +379,36 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IDisposable
             }
 
             // Locked: a key of its own that opens nothing, so everything in the folder shows as held.
-            folder = new EncryptedFolder(topId, key ?? FolderKey.New(), locked: key is null);
+            folder = key is not null
+                ? new EncryptedFolder(folderId, key)
+                : seen && before.Folder is not null ? before.Folder : new EncryptedFolder(folderId, FolderKey.New(), locked: true);
         }
-
-        // Found encrypted before and not now (its header is not shown any more): it stays what it was found to be.
-        if (folder is null && known.Folder is not null)
+        else if (seen && before.Folder is not null)
         {
-            _tops[topId] = (known.Folder, DateTime.UtcNow);
-
-            return known.Folder;
+            // Found encrypted before and not now (its header is not shown any more): it stays what it was found to be.
+            folder = before.Folder;
         }
 
-        if (_tops.Count > FoldersKept)
+        // Only what was found plain is dropped for room: what was found encrypted stays so.
+        if (_looked.Count > FoldersKept)
         {
-            _tops.Clear();
+            foreach (var (id, was) in _looked)
+            {
+                if (was.Folder is null)
+                {
+                    _looked.TryRemove(id, out _);
+                }
+            }
         }
 
-        _tops[topId] = (folder, DateTime.UtcNow);
+        // Another call may have found it encrypted meanwhile: that stands, unless this one has its key and that one had not.
+        var now = _clock.GetTimestamp();
 
-        return folder;
+        return _looked.AddOrUpdate(
+            folderId,
+            (folder, now),
+            (_, existing) => existing.Folder is not null && folder is not { Locked: false } ? (existing.Folder, now) : (folder, now)).Folder;
     }
 
-    private static bool Fresh(DateTime at, TimeSpan keptFor) => DateTime.UtcNow - at < keptFor;
+    private bool Fresh(long at, TimeSpan keptFor) => _clock.GetElapsedTime(at) < keptFor;
 }

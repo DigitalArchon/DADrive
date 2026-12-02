@@ -28,12 +28,35 @@ public abstract class EncryptedFolderSyncBase : IDisposable
             HeldChangeGrace = TimeSpan.Zero,
             StartingRetryDelay = TimeSpan.FromMilliseconds(300),
         };
-        A = new ProtonDriveHarness { Records = quick, Options = options => options with { EncryptedPlaceRecheck = TimeSpan.FromSeconds(1) } };
-        B = new ProtonDriveHarness(A.Proton) { Records = quick, Options = options => options with { EncryptedPlaceRecheck = TimeSpan.FromSeconds(1) } };
+        A = new ProtonDriveHarness { Records = quick, Options = Quick };
+        B = new ProtonDriveHarness(A.Proton) { Records = quick, Options = Quick };
         Web = new ProtonDriveHarness(A.Proton);
     }
 
     private protected static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// A folder found away from the top of the Drive is looked at again after two minutes, a header that could not be
+    /// put back after five, and a header that is in order every six hours: sooner here.
+    /// </summary>
+    private static Sync.FolderSyncOptions Quick(Sync.FolderSyncOptions options) => options with
+    {
+        EncryptedPlaceRecheck = TimeSpan.FromSeconds(1),
+        EncryptedHeaderRetry = TimeSpan.FromSeconds(1),
+        EncryptedHeaderRecheck = TimeSpan.FromSeconds(2),
+    };
+
+    /// <summary>The stand-in refuses what the test says it should, as a server that will not have it.</summary>
+    private protected static HttpResponseMessage Refusal() => new(System.Net.HttpStatusCode.UnprocessableEntity)
+    {
+        Content = new StringContent(new System.Text.Json.Nodes.JsonObject { ["Code"] = 2001, ["Error"] = "Not now" }.ToJsonString(), Encoding.UTF8, "application/json"),
+    };
+
+    private protected static bool MakesAFile(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/files", StringComparison.Ordinal);
+
+    private protected static bool Trashes(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/trash_multiple", StringComparison.Ordinal);
 
     private protected ProtonDriveHarness A { get; }
 
@@ -167,9 +190,8 @@ public sealed class EncryptedFolderSyncTests : EncryptedFolderSyncBase
             }
         }
 
-        // Nor did anything go to Proton's servers in plain on the way (it is all inside Proton's own encryption there,
-        // which is what the view above was read through).
-        Assert.DoesNotContain(A.Proton.Requests, request => request.Body is { } body && (body.Contains("TOP SECRET", StringComparison.Ordinal) || body.Contains("will.txt", StringComparison.Ordinal)));
+        // (What went to Proton's servers on the way is inside Proton's own encryption, so the requests themselves show
+        // nothing either way: the view above, read with the account's own keys, is the check.)
 
         // The other computer, with the code: the same files, in plain.
         var (b, bLocal) = await SecondComputerAsync(code, folder.RemoteFolderId);
@@ -278,14 +300,109 @@ public sealed class EncryptedFolderSyncTests : EncryptedFolderSyncBase
     }
 }
 
+public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
+{
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task A_new_encrypted_folder_that_cannot_be_finished_leaves_no_key_in_use_and_no_folder_behind()
+    {
+        var a = await A.StartServiceAsync();
+        await using var _a = a;
+        await a.CreateCodeAsync(Ct);
+        var local = Directory.CreateDirectory(A.Folder.Combine("Private on A")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "kept.txt"), Secret + "kept");
+
+        // The header cannot be written (the server refuses it): nothing may ever be encrypted with the folder's key,
+        // since the code alone could not open it again. The folder made for it is taken away again.
+        A.Proton.AnswerWith = request => MakesAFile(request) ? Refusal() : null;
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => a.AddNewEncryptedFolderAsync(local, "Private", Ct));
+        Assert.Contains("was removed again", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(a.GetState().Folders);
+        Assert.Empty(a.ShowRecoverySheet().Folders);
+        Assert.Empty(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        Assert.DoesNotContain(await a.ListDriveAsync(a.DriveRoot(), Ct), i => i.Name == "Private");
+
+        // Nor can the folder be taken away: it is left, empty and plain, and said. It is not an encrypted folder: the
+        // Drive page does not show it as one, and nothing is encrypted there with a key that was not kept.
+        A.Proton.AnswerWith = request => MakesAFile(request) || Trashes(request) ? Refusal() : null;
+        refused = await Assert.ThrowsAsync<ServiceException>(() => a.AddNewEncryptedFolderAsync(local, "Private", Ct));
+        Assert.Contains("A folder called Private may be left at the top of your Drive", refused.Message, StringComparison.Ordinal);
+        A.Proton.AnswerWith = null;
+        var left = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(i => i.Name == "Private");
+        Assert.False(left.Encrypted);
+        Assert.Empty(await a.ListDriveAsync(left.Id, Ct));
+        Assert.Empty(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        Assert.Contains("already an item called Private", (await Assert.ThrowsAsync<ServiceException>(() => a.AddNewEncryptedFolderAsync(local, "Private", Ct))).Message, StringComparison.Ordinal);
+
+        // Removed as the message says, and tried again: set up, and synced encrypted.
+        await a.TrashDriveItemAsync(left.Id, Ct);
+        var folder = await a.AddNewEncryptedFolderAsync(local, "Private", Ct);
+        Assert.True(folder.Encrypted);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        Assert.Equal(2, (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Count);
+        Assert.DoesNotContain(await web.Browser.ListAsync(folder.RemoteFolderId, Ct), i => i.Name == "kept.txt");
+        Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task Another_folders_header_served_in_a_folder_is_refused_when_the_folder_is_added()
+    {
+        // Two encrypted folders of the user's, made with the same code.
+        var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        var otherLocal = Directory.CreateDirectory(A.Folder.Combine("Other on A")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(otherLocal, "other.txt"), Secret + "other");
+        var other = await a.AddNewEncryptedFolderAsync(otherLocal, "Other", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
+        var headers = a.ShowRecoverySheet().Folders.ToDictionary(f => f.Name, f => FolderHeader.FromText(f.Header)!);
+        await a.DisposeAsync();
+
+        // The server serves the second folder's header in the first (it opens with the code, to the wrong key).
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        await web.Browser.TrashAsync((await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == FolderHeader.FileName).Id, Ct);
+        var swapped = Web.Folder.Combine(FolderHeader.FileName);
+        await File.WriteAllBytesAsync(swapped, headers["Other"], Ct);
+        await web.Browser.UploadAsync(swapped, folder.RemoteFolderId, null, Ct);
+
+        // A computer that adds the folder now would take the wrong key for it, and what it then uploads could be opened
+        // by no other computer: refused, by the items in the folder, which that key did not encrypt.
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        await b.EnterCodeAsync(code, Ct);
+        var bLocal = Directory.CreateDirectory(B.Folder.Combine("Private on B")).FullName;
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct));
+        Assert.Contains("it is another folder's header", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(b.GetState().Folders);
+        Assert.Empty(Directory.EnumerateFiles(B.Paths.VaultDirectory, "encrypted-*"));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(bLocal));
+
+        // The folder whose header it is still opens with it.
+        var otherOnB = Directory.CreateDirectory(B.Folder.Combine("Other on B")).FullName;
+        Assert.True((await b.AddExistingEncryptedFolderAsync(otherOnB, other.RemoteFolderId, "Other", Ct)).Encrypted);
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(otherOnB, "other.txt")), "the other folder's file on B");
+
+        // The first computer, started again, finds a header in its folder that gives another key, and puts its own back.
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _a = a;
+        await A.WaitUntilAsync(
+            async () => (await AsProtonSeesItAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads"))).GetValueOrDefault(FolderHeader.FileName) is { } now && now.AsSpan().SequenceEqual(headers["Private"]),
+            "the folder's own header back");
+        Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct)).Encrypted);
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "kept.txt")), "the file on B");
+    }
+}
+
 public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
 {
     [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task What_DA_Drive_did_not_make_in_the_folder_is_never_synced_and_its_card_says_so()
     {
-        var (a, aLocal, folder, _) = await FirstComputerAsync(("will.txt", Secret + "will"), ("kept.txt", Secret + "kept"));
-        await using var _a = a;
+        var (a, aLocal, folder, _) = await FirstComputerAsync(("will.txt", Secret + "will"), ("kept.txt", Secret + "kept"), (Path.Combine("Sub", "in.txt"), Secret + "in"));
+        await using var _a = new Disposal(() => a);
         var before = Snapshot(aLocal);
         var web = await Web.SignInAsync();
         await using var _web = web;
@@ -307,13 +424,41 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         var (b, bLocal) = await SecondComputerAsync(a.ShowCode(), folder.RemoteFolderId);
         await using var _b = b;
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "kept.txt")) && b.GetState().Folders.Single().EncryptionNote?.StartsWith("3 items", StringComparison.Ordinal) == true, "B has what is ours, and says what is not");
-        Assert.Equal(["kept.txt"], Snapshot(bLocal).Keys);
+        Assert.Equal(["Sub", Path.Combine("Sub", "in.txt"), "kept.txt"], Snapshot(bLocal).Keys);
 
         // The name given back on the web: ours again, synced, and one fewer on the card.
         await web.Browser.RenameAsync(will.Id, names.Encrypt("will.txt"), Ct);
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "will.txt")), "the file on B once its name is back");
         await B.WaitUntilAsync(() => b.GetState().Folders.Single().EncryptionNote?.StartsWith("2 items", StringComparison.Ordinal) == true, "two left on B's card");
         await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("2 items", StringComparison.Ordinal) == true, "two left on A's card");
+        Assert.Equal(before, Snapshot(aLocal));
+
+        // One of them removed on the web: no longer there to be counted. The card says where to look at the other.
+        var added = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == "added on the web.txt");
+        await web.Browser.TrashAsync(added.Id, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("One item", StringComparison.Ordinal) == true, "one left on A's card");
+        await B.WaitUntilAsync(() => b.GetState().Folders.Single().EncryptionNote?.StartsWith("One item", StringComparison.Ordinal) == true, "one left on B's card");
+        Assert.Contains("Proton's web app", a.GetState().Folders.Single().EncryptionNote, StringComparison.Ordinal);
+
+        // After a restart the engine does not list the folder again (it knows it), and the card still says it.
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(A.Paths.EngineStateDirectory, a.GetState().Folders.Single().Id.ToString(System.Globalization.CultureInfo.InvariantCulture), "not-ours.json")), "what is not ours written down");
+        await a.DisposeAsync();
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _again = a;
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("One item", StringComparison.Ordinal) == true, "still said after a restart");
+
+        // Something put into a folder inside it on the web, which this run of the engine has not listed: the feed
+        // gives only that folder's ID, so the Drive is asked where the folder is, once. What is made elsewhere on the
+        // Drive (the feed is the whole Drive's) is not counted.
+        var sub = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.IsFolder && item.Name != "New folder");
+        var deep = Web.Folder.Combine("deep on the web.txt");
+        await File.WriteAllTextAsync(deep, "in the clear", Ct);
+        await web.Browser.UploadAsync(deep, sub.Id, null, Ct);
+        var elsewhere = await web.Browser.CreateFolderAsync(web.RootFolderId, "Elsewhere", Ct);
+        await web.Browser.UploadAsync(deep, elsewhere, null, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().EncryptionNote?.StartsWith("2 items", StringComparison.Ordinal) == true, "the one inside counted");
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        Assert.StartsWith("2 items", a.GetState().Folders.Single().EncryptionNote, StringComparison.Ordinal);
         Assert.Equal(before, Snapshot(aLocal));
     }
 
@@ -359,10 +504,55 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task A_header_that_goes_missing_without_a_word_or_cannot_be_put_back_or_keeps_being_changed_is_said()
+    {
+        var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var kept = FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!;
+        string? Note() => a.GetState().Folders.Single().EncryptionNote;
+        async Task<byte[]?> OnDriveAsync() => (await AsProtonSeesItAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads"))).GetValueOrDefault(FolderHeader.FileName);
+
+        // The server takes the header away and says nothing of it in the feed, and refuses to have it back: the folder's
+        // card says the header is missing and could not be put back (it is looked at from time to time, not only when
+        // the feed speaks of it).
+        A.Proton.AnswerWith = request => MakesAFile(request) ? Refusal() : null;
+        A.Proton.Drive.Find((await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName).Id)!.State = FakeDrive.LinkState.Trashed;
+        await A.WaitUntilAsync(() => Note()?.Contains("header file is missing from the Drive, and DA Drive could not put this computer's copy back yet", StringComparison.Ordinal) == true, "said on the card");
+        Assert.Null(await OnDriveAsync());
+
+        // Once the server takes it: put back, and the card says that it was, and no longer that it could not be.
+        A.Proton.AnswerWith = null;
+        await A.WaitUntilAsync(async () => await OnDriveAsync() is { } now && now.AsSpan().SequenceEqual(kept), "put back");
+        await A.WaitUntilAsync(() => Note()?.Contains("DA Drive put it back from this computer's copy", StringComparison.Ordinal) == true, "said on the card");
+
+        // Something goes on replacing it (another computer with another key for the folder, or the server): put back
+        // a few times, then left, and said: two computers do not write over each other's header for ever.
+        var forged = Web.Folder.Combine(FolderHeader.FileName);
+        await File.WriteAllBytesAsync(forged, FolderHeader.Seal(DADriveCode.Parse(code)!, FolderKey.New()), Ct);
+        var forgedBytes = await File.ReadAllBytesAsync(forged, Ct);
+        for (var round = 0; Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) != true; round++)
+        {
+            Assert.True(round < 6, "DA Drive went on putting the header back");
+            var current = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
+            await web.Browser.TrashAsync(current.Id, Ct);
+            await web.Browser.UploadAsync(forged, folder.RemoteFolderId, null, Ct);
+            await A.WaitUntilAsync(
+                async () => Note()?.Contains("so it is no longer put back", StringComparison.Ordinal) == true || (await OnDriveAsync() is { } now && now.AsSpan().SequenceEqual(kept)),
+                "put back, or given up");
+        }
+
+        Assert.Equal(forgedBytes, await OnDriveAsync());
+        Assert.Contains("recovery sheet", Note(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task An_encrypted_folder_moved_away_from_the_top_of_the_Drive_is_not_synced_until_it_is_back()
     {
         var (a, aLocal, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
-        await using var _a = a;
+        await using var _a = new Disposal(() => a);
         var web = await Web.SignInAsync();
         await using var _web = web;
         var elsewhere = await web.Browser.CreateFolderAsync(web.RootFolderId, "Documents", Ct);
@@ -376,9 +566,22 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         await Task.Delay(TimeSpan.FromSeconds(5), Ct);
         Assert.Equal(2, (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Count);
 
-        // Not from the Drive page either, and a restart finds it where it is: still not synced.
+        // Not from the Drive page either.
         var refused = await Assert.ThrowsAsync<ServiceException>(() => a.MoveDriveItemAsync(folder.RemoteFolderId, elsewhere, Ct));
         Assert.Contains("stays at the top of your Drive", refused.Message, StringComparison.Ordinal);
+
+        // A restart finds it where it is: still not synced, and still looked at, so that it is noticed when it is back.
+        await a.DisposeAsync();
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _again = a;
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().Problem?.Contains("moved away from the top of your Drive", StringComparison.Ordinal) == true, "said on the card after a restart");
+        Assert.Equal(2, (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Count);
+
+        // While the Drive does not say where the folder is, it is not taken to be back.
+        A.Proton.AnswerWith = request => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/links/" + folder.RemoteFolderId, StringComparison.Ordinal) ? Refusal() : null;
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.Contains("moved away from the top of your Drive", a.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+        A.Proton.AnswerWith = null;
 
         // Back at the top: synced again, with what was made meanwhile.
         await web.Browser.MoveAsync(folder.RemoteFolderId, web.RootFolderId, Ct);
@@ -435,12 +638,28 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!));
         await a.DisposeAsync();
 
-        // A restart: the key comes from the vault, and what was made meanwhile goes up encrypted.
+        // A restart: the key comes from the vault, and what was made meanwhile goes up encrypted. A key left over in
+        // the vault, of a folder that is not on the list, is deleted.
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "while stopped.txt"), Secret + "while stopped");
+        var vaultBefore = await DADrive.Secrets.SecretVault.OpenAsync(A.Keyring, A.Paths.VaultDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        vaultBefore.Write("encrypted-0123456789abcdef0123456789abcdef", new byte[FolderHeader.Size + FolderKey.SecretSize]);
+        Assert.Equal(2, Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*").Count());
         a = await A.StartServiceAsync(signIn: false);
-        await using var _a = a;
         Assert.True(a.GetState().Folders.Single().Encrypted);
         await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("while stopped.txt")), "up, encrypted, after the restart");
+        var keptKey = Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        await a.DisposeAsync();
+
+        // The folder's key lost on this computer (the code is still here): had again from the folder's header on the
+        // Drive, as on the day the folder was added. Nothing is asked of the user, and nothing goes up in plain.
+        File.Delete(keptKey);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "without the key.txt"), Secret + "without the key");
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _a = a;
+        await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("without the key.txt")), "up, encrypted, with the key had again");
+        Assert.Null(a.GetState().Folders.Single().Problem);
+        Assert.Single(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+        Assert.Equal(FolderHeader.ToText(FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!), a.ShowRecoverySheet().Folders.Single().Header);
 
         // The server ends the session; the same account signs in again: the folder is synced as before.
         A.Proton.SessionRevoked = true;
@@ -459,7 +678,61 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         var vault = await DADrive.Secrets.SecretVault.OpenAsync(A.Keyring, A.Paths.VaultDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
         Assert.Empty(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
         Assert.Null(vault.Read("code-secret"));
-        Assert.Equal(["kept.txt", "while signed out.txt", "while stopped.txt"], Snapshot(aLocal).Keys);
+        Assert.Equal(["kept.txt", "while signed out.txt", "while stopped.txt", "without the key.txt"], Snapshot(aLocal).Keys);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task Without_its_key_and_without_a_header_that_gives_it_an_encrypted_folder_is_not_synced_and_never_as_a_plain_one()
+    {
+        var (a, aLocal, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        await a.DisposeAsync();
+
+        // The key is gone from this computer, and the code with it; the header is not on the Drive either.
+        foreach (var kept in Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"))
+        {
+            File.Delete(kept);
+        }
+
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(A.Keyring, A.Paths.VaultDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        vault.Delete("code-secret");
+        var header = A.Proton.Drive.Find((await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName).Id)!;
+        header.State = FakeDrive.LinkState.Trashed;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "would be plain.txt"), Secret + "would be plain");
+
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _a = a;
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().Problem?.Contains("neither this encrypted folder's key nor your DA Drive code", StringComparison.Ordinal) == true, "said on the card");
+
+        // Another code is not the folder's: there is nothing here to check it against but the Drive, where the header
+        // is hidden, so the folder stays as it is. Nothing went up.
+        await a.EnterCodeAsync(DADriveCode.New().ToString(), Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().Problem?.Contains("header file is not on the Drive either", StringComparison.Ordinal) == true, "said on the card");
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        Assert.Single(await web.Browser.ListAsync(folder.RemoteFolderId, Ct));
+        Assert.True(a.GetState().Folders.Single().Encrypted);
+
+        // The header back on the Drive, and a code here that does not open it: still not synced, and said.
+        header.State = FakeDrive.LinkState.Active;
+        var id = a.GetState().Folders.Single().Id;
+        await a.SetFolderPausedAsync(id, true, Ct);
+        await a.SetFolderPausedAsync(id, false, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().Problem?.Contains("does not open the folder's header", StringComparison.Ordinal) == true, "said on the card");
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
+        Assert.Single(await web.Browser.ListAsync(folder.RemoteFolderId, Ct), i => i.Name != FolderHeader.FileName);
+        Assert.Equal(["kept.txt", "would be plain.txt"], Snapshot(aLocal).Keys);
+
+        // With the folder's own code (the folder taken off the list, the wrong code forgotten, the folder added again
+        // into a folder of its own): opened, and synced encrypted.
+        await a.RemoveFolderAsync(id, Ct);
+        await a.ForgetCodeAsync(Ct);
+        await a.EnterCodeAsync(code, Ct);
+        var again = Directory.CreateDirectory(A.Folder.Combine("Private again")).FullName;
+        Assert.True((await a.AddExistingEncryptedFolderAsync(again, folder.RemoteFolderId, "Private", Ct)).Encrypted);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(again, "kept.txt")), "the file down again");
+        Assert.DoesNotContain(await web.Browser.ListAsync(folder.RemoteFolderId, Ct), i => i.Name.Contains("plain", StringComparison.Ordinal));
     }
 }
 
@@ -528,6 +801,78 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task An_encrypted_folder_moved_under_another_folder_is_still_encrypted_on_the_Drive_page_of_any_computer()
+    {
+        var (a, aLocal, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"), (Path.Combine("Inner", "deep.txt"), Secret + "deep"));
+        await using var _a = a;
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var documents = await web.Browser.CreateFolderAsync(web.RootFolderId, "Documents", Ct);
+        await web.Browser.MoveAsync(folder.RemoteFolderId, documents, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().Problem?.Contains("moved away from the top of your Drive", StringComparison.Ordinal) == true, "said on the card");
+
+        async Task<int> UploadAsync(DADriveService service, ProtonDriveHarness computer, string name, string into)
+        {
+            var source = computer.Folder.Combine(name);
+            await File.WriteAllTextAsync(source, Secret + name, Ct);
+            var id = service.StartUpload(source, into);
+            await computer.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == id && t.Status is ActivityStatus.Done or ActivityStatus.Failed), "the upload over");
+
+            return id;
+        }
+
+        async Task NothingInPlainAsync()
+        {
+            var onDrive = await AsProtonSeesItAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads"));
+            Assert.All(onDrive.Where(i => i.Key != FolderHeader.FileName), item =>
+            {
+                Assert.DoesNotContain("page", item.Key, StringComparison.Ordinal);
+                Assert.DoesNotContain(".txt", item.Key, StringComparison.Ordinal);
+                Assert.True(item.Value is null || item.Value.AsSpan().IndexOf("TOP SECRET"u8) < 0);
+            });
+        }
+
+        // Where it is synced (its key is here): on the Drive page it is what it was. Listed in plain, without its
+        // header, and what is put into it is encrypted.
+        Assert.True((await a.ListDriveAsync(documents, Ct)).Single().Encrypted);
+        Assert.Equal(["Inner", "kept.txt"], (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Select(i => i.Name).Order());
+        var inner = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "Inner").Id;
+        var first = await UploadAsync(a, A, "from the page.txt", folder.RemoteFolderId);
+        var second = await UploadAsync(a, A, "deeper from the page.txt", inner);
+        Assert.All(new[] { first, second }, id => Assert.Equal(ActivityStatus.Done, a.GetState().Transfers.Single(t => t.Id == id).Status));
+        await a.CreateDriveFolderAsync(inner, "Made on the page", Ct);
+        Assert.Equal(["Made on the page", "deep.txt", "deeper from the page.txt"], (await a.ListDriveAsync(inner, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal));
+        await NothingInPlainAsync();
+
+        // A computer that does not sync it, has never seen it at the top of the Drive, and goes straight to a folder
+        // inside it. Without the code: nothing goes in. With it: what goes in is encrypted.
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var refused = await UploadAsync(b, B, "from B without the code.txt", inner);
+        Assert.Contains("this computer cannot open", b.GetState().Transfers.Single(t => t.Id == refused).Error, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ServiceException>(() => b.CreateDriveFolderAsync(inner, "New", Ct));
+        await b.EnterCodeAsync(code, Ct);
+        var sent = await UploadAsync(b, B, "from B with the code.txt", inner);
+        Assert.Equal(ActivityStatus.Done, b.GetState().Transfers.Single(t => t.Id == sent).Status);
+        Assert.Contains("from B with the code.txt", (await b.ListDriveAsync(inner, Ct)).Select(i => i.Name));
+        Assert.DoesNotContain(FolderHeader.FileName, (await b.ListDriveAsync(folder.RemoteFolderId, Ct)).Select(i => i.Name));
+        await NothingInPlainAsync();
+
+        // Neither it nor a folder inside it is added there as a plain sync folder.
+        var bPlain = Directory.CreateDirectory(B.Folder.Combine("Plain")).FullName;
+        Assert.Contains("is an encrypted folder", (await Assert.ThrowsAsync<ServiceException>(() => b.AddFolderAsync(bPlain, folder.RemoteFolderId, "Private", Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("is inside an encrypted folder", (await Assert.ThrowsAsync<ServiceException>(() => b.AddFolderAsync(bPlain, inner, "Inner", Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(b.GetState().Folders);
+
+        // Moved back from the Drive page, as the card says: synced again, and what was put there comes down in plain.
+        await a.MoveDriveItemAsync(folder.RemoteFolderId, a.DriveRoot(), Ct);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "Inner", "from B with the code.txt")), "synced again, with what was put there meanwhile");
+        Assert.Equal(Secret + "from B with the code.txt", await File.ReadAllTextAsync(Path.Combine(aLocal, "Inner", "from B with the code.txt"), Ct));
+        Assert.True(File.Exists(Path.Combine(aLocal, "from the page.txt")));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task Without_the_folders_key_the_Drive_page_shows_it_locked_and_puts_nothing_into_it()
     {
         var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
@@ -546,7 +891,7 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
         await File.WriteAllTextAsync(file, "would go up unencrypted", Ct);
         var upload = b.StartUpload(file, folder.RemoteFolderId);
         await B.WaitUntilAsync(() => b.GetState().Transfers.Any(t => t.Id == upload && t.Status == ActivityStatus.Failed), "the upload refused");
-        Assert.Contains("does not have its key", b.GetState().Transfers.Single(t => t.Id == upload).Error, StringComparison.Ordinal);
+        Assert.Contains("this computer cannot open", b.GetState().Transfers.Single(t => t.Id == upload).Error, StringComparison.Ordinal);
         await Assert.ThrowsAsync<ServiceException>(() => b.CreateDriveFolderAsync(folder.RemoteFolderId, "New", Ct));
         Assert.Equal(2, (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Count);
 
@@ -627,4 +972,10 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
         (await service.ListDriveAsync(service.DriveRoot(), Ct)).FirstOrDefault(i => i.Name == DADriveService.RecordsFolderName) is { } records
             ? (await service.ListDriveAsync(records.Id, Ct)).Count
             : 0;
+}
+
+/// <summary>Disposes of whatever service a test has at its end: the first one started, or one started again after it.</summary>
+internal sealed class Disposal(Func<DADriveService> service) : IAsyncDisposable
+{
+    public ValueTask DisposeAsync() => service().DisposeAsync();
 }

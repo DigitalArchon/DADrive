@@ -302,6 +302,7 @@ public sealed partial class DADriveService
     private async Task ReadStartingPointAsync(ChangeRecords records, IDriveBackend backend, IReadOnlyList<SyncFolder> folders, bool turningOn, int attempt = 0)
     {
         var count = 0;
+        var withoutKey = false;
         try
         {
             await backend.WaitUntilReadyAsync(_stopping.Token).ConfigureAwait(false);
@@ -310,8 +311,18 @@ public sealed partial class DADriveService
             {
                 // An encrypted folder is read as its engine reads it: in plain, without its header, and with what
                 // DA Drive did not make there left out (it comes up held, and is no part of the starting point).
+                // One whose key is not here is not synced at all, and is left for later: it does not keep the folders
+                // after it from their starting point.
+                if (folder.Encrypted && KeptKeyOf(folder) is null)
+                {
+                    _logger.LogWarning("Encrypted sync folder {FolderId} has no key here; it is left out of the change records' starting point for now", folder.Id);
+                    withoutKey = true;
+
+                    continue;
+                }
+
                 var client = folder.Encrypted
-                    ? new EncryptedFileSystemClient(drive, new OneEncryptedFolder(KeyFor(folder, out _) ?? throw new IOException("The encrypted folder's key is not here")), null)
+                    ? new EncryptedFileSystemClient(drive, new OneEncryptedFolder(KeptKeyOf(folder)!), null)
                     : drive;
                 var pending = new Stack<string>([folder.RemoteFolderId]);
                 while (pending.TryPop(out var current))
@@ -351,6 +362,12 @@ public sealed partial class DADriveService
                 {
                     _recordsLearning.Remove(folder.Id);
                 }
+            }
+
+            if (withoutKey)
+            {
+                // Read when its key is here again: tried again like a folder that could not be read.
+                throw new IOException("An encrypted folder's key is not here");
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
@@ -1164,7 +1181,7 @@ public sealed partial class DADriveService
     private static async Task<byte[]> DownloadAsync(IFileSystemClient<string> client, NodeInfo<string> file, CancellationToken cancellationToken)
     {
         await using var source = await client.OpenFileForReadingAsync(file, cancellationToken).ConfigureAwait(false);
-        using var buffer = new LimitedMemoryStream(RecordsFormat.MaxFileBytes);
+        using var buffer = new LimitedMemoryStream(RecordsFormat.MaxFileBytes, () => new RecordsFileException("A record file larger than any DA Drive writes"));
         await source.CopyContentToAsync(buffer, cancellationToken).ConfigureAwait(false);
 
         return buffer.ToArray();
@@ -1259,43 +1276,5 @@ public sealed partial class DADriveService
 
         public Task<IReadOnlySet<PhotoTag>> GetPhotoTagsAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlySet<PhotoTag>>(new HashSet<PhotoTag>());
-    }
-
-    /// <summary>A memory stream that refuses to grow past a limit: a record file the server makes huge is not read whole.</summary>
-    private sealed class LimitedMemoryStream(int limit) : MemoryStream
-    {
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            Check(count);
-            base.Write(buffer, offset, count);
-        }
-
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            Check(buffer.Length);
-            base.Write(buffer);
-        }
-
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        {
-            Check(count);
-
-            return base.WriteAsync(buffer, offset, count, cancellationToken);
-        }
-
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            Check(buffer.Length);
-
-            return base.WriteAsync(buffer, cancellationToken);
-        }
-
-        private void Check(int count)
-        {
-            if (Length + count > limit)
-            {
-                throw new RecordsFileException("A record file larger than any DA Drive writes");
-            }
-        }
     }
 }

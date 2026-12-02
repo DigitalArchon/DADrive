@@ -148,7 +148,7 @@ internal sealed class EngineHarness : IAsyncDisposable
     public async Task StartAgentAsync()
     {
         var sync = new FolderSync(
-            new SyncFolder(1, LocalRoot, _rootFolderId, Drive.RootId, "sync"),
+            new SyncFolder(1, LocalRoot, _rootFolderId, Drive.RootId, "sync", Encrypted: EncryptionKey is not null),
             new TestDriveBackend(Drive),
             Gate,
             () => JournalOn ? Journal : null,

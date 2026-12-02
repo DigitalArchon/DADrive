@@ -487,7 +487,7 @@ public sealed class EncryptionLayerTests : IDisposable
         }
     }
 
-    private sealed record Upload(NodeInfo<string> Info, string? TempFileName, long SizeTold)
+    internal sealed record Upload(NodeInfo<string> Info, string? TempFileName, long SizeTold)
     {
         public byte[] Content { get; set; } = [];
 
@@ -505,7 +505,7 @@ public sealed class EncryptionLayerTests : IDisposable
     }
 
     /// <summary>A stand-in for Proton's client: holds items by folder, checks what it is told against them, keeps what it is sent.</summary>
-    private sealed class Drive() : FileSystemClientDecoratorBase<string>(DispatchProxy.Create<IFileSystemClient<string>, NotScripted>())
+    internal sealed class Drive() : FileSystemClientDecoratorBase<string>(DispatchProxy.Create<IFileSystemClient<string>, NotScripted>())
     {
         private readonly Dictionary<string, List<NodeInfo<string>>> _children = [];
         private int _made;
@@ -779,7 +779,7 @@ public sealed class EncryptionLayerTests : IDisposable
     }
 
     /// <summary>Anything the tests do not script is not expected to be asked.</summary>
-    private class NotScripted : DispatchProxy
+    internal class NotScripted : DispatchProxy
     {
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
             throw new NotSupportedException(targetMethod?.Name);

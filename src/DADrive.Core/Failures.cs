@@ -27,7 +27,8 @@ internal static class Failures
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
 
         // Encrypted folders (the layer and the guard): what the user can do something about.
-        "This is an encrypted folder, and this computer does not have its key (your DA Drive code opens it): nothing in it can be read or changed from here",
+        Encrypted.EncryptedFileSystemClient.LockedText,
+        "Where this folder is on the Drive could not be made out for sure, so nothing was changed in it",
         "An item cannot be moved into or out of an encrypted folder: it would be left in the wrong form there",
         "This is an encrypted folder, which is synced only as a sync folder of its own",
         "marks an encrypted folder for DA Drive on every computer: it is not uploaded from a sync folder that is not encrypted",

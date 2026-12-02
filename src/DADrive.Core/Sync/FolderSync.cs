@@ -54,6 +54,12 @@ public sealed record FolderSyncOptions
 
     /// <summary>How long after an encrypted folder was found moved away from the top of the Drive it is looked at again; two minutes if not given.</summary>
     public TimeSpan? EncryptedPlaceRecheck { get; init; }
+
+    /// <summary>How often an encrypted folder's header on the Drive is looked at with no reason to; six hours if not given.</summary>
+    public TimeSpan? EncryptedHeaderRecheck { get; init; }
+
+    /// <summary>How long after a header could not be looked at or put back it is tried again, and how soon a header put back is looked at; five minutes if not given.</summary>
+    public TimeSpan? EncryptedHeaderRetry { get; init; }
 }
 
 /// <summary>
@@ -191,6 +197,12 @@ public sealed class FolderSync : IAsyncDisposable
         // it out of an encrypted folder found inside it.
         var driveFiles = _backend.FileSystemClients;
         var driveEvents = _backend.EventLogClients;
+        if (_folder.Encrypted != (Encrypted is not null) || (Encrypted is not null && Encrypted.RootId != _folder.RemoteFolderId) || Encrypted is { Locked: true })
+        {
+            // Never the one for the other: a folder set up as encrypted is not synced as a plain one, whoever asks.
+            throw new InvalidOperationException("A sync folder set up as encrypted is synced with its own key, and no other folder with one");
+        }
+
         if (Encrypted is { } encrypted)
         {
             driveFiles = new EncryptedFileSystemClientFactory(driveFiles, new OneEncryptedFolder(encrypted), EncryptionWitness);

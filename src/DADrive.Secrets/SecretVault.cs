@@ -256,6 +256,32 @@ public sealed class SecretVault
     }
 
     /// <summary>
+    /// Deletes every item whose name starts with <paramref name="prefix"/> but those named in <paramref name="except"/>:
+    /// what is left over of a kind, of things that are no longer there.
+    /// </summary>
+    /// <returns>How many were deleted.</returns>
+    public int DeleteAllBut(string prefix, IReadOnlyCollection<string> except)
+    {
+        if (!Directory.Exists(_directory))
+        {
+            return 0;
+        }
+
+        var kept = except.Select(PathOf).ToHashSet(StringComparer.Ordinal);
+        var deleted = 0;
+        foreach (var file in Directory.GetFiles(_directory, "*.bin"))
+        {
+            if (Path.GetFileNameWithoutExtension(file).StartsWith(prefix, StringComparison.Ordinal) && !kept.Contains(file))
+            {
+                File.Delete(file);
+                deleted++;
+            }
+        }
+
+        return deleted;
+    }
+
+    /// <summary>
     /// A 256-bit key of its own for one purpose (such as the change journal), kept in the vault and made on
     /// first use. Deleting the item (<see cref="Delete"/>) makes whatever was encrypted with it unreadable.
     /// </summary>

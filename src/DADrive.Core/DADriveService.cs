@@ -2023,6 +2023,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (_folders.AccountId is { } owner && owner != backend.AccountId)
         {
             var count = _folders.Folders.Count;
+            var encrypted = _folders.Folders.Any(f => f.Encrypted);
             foreach (var folder in _folders.Folders)
             {
                 DeleteEngineState(folder.Id);
@@ -2033,6 +2034,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             _accountNotice = count == 0 ? null : count == 1
                 ? "This is not the account the sync folder was set up with, so it was taken off the list. Its files are untouched."
                 : $"This is not the account the {count} sync folders were set up with, so they were taken off the list. Their files are untouched.";
+            if (encrypted)
+            {
+                // As at a sign-out: nothing of the other account's stays in use here.
+                _accountNotice += " The other account's DA Drive code and the keys of its encrypted folders are not kept on this computer any more: those folders open with the code you kept elsewhere, signed in to that account.";
+            }
+
             _logger.LogWarning("Signed in to another account; {Count} sync folders taken off the list", count);
         }
         else if (_folders.AccountId is null)
@@ -2258,6 +2265,20 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _backendReady = false;
                     _storage = null;
                     _signInError = reason;
+
+                    // The session is over: nothing more goes to or comes from the Drive under it. (The transfers stay
+                    // listed, as stopped.)
+                    foreach (var cancel in _transferCancels.Values)
+                    {
+                        try
+                        {
+                            cancel.Cancel();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // Over already.
+                        }
+                    }
                 }
 
                 try
@@ -2423,12 +2444,15 @@ public sealed partial class DADriveService : IAsyncDisposable
         EncryptedFolder? encrypted = null;
         if (folder.Encrypted)
         {
-            encrypted = KeyFor(folder, out var keyProblem);
+            (encrypted, var keyProblem) = await KeyForAsync(folder, backend, cancellationToken).ConfigureAwait(false);
             var problem = keyProblem ?? await EncryptedPlaceProblemAsync(folder, backend, cancellationToken).ConfigureAwait(false);
             if (encrypted is null || problem is not null)
             {
                 return new PreparedEngine(folder, null, null, Started: false, InPlace: true, null, problem);
             }
+
+            var stateDirectory = Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            TakeUpNotOurs(folder, syncedBefore: Directory.Exists(stateDirectory) && Directory.EnumerateFileSystemEntries(stateDirectory).Any(entry => !entry.StartsWith(NotOursFile(folder.Id), StringComparison.Ordinal)));
         }
 
         // Read and decrypted outside the lock, which the state is read under (called holding _changes, so no other

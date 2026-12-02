@@ -46,7 +46,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
     public string RemoveQuestion => Info.Encrypted
-        ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key; your DA Drive code opens the folder again, here or anywhere."
+        ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both."
         : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
 
     public string PauseLabel => Info.Paused ? "Resume" : "Pause";
@@ -278,10 +278,10 @@ public sealed partial class FoldersViewModel : PageViewModel
                 PreviewProblem = null;
                 PreviewText = Kind == FolderKind.NewEncrypted
                     ? $"A new folder \"{DisplayText.Name(NewFolderName.Trim())}\" is made at the top of your Drive, and everything in the local folder goes up into it encrypted, with a key Proton never has. "
-                        + "Proton still sees the folder's own name, how many items it holds, how they nest, their sizes and when they change; it sees no name and no content inside it, and its own apps cannot open anything there.\n\n"
+                        + "Proton still sees the folder's own name, how many items it holds, how they nest, their sizes, roughly how long their names are, which of them have the same name, and when they change; it sees no name and no content inside it, and its own apps cannot open anything there.\n\n"
                         + "Opening the folder takes your DA Drive code. Keep the code and the recovery sheet (Account, DA Drive code) somewhere safe: without the code, nobody can open the folder, Proton included."
                     : $"\"{DisplayText.Name(Picker.CurrentName)}\" is opened with your DA Drive code and synced here in plain: its files are decrypted as they come down, and what you put in the local folder goes up encrypted.\n\n"
-                        + "It must be an encrypted folder another of your computers made, at the top of your Drive. If your code does not open it, it is not added.";
+                        + "It must be an encrypted folder another of your computers made, at the top of your Drive. If your code does not open it, it is not added. Choose a local folder that is empty: files already in it are not matched with the ones on the Drive, and would be kept beside them under another name.";
                 CanAdd = true;
             }
         }

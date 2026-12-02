@@ -77,7 +77,22 @@ public sealed partial class DADriveService
                 throw new ServiceException("This computer already has a DA Drive code, and it is not this one. If this is the one your other computers use, forget the one here first.");
             }
 
+            // The encrypted folders set up here are locked with a code: one that does not open their headers is not
+            // theirs, and the recovery sheet would pair it with headers it does not open.
+            ThrowIfNotTheCodeOfFoldersHere(code);
             KeepCode(code, backend);
+
+            // An encrypted folder that was not synced for want of the code (or of its key, which the code gets back) is now.
+            List<Configuration.SyncFolder> waiting;
+            lock (_lock)
+            {
+                waiting = [.. _folders.Folders.Where(f => f.Encrypted && !f.Paused && !_engines.ContainsKey(f.Id))];
+            }
+
+            foreach (var folder in waiting)
+            {
+                await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -179,7 +194,7 @@ public sealed partial class DADriveService
             _logger.LogWarning("The DA Drive code kept here could not be read: {ExceptionType}", ex.GetType().Name);
             lock (_lock)
             {
-                _codeProblem = "The DA Drive code kept on this computer could not be read. Forget it on this computer, then paste it again.";
+                _codeProblem = "The DA Drive code kept on this computer could not be read. Paste it again (from another of your computers, or from where you keep it).";
             }
         }
     }
@@ -278,7 +293,7 @@ public sealed partial class DADriveService
             _codeProblem = null;
 
             // What the Drive page found locked for want of the code is looked at again.
-            _browsing?.Forget();
+            _browsing?.LookAgainAtLocked();
         }
     }
 
