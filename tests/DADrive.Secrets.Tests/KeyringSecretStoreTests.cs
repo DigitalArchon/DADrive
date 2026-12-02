@@ -103,12 +103,29 @@ public sealed class KeyringSecretStoreTests
 
         SilentBus.EnsureListening(HangingBusSocket!);
 
-        var store = new KeyringSecretStore("test", NullLogger.Instance, TimeSpan.FromSeconds(3));
+        // Two minutes are given to a keyring that is there and asks the user something; one that is not there at all is
+        // not waited on for them (nor for the 25 seconds the session bus takes to give up starting one).
+        var store = new KeyringSecretStore("test", NullLogger.Instance, TimeSpan.FromMinutes(2), serviceLimit: TimeSpan.FromSeconds(3));
         var start = Stopwatch.GetTimestamp();
 
-        await Assert.ThrowsAsync<SecretStoreUnavailableException>(() => store.LookupAsync("item", Ct));
+        var refused = await Assert.ThrowsAsync<SecretStoreUnavailableException>(() => store.LookupAsync("item", Ct));
 
         Assert.InRange(Stopwatch.GetElapsedTime(start).TotalSeconds, 2.5, 8);
+        Assert.Equal(KeyringProblem.NoService, refused.Problem);
+    }
+
+    [Theory]
+    [InlineData("Object does not exist at path “/org/freedesktop/secrets/collection/login”", KeyringProblem.NoKeyringYet)]
+    [InlineData("The name org.freedesktop.secrets was not provided by any .service files", KeyringProblem.NoService)]
+    [InlineData("Cannot autolaunch D-Bus without X11 $DISPLAY", KeyringProblem.NoService)]
+    [InlineData("Could not connect: No such file or directory", KeyringProblem.NoService)]
+    [InlineData("The prompt was dismissed", KeyringProblem.Other)]
+    [InlineData(null, KeyringProblem.Other)]
+    public void What_the_keyring_says_is_sorted_into_what_the_user_can_do_about_it(string? said, KeyringProblem problem)
+    {
+        // The first is what a desktop that never had a keyring said on a real computer, when its question about
+        // making one could not be shown.
+        Assert.Equal(problem, KeyringSecretStore.ProblemOf(said));
     }
 
     [Fact]

@@ -24,7 +24,10 @@
       </Border>
 
       <Border Classes="attention" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}">
-        <TextBlock Classes="wrap" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
+        <StackPanel Spacing="10">
+          <TextBlock Classes="wrap" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
+          <Button Content="Try the keyring again" Command="{Binding RetryKeyringCommand}" IsVisible="{Binding CanRetryKeyring}" HorizontalAlignment="Left" />
+        </StackPanel>
       </Border>
 
       <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding Starting}">

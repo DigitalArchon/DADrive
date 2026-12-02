@@ -2,6 +2,7 @@
 
 using System.Security.Cryptography;
 using DADrive.Ipc;
+using DADrive.Secrets;
 
 namespace DADrive.Core.Tests;
 
@@ -71,6 +72,68 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.False(service.GetState().Account.Starting);
         Assert.False(service.GetState().Account.SignInInProgress);
         await Assert.ThrowsAsync<ServiceException>(() => service.BeginSignInAsync());
+    }
+
+    [Fact]
+    public async Task Without_a_keyring_it_says_why_in_plain_words_and_tries_again_only_when_asked()
+    {
+        // A sign-in made while the keyring worked, kept in the vault.
+        await using (await _drive.StartServiceAsync())
+        {
+        }
+
+        // The next start finds no keyring to use (seen on a real desktop that never had one, with its question about
+        // making one closed): signed out, and told why and what goes without it, in words of DA Drive's own.
+        _drive.Keyring.Unavailable = KeyringProblem.NoKeyringYet;
+        await using var service = _drive.CreateService();
+        await service.StartAsync(Ct);
+        var state = service.GetState();
+        Assert.False(state.Account.SignedIn);
+        Assert.True(state.Account.KeyringUnavailable);
+        Assert.Contains("no keyring to keep secrets in yet", state.Problem, StringComparison.Ordinal);
+        Assert.Contains("encrypted folders and change records cannot be used", state.Problem, StringComparison.Ordinal);
+        Assert.Contains("Try the keyring again", state.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("/org/freedesktop", state.Problem, StringComparison.Ordinal);
+
+        // It is not tried again by itself: each try can put a question on the user's screen.
+        var asks = _drive.Keyring.Asks;
+        Assert.Throws<ServiceException>(() => service.ShowCode());
+        Assert.Equal(asks, _drive.Keyring.Asks);
+
+        // Asked while it still does not work: tried once more, and said again.
+        await service.RetryKeyringAsync();
+        await _drive.WaitUntilAsync(() => !service.GetState().Account.Starting, "tried again");
+        Assert.True(service.GetState().Account.KeyringUnavailable);
+        Assert.True(_drive.Keyring.Asks > asks);
+
+        // The keyring is put right, and tried again: the vault opens, the sign-in kept there is resumed without the
+        // browser, and nothing is said any more.
+        _drive.Keyring.Unavailable = null;
+        await service.RetryKeyringAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "the stored sign-in resumed");
+        state = service.GetState();
+        Assert.False(state.Account.KeyringUnavailable);
+        Assert.Null(state.Problem);
+        Assert.True((await service.CreateCodeAsync(Ct)).Length >= 32, "a code can be made again");
+        Assert.Contains("in use already", (await Assert.ThrowsAsync<ServiceException>(() => service.RetryKeyringAsync())).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_sign_in_made_without_the_keyring_is_not_moved_into_it()
+    {
+        _drive.Keyring.Unavailable = KeyringProblem.NoService;
+        await using var service = await _drive.StartServiceAsync();
+        Assert.Contains("No keyring answered in this desktop session", service.GetState().Problem, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ServiceException>(() => service.CreateCodeAsync(Ct));
+
+        // Signed in (held in memory): the keyring is tried again only after signing out.
+        _drive.Keyring.Unavailable = null;
+        Assert.Contains("Sign out first", (await Assert.ThrowsAsync<ServiceException>(() => service.RetryKeyringAsync())).Message, StringComparison.Ordinal);
+        await service.SignOutAsync(Ct);
+        await service.RetryKeyringAsync();
+        await _drive.WaitUntilAsync(() => !service.GetState().Account.Starting && !service.GetState().Account.KeyringUnavailable, "the keyring in use");
+        Assert.False(service.GetState().Account.SignedIn);
+        Assert.Null(service.GetState().Problem);
     }
 
     [Fact]

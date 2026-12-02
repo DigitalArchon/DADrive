@@ -56,6 +56,10 @@ internal static unsafe partial class LibSecret
     [LibraryImport(Secret, EntryPoint = "secret_password_clearv_sync")]
     public static partial int ClearSync(nint schema, nint attributes, nint cancellable, GError** error);
 
+    /// <summary>The keyring's service, connected to (and started, where the session can start it); 0 with an error if there is none.</summary>
+    [LibraryImport(Secret, EntryPoint = "secret_service_get_sync")]
+    public static partial nint ServiceGetSync(int flags, nint cancellable, GError** error);
+
     /// <summary>Overwrites and frees a password returned by libsecret.</summary>
     [LibraryImport(Secret, EntryPoint = "secret_password_free")]
     public static partial void PasswordFree(nint password);

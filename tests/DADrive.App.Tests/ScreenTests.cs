@@ -171,7 +171,23 @@ public sealed class ScreenTests
 
         Assert.True(model.ShowWelcome);
         Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text?.Contains("keyring could not be used", StringComparison.Ordinal) == true);
-        await Task.CompletedTask;
+
+        // Nothing offers to try a keyring again when that is not what is wrong.
+        Button? TryAgain() => window.GetVisualDescendants().OfType<Button>().SingleOrDefault(button => button.IsEffectivelyVisible && Equals(button.Content, "Try the keyring again"));
+        Assert.Null(TryAgain());
+
+        // The keyring could not be used: it can be tried again, from here, and is while the user waits.
+        service.Set(FakeService.SignedOut() with { Problem = "No keyring answered in this desktop session.", Account = FakeService.SignedOut().Account with { KeyringUnavailable = true } });
+        Headless.Settle();
+        Headless.Screenshot(window, "01c-no-keyring");
+        Assert.NotNull(TryAgain());
+        await model.Welcome.RetryKeyringCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.RetryKeyring, service.Calls[^1].Method);
+
+        service.Set(FakeService.SignedOut() with { Account = FakeService.SignedOut().Account with { KeyringUnavailable = true, Starting = true } });
+        Headless.Settle();
+        Assert.Null(TryAgain());
+        Assert.False(model.Welcome.CanSignIn);
     });
 
     [Fact]

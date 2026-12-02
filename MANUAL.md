@@ -47,9 +47,15 @@ without being asked; it is where trust in the server matters most.
 - A Linux desktop with a keyring: GNOME Keyring (GNOME, Cinnamon and others) or KDE Wallet.
   DA Drive keeps its secrets encrypted, with the key in the keyring. Without a keyring it
   cannot keep you signed in, and encrypted folders and change records cannot be used (their
-  code is kept there); it says so on the first screen. A remote desktop session (xrdp, for
-  one) may have no keyring of its own even where the computer's own desktop has one: start
-  DA Drive in the computer's own session.
+  code is kept there). The first screen says so, and why as far as DA Drive can tell: no
+  keyring answered in the session (given ten seconds), there is no keyring to keep secrets in
+  yet (the desktop's question about making or unlocking one was closed, or could not be shown
+  because the screen was locked), or its question went unanswered for two minutes. **Try the
+  keyring again** on that screen tries once more, and resumes a sign-in kept from before;
+  DA Drive does not try by itself, as each try can put a question on your screen. If you
+  signed in without the keyring, sign out first. A remote desktop session (xrdp, for one) may
+  have no keyring of its own even where the computer's own desktop has one: start DA Drive in
+  the computer's own session.
 - Sync folders on **ext4 or btrfs**. DA Drive refuses folders on other file systems: it
   relies on file IDs and change notifications that it has tested on these two.
 - It is built and tested for Linux Mint and CachyOS first.

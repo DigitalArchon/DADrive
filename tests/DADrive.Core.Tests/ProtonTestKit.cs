@@ -23,8 +23,20 @@ internal sealed class MemoryKeyring : ISecretStore
     /// <summary>Completed once a lookup is waiting on <see cref="Locked"/>.</summary>
     public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>When set, the keyring cannot be used at all, for this reason (no keyring in the session, say).</summary>
+    public KeyringProblem? Unavailable { get; set; }
+
+    /// <summary>How many times the keyring was asked for something: each time can put a question on the user's screen.</summary>
+    public int Asks { get; private set; }
+
     public async Task<string?> LookupAsync(string name, CancellationToken cancellationToken)
     {
+        Asks++;
+        if (Unavailable is { } problem)
+        {
+            throw new SecretStoreUnavailableException("Object does not exist at path “/org/freedesktop/secrets/collection/login”", problem);
+        }
+
         if (Locked is { } locked)
         {
             Asked.TrySetResult();

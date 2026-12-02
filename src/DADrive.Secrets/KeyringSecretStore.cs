@@ -6,13 +6,36 @@ using DADrive.Secrets.Interop;
 
 namespace DADrive.Secrets;
 
+/// <summary>Why the keyring could not be used, as far as it can be told: for saying it to the user in words that help.</summary>
+public enum KeyringProblem
+{
+    /// <summary>Refused, or failed, in a way not told apart; the exception's message has what the keyring said.</summary>
+    Other,
+
+    /// <summary>The library that speaks to the keyring (libsecret) is not on this computer.</summary>
+    NotInstalled,
+
+    /// <summary>Nothing answered for the keyring in this desktop session.</summary>
+    NoService,
+
+    /// <summary>There is no keyring to keep secrets in, and none was made (the desktop's question was closed, or could not be shown).</summary>
+    NoKeyringYet,
+
+    /// <summary>The keyring is there and did not answer in time: usually its question to the user (unlock it?) went unanswered.</summary>
+    NoAnswer,
+}
+
 /// <summary>The keyring could not be used: none running, locked and not unlocked in time, refused, or no answer.</summary>
 public sealed class SecretStoreUnavailableException : Exception
 {
-    public SecretStoreUnavailableException(string message)
+    public SecretStoreUnavailableException(string message, KeyringProblem problem = KeyringProblem.Other)
         : base(message)
     {
+        Problem = problem;
     }
+
+    /// <summary>What kind of failure it was. The message is for the log; this is for what the user is told.</summary>
+    public KeyringProblem Problem { get; }
 }
 
 /// <summary>Keeps short secrets in a store that protects them at rest.</summary>
@@ -57,19 +80,36 @@ public sealed class KeyringSecretStore : ISecretStore
     /// <summary>How long a call that may need the user (to unlock the keyring) is given.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// How long the keyring is given to be there at all, before anything is asked of it. A keyring that is running
+    /// answers this at once; where none is, the session bus would otherwise be waited on for 25 seconds while it
+    /// tries to start one (a remote desktop session, for one, whose bus cannot).
+    /// </summary>
+    public static readonly TimeSpan ServiceLimit = TimeSpan.FromSeconds(10);
+
     /// <summary>How long a call that timed out is given to stop after being cancelled, before it is let go of.</summary>
     private static readonly TimeSpan CancelGrace = TimeSpan.FromSeconds(2);
 
     private readonly string _profile;
     private readonly TimeSpan _timeout;
+    private readonly TimeSpan _serviceLimit;
     private readonly ILogger _logger;
 
+    /// <summary>The keyring has been found to be there: it is not asked again whether it is.</summary>
+    private volatile bool _serviceSeen;
+
     /// <param name="profile">Separates independent sets of secrets, such as test runs from real use.</param>
-    public KeyringSecretStore(string profile, ILogger logger, TimeSpan? timeout = null)
+    /// <param name="serviceLimit">How long the keyring is given to be there at all; <see cref="ServiceLimit"/> if not given, and never more than <paramref name="timeout"/>.</param>
+    public KeyringSecretStore(string profile, ILogger logger, TimeSpan? timeout = null, TimeSpan? serviceLimit = null)
     {
         _profile = profile;
         _logger = logger;
         _timeout = timeout ?? DefaultTimeout;
+        _serviceLimit = serviceLimit ?? ServiceLimit;
+        if (_serviceLimit > _timeout)
+        {
+            _serviceLimit = _timeout;
+        }
     }
 
     public Task<string?> LookupAsync(string name, CancellationToken cancellationToken)
@@ -114,24 +154,59 @@ public sealed class KeyringSecretStore : ISecretStore
 
     private static nint Utf8(string value) => Marshal.StringToCoTaskMemUTF8(value);
 
-    private Task<string?> RunAsync(string operation, string name, Call call, CancellationToken cancellationToken)
+    /// <summary>Connects to the keyring's service, nothing more: answered at once by a keyring that is running.</summary>
+    private static unsafe Call ServiceCall() => (_, _, cancellable, error) =>
+    {
+        var service = LibSecret.ServiceGetSync(0, cancellable, error);
+        if (service == 0)
+        {
+            return null;
+        }
+
+        LibSecret.ObjectUnref(service);
+
+        return string.Empty;
+    };
+
+    private async Task<string?> RunAsync(string operation, string name, Call call, CancellationToken cancellationToken)
     {
         if (!LibSecret.IsAvailable())
         {
-            throw new SecretStoreUnavailableException("libsecret is not installed, so the desktop keyring cannot be used");
+            throw new SecretStoreUnavailableException("libsecret is not installed, so the desktop keyring cannot be used", KeyringProblem.NotInstalled);
         }
 
+        if (!_serviceSeen)
+        {
+            // First, and with a shorter limit, whether a keyring is there at all: the calls after it wait much longer,
+            // for the user to answer the keyring's question.
+            try
+            {
+                await WaitAsync(Start(string.Empty, ServiceCall()), "reach", _serviceLimit, KeyringProblem.NoService, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SecretStoreUnavailableException ex) when (ex.Problem == KeyringProblem.Other)
+            {
+                throw new SecretStoreUnavailableException(ex.Message, KeyringProblem.NoService);
+            }
+
+            _serviceSeen = true;
+        }
+
+        return await WaitAsync(Start(name, call), operation, _timeout, KeyringProblem.NoAnswer, cancellationToken).ConfigureAwait(false);
+    }
+
+    private KeyringWork Start(string name, Call call)
+    {
         var work = new KeyringWork(_profile, name, call);
         var thread = new Thread(work.Run) { IsBackground = true, Name = "dadrive-keyring" };
         thread.Start();
 
-        return WaitAsync(work, operation, cancellationToken);
+        return work;
     }
 
-    private async Task<string?> WaitAsync(KeyringWork work, string operation, CancellationToken cancellationToken)
+    private async Task<string?> WaitAsync(KeyringWork work, string operation, TimeSpan limit, KeyringProblem whenNoAnswer, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_timeout);
+        timeout.CancelAfter(limit);
 
         try
         {
@@ -156,11 +231,43 @@ public sealed class KeyringSecretStore : ISecretStore
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            throw new SecretStoreUnavailableException($"The keyring did not answer within {_timeout.TotalSeconds:F0} seconds");
+            throw new SecretStoreUnavailableException($"The keyring did not answer within {limit.TotalSeconds:F0} seconds", whenNoAnswer);
         }
     }
 
     private unsafe delegate string? Call(nint schema, nint attributes, nint cancellable, LibSecret.GError** error);
+
+    /// <summary>
+    /// What a refusal means, from what the keyring's library says of it. Its words are all there is to go by: the two
+    /// cases told apart here are the ones a user can do something about.
+    /// </summary>
+    internal static KeyringProblem ProblemOf(string? message)
+    {
+        if (message is null)
+        {
+            return KeyringProblem.Other;
+        }
+
+        // No keyring to store in: the default one ("login") does not exist, and making it needed a question to the
+        // user that was closed or could not be shown. (libsecret reports the missing collection's path.)
+        if (message.Contains("/org/freedesktop/secrets/collection/", StringComparison.Ordinal) && message.Contains("does not exist", StringComparison.OrdinalIgnoreCase))
+        {
+            return KeyringProblem.NoKeyringYet;
+        }
+
+        // Nothing provides the keyring's name on the bus, or there is no bus.
+        if (message.Contains("org.freedesktop.secrets", StringComparison.Ordinal)
+            || message.Contains("ServiceUnknown", StringComparison.Ordinal)
+            || message.Contains("NameHasNoOwner", StringComparison.Ordinal)
+            || message.Contains("Could not connect", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("Cannot autolaunch D-Bus", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("Error spawning command line", StringComparison.OrdinalIgnoreCase))
+        {
+            return KeyringProblem.NoService;
+        }
+
+        return KeyringProblem.Other;
+    }
 
     /// <summary>
     /// One keyring call and everything native it needs. It owns that memory and frees it itself when the call
@@ -242,7 +349,7 @@ public sealed class KeyringSecretStore : ISecretStore
                 {
                     var message = error->Message is null ? "unknown error" : Marshal.PtrToStringUTF8((nint)error->Message);
                     LibSecret.ErrorFree(error);
-                    _completion.TrySetException(new SecretStoreUnavailableException($"The keyring refused the request: {message}"));
+                    _completion.TrySetException(new SecretStoreUnavailableException($"The keyring refused the request: {message}", ProblemOf(message)));
 
                     return;
                 }

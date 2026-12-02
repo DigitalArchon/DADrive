@@ -256,6 +256,110 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>The keyring could not be used when the vault was last opened: it can be tried again (<see cref="RetryKeyringAsync"/>).</summary>
+    private volatile bool _keyringUnavailable;
+
+    /// <summary>Opens the vault, whose key is in the desktop keyring; without it, says why in words that tell the user what to do.</summary>
+    private async Task OpenVaultAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            _vault = await SecretVault.OpenAsync(_keyring, _paths.VaultDirectory, _logger, cancellationToken).ConfigureAwait(false);
+            _keyringUnavailable = false;
+            _problem = null;
+        }
+        catch (VaultKeyMissingException ex)
+        {
+            _problem = "The keyring has no key for the sign-in stored on this computer. Sign in again to start afresh.";
+            _logger.LogWarning("The vault could not be opened: {ExceptionType}", ex.GetType().Name);
+        }
+        catch (SecretStoreUnavailableException ex)
+        {
+            _keyringUnavailable = true;
+            _problem = KeyringProblemText(ex.Problem);
+
+            // What the keyring's library said goes to the log, not to the user: it is not written for them.
+            _logger.LogWarning("The vault could not be opened: the keyring could not be used ({Problem}): {Said}", ex.Problem, ex.Message);
+        }
+    }
+
+    /// <summary>Why the keyring could not be used, and what goes without it, for the user.</summary>
+    internal static string KeyringProblemText(KeyringProblem problem)
+    {
+        var why = problem switch
+        {
+            KeyringProblem.NotInstalled => "The desktop keyring cannot be used: the library for it (libsecret) is not installed on this computer.",
+            KeyringProblem.NoService => "No keyring answered in this desktop session (GNOME Keyring or KDE Wallet is not running in it; a remote desktop session often has none of its own).",
+            KeyringProblem.NoKeyringYet => "The desktop has no keyring to keep secrets in yet, or its question about making or unlocking one was closed (it cannot be shown while the screen is locked).",
+            KeyringProblem.NoAnswer => "The desktop's question about its keyring was not answered in time.",
+            _ => "The desktop keyring refused to keep DA Drive's key.",
+        };
+
+        return why + " You can use DA Drive without it, but you will have to sign in each time it starts, and encrypted folders and change records cannot be used: their code is kept there."
+            + " Once that is put right, choose \"Try the keyring again\" on the first screen (sign out first if you are signed in), or restart DA Drive.";
+    }
+
+    /// <summary>
+    /// Tries the keyring again, when it could not be used at the start, and returns at once: the state says "starting"
+    /// while it is tried (the desktop may ask to unlock it), and a sign-in stored before is then resumed. Only on the
+    /// user's word: each try can put a question on the screen. Only while signed out: a sign-in made without the
+    /// keyring is held in memory, and is not moved into it.
+    /// </summary>
+    public Task RetryKeyringAsync()
+    {
+        lock (_lock)
+        {
+            if (!_startEnded)
+            {
+                throw new ServiceException("DA Drive is still starting: if your desktop asks to unlock its keyring, unlock it.");
+            }
+
+            if (_vault is not null || !_keyringUnavailable)
+            {
+                throw new ServiceException("The keyring is in use already");
+            }
+
+            if (_backend is not null || _signIn is not null)
+            {
+                throw new ServiceException("Sign out first: a sign-in made without the keyring is not moved into it.");
+            }
+
+            _startEnded = false;
+        }
+
+        OnChanged();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await OpenVaultAsync(_stopping.Token).ConfigureAwait(false);
+                if (_vault is not null)
+                {
+                    ApplyJournalSetting();
+                    if (await _provider.RestoreAsync(_vault, _stopping.Token).ConfigureAwait(false) is { } backend)
+                    {
+                        await UseBackendAsync(backend, _stopping.Token).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Quitting.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("After the keyring was tried again, the stored sign-in could not be resumed: {ExceptionType}", ex.GetType().Name);
+            }
+            finally
+            {
+                _startEnded = true;
+                OnChanged();
+            }
+        });
+
+        return Task.CompletedTask;
+    }
+
     private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
         _paths.EnsureExist();
@@ -294,18 +398,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (_provider.Kind != "test")
         {
-            // Opened once: on KDE every attempt while the wallet is closed queues another unlock window.
-            try
-            {
-                _vault = await SecretVault.OpenAsync(_keyring, _paths.VaultDirectory, _logger, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is SecretStoreUnavailableException or VaultKeyMissingException)
-            {
-                _problem = ex is VaultKeyMissingException
-                    ? "The keyring has no key for the sign-in stored on this computer. Sign in again to start afresh."
-                    : $"The desktop keyring could not be used ({ex.Message}). You can use DA Drive, but you will have to sign in each time it starts, and encrypted folders and change records cannot be used: their code is kept there.";
-                _logger.LogWarning("The vault could not be opened: {ExceptionType}", ex.GetType().Name);
-            }
+            // Opened once: on KDE every attempt while the wallet is closed queues another unlock window. (And again only
+            // when the user asks: RetryKeyringAsync.)
+            await OpenVaultAsync(cancellationToken).ConfigureAwait(false);
         }
 
         ApplyJournalSetting();
@@ -566,7 +661,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _signInError,
                     _storage?.UsedBytes,
                     _storage?.TotalBytes,
-                    !started),
+                    !started,
+                    _keyringUnavailable && _vault is null),
                 folders,
                 [.. _activity],
                 heldFolders,

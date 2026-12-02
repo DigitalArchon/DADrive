@@ -36,6 +36,10 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial string? Problem { get; set; }
 
+    /// <summary>The desktop keyring could not be used, and may be tried again now.</summary>
+    [ObservableProperty]
+    public partial bool CanRetryKeyring { get; set; }
+
     [ObservableProperty]
     public partial bool ShowLink { get; set; }
 
@@ -49,6 +53,7 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         SignInUrl = state.Account.SignInUrl;
         SignInError = state.Account.SignInError;
         Problem = state.Problem;
+        CanRetryKeyring = state.Account.KeyringUnavailable && !state.Account.Starting && !state.Account.SignInInProgress && !state.Account.SignedIn;
         IsTestDrive = state.Account.BackendKind == "test";
 
         // The sign-in page opens in the browser by itself, once. Its address carries a key: it is not kept once the
@@ -76,6 +81,20 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         try
         {
             await service.CallAsync(Methods.SignIn);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            report(ex.Message);
+        }
+    }
+
+    /// <summary>Has the service try the desktop keyring again: only when asked, as each try can put a question on the screen.</summary>
+    [RelayCommand]
+    private async Task RetryKeyringAsync()
+    {
+        try
+        {
+            await service.CallAsync(Methods.RetryKeyring);
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
         {

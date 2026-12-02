@@ -60,7 +60,8 @@ public sealed record AccountInfo(
     string? SignInError,
     long? UsedBytes,
     long? TotalBytes,
-    bool Starting = false);
+    bool Starting = false,
+    bool KeyringUnavailable = false);
 
 public sealed record FolderInfo(
     int Id,
@@ -249,6 +250,9 @@ public static class Methods
     public const string DeclineFolderRemoval = "declineFolderRemoval";
     public const string DeclineMassRemoval = "declineMassRemoval";
     public const string AskAgain = "askAgain";
+
+    /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
+    public const string RetryKeyring = "retryKeyring";
 
     /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
     public const string RecheckHeldItems = "recheckHeldItems";
