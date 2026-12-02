@@ -1798,6 +1798,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
 
                 UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Done, Progress = 1 } : t);
+                if (direction == TransferDirection.Upload && _backend is { } used)
+                {
+                    // What was put on the Drive from the Drive page shows in how much of it is used.
+                    _ = RefreshStorageAsync(used);
+                }
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
@@ -2085,7 +2090,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>The backend is ready: start syncing. Called holding <see cref="_changes"/>.</summary>
     private async Task StartSyncingAsync(IDriveBackend backend, CancellationToken cancellationToken)
     {
-        _ = RefreshStorageAsync(backend);
+        _ = KeepStorageUseFreshAsync(backend);
 
         if (backend.ClockSkew is not null)
         {
@@ -2338,6 +2343,29 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.ConnectionChanged -= OnBackendConnectionChanged;
         backend.HeldItemsChanged -= OnHeldItemsChanged;
         backend.Ended -= OnBackendEnded;
+    }
+
+    /// <summary>How often Proton is asked how much of the Drive is used, while signed in: what syncs changes it.</summary>
+    private static readonly TimeSpan StorageUseEvery = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Asks how much of the Drive is used when the account is taken up, and again every so often for as long as it is
+    /// the account in use: the figure on the Account page is otherwise the one from sign-in for good.
+    /// </summary>
+    private async Task KeepStorageUseFreshAsync(IDriveBackend backend)
+    {
+        try
+        {
+            while (_backend == backend)
+            {
+                await RefreshStorageAsync(backend).ConfigureAwait(false);
+                await Task.Delay(StorageUseEvery, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
     }
 
     private async Task RefreshStorageAsync(IDriveBackend backend)

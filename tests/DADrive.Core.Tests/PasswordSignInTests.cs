@@ -151,6 +151,32 @@ public sealed class PasswordSignInTests : IDisposable
         Assert.Contains("browser", account.SignInError, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// As Proton's servers answered on a real account (2026-12-02): the request that starts a password sign-in is
+    /// refused with 8004, "Operation not allowed". The user is told what to do instead, not only a number.
+    /// </summary>
+    [Fact]
+    public async Task A_password_sign_in_Proton_will_not_start_for_this_app_sends_the_user_to_the_browser()
+    {
+        Server.AnswerWith = request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/auth/v4/sessions"
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                RequestMessage = request,
+                Content = new StringContent(new System.Text.Json.Nodes.JsonObject { ["Code"] = 8004, ["Error"] = "Operation not allowed" }.ToJsonString(), System.Text.Encoding.UTF8, "application/json"),
+            }
+            : null;
+        await using var service = await StartedAsync();
+
+        await service.SignInWithPasswordAsync(FakeProton.Email, FakeProton.Password);
+
+        var account = await SignInEndedAsync(service);
+        Assert.False(account.SignedIn);
+        Assert.Contains("8004", account.SignInError, StringComparison.Ordinal);
+        Assert.Contains("Sign in with your browser instead", account.SignInError, StringComparison.Ordinal);
+        Assert.DoesNotContain("Operation not allowed", account.SignInError, StringComparison.Ordinal);
+        Assert.DoesNotContain(Server.Requests, r => r.Body?.Contains(FakeProton.Password, StringComparison.Ordinal) == true);
+    }
+
     [Fact]
     [Trait("Attack", "SignIn")]
     public async Task An_SRP_modulus_Proton_did_not_sign_is_refused_before_any_proof_of_the_password_is_made()

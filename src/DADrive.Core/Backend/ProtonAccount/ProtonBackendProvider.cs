@@ -478,6 +478,11 @@ public sealed class ProtonBackendProvider : IBackendProvider
             ResponseCode.SrpError => "Proton's answer to the password check did not check out, so the sign-in was stopped.",
             ResponseCode.AccountDeleted or ResponseCode.AccountDisabled => "The Proton account is disabled or deleted.",
 
+            // "Operation not allowed", to the first request of a password sign-in. Other unofficial clients report the
+            // same answer to that request: it seems to be what Proton's servers say to an app that states honestly
+            // that it is not Proton's own (as DA Drive does, and as Proton asks). Seen on a real account, 2026-12-02.
+            (ResponseCode)8004 => "Proton refused to start a sign-in with a password from this app (its answer: 8004). It seems to refuse that to apps that are not its own. Sign in with your browser instead: your password is then typed into a page Proton's servers send, which is what signing in here avoids. It is Proton's server that decides this.",
+
             // Proton's own words are not shown; its code is, as a number.
             _ => $"Proton refused the sign-in (its answer: {(int)code}).",
         };
