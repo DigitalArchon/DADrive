@@ -320,6 +320,44 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
 {
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task A_new_encrypted_folder_is_made_only_of_a_new_empty_folder_at_the_top_of_the_Drive()
+    {
+        var a = await A.StartServiceAsync();
+        await using var _a = a;
+        await a.CreateCodeAsync(Ct);
+        var local = Directory.CreateDirectory(A.Folder.Combine("Private on A")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "kept.txt"), Secret + "kept");
+        var documents = await a.CreateDriveFolderAsync(a.DriveRoot(), "Documents", Ct);
+        var taxes = await a.CreateDriveFolderAsync(documents, "Taxes", Ct);
+
+        // An encrypted folder is at the top of the Drive. The ID of "the folder just made" is the server's to give:
+        // answered with that of a folder elsewhere on the Drive, or of one at the top that is not the one asked for,
+        // nothing is made an encrypted folder, no key is kept, and nothing is removed.
+        foreach (var claimed in new[] { taxes, documents })
+        {
+            A.Proton.AnswerWith = request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/folders", StringComparison.Ordinal)
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(new System.Text.Json.Nodes.JsonObject { ["Code"] = 1000, ["Folder"] = new System.Text.Json.Nodes.JsonObject { ["ID"] = claimed } }.ToJsonString(), Encoding.UTF8, "application/json"),
+                }
+                : null;
+            var refused = await Assert.ThrowsAsync<ServiceException>(() => a.AddNewEncryptedFolderAsync(local, "Private", Ct));
+            Assert.Contains("did not answer with a new", refused.Message, StringComparison.Ordinal);
+            A.Proton.AnswerWith = null;
+            Assert.Empty(a.GetState().Folders);
+            Assert.Empty(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+            Assert.Equal(["Documents"], (await a.ListDriveAsync(a.DriveRoot(), Ct)).Select(i => i.Name));
+            Assert.Equal(["Taxes"], (await a.ListDriveAsync(documents, Ct)).Select(i => i.Name));
+            Assert.Empty(await a.ListDriveAsync(taxes, Ct));
+            Assert.All(await a.ListDriveAsync(a.DriveRoot(), Ct), i => Assert.False(i.Encrypted));
+        }
+
+        // Answered truthfully, it is made as ever.
+        Assert.True((await a.AddNewEncryptedFolderAsync(local, "Private", Ct)).Encrypted);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task A_new_encrypted_folder_that_cannot_be_finished_leaves_no_key_in_use_and_no_folder_behind()
     {
         var a = await A.StartServiceAsync();

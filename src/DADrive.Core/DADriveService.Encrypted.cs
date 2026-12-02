@@ -142,6 +142,29 @@ public sealed partial class DADriveService
                     throw new ServiceException("The Drive did not answer with a new folder, so the encrypted folder was not set up. Try again.");
                 }
 
+                // An encrypted folder is at the top of the Drive, and this one was asked for there. The ID the Drive
+                // answered with is looked at before anything is done with it: it must be a folder at the top, of the
+                // name asked for, with nothing in it, and none that is synced already. A folder elsewhere on the Drive
+                // (an ID is the server's to choose) is not made an encrypted folder, and nothing of it is removed.
+                var back = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(madeId), budget.Token).ConfigureAwait(false);
+                var holdsSomething = false;
+                await foreach (var _ in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(madeId), budget.Token).ConfigureAwait(false))
+                {
+                    holdsSomething = true;
+                    break;
+                }
+
+                bool synced;
+                lock (_lock)
+                {
+                    synced = _folders.Folders.Any(f => f.RemoteFolderId == madeId) || _insideOf.ContainsKey(madeId);
+                }
+
+                if (back.IsHeld || !back.Attributes.HasFlag(FileAttributes.Directory) || back.ParentId != backend.RootFolderId || !string.Equals(back.Name, name, StringComparison.Ordinal) || holdsSomething || synced)
+                {
+                    throw new ServiceException("The Drive did not answer with a new, empty folder at the top of your Drive, so the encrypted folder was not set up. Try again.");
+                }
+
                 remoteId = madeId;
 
                 // The key is kept before anything can be encrypted with it, and the header is on the Drive, read back
