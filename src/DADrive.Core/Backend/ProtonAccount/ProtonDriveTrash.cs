@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Proton.Drive.Sdk;
 using Proton.Drive.Sdk.Nodes;
+using Proton.Drive.Sdk.Sync.Client.Configuration;
 using Proton.Drive.Sdk.Sync.Client.Sdk;
 using Proton.Sdk;
 using Proton.Sdk.Api;
@@ -32,6 +35,12 @@ internal interface IDriveTrash
 /// looks at the trash, so its client has none of this.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Which items are in the trash is asked page by page with the request Proton's web app and JavaScript SDK make
+/// (<c>?Page=n</c>, until a page comes empty). Proton's C# SDK asks with other parameter names, which the servers do
+/// not take: they answer with the first page every time, and its listing of a trash of five hundred items or more
+/// never ends (seen on a real account). The items' details, putting back and deleting are the C# SDK's.
+/// </para>
 /// What is in the trash, and when it went there, is the server's word. An item's name is read as any item's is: with
 /// the account's keys, and used only if its signatures check out (DA Drive's patch to the SDK refuses the item
 /// otherwise); one that fails is listed as unreadable, by its ID alone. Putting an item back changes nothing that is
@@ -44,14 +53,17 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
 
     private const int LongestId = 256;
 
+    /// <summary>The most pages of the trash asked for: far more than any real trash has (a page is some hundreds of items).</summary>
+    private const int MostPages = 2_000;
+
     public async IAsyncEnumerable<TrashedNode> EnumerateAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var client = Client();
         var batch = new List<NodeUid>(Batch);
-        await foreach (var uid in client.EnumerateTrashNodeUidsAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var id in EnumerateIdsAsync(cancellationToken).ConfigureAwait(false))
         {
             // Of this account's Drive only, whatever the list says.
-            if (IdOf(uid) is null)
+            if (!NodeUid.TryParse($"{volumeId}~{id}", out var parsed) || parsed is not { } uid || IdOf(uid) != id)
             {
                 continue;
             }
@@ -73,6 +85,66 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
         foreach (var node in await ReadAsync(client, batch, cancellationToken).ConfigureAwait(false))
         {
             yield return node;
+        }
+    }
+
+    /// <summary>
+    /// The IDs of the items in the trash, each once, page by page. It ends at an empty page, as Proton's own client
+    /// does, and also at a page that brings nothing new: a server that does not page (or says the same again and again)
+    /// ends the listing, and does not keep it going for ever.
+    /// </summary>
+    private async IAsyncEnumerable<string> EnumerateIdsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var page = 0; page < MostPages; page++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"volumes/{Uri.EscapeDataString(volumeId)}/trash?Page={page}");
+
+            // As Proton's own requests are marked: the session is filled in further down the chain.
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer");
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                // Proton's own words are not shown; its answer is, as a number.
+                throw new DADrive.Ipc.ServiceException($"Proton did not list the trash (its answer: {(int)response.StatusCode}).");
+            }
+
+            await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var limited = new LimitedMemoryStream(8 * 1024 * 1024, () => new InvalidDataException("A page of the trash is larger than any real one"));
+            await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
+            using var json = JsonDocument.Parse(limited.ToArray());
+            if (!json.RootElement.TryGetProperty("Trash", out var shares) || shares.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException("Proton's answer holds no list of what is in the trash");
+            }
+
+            var fresh = new List<string>();
+            foreach (var share in shares.EnumerateArray())
+            {
+                if (share.ValueKind != JsonValueKind.Object || !share.TryGetProperty("LinkIDs", out var links) || links.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var link in links.EnumerateArray())
+                {
+                    if (link.ValueKind == JsonValueKind.String && link.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
+                    {
+                        fresh.Add(id);
+                    }
+                }
+            }
+
+            if (fresh.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var id in fresh)
+            {
+                yield return id;
+            }
         }
     }
 

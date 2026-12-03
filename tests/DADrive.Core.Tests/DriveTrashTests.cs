@@ -210,6 +210,32 @@ public sealed class DriveTrashTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_trash_of_many_pages_is_listed_whole_each_item_once_and_a_server_that_never_pages_does_not_keep_it_going(bool neverPages)
+    {
+        // Seen on a real account: Proton's own C# SDK asked for the pages in a way the servers do not take, got the first
+        // page every time, and listed the same five hundred items until a hundred thousand were counted.
+        var names = Enumerable.Range(0, 7).Select(i => $"paper {i}.txt").ToArray();
+        var (service, _, remote) = await SyncedAsync(names);
+        await using var __ = service;
+        foreach (var item in await service.ListDriveAsync(remote, Ct))
+        {
+            await service.TrashDriveItemAsync(item.Id, Ct);
+        }
+
+        _drive.Proton.Drive.TrashPageSize = 3;
+        _drive.Proton.Drive.TrashNeverPages = neverPages;
+        var trash = await TrashListing.ReadAsync(service, Ct);
+
+        // Paged: all seven, each once. Never paged: the first page, once, and then it ends.
+        Assert.Equal(trash.Count, trash.Select(i => i.Id).Distinct().Count());
+        Assert.Equal(neverPages ? 3 : 7, trash.Count);
+        Assert.All(trash, i => Assert.Contains(i.Name, names));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
     [Fact]
     public async Task An_item_in_the_trash_that_does_not_check_out_is_listed_without_a_name_and_the_rest_are_as_they_are()
     {

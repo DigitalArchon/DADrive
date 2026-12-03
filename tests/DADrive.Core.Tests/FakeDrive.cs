@@ -613,17 +613,25 @@ internal sealed class FakeDrive
         return Ok(new JsonObject { ["Code"] = 1001, ["Responses"] = responses });
     }
 
+    /// <summary>How many items one page of the trash's listing holds.</summary>
+    public int TrashPageSize { get; set; } = 500;
+
+    /// <summary>As a server can: every page of the trash's listing is answered with the first, whatever page is asked for.</summary>
+    public bool TrashNeverPages { get; set; }
+
     /// <summary>As a server can: items listed as being in the trash that are not (they are there, in use).</summary>
     public HashSet<string> SaidTrashed { get; } = [];
 
     /// <summary>The items in the trash that were moved there themselves: what is in a trashed folder goes with it.</summary>
     private HttpResponseMessage TrashList(Dictionary<string, string> query)
     {
-        var page = int.Parse(query.GetValueOrDefault("page", "0"), CultureInfo.InvariantCulture);
-        var size = int.Parse(query.GetValueOrDefault("pageSize", "500"), CultureInfo.InvariantCulture);
+        // As the real servers page: by "Page" alone, written so. Anything else in the query is not looked at (Proton's
+        // C# SDK asks with "page" and "pageSize", and is answered with the first page every time).
+        var page = int.Parse(query.GetValueOrDefault("Page", "0"), CultureInfo.InvariantCulture);
+        var size = TrashPageSize;
         var trashed = _order
             .Where(n => (n.State == LinkState.Trashed || SaidTrashed.Contains(n.Id)) && n.ParentId is not null)
-            .Skip(page * size)
+            .Skip(TrashNeverPages ? 0 : page * size)
             .Take(size)
             .ToList();
 
