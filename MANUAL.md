@@ -1193,6 +1193,9 @@ to anyone.
       compares them first; see [seeding](#sync-folders));
   18. saying how many changes are left to sync, for the progress shown while a folder syncs
       (a count only: nothing the engine does is changed);
+  19. holding a file whose signed details (time, size, checksum) were seen before when they
+      are missing or unreadable, so that an earlier version cannot be passed off as the
+      current one by leaving them out;
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.
