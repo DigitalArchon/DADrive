@@ -295,8 +295,18 @@ public sealed class EncryptionLayerTests : IDisposable
         var encrypted = await EncryptionFormatTests.EncryptAsync(plain, _key);
         _drive.Add(Root, File("will", Root, Enc("will.bin"), encrypted.Length).WithRevisionId("r1"));
         _drive.Content["will"] = encrypted;
-        _drive.Sha1["will"] = new byte[20];
         var asked = NodeInfo<string>.File().WithId("will").WithParentId(Root).WithName("will.bin").WithSize(plain.Length).WithRevisionId("r1");
+
+        // Content that opens with the folder's key and is not what was signed for this version (another version of the
+        // file, handed out for this one) does not count as arrived.
+        _drive.Sha1["will"] = new byte[20];
+        using (var other = await _client.OpenFileForReadingAsync(asked, Ct))
+        {
+            await Assert.ThrowsAsync<FileSystemClientException>(() => other.CopyContentToAsync(new MemoryStream(), Ct));
+        }
+
+        Assert.Empty(_witness.Opened);
+        _drive.Sha1["will"] = System.Security.Cryptography.SHA1.HashData(encrypted);
 
         using (var source = await _client.OpenFileForReadingAsync(asked, Ct))
         {

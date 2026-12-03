@@ -229,10 +229,15 @@ public sealed class HostileServerContentTests : HostileServerTestsBase
         var (file, _) = await UploadAsync(service, remote, "Ledger.bin", blocks: 3);
         SwapFirstTwoBlocksAndDropAttributes(Server.Find(file)!.Active!);
 
-        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
-        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        // Synced by a computer that has not seen the file before: one that has seen its signed details holds it for
+        // their being gone, before any download (see HostileServerVersionTests), and the check of the blocks would
+        // not be what is tested here.
+        using var other = new ProtonDriveHarness(Drive.Proton);
+        await using var fresh = await other.StartServiceAsync();
+        var local = Directory.CreateDirectory(other.Folder.Combine("Sync here")).FullName;
+        await fresh.AddFolderAsync(local, remote, "Sync", Ct);
 
-        await Drive.WaitUntilAsync(() => service.GetState().Activity.Any(a => a.Name == "Ledger.bin" && a.Status == ActivityStatus.Failed), "the download to fail");
+        await other.WaitUntilAsync(() => fresh.GetState().Activity.Any(a => a.Name == "Ledger.bin" && a.Status == ActivityStatus.Failed), "the download to fail");
         Assert.Empty(Files(local));
     }
 
@@ -250,8 +255,10 @@ public sealed class HostileServerContentTests : HostileServerTestsBase
         await Drive.WaitUntilAsync(() => File.Exists(copy), "the file synced");
         await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
 
-        // The server offers the same file again as a new version, its blocks in another order.
-        Server.ReplayAsNewRevision(Server.Find(file)!, SwapFirstTwoBlocksAndDropAttributes);
+        // The server offers the same file again as a new version, its blocks in another order. Its signed details
+        // are kept, so that it is the download that has to refuse it: a version without them is held before any
+        // download, on a computer that has seen them (see HostileServerVersionTests).
+        Server.ReplayAsNewRevision(Server.Find(file)!, SwapFirstTwoBlocks);
 
         await Drive.WaitUntilAsync(() => service.GetState().Activity.Any(a => a.Name == "Ledger.bin" && a.Status == ActivityStatus.Failed), "the new version to be refused");
         Assert.Equal(original, await File.ReadAllBytesAsync(copy, Ct));
@@ -605,7 +612,10 @@ public sealed class HostileServerMetadataTests : HostileServerTestsBase
         await AssertKeptAsync(restarted, Path.Combine(local, "Report.pdf"), content, signedTime);
     }
 
-    /// <summary>Without the signed attributes, the size and time are unknown: shown as such, and used for nothing.</summary>
+    /// <summary>
+    /// Without the signed attributes, the size and time are unknown: shown as such, and used for nothing. On a
+    /// computer that has seen them for the file, their being gone holds the file: nothing else says which version it is.
+    /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -622,17 +632,24 @@ public sealed class HostileServerMetadataTests : HostileServerTestsBase
         file.Active.EncryptedSize = 12;
         Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
 
+        // A computer that has never seen the file: neither size nor time is shown (the server's own are not taken).
+        using (var other = new ProtonDriveHarness(Drive.Proton))
+        {
+            await using var fresh = await other.StartServiceAsync();
+            var item = Assert.Single(await fresh.ListDriveAsync(remote, Ct));
+            Assert.Equal(("Report.pdf", false), (item.Name, item.Held));
+            Assert.Null(item.Size);
+            Assert.Null(item.ModifiedUtc);
+        }
+
+        // The computer that synced it has seen its signed details: the file is held, and the copy here is kept as it is.
         await using var restarted = await RestartAsync(service);
-        var item = Assert.Single(await restarted.ListDriveAsync(remote, Ct));
-        Assert.Null(item.Size);
-        Assert.Null(item.ModifiedUtc);
-
+        await Drive.WaitUntilAsync(() => restarted.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the file held for its details being gone");
+        Assert.Equal("rolled-back", restarted.GetState().HeldDriveItems!.Single(i => i.Id == fileId).Reason);
+        Assert.True(Assert.Single(await restarted.ListDriveAsync(remote, Ct)).Held);
         var copy = Path.Combine(local, "Report.pdf");
-        await AssertKeptAsync(restarted, copy, content, signedTime);
-
-        // An edit here still goes up as the next version.
-        await File.WriteAllTextAsync(copy, "edited here", Ct);
-        await Drive.WaitUntilAsync(() => file.Revisions.Count(r => r.State == FakeDrive.RevisionState.Active) == 1 && file.Active!.Id != file.Revisions[0].Id, "the edit uploaded");
+        Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
+        Assert.Equal(signedTime, File.GetLastWriteTimeUtc(copy));
         Assert.Equal(["Report.pdf"], Directory.GetFiles(local).Select(f => Path.GetFileName(f)));
     }
 
