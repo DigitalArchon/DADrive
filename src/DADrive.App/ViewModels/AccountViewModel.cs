@@ -31,6 +31,10 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial bool IsConfirmingSignOut { get; set; }
 
+    /// <summary>Ticked in the sign-out question: the sync folders are taken off the list too.</summary>
+    [ObservableProperty]
+    public partial bool ForgetFoldersOnSignOut { get; set; }
+
     /// <summary>Whether a check of the Drive is under way.</summary>
     [ObservableProperty]
     public partial bool IsChecking { get; set; }
@@ -138,7 +142,11 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     private Task RecheckAsync() => TryAsync(() => Service.CallAsync(Methods.RecheckHeldItems));
 
     [RelayCommand]
-    private void AskToSignOut() => IsConfirmingSignOut = true;
+    private void AskToSignOut()
+    {
+        ForgetFoldersOnSignOut = false;
+        IsConfirmingSignOut = true;
+    }
 
     [RelayCommand]
     private void CancelSignOut() => IsConfirmingSignOut = false;
@@ -146,7 +154,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [RelayCommand]
     private async Task SignOutAsync()
     {
-        if (await TryAsync(() => Service.CallAsync(Methods.SignOut, timeout: TimeSpan.FromSeconds(60))))
+        if (await TryAsync(() => Service.CallAsync(Methods.SignOut, new SignOutRequest(ForgetFoldersOnSignOut), timeout: TimeSpan.FromSeconds(60))))
         {
             IsConfirmingSignOut = false;
         }

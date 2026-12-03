@@ -140,7 +140,7 @@ public sealed class SafetyStateTests : IDisposable
             Assert.NotNull(await RemoteFolderRemoval(service.Gate, "folder-1", "Projects"));
             Assert.NotEmpty(service.GetState().HeldMassRemovals);
 
-            await service.SignOutAsync(Ct);
+            await service.SignOutAsync(forgetSetUp: true, Ct);
 
             Assert.Empty(service.GetState().HeldMassRemovals);
             Assert.Empty(service.GetState().HeldFolderRemovals);
@@ -424,7 +424,7 @@ public sealed class SafetyStateTests : IDisposable
         var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
         var first = (await service.AddFolderAsync(local, remote, "Sync", Ct)).Id;
 
-        await service.SignOutAsync(Ct);
+        await service.SignOutAsync(forgetSetUp: true, Ct);
         await service.BeginSignInAsync();
         await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
         _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);

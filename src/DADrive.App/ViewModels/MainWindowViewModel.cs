@@ -329,6 +329,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         OnPropertyChanged(nameof(ShowMessageOutsideShell));
     }
 
+    private string? _remindedOf;
+
+    /// <summary>What shows a reminder on the desktop; the desktop's notifications if not set (tests set it).</summary>
+    public Func<string, string, Task>? Remind { get; set; }
+
     private static string Describe(OverallStatus status) => status switch
     {
         OverallStatus.NotSyncing => "Not syncing",
@@ -367,6 +372,18 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         IsTestDrive = state.Account.BackendKind == "test";
         Problem = state.Problem;
         StatusText = Describe(state.Status);
+
+        // Said once per wording, also with the window closed: that nothing has synced for days is otherwise seen
+        // only by whoever opens the window.
+        if (state.Reminder is { } reminder && reminder != _remindedOf)
+        {
+            _remindedOf = reminder;
+            _ = (Remind ?? Services.SessionDesktop.NotifyAsync)("DA Drive is not syncing", reminder);
+        }
+        else if (state.Reminder is null)
+        {
+            _remindedOf = null;
+        }
 
         Welcome.Update(state);
         foreach (var page in Pages)

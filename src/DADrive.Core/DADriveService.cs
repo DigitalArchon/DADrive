@@ -414,6 +414,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         Gate.SetBrakeOptions(BrakeOptions(_settings));
         TakeUpSafetyRecord();
         _ = PruneJournalDailyAsync();
+        _ = KeepRemindersFreshAsync();
         _ = CountRunningTimeAsync();
         _ = RecheckHeldItemsRegularlyAsync();
         _ = ReadRecordsWhileHeldAsync();
@@ -648,8 +649,14 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.Encrypted,
                     EncryptionNoteOf(f),
                     f.Encrypted ? NotEncryptedShownIn(f.Id) : null,
-                    f.Encrypted ? _encrypted.GetValueOrDefault(f.RemoteFolderId)?.Folder.Key.Check : null))
+                    f.Encrypted ? _encrypted.GetValueOrDefault(f.RemoteFolderId)?.Folder.Key.Check : null,
+                    f.Paused ? f.PausedSinceUtc : null))
                 .ToList();
+            var reminder = Reminders.Describe(
+                DateTime.UtcNow,
+                _backend is null ? _folders.SignedOutSinceUtc : null,
+                _folders.Folders.Count,
+                [.. _folders.Folders.Where(f => f.Paused).Select(f => (Path.GetFileName(Path.TrimEndingDirectorySeparator(f.LocalPath)), f.PausedSinceUtc))]);
 
             var allHeldFolders = Gate.HeldFolderRemovals;
             var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
@@ -661,7 +668,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
             // the user signs in again, and the reason is the problem to show.
             var signedOutWithFolders = _backend is null && folders.Count > 0;
-            string?[] problems = [_foldersNotice, _settingsNotice, _journalNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem()];
+            string?[] problems = [_foldersNotice, _settingsNotice, _journalNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem(), reminder];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
             // The first few only, with how many there are: the state's size must not depend on what a server can cause.
@@ -676,7 +683,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var records = DescribeRecords();
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount > 0, connectionProblem is not null, signedOutWithFolders),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount > 0, connectionProblem is not null, signedOutWithFolders, reminder is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -710,7 +717,31 @@ public sealed partial class DADriveService : IAsyncDisposable
                 BuildInfo.Version,
                 allHeldFolders.Count,
                 records,
-                DescribeCode());
+                DescribeCode(),
+                reminder);
+        }
+    }
+
+    /// <summary>
+    /// What is said of a folder left paused, or of an account left signed out, changes with the days: the state is
+    /// worked out anew every hour while there is something of the kind, so that it is said when its day comes.
+    /// </summary>
+    private async Task KeepRemindersFreshAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromHours(1), _stopping.Token).ConfigureAwait(false);
+                if (_folders.Folders.Count > 0 && (_backend is null || _folders.Folders.Any(f => f.Paused)))
+                {
+                    OnChanged();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
         }
     }
 
@@ -821,7 +852,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Signs out: syncing stops, the sync folders are forgotten (their files stay where they are, on both sides),
     /// and the stored session is removed.
     /// </summary>
-    public async Task SignOutAsync(CancellationToken cancellationToken)
+    public Task SignOutAsync(CancellationToken cancellationToken) => SignOutAsync(forgetSetUp: false, cancellationToken);
+
+    /// <summary>
+    /// Signs out: the session, the DA Drive code, the keys of the encrypted folders, the change records and the
+    /// journal go from this computer. The sync folders stay set up, with what DA Drive knows of what is synced in
+    /// them, and go on when the same account signs in again: set up anew over the same files, every file would be
+    /// taken for two. With <paramref name="forgetSetUp"/> they are taken off the list too, as signing out always did.
+    /// </summary>
+    public async Task SignOutAsync(bool forgetSetUp, CancellationToken cancellationToken)
     {
         var backend = _backend;
         if (backend is null)
@@ -835,12 +874,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             Unsubscribe(backend);
             await StopEnginesAsync().ConfigureAwait(false);
 
-            foreach (var folder in _folders.Folders)
+            var kept = forgetSetUp ? 0 : _folders.Folders.Count;
+            if (forgetSetUp)
             {
-                DeleteEngineState(folder.Id);
+                foreach (var folder in _folders.Folders)
+                {
+                    DeleteEngineState(folder.Id);
+                }
             }
 
-            ForgetLeftovers();
+            ForgetLeftovers(engineRecordsToo: forgetSetUp);
             ForgetRecords();
             ForgetCodeKept();
             LetGoOfEncryptedFolders(forget: true);
@@ -860,7 +903,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
 
-            SaveFolders(SyncFolderList.Empty with { NextId = _folders.NextId });
+            SaveFolders(forgetSetUp ? SyncFolderList.Empty with { NextId = _folders.NextId } : _folders with { SignedOutSinceUtc = DateTime.UtcNow });
 
             lock (_lock)
             {
@@ -872,6 +915,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _backendReady = false;
                 _storage = null;
                 _accountNotice = null;
+                _folderProblems.Clear();
+                _signInError = kept == 0 ? null : (kept == 1
+                    ? "Signed out. The sync folder is still set up here and is synced again when you sign in"
+                    : $"Signed out. The {kept} sync folders are still set up here and are synced again when you sign in")
+                    + (_folders.AccountName is { } whose ? $" to {whose}." : " to the same account.")
+                    + (_folders.Folders.Any(f => f.Encrypted) ? " An encrypted folder needs your DA Drive code pasted again then (Account, DA Drive code)." : string.Empty);
                 _activity.Clear();
                 _heldBack.Clear();
                 _failing.Forget();
@@ -887,9 +936,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 ForgetDriveCheck();
             }
 
-            // The sync folders are forgotten, so what was held about them is too.
-            Gate.Reset();
-            _safety?.Changed();
+            if (forgetSetUp)
+            {
+                // The sync folders are forgotten, so what was held about them is too.
+                Gate.Reset();
+                _safety?.Changed();
+            }
 
             // Signing out needs the backend (it ends the session at Proton), so it goes before the backend is closed.
             try
@@ -1198,7 +1250,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 return;
             }
 
-            var updated = folder with { Paused = paused };
+            var updated = folder with { Paused = paused, PausedSinceUtc = paused ? DateTime.UtcNow : null };
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folderId ? updated : f)] });
 
             if (paused)
@@ -1654,7 +1706,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ => ActivityStatus.Cancelled,
     };
 
-    private static OverallStatus OverallStatusOf(IReadOnlyList<FolderInfo> folders, bool removalsHeld, bool unreachable, bool signedOut)
+    private static OverallStatus OverallStatusOf(IReadOnlyList<FolderInfo> folders, bool removalsHeld, bool unreachable, bool signedOut, bool reminded = false)
     {
         if (folders.Count == 0)
         {
@@ -1671,7 +1723,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             return OverallStatus.Offline;
         }
 
-        if (removalsHeld || folders.Any(f => f.Status is FolderStatus.Missing or FolderStatus.Incomplete))
+        if (removalsHeld || reminded || folders.Any(f => f.Status is FolderStatus.Missing or FolderStatus.Incomplete))
         {
             return OverallStatus.NeedsAttention;
         }
@@ -2438,10 +2490,10 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             _logger.LogWarning("Signed in to another account; {Count} sync folders taken off the list", count);
         }
-        else if (_folders.AccountId is null || _folders.AccountName != backend.AccountName)
+        else if (_folders.AccountId is null || _folders.AccountName != backend.AccountName || _folders.SignedOutSinceUtc is not null)
         {
             // Whose they are, by ID and (for saying so, should another account sign in one day) by address.
-            SaveFolders(_folders with { AccountId = backend.AccountId, AccountName = backend.AccountName });
+            SaveFolders(_folders with { AccountId = backend.AccountId, AccountName = backend.AccountName, SignedOutSinceUtc = null });
         }
     }
 
@@ -4087,7 +4139,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// What signing out must also take, besides the folders on the list: files set aside as damaged (they hold paths,
     /// Drive folder names and the account ID), and the records of sync folders no longer on the list (one set aside).
     /// </summary>
-    private void ForgetLeftovers()
+    /// <param name="engineRecordsToo">Also the engine's records of the sync folders on the list: not when they stay set up.</param>
+    private void ForgetLeftovers(bool engineRecordsToo = true)
     {
         try
         {
@@ -4100,6 +4153,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 foreach (var records in Directory.GetDirectories(_paths.EngineStateDirectory))
                 {
+                    if (!engineRecordsToo && _folders.Folders.Any(f => f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) == Path.GetFileName(records)))
+                    {
+                        continue;
+                    }
+
                     Directory.Delete(records, recursive: true);
                 }
             }

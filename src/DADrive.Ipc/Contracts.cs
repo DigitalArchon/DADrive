@@ -94,7 +94,8 @@ public sealed record FolderInfo(
     bool Encrypted = false,
     string? EncryptionNote = null,
     IReadOnlyList<NotEncryptedItemInfo>? NotEncrypted = null,
-    string? EncryptionCheck = null);
+    string? EncryptionCheck = null,
+    DateTime? PausedSinceUtc = null);
 
 /// <summary>
 /// An item in an encrypted folder on the Drive that DA Drive did not make for it (put there in Proton's web app, most
@@ -170,7 +171,8 @@ public sealed record ServiceState(
     string? ServiceVersion = null,
     int HeldFolderRemovalCount = 0,
     RecordsInfo? Records = null,
-    CodeInfo? Code = null)
+    CodeInfo? Code = null,
+    string? Reminder = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -455,6 +457,9 @@ public sealed record DamagedFileRequest(int FolderId, string Path);
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
+
+/// <param name="ForgetFolders">Also take the sync folders off this computer's list (their files stay): otherwise they are kept, and go on when the same account signs in again.</param>
+public sealed record SignOutRequest(bool ForgetFolders);
 
 /// <summary>A held change, as the app showed it (<see cref="HeldChangeInfo.Token"/>).</summary>
 public sealed record HeldChangeRequest(string Id, string Token);

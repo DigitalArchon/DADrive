@@ -42,7 +42,8 @@ public sealed record AppSettings
 /// on this computer. A header says nothing of which Drive folder it belongs in; this does, for this computer: a key
 /// that has to be had again from the Drive is taken only from a header with this ID.
 /// </param>
-public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null)
+/// <param name="PausedSinceUtc">When the folder was paused; null when it is not, or was paused before this was written down.</param>
+public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, string RemoteFolderId, string RemoteFolderName, bool Paused = false, ulong LocalFileSystemId = 0, bool Encrypted = false, string? EncryptedFolderId = null, DateTime? PausedSinceUtc = null)
 {
     public SyncRootIdentity Root => new(LocalPath, LocalFolderId, LocalFileSystemId);
 }
@@ -50,7 +51,8 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
 /// <param name="NextId">The number the next sync folder gets. It only goes up, signing out included, so that no folder ever gets the number of another's records.</param>
 /// <param name="AccountId">The account the folders are synced with; folders are never synced with another one.</param>
 /// <param name="AccountName">That account's address, as it was when it last signed in here: to say whose the folders are when another account signs in.</param>
-public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null, string? AccountName = null)
+/// <param name="SignedOutSinceUtc">When the account was signed out with these folders kept; null while signed in.</param>
+public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null, string? AccountName = null, DateTime? SignedOutSinceUtc = null)
 {
     public static SyncFolderList Empty { get; } = new(1, []);
 }

@@ -197,4 +197,87 @@ public sealed class NotSyncedTests : IDisposable
         Assert.Equal(6, Directory.GetFiles(local).Length);
         Assert.Empty(_drive.Proton.Unexpected);
     }
+
+    [Fact]
+    public async Task Signing_out_keeps_the_sync_folders_and_signing_in_again_goes_on_without_doubling_a_file()
+    {
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        for (var i = 0; i < 4; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"paper {i}.txt"), $"paper {i}");
+        }
+
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 4 && service.GetState().Status == OverallStatus.UpToDate, "all four up");
+
+        // Signed out: the folder stays on the list, and the app says that it is not being synced.
+        await service.SignOutAsync(Ct);
+        var signedOut = service.GetState();
+        Assert.False(signedOut.Account.SignedIn);
+        Assert.Equal(local, Assert.Single(signedOut.Folders).LocalPath);
+        Assert.Equal(OverallStatus.NeedsAttention, signedOut.Status);
+        Assert.Contains("still set up here", signedOut.Account.SignInError, StringComparison.Ordinal);
+        var kept = Configuration.JsonFile.Read<Configuration.SyncFolderList>(_drive.Paths.FoldersFile)!;
+        Assert.NotNull(kept.SignedOutSinceUtc);
+
+        // Work goes on meanwhile, here and on the Drive.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "written while signed out.txt"), "written while signed out");
+        File.Delete(Path.Combine(local, "paper 3.txt"));
+
+        // Signed in again, as the same account: it goes on from where it was. Nothing is set up anew, so no file is
+        // taken for two ("Name clash"), and what was done meanwhile is synced as what it was.
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in again");
+        await _drive.WaitUntilAsync(
+            async () => service.GetState() is { Status: OverallStatus.UpToDate }
+                && (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order().SequenceEqual(["paper 0.txt", "paper 1.txt", "paper 2.txt", "written while signed out.txt"]),
+            "syncing again, with what was done while signed out");
+        Assert.Equal(4, Directory.GetFiles(local).Length);
+        Assert.DoesNotContain(Directory.GetFiles(local), f => f.Contains("Name clash", StringComparison.Ordinal));
+        Assert.Null(Configuration.JsonFile.Read<Configuration.SyncFolderList>(_drive.Paths.FoldersFile)!.SignedOutSinceUtc);
+
+        // Signing out with "forget the folders" is what signing out was: the list is empty, the files stay.
+        await service.SignOutAsync(forgetSetUp: true, Ct);
+        Assert.Empty(service.GetState().Folders);
+        Assert.Equal(4, Directory.GetFiles(local).Length);
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task A_folder_left_paused_for_days_is_said_and_asks_for_attention()
+    {
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            var folder = await service.AddFolderAsync(local, remote, "Sync", Ct);
+            await service.SetFolderPausedAsync(folder.Id, true, Ct);
+            var paused = service.GetState();
+            Assert.NotNull(paused.Folders.Single().PausedSinceUtc);
+            Assert.Null(paused.Reminder);
+            Assert.Equal(OverallStatus.Paused, paused.Status);
+        }
+
+        // Five days on (the day it was paused is moved back in what is kept).
+        var list = Configuration.JsonFile.Read<Configuration.SyncFolderList>(_drive.Paths.FoldersFile)!;
+        Configuration.JsonFile.Write(_drive.Paths.FoldersFile, list with { Folders = [list.Folders.Single() with { PausedSinceUtc = DateTime.UtcNow.AddDays(-5) }] });
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            await _drive.WaitUntilAsync(() => service.GetState().Reminder is not null, "the reminder");
+            var state = service.GetState();
+            Assert.Equal("\"Sync here\" has been paused for 3 days: nothing in it is being synced. Resume it on the Folders page.", state.Reminder);
+            Assert.Equal(OverallStatus.NeedsAttention, state.Status);
+            Assert.Contains(state.Reminder!, state.Problem, StringComparison.Ordinal);
+
+            // Resumed: nothing more to say.
+            await service.SetFolderPausedAsync(state.Folders.Single().Id, false, Ct);
+            Assert.Null(service.GetState().Reminder);
+            Assert.Null(service.GetState().Folders.Single().PausedSinceUtc);
+        }
+    }
 }

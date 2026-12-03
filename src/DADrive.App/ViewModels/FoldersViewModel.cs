@@ -66,6 +66,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         FolderStatus.UpToDate => "Up to date",
         FolderStatus.Syncing => "Syncing…",
         FolderStatus.Starting => "Starting…",
+        FolderStatus.Paused when Info.PausedSinceUtc is { } since && (DateTime.UtcNow - since).TotalDays >= 1 => $"Paused for {(int)(DateTime.UtcNow - since).TotalDays} day{((int)(DateTime.UtcNow - since).TotalDays == 1 ? string.Empty : "s")}",
         FolderStatus.Paused => "Paused",
         FolderStatus.Missing => "Missing",
         FolderStatus.Incomplete => "Not all synced",

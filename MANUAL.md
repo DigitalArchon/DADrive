@@ -103,11 +103,15 @@ files from a server that has your password is an [encrypted folder](#encrypted-f
 locked with a code that is never typed into any page; what catches such a server changing
 them is [change records](#change-records).
 
-**Signing out** ends the session at Proton and removes everything DA Drive stored for the
-account: the session and keys, the sync folders' records, what was held for your answer, the
-client ID Proton sees on uploads (so that another account signed in later is not linked to
-this one), the change journal and its key, any download for a restore, the detailed log, and
-files set aside as damaged. The normal log stays; it names no files and no account. If Proton
+**Signing out** ends the session at Proton and removes what DA Drive stored of the account's
+secrets and history: the session and keys, your DA Drive code and the keys of your encrypted
+folders, the client ID Proton sees on uploads (so that another account signed in later is not
+linked to this one), the change journal and its key, any download for a restore, the detailed
+log, and files set aside as damaged. Your sync folders stay set up, with DA Drive's record of
+what is synced in them and what was held for your answer, and go on when you sign in to the
+same account again; the app says meanwhile that nothing is being synced. Tick "Also take my
+sync folders off this computer's list" in the sign-out question to remove those too, as when
+the computer is to be given away. The normal log stays; it names no files and no account. If Proton
 does not answer within ten seconds, DA Drive signs out here all the same and says so: the
 session may then still be valid at Proton until you end it in Proton's web settings. Ending the session from Proton's web
 settings stops DA Drive too: it says so, and asks you to sign in again. That removes nothing
@@ -121,6 +125,10 @@ are synced to the other. Some details:
 
 - A file being written is left alone until it has not changed for a few seconds, then
   uploaded. The app shows it as waiting.
+- A folder left paused, or an account left signed out with folders set up, is not forgotten:
+  after three days, and then once a week, DA Drive says so with a desktop notification and
+  asks for your attention until it is resumed or signed in. A paused folder's card says for
+  how many days.
 - A folder says "Up to date" only when everything in it that should be synced is. While a
   file keeps failing for a reason that does not pass by itself (no room left on your Drive or
   on this computer's disk, a file you may not read, a name that cannot be used), or a folder
@@ -304,8 +312,8 @@ DA Drive's first rule is not to lose your files.
   any more (you put the files back); time the computer is off, asleep or offline, or the folder
   paused, or you signed out, does not count towards that day, and nor does time another sync
   folder is missing (nothing is removed from the Drive then, but sync goes on asking). Should that record itself be unreadable, it is set aside and every removal waits
-  for you until you answer, as what was held before cannot be known. Signing out forgets it,
-  along with the sync folders.
+  for you until you answer, as what was held before cannot be known. Signing out keeps it
+  with the sync folders, and forgets it if you have them taken off the list too.
 
 ### Time zones and clocks
 

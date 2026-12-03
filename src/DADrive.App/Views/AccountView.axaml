@@ -26,7 +26,10 @@
         <Border Classes="notice" IsVisible="{Binding IsConfirmingSignOut}">
           <StackPanel Spacing="10">
             <TextBlock Classes="wrap"
-                       Text="Sign out? Syncing stops and DA Drive forgets your sync folders, your sign-in, and on this computer your DA Drive code and the keys of your encrypted folders. Make sure you have the code somewhere else first: the code, with each folder's header file on your Drive, is what opens them again (the recovery sheet below holds both). Your files stay where they are, on this computer and on your Drive." />
+                       Text="Sign out? Syncing stops, and DA Drive forgets your sign-in and, on this computer, your DA Drive code and the keys of your encrypted folders. Make sure you have the code somewhere else first: the code, with each folder's header file on your Drive, is what opens them again (the recovery sheet below holds both). Your sync folders stay set up and go on when you sign in to this account again. Your files stay where they are, on this computer and on your Drive." />
+            <CheckBox Content="Also take my sync folders off this computer's list" IsChecked="{Binding ForgetFoldersOnSignOut}" />
+            <TextBlock Classes="wrap small" IsVisible="{Binding ForgetFoldersOnSignOut}"
+                       Text="Their files stay where they are. To sync one again later, add it with one side empty: added over the same files, it has to compare every file with your Drive first." />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelSignOutCommand}" />
               <Button Classes="accent" Content="Sign out" Command="{Binding SignOutCommand}" />
