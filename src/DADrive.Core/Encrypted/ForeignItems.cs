@@ -89,6 +89,13 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
             throw new ServiceException("This item was made by DA Drive for its encrypted folder: it is handled like any other.");
         }
 
+        // The folder's own header file: its name does not decrypt (it is plain on purpose), which makes it look like an
+        // item DA Drive did not make. It is DA Drive's own, and is not trashed, moved out or taken in as one.
+        if (onDrive.ParentId == folder.RootId && string.Equals(onDrive.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal) && !onDrive.Attributes.HasFlag(FileAttributes.Directory))
+        {
+            throw new ServiceException("That is the encrypted folder's own header file: it stays where it is.");
+        }
+
         return new ForeignItem(onDrive, folder, NameOf(onDrive, folder), reason);
     }
 
