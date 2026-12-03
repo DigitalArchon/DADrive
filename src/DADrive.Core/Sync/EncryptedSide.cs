@@ -23,12 +23,14 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
     /// Whether the file here has the content of the Drive's file, for sure: the start of the Drive's file is fetched
     /// (its salt and nonce prefix; Proton hands out a file by blocks of up to 4 MiB, so that much at the most), the
     /// file here is encrypted again under it in memory, and the SHA-1 of that is the one the Drive holds, signed, for
-    /// what was uploaded. Anything that cannot be made out (no SHA-1 on the Drive, the start not to be had, the file
-    /// here changed meanwhile) is "not the same".
+    /// what was uploaded. What can be made out not to match, or not to be comparable (no SHA-1 on the Drive, a Drive
+    /// file that cannot be read, the file here changed meanwhile or unreadable), is "not the same". Where the Drive
+    /// did not answer (the start of the file did not come in time, Proton could not be reached), the answer is null:
+    /// not known. That is never taken for "not the same": the file would be kept twice for a network that dropped.
     /// </summary>
     /// <param name="stored">The Drive's file as Proton has it.</param>
     /// <param name="mine">The file here as the sync folder's listing has it.</param>
-    public async Task<bool> IsSameAsync(NodeInfo<string> stored, string path, NodeInfo<long> mine, CancellationToken cancellationToken)
+    public async Task<bool?> IsSameAsync(NodeInfo<string> stored, string path, NodeInfo<long> mine, CancellationToken cancellationToken)
     {
         if (stored.Sha1Digest is not { Length: 40 } digest
             || !ContentFormat.TryPlainSize(stored.Size, out var plainSize) || plainSize != mine.Size)
@@ -46,12 +48,14 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
             return false;
         }
 
+        var (header, answered) = await StartOfAsync(stored, cancellationToken).ConfigureAwait(false);
+        if (header is null)
+        {
+            return answered ? false : null;
+        }
+
         try
         {
-            if (await StartOfAsync(stored, cancellationToken).ConfigureAwait(false) is not { } header)
-            {
-                return false;
-            }
 
             // Read off the caller's thread pool turn: a large file takes a while.
             var actual = await Task.Run(
@@ -69,18 +73,24 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
             return now.Exists && now.Length == mine.Size && now.LastWriteTimeUtc == mine.LastWriteTimeUtc
                 && CryptographicOperations.FixedTimeEquals(actual, expected);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileSystemClientException or CryptographicException or TimeoutException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         {
+            // The file here cannot be read, or sealed: not vouched for.
             return false;
         }
     }
 
-    /// <summary>The first bytes of the Drive's file: its upload's salt and nonce prefix. Null if they cannot be had.</summary>
-    private async Task<byte[]?> StartOfAsync(NodeInfo<string> stored, CancellationToken cancellationToken)
+    /// <summary>
+    /// The first bytes of the Drive's file: its upload's salt and nonce prefix. Null if they cannot be had, with
+    /// whether the Drive answered: a file that is shorter than its start, gone, or does not check out was answered
+    /// for; one whose start did not come in time, or could not be asked for, was not.
+    /// </summary>
+    private async Task<(byte[]? Start, bool Answered)> StartOfAsync(NodeInfo<string> stored, CancellationToken cancellationToken)
     {
         using var enough = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         enough.CancelAfter(StartLimit);
         var start = new StartOnly(ContentFormat.HeaderSize, enough);
+        var answered = false;
         try
         {
             var source = await Raw.OpenFileForReadingAsync(stored, enough.Token).ConfigureAwait(false);
@@ -88,18 +98,32 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
             {
                 await source.CopyContentToAsync(start, enough.Token).ConfigureAwait(false);
             }
+
+            // All of it came, and it is shorter than a start: not a file DA Drive made.
+            answered = true;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // Stopped by the start having come (which is all that was wanted), or by its limit.
         }
-        catch (Exception ex) when (start.IsWhole && ex is not OperationCanceledException)
+        catch (FileSystemClientException ex) when (!start.IsWhole && IsAnAnswer(ex.ErrorCode))
         {
-            // The download ended as one that was stopped does, in whatever way the downloader says that.
+            answered = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // With the start in hand: the download ended as one that was stopped does, in whatever way the downloader
+            // says that. Without it: Proton could not be reached, or did not answer as it should.
         }
 
-        return start.IsWhole ? start.Bytes : null;
+        return start.IsWhole ? (start.Bytes, true) : (null, answered);
     }
+
+    /// <summary>Whether an error says something of the file itself (it is gone, it does not check out), and not of the way to it.</summary>
+    private static bool IsAnAnswer(FileSystemErrorCode code) => code is
+        FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound
+        or FileSystemErrorCode.IntegrityFailure or FileSystemErrorCode.UnauthorizedAccess or FileSystemErrorCode.IdentityMismatch
+        or FileSystemErrorCode.MetadataMismatch or FileSystemErrorCode.CyclicRedundancyCheck;
 
     /// <summary>Takes the first bytes of a download and has the rest stopped.</summary>
     private sealed class StartOnly(int wanted, CancellationTokenSource enough) : Stream

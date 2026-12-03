@@ -44,6 +44,7 @@ public abstract class EncryptedFolderSyncBase : IDisposable
         EncryptedPlaceRecheck = TimeSpan.FromSeconds(1),
         EncryptedHeaderRetry = TimeSpan.FromSeconds(1),
         EncryptedHeaderRecheck = TimeSpan.FromSeconds(2),
+        CompareAgainAfter = TimeSpan.FromMilliseconds(300),
     };
 
     /// <summary>The stand-in refuses what the test says it should, as a server that will not have it.</summary>

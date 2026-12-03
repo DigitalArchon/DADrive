@@ -189,7 +189,12 @@ Drive, and the app says so. Some details:
   the one here is renamed (with "Name clash" in its name) and uploaded, and the Drive's is
   downloaded. The comparison reads every such file once, so it takes as long as reading
   them takes; the folder's card says how far it is, and syncing starts when it is done. It
-  is made once for a sync folder. Some limits:
+  is made once for a sync folder. If Proton cannot be reached part-way, or does not answer
+  for some files, the folder is not synced yet: its card says so, and the comparison goes on
+  by itself from where it had got to (what was compared is kept, also across a restart).
+  Syncing without it would keep every file twice. A single file the Drive will not answer
+  for, while it answers for others, is left to the sync after five goes and kept twice like
+  a file that differs. Some limits:
   - In an encrypted folder the Drive has no digest of a file's plain content. What it has,
     signed, is the SHA-1 of the encrypted file, and that file starts with the random salt it
     was encrypted under. So for each file of the same size on both sides DA Drive fetches the

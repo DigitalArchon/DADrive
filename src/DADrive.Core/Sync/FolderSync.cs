@@ -62,6 +62,12 @@ public sealed record FolderSyncOptions
     /// <summary>How often a sync folder that is not where it was is looked for again; ten seconds if not given.</summary>
     public TimeSpan? MissingLookEvery { get; init; }
 
+    /// <summary>
+    /// How long a first comparison that could not be finished waits before it goes on, the first time; twice as long
+    /// each time after, up to five minutes. Ten seconds if not given (tests shorten it).
+    /// </summary>
+    public TimeSpan? CompareAgainAfter { get; init; }
+
     /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
     public TimeSpan? ProgressEvery { get; init; }
 
@@ -313,49 +319,17 @@ public sealed class FolderSync : IAsyncDisposable
         // Before the engine first looks at the folder: what is on both sides already, and the same, is found out, so
         // that the engine takes each such pair for one file. Made once for a sync folder; what it found is kept with
         // the folder's records and used again should the first sync be interrupted.
+        // A comparison that was made and whose result cannot be read (a damaged file) is made again: nothing else says
+        // which files the engine may take for one.
         var firstStart = !Directory.EnumerateFiles(_stateDirectory, "*.sqlite").Any();
-        Adoption? adoption;
-        if (firstStart && !Adoption.WasMade(_stateDirectory))
+        Adoption? adoption = null;
+        if (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart)
         {
-            var lastSaid = Stopwatch.GetTimestamp();
-            try
-            {
-                adoption = await Adoption.CompareAsync(
-                    localFiles.CreateClassicClient(),
-                    _folder.LocalPath,
-                    _folder.LocalFolderId,
-                    guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
-                    _folder.RemoteFolderId,
-                    Encrypted is { } folder ? new EncryptedSide(_backend.FileSystemClients.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)), folder.Key) : null,
-                    _stateDirectory,
-                    _contentWitness,
-                    progress =>
-                    {
-                        if (Stopwatch.GetElapsedTime(lastSaid) >= TimeSpan.FromSeconds(1))
-                        {
-                            lastSaid = Stopwatch.GetTimestamp();
-                            Comparing?.Invoke(this, progress);
-                        }
-                    },
-                    cancellationToken).ConfigureAwait(false);
-                _logger.LogInformation("Sync folder {FolderId}: {Count} files are on both sides already and the same", _folder.Id, adoption?.Count ?? 0);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Not compared: every file is new to the engine, as it would have been.
-                _logger.LogWarning("What is on both sides of sync folder {FolderId} could not be compared: {ExceptionType}", _folder.Id, ex.GetType().Name);
-                adoption = null;
-            }
-            finally
-            {
-                Comparing?.Invoke(this, null);
-            }
-        }
-        else
-        {
-            adoption = Adoption.Load(_stateDirectory);
+            adoption = await CompareUntilDoneAsync(localFiles, guardedRemote, cancellationToken).ConfigureAwait(false);
         }
 
+        // From here on the folder is watched: which of a file's several names is the synced one is waited for.
+        furtherNames.ExpectScan();
         if (adoption is not null)
         {
             localFiles = new AdoptingLocalFactory(localFiles, adoption);
@@ -655,6 +629,84 @@ public sealed class FolderSync : IAsyncDisposable
         lock (_seenRemoved)
         {
             return _seenRemoved.Remove((inRemoteFolder, name), out var seenAt) && Stopwatch.GetElapsedTime(seenAt) <= SeenRemovedKept;
+        }
+    }
+
+    /// <summary>After this many goes in which the Drive answered for other files and not for this one, a file is no longer asked about: it is synced as any other.</summary>
+    internal const int UnansweredGoes = 5;
+
+    /// <summary>
+    /// Compares what is on both sides until that is done. A comparison that cannot be finished (a folder could not be
+    /// listed, the Drive did not answer, what was found could not be saved) is gone on with after a while, from where
+    /// it had got to, for as long as it takes: the engine is not started without it. It would take every file that
+    /// is on both sides for two, and double it (seen on a real account, with a thousand files).
+    /// </summary>
+    private async Task<Adoption?> CompareUntilDoneAsync(ILocalFileSystemClientFactory localFiles, IRemoteFileSystemClientFactory remoteFiles, CancellationToken cancellationToken)
+    {
+        var lastSaid = Stopwatch.GetTimestamp();
+        var last = default(AdoptionProgress);
+        var unanswered = new Dictionary<string, int>(StringComparer.Ordinal);
+        var takenForDifferent = new HashSet<string>(StringComparer.Ordinal);
+        var wait = _options.CompareAgainAfter ?? TimeSpan.FromSeconds(10);
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    var adoption = await Adoption.CompareAsync(
+                        localFiles.CreateClassicClient(),
+                        _folder.LocalPath,
+                        _folder.LocalFolderId,
+                        remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
+                        _folder.RemoteFolderId,
+                        Encrypted is { } folder ? new EncryptedSide(_backend.FileSystemClients.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)), folder.Key) : null,
+                        _stateDirectory,
+                        _contentWitness,
+                        progress =>
+                        {
+                            last = progress;
+                            if (Stopwatch.GetElapsedTime(lastSaid) >= TimeSpan.FromSeconds(1))
+                            {
+                                lastSaid = Stopwatch.GetTimestamp();
+                                Comparing?.Invoke(this, progress);
+                            }
+                        },
+                        cancellationToken,
+                        takenForDifferent).ConfigureAwait(false);
+                    _logger.LogInformation("Sync folder {FolderId}: {Count} files are on both sides already and the same", _folder.Id, adoption?.Count ?? 0);
+
+                    return adoption;
+                }
+                catch (ComparisonIncompleteException ex)
+                {
+                    _logger.LogWarning(
+                        "What is on both sides of sync folder {FolderId} could not all be compared ({ExceptionType}; {Unanswered} files not answered for): the folder is not synced until it is",
+                        _folder.Id,
+                        ex.InnerException?.GetType().Name ?? "no answer",
+                        ex.Unanswered.Count);
+
+                    // The Drive answers, only not for these: after a number of goes they are left to the engine.
+                    if (ex.AnsweredAny)
+                    {
+                        foreach (var id in ex.Unanswered)
+                        {
+                            if ((unanswered[id] = unanswered.GetValueOrDefault(id) + 1) >= UnansweredGoes)
+                            {
+                                takenForDifferent.Add(id);
+                            }
+                        }
+                    }
+                }
+
+                Comparing?.Invoke(this, last with { Waiting = true });
+                await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, Math.Max(wait.Ticks, TimeSpan.FromMinutes(5).Ticks)));
+            }
+        }
+        finally
+        {
+            Comparing?.Invoke(this, null);
         }
     }
 
