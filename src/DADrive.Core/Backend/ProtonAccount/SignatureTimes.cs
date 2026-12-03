@@ -116,6 +116,14 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
         }
     }
 
+    public bool HasSeen(string linkId, SignedPart part)
+    {
+        lock (_lock)
+        {
+            return !_discarded && _seen.ContainsKey((linkId, part));
+        }
+    }
+
     public bool IsOlderThanSeen(string linkId, SignedPart part, DateTimeOffset signedAt)
     {
         var ticks = signedAt.UtcTicks;

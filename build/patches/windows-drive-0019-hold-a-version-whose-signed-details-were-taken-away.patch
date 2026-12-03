@@ -1,0 +1,79 @@
+# Holds a file whose signed details were seen before when they are gone.
+#
+# A file's details (its time, size and SHA-1) are signed anew with each version, and patch 0011 holds a version whose
+# details are signed before those seen last. A server could pass that by sending an earlier version with no details at
+# all, or with ones that do not decrypt: the reader returned "none" before any check, the SHA-1 check of the download
+# had nothing to compare with, and the newer file on the computer was replaced by the older one. Now a file for which
+# verified details were seen before is held when they are missing or unreadable. A file that never had any is read as
+# before.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs
+index 63ebae1..78acdc5 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/ISignatureTimes.cs
+@@ -19,10 +19,15 @@ public interface ISignatureTimes
+ {
+     /// <summary>Notes a verified signature's time; true if it is older than one seen before for the same item and part.</summary>
+     bool IsOlderThanSeen(string linkId, SignedPart part, DateTimeOffset signedAt);
++
++    /// <summary>Whether a verified signature was noted before for this item and part.</summary>
++    bool HasSeen(string linkId, SignedPart part);
+ }
+ 
+ /// <summary>Nothing remembered.</summary>
+ internal sealed class NoSignatureTimes : ISignatureTimes
+ {
+     public bool IsOlderThanSeen(string linkId, SignedPart part, DateTimeOffset signedAt) => false;
++
++    public bool HasSeen(string linkId, SignedPart part) => false;
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
+index 7ee4daa..61f70c9 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
+@@ -31,6 +31,8 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+         {
+             if (link.ExtendedAttributes is null)
+             {
++                ThrowIfDetailsWereSeenBefore(link);
++
+                 return null;
+             }
+ 
+@@ -55,6 +57,8 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+                 link.Id,
+                 link.FileProperties?.ActiveRevision?.Id,
+                 ex.CombinedMessage());
++            ThrowIfDetailsWereSeenBefore(link);
++
+             return null;
+         }
+         catch (CryptographicException ex)
+@@ -64,6 +68,8 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+                 link.Id,
+                 link.FileProperties?.ActiveRevision?.Id,
+                 ex.CombinedMessage());
++            ThrowIfDetailsWereSeenBefore(link);
++
+             return null;
+         }
+ 
+@@ -84,6 +90,18 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+         return extendedAttributes;
+     }
+ 
++    // DA Drive: a file whose signed details were seen before does not lose them. Without them nothing says which version
++    // this is (they carry its signed time and its SHA-1), so a server could offer an earlier version as the current one by
++    // leaving them out, and neither the check above nor the SHA-1 check of the download would see it. A file that never
++    // had readable details (made by a client that writes none) is taken as before.
++    private void ThrowIfDetailsWereSeenBefore(Link link)
++    {
++        if (link.Type == LinkType.File && _signatureTimes.HasSeen(link.Id, SignedPart.Version))
++        {
++            throw new UnverifiedNodeException("link", link.Id, "its signed details are gone, and its version is older than one seen before for it or cannot be told from one");
++        }
++    }
++
+     private void LogIfSignatureIsInvalid(PgpVerificationStatus verificationStatus, Link link)
+     {
+         if (verificationStatus == PgpVerificationStatus.Ok)

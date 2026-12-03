@@ -63,6 +63,54 @@ public sealed class HostileServerVersionTests : HostileServerTestsBase
         Assert.Contains("1 file of 1 could not be downloaded", whole.Error, StringComparison.Ordinal);
         Assert.Equal(["honest.txt"], Directory.EnumerateFileSystemEntries(downloads).Select(Path.GetFileName));
     }
+
+    [Theory]
+    [Trait("Attack", "D4")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_earlier_version_put_back_with_its_signed_details_taken_away_is_held_and_the_newer_one_kept_here(bool unreadable)
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        var ledger = Path.Combine(local, "Ledger.txt");
+        await ProtonDriveHarness.WriteOldAsync(ledger, "the ledger as it was a year ago");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1 && service.GetState().Status == OverallStatus.UpToDate, "the first version up");
+        var fileId = (await service.ListDriveAsync(remote, Ct)).Single().Id;
+        var file = Server.Find(fileId)!;
+        await ProtonDriveHarness.WriteOldAsync(ledger, "the ledger as it is now, with this year's entries");
+        await Drive.WaitUntilAsync(
+            () => file.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft) == 2 && service.GetState().Status == OverallStatus.UpToDate,
+            "the second version up");
+        var earlier = file.Revisions.First(r => r.State == FakeDrive.RevisionState.Obsolete);
+        var time = File.GetLastWriteTimeUtc(ledger);
+
+        // The earlier version made current again, with nothing to say which version it is: its signed details (time,
+        // size, SHA-1) left out, or replaced by something that does not decrypt. Its blocks and their signature are
+        // genuine. Details signed before those seen last would be held (D4); none at all were let through, the
+        // download had no SHA-1 to be held against, and last year's ledger replaced this year's.
+        Server.ReplayAsNewRevision(file, replay =>
+        {
+            replay.Blocks.Clear();
+            foreach (var block in earlier.Blocks.Values)
+            {
+                replay.Blocks[block.Index] = new FakeDrive.Block { Index = block.Index, BlobId = block.BlobId, EncSignature = block.EncSignature };
+            }
+
+            replay.ManifestSignature = earlier.ManifestSignature;
+            replay.EncryptedSize = earlier.EncryptedSize;
+            replay.XAttr = unreadable ? "-----BEGIN PGP MESSAGE-----\n\nwcBMA0000000000000AQgAnothingthatdecrypts\n=AAAA\n-----END PGP MESSAGE-----\n" : null;
+        });
+
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the version without its details held");
+        var held = service.GetState().HeldDriveItems!.Single(i => i.Id == fileId);
+        Assert.Equal("rolled-back", held.Reason);
+        Assert.Contains("are missing or cannot be read, and DA Drive has seen them for this file before", held.Problem, StringComparison.Ordinal);
+
+        // The newer one here is kept as it is, and is not in the Trash.
+        Assert.Equal("the ledger as it is now, with this year's entries", await File.ReadAllTextAsync(ledger, Ct));
+        Assert.Equal(time, File.GetLastWriteTimeUtc(ledger));
+        Assert.False(Directory.Exists(Path.Combine(Drive.TrashPath, "files")) && Directory.EnumerateFiles(Path.Combine(Drive.TrashPath, "files")).Any());
+    }
 }
 
 /// <summary>The same in an encrypted folder, where the content opens with the folder's key whichever version of the file it is.</summary>

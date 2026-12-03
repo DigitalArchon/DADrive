@@ -73,6 +73,8 @@ public sealed partial class DADriveService
     /// <summary>What is wrong with a held item, in words for the user, from the reason Proton's code gave.</summary>
     private static string DescribeHeld(string reason) => HeldCode(reason) switch
     {
+        "rolled-back" when reason.Contains("signed details are gone", StringComparison.Ordinal) =>
+            "The details signed with each version of it (its time, its size and its checksum) are missing or cannot be read, and DA Drive has seen them for this file before. Without them nothing says which version this is: a server could pass an earlier version off as the current one by taking them away. No Proton app uploads a version without them.",
         "rolled-back" => reason.Contains("its name", StringComparison.Ordinal)
             ? "Its name on the Drive is older than one DA Drive has seen for it: an earlier name has been put back. Only the server can do that without a new signature."
             : "Its version on the Drive is older than one DA Drive has seen for it: an earlier version has been put back as the current one. If you did that yourself (restoring an old version), this is expected.",

@@ -289,7 +289,11 @@ public sealed class SeedingInterruptedTests : EncryptedFolderSyncBase
         Assert.InRange(Volatile.Read(ref asked), Sync.FolderSync.UnansweredGoes, int.MaxValue);
         Volatile.Write(ref failing, false);
         Assert.True((await adding).Encrypted);
-        await B.WaitUntilAsync(() => b.GetState() is { Status: OverallStatus.UpToDate } state && state.Folders.Single().Problem is null, "the second computer in sync");
+
+        // (Waited for by what comes of it: between two tries at the file the engine says "up to date" too.)
+        await B.WaitUntilAsync(
+            () => Directory.EnumerateFiles(bLocal).Count() == 6 && b.GetState() is { Status: OverallStatus.UpToDate } state && state.Folders.Single().Problem is null,
+            () => "the second computer in sync, with the one file kept twice; there is: " + string.Join(", ", Directory.EnumerateFiles(bLocal).Select(Path.GetFileName)));
 
         // The four the Drive answered for are there once; the one it did not is kept twice, as a file that may differ is.
         var here = Directory.EnumerateFiles(bLocal).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
