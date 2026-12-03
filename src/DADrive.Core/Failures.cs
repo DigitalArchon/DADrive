@@ -43,6 +43,10 @@ internal static class Failures
     public static string Describe(Exception exception, bool? toDrive = null) => exception switch
     {
         ServiceException or HeldItemException => exception.Message,
+
+        // What the Drive page asked for is done once, there and then: nothing "is tried again", as the engine's own
+        // work is. The words say what to do instead.
+        FileSystemClientException failure when OwnRefusal(failure.Message) is null && AskedOnce(failure.ErrorCode) is { } once => once,
         FileSystemClientException failure => Describe(failure.ErrorCode, failure.Message, toDrive),
         CryptographicException => "It could not be read or verified, so DA Drive leaves it as it is.",
         HttpRequestException => "Proton could not be reached. Try again in a moment.",
@@ -50,6 +54,20 @@ internal static class Failures
         UnauthorizedAccessException => "That is not allowed here: the file or folder on this computer cannot be read or written.",
         IOException => "A file on this computer could not be read or written.",
         _ => $"It did not work ({exception.GetType().Name}).",
+    };
+
+    private static string? AskedOnce(FileSystemErrorCode code) => code switch
+    {
+        FileSystemErrorCode.SharingViolation => "It is in use just now. Try again in a moment.",
+        FileSystemErrorCode.UnauthorizedAccess => "That is not allowed there.",
+        FileSystemErrorCode.IdentityMismatch or FileSystemErrorCode.MetadataMismatch or FileSystemErrorCode.TransferAbortedDueToFileChange =>
+            "It changed just then, here or on the Drive. Look again, and try once more.",
+        FileSystemErrorCode.TimedOut => "The Drive did not answer in time. Try again in a moment.",
+        FileSystemErrorCode.Offline or FileSystemErrorCode.NetworkError => "Proton could not be reached. Try again in a moment.",
+        FileSystemErrorCode.LastWriteTimeTooRecent => "The file changed moments ago. Try again in a moment.",
+        FileSystemErrorCode.RateLimited => "Proton asked to slow down. Try again in a moment.",
+        FileSystemErrorCode.ServerError => "Proton's servers had a problem. Try again in a moment.",
+        _ => null,
     };
 
     /// <summary>

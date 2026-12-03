@@ -14,10 +14,30 @@ if (args is [DecryptCommand.Name, ..])
     return DecryptCommand.Run(args[1..]);
 }
 
-return AppBuilder.Configure<App>()
-    .UsePlatformDetect()
-    .WithInterFont()
-    .StartWithClassicDesktopLifetime(args);
+// The window needs a desktop session. Without one (a plain SSH login, a service started before the desktop) there is
+// nothing to show it on: said in a line, instead of the stack trace the window toolkit ends with.
+const string NoDesktop = "DA Drive's window needs a desktop session, and none was found. Start it from the desktop's menu, or from a terminal inside the desktop session.";
+if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
+{
+    Console.Error.WriteLine(NoDesktop);
+
+    return 1;
+}
+
+try
+{
+    return AppBuilder.Configure<App>()
+        .UsePlatformDetect()
+        .WithInterFont()
+        .StartWithClassicDesktopLifetime(args);
+}
+catch (Exception ex) when (ex.Message.Contains("XOpenDisplay", StringComparison.Ordinal))
+{
+    // A display is named, and cannot be opened (the session it belonged to has ended, or is another user's).
+    Console.Error.WriteLine(NoDesktop);
+
+    return 1;
+}
 
 internal static partial class Program
 {
