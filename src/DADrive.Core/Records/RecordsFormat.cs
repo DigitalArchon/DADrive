@@ -77,7 +77,13 @@ internal sealed record RecordsFile(
     IReadOnlyList<RecordEntry> Entries);
 
 /// <summary>A record file that is not one of this group's, or was altered: never used.</summary>
-internal sealed class RecordsFileException(string message) : Exception(message);
+internal class RecordsFileException(string message) : Exception(message);
+
+/// <summary>
+/// A record file in a format newer than this version writes: made by a newer DA Drive on another computer, not
+/// altered by anyone. It cannot be read here until DA Drive is updated here.
+/// </summary>
+internal sealed class RecordsFormatNewerException() : RecordsFileException("A record file of a format newer than this version knows");
 
 /// <summary>
 /// The record files' format. Everything after the header is compressed, padded, then locked with AES-256-GCM under the
@@ -182,7 +188,7 @@ internal static class RecordsFormat
 
         if (data[5] is not (FormatVersion or UnpaddedFormat))
         {
-            throw new RecordsFileException("A record file of a format this version does not know");
+            throw data[5] > FormatVersion ? new RecordsFormatNewerException() : new RecordsFileException("A record file of a format this version does not know");
         }
 
         if (!IsOfGroup(code, data))

@@ -36,7 +36,7 @@ public sealed partial class DADriveService
     private static readonly TimeSpan RecordsLastWriteLimit = TimeSpan.FromSeconds(20);
 
     /// <summary>Which problem is shown when there are several: tampering first.</summary>
-    private static readonly string[] RecordsProblemOrder = ["altered", "replayed", "kept", "folder", "unread", "written", "starting"];
+    private static readonly string[] RecordsProblemOrder = ["altered", "replayed", "kept", "folder", "newer", "unread", "written", "starting"];
 
     /// <summary>
     /// How long one record file may take to go up or come down: two minutes, and as long again as its size takes at
@@ -75,6 +75,9 @@ public sealed partial class DADriveService
 
     /// <summary>Other computers' record files that could not be fetched, with how many readings in a row. Under the lock.</summary>
     private readonly Dictionary<string, int> _recordsUnread = new(StringComparer.Ordinal);
+
+    /// <summary>Other computers' record files in a format newer than this version reads. Under the lock.</summary>
+    private readonly HashSet<string> _recordsNewer = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Answered, long Since)> _releaseAttempts = new(StringComparer.Ordinal);
     private readonly Lock _recordsSaveOrder = new();
     private long _recordsSaveAsked;
@@ -191,6 +194,7 @@ public sealed partial class DADriveService
         _recordsAltered.Clear();
         _recordsReplayed.Clear();
         _recordsUnread.Clear();
+        _recordsNewer.Clear();
         _releaseAttempts.Clear();
         _recordsProgress = null;
         _recordsRead.Clear();
@@ -1115,6 +1119,7 @@ public sealed partial class DADriveService
                 {
                     _recordsRead[file.Name] = version;
                     _recordsAltered.Remove(file.Name);
+                    _recordsNewer.Remove(file.Name);
                     if (result == ReceivedFile.Older)
                     {
                         _recordsReplayed.Add(file.Name);
@@ -1128,6 +1133,19 @@ public sealed partial class DADriveService
                 if (result == ReceivedFile.Older)
                 {
                     _logger.LogWarning("A record file on the Drive is older than the one read from that computer before: not used");
+                }
+            }
+            catch (RecordsFormatNewerException)
+            {
+                // Written by a newer DA Drive on another computer: nobody altered it, and it is not said as if. It was:
+                // at the next change of the format, every computer not yet updated would have held everything the
+                // updated one did, under a warning of tampering.
+                _logger.LogWarning("A record file on the Drive is in a newer format than this version reads");
+                lock (_lock)
+                {
+                    _recordsNewer.Add(file.Name);
+                    _recordsAltered.Remove(file.Name);
+                    _recordsRead[file.Name] = version;
                 }
             }
             catch (RecordsFileException ex)
@@ -1150,6 +1168,7 @@ public sealed partial class DADriveService
             {
                 SetOrClear("altered", _recordsAltered.Count > 0, "One of your other computers' record files on the Drive has been changed by something other than DA Drive, so it is not used. Changes that computer made are held for you to look at.");
                 SetOrClear("replayed", _recordsReplayed.Count > 0, "An older copy of one of your other computers' record files was put back on the Drive, by something other than DA Drive. It is not used: DA Drive keeps to the newer one it had read.");
+                SetOrClear("newer", _recordsNewer.Count > 0, "One of your other computers runs a newer DA Drive, whose change records this version cannot read. Changes that computer makes are held here until DA Drive is updated on this computer too.");
                 SetOrClear("unread", _recordsUnread.Values.Any(times => times >= RecordsUnreadSaidAfter), "A record file of one of your other computers could not be fetched from the Drive (it does not come, or is larger than DA Drive reads). Changes that computer made since are held here until it can be read; the other computers' records are read as usual. DA Drive keeps trying.");
             }
         }
@@ -1323,6 +1342,14 @@ public sealed partial class DADriveService
         var entered = _recordsSaveOrder.TryEnter(RecordsSaveLimit);
         try
         {
+            // Off from here on, before what was kept is deleted: a save that was scheduled earlier writes nothing once
+            // records are off. With them still on at this point, such a save could write the state back after it was
+            // deleted, and the names of every recorded item then stayed in the vault after signing out.
+            lock (_lock)
+            {
+                _records = null;
+            }
+
             _vault?.DeleteAll("records-");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

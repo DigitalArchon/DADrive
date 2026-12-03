@@ -241,6 +241,28 @@ public sealed class ChangeRecordsTests
     }
 
     [Fact]
+    public void A_record_file_of_a_newer_format_is_told_apart_from_one_that_was_altered()
+    {
+        var code = DADrive.Encryption.DADriveCode.New();
+        var file = new RecordsFile(RecordsFileKind.Base, Guid.NewGuid(), "desktop", 1, 1, []);
+        var data = RecordsFormat.Write(code, file);
+        Assert.NotNull(RecordsFormat.Read(code, data));
+
+        // Written by a newer DA Drive: said as that ("update DA Drive here"), not as tampering.
+        var newer = (byte[])data.Clone();
+        newer[5] = (byte)(data[5] + 1);
+        Assert.Throws<RecordsFormatNewerException>(() => RecordsFormat.Read(code, newer));
+
+        // Anything else that does not check out is what it was: not used, and said as altered.
+        var altered = (byte[])data.Clone();
+        altered[^1] ^= 1;
+        Assert.IsNotType<RecordsFormatNewerException>(Assert.ThrowsAny<RecordsFileException>(() => RecordsFormat.Read(code, altered)));
+        var unknown = (byte[])data.Clone();
+        unknown[5] = 0;
+        Assert.IsNotType<RecordsFormatNewerException>(Assert.ThrowsAny<RecordsFileException>(() => RecordsFormat.Read(code, unknown)));
+    }
+
+    [Fact]
     public void An_own_change_that_the_change_feed_told_of_before_it_was_recorded_is_passed_on_to_the_engine()
     {
         var records = New();
