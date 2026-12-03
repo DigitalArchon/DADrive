@@ -13,6 +13,40 @@ public sealed class ChangeRecordsPassedOnTests : ChangeRecordsSyncBase
 {
     [Fact]
     [Trait("Attack", "Records")]
+    public async Task A_record_file_that_does_not_come_keeps_no_other_computers_records_from_being_read_and_is_said()
+    {
+        var (a, aLocal, remote) = await FirstComputerAsync();
+        await using var _a = a;
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var _b = b;
+
+        // A third record file on the Drive, named as a computer's and sorted before the others, whose content the
+        // Drive never hands out (a file that fails, or a server that withholds it).
+        var folder = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(i => i.Name == DADriveService.RecordsFolderName).Id;
+        using var key = A.Proton.UnlockedAddressKey();
+        var stuck = ServerCrypto.PlantFile(Server, folder, "00000000000000000000000000000001.base", new byte[4_000], key, FakeProton.Email);
+        var blobs = Server.Find(stuck.Id)!.Active!.Blocks.Values.Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        A.Proton.AnswerWith = request => blobs.Contains(request.RequestUri!.AbsolutePath) ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity) : null;
+
+        // What the second computer does from now on still reaches the first unasked: its record files are read, though
+        // the reading meets the file that does not come first. (It ended there, and everything was held for good.)
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(bLocal, "made on B.txt"), "made on B after the third file appeared");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "made on B.txt")), "B's new file on A, unasked");
+        Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
+
+        // And the file that does not come is said, once it has not come a few times: it may hold a computer's changes.
+        await A.WaitUntilAsync(
+            () => a.GetState().Records!.Problem?.Contains("could not be fetched from the Drive", StringComparison.Ordinal) == true,
+            () => $"the record file that does not come said; it says: {a.GetState().Records!.Problem}");
+
+        // Handed out again (it is not one of this group's: nothing in it is used), nothing is said any more.
+        A.Proton.AnswerWith = null;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(bLocal, "one more.txt"), "one more");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "one more.txt")) && a.GetState().Records!.Problem is null, "nothing said once the file comes");
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
     public async Task Changes_accepted_one_after_another_while_the_Drive_cannot_be_reached_all_arrive_once_it_can()
     {
         var (a, local, remote) = await FirstComputerAsync();

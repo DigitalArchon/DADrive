@@ -36,7 +36,17 @@ public sealed partial class DADriveService
     private static readonly TimeSpan RecordsLastWriteLimit = TimeSpan.FromSeconds(20);
 
     /// <summary>Which problem is shown when there are several: tampering first.</summary>
-    private static readonly string[] RecordsProblemOrder = ["altered", "replayed", "kept", "folder", "written", "starting"];
+    private static readonly string[] RecordsProblemOrder = ["altered", "replayed", "kept", "folder", "unread", "written", "starting"];
+
+    /// <summary>
+    /// How long one record file may take to go up or come down: two minutes, and as long again as its size takes at
+    /// 64 kB a second. With two minutes for any size, a large file on a slow line was started over for ever.
+    /// </summary>
+    private static TimeSpan RecordsTransferLimitFor(long bytes) => RecordsTransferLimit + TimeSpan.FromSeconds(Math.Max(0, bytes) / 65536.0);
+
+    /// <summary>After this many readings in a row in which a record file could not be fetched, it is said.</summary>
+    private const int RecordsUnreadSaidAfter = 3;
+
 
     /// <summary>
     /// How many times a change is passed on to the engines, and for how long at least, before DA Drive stops trying
@@ -62,6 +72,9 @@ public sealed partial class DADriveService
     /// <summary>Other computers' record files that did not check out, and those put back older, by name, until each reads right again.</summary>
     private readonly HashSet<string> _recordsAltered = new(StringComparer.Ordinal);
     private readonly HashSet<string> _recordsReplayed = new(StringComparer.Ordinal);
+
+    /// <summary>Other computers' record files that could not be fetched, with how many readings in a row. Under the lock.</summary>
+    private readonly Dictionary<string, int> _recordsUnread = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Answered, long Since)> _releaseAttempts = new(StringComparer.Ordinal);
     private readonly Lock _recordsSaveOrder = new();
     private long _recordsSaveAsked;
@@ -177,6 +190,7 @@ public sealed partial class DADriveService
         _recordsProblems.Clear();
         _recordsAltered.Clear();
         _recordsReplayed.Clear();
+        _recordsUnread.Clear();
         _releaseAttempts.Clear();
         _recordsProgress = null;
         _recordsRead.Clear();
@@ -262,7 +276,7 @@ public sealed partial class DADriveService
                 }
 
                 records.RecordsFolderId = folder;
-                var (ours, others) = await ReadRecordFilesAsync(client, records, budget.Token).ConfigureAwait(false);
+                var (ours, others) = await ReadRecordFilesAsync(client, records, budget.Token, budget.Token).ConfigureAwait(false);
                 if (joining && ours == 0)
                 {
                     throw new ServiceException(others > 0
@@ -874,7 +888,17 @@ public sealed partial class DADriveService
             {
                 var name = FileNameOf(file.Computer, file.Kind);
                 var data = RecordsFormat.Write(records.Code, file);
-                await UploadAsync(client, folderId, existing.GetValueOrDefault(name), name, data, limit.Token).ConfigureAwait(false);
+                if (data.Length > RecordsFormat.MaxFileBytes)
+                {
+                    // No DA Drive would read it back: not written, and said (below) in place of a file every other
+                    // computer refuses without a word.
+                    throw new RecordsTooLargeException();
+                }
+
+                // Each file within a time that fits its size.
+                using var one = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                one.CancelAfter(RecordsTransferLimitFor(data.Length));
+                await UploadAsync(client, folderId, existing.GetValueOrDefault(name), name, data, one.Token).ConfigureAwait(false);
             }
 
             // Kept here before the next file is made from it: a crash now must not reuse a sequence number.
@@ -887,7 +911,12 @@ public sealed partial class DADriveService
         {
             _logger.LogInformation("The change records could not be written: {ExceptionType}", ex.GetType().Name);
             var failures = Interlocked.Increment(ref _recordsWriteFailures);
-            if (failures >= 3 && ReferenceEquals(_records, records))
+            if (ex is RecordsTooLargeException && ReferenceEquals(_records, records))
+            {
+                SetRecordsProblem("written", $"This computer's change records have grown larger than DA Drive reads ({RecordsFormat.MaxFileBytes / (1024 * 1024)} MB: several hundred thousand recorded items), so they are no longer written to the Drive, and your other computers hold the changes made here. Change records cannot be kept for this many items yet.");
+                OnChanged();
+            }
+            else if (failures >= 3 && ReferenceEquals(_records, records))
             {
                 SetRecordsProblem("written", "This computer's change records could not be written to the Drive, so your other computers hold the changes made here until they can be. DA Drive keeps trying.");
                 OnChanged();
@@ -928,7 +957,7 @@ public sealed partial class DADriveService
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(RecordsTransferLimit);
-            await ReadRecordFilesAsync(RawClient(backend), records, limit.Token).ConfigureAwait(false);
+            await ReadRecordFilesAsync(RawClient(backend), records, limit.Token, cancellationToken).ConfigureAwait(false);
         }
         catch (FileSystemClientException<string> ex) when (ex.ErrorCode == FileSystemErrorCode.ObjectNotFound)
         {
@@ -986,7 +1015,9 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Reads the record files in the records folder; returns how many were of this group, and how many of another.</summary>
-    private async Task<(int Ours, int Others)> ReadRecordFilesAsync(IFileSystemClient<string> client, ChangeRecords records, CancellationToken cancellationToken)
+    /// <param name="cancellationToken">The limit of the listing, and of the whole where the app is waiting for it.</param>
+    /// <param name="stopping">What ends the reading of the files: each of them has a limit of its own, by its size.</param>
+    private async Task<(int Ours, int Others)> ReadRecordFilesAsync(IFileSystemClient<string> client, ChangeRecords records, CancellationToken cancellationToken, CancellationToken stopping)
     {
         var files = new List<NodeInfo<string>>();
         var ownListed = false;
@@ -1016,8 +1047,19 @@ public sealed partial class DADriveService
 
         var (ours, others) = (0, 0);
 
-        // A computer's file of all entries before its file of changes since.
-        foreach (var file in files.OrderBy(f => f.Name, StringComparer.Ordinal))
+        Dictionary<string, int> unreadBefore;
+        lock (_lock)
+        {
+            unreadBefore = new Dictionary<string, int>(_recordsUnread, StringComparer.Ordinal);
+            foreach (var gone in _recordsUnread.Keys.Except(files.Select(f => f.Name)).ToList())
+            {
+                _recordsUnread.Remove(gone);
+            }
+        }
+
+        // A computer's file of all entries before its file of changes since. Files that could not be fetched last
+        // time come after the others: one that never comes must not keep the rest from being read.
+        foreach (var file in files.OrderBy(f => unreadBefore.ContainsKey(f.Name)).ThenBy(f => f.Name, StringComparer.Ordinal))
         {
             var (computer, kind) = ParseFileName(file.Name)!.Value;
             var version = file.RevisionId ?? string.Empty;
@@ -1027,7 +1069,32 @@ public sealed partial class DADriveService
                 continue;
             }
 
-            var data = await DownloadAsync(client, file, cancellationToken).ConfigureAwait(false);
+            byte[] data;
+            try
+            {
+                using var one = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                one.CancelAfter(RecordsTransferLimitFor(file.Size));
+                data = await DownloadAsync(client, file, one.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stopping.IsCancellationRequested)
+            {
+                // This file did not come (or is larger than any DA Drive writes): the others are read all the same,
+                // and it is said once it has not come several times. It left the whole reading before, with nothing
+                // said: every other computer's changes were then held for good.
+                _logger.LogInformation("A record file could not be fetched from the Drive: {ExceptionType}", ex.GetType().Name);
+                lock (_lock)
+                {
+                    _recordsUnread[file.Name] = _recordsUnread.GetValueOrDefault(file.Name) + 1;
+                }
+
+                continue;
+            }
+
+            lock (_lock)
+            {
+                _recordsUnread.Remove(file.Name);
+            }
+
             if (!RecordsFormat.IsOfGroup(records.Code, data))
             {
                 others++;
@@ -1083,6 +1150,7 @@ public sealed partial class DADriveService
             {
                 SetOrClear("altered", _recordsAltered.Count > 0, "One of your other computers' record files on the Drive has been changed by something other than DA Drive, so it is not used. Changes that computer made are held for you to look at.");
                 SetOrClear("replayed", _recordsReplayed.Count > 0, "An older copy of one of your other computers' record files was put back on the Drive, by something other than DA Drive. It is not used: DA Drive keeps to the newer one it had read.");
+                SetOrClear("unread", _recordsUnread.Values.Any(times => times >= RecordsUnreadSaidAfter), "A record file of one of your other computers could not be fetched from the Drive (it does not come, or is larger than DA Drive reads). Changes that computer made since are held here until it can be read; the other computers' records are read as usual. DA Drive keeps trying.");
             }
         }
 
@@ -1099,6 +1167,11 @@ public sealed partial class DADriveService
                 _recordsProblems.Remove(kind);
             }
         }
+    }
+
+    /// <summary>This computer's record file would be larger than any DA Drive reads back.</summary>
+    private sealed class RecordsTooLargeException : Exception
+    {
     }
 
     private void SetRecordsProblem(string kind, string text)
