@@ -64,6 +64,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Directory.CreateDirectory(In("Downloads"));
         File.WriteAllText(In("Downloads", "film.mkv.part"), "half of it");
         File.WriteAllText(In("Downloads", "~$report.docx"), "lock");
+        File.WriteAllText(In("Downloads", ".~photo.jpg-Temp-Ab12Cd.tmp"), "the engine's own, while a file comes down: not counted");
         File.CreateSymbolicLink(In("Downloads", "Music"), "/somewhere/else");
         Shell("mkfifo \"$1/Downloads/pipe\"", _root);
         var skipped = new SkippedEntries(_root) { Settle = TimeSpan.FromMilliseconds(20) };
@@ -75,7 +76,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         // The temporary-named files are listed (it is the engine that leaves them out); the link and the pipe are not.
         var entries = await client.EnumerateAsync(Folder(In("Downloads")), Ct).ToListAsync(Ct);
-        Assert.Equal(["film.mkv.part", "~$report.docx"], entries.Select(e => e.Name).Order(StringComparer.Ordinal));
+        Assert.Equal([".~photo.jpg-Temp-Ab12Cd.tmp", "film.mkv.part", "~$report.docx"], entries.Select(e => e.Name).Order(StringComparer.Ordinal));
         Assert.Equal(
             "Left out on purpose, so not on your Drive: 2 links or special files and 2 temporary files (names like .part, .tmp or ~$…), in Downloads among other places.",
             skipped.Describe());

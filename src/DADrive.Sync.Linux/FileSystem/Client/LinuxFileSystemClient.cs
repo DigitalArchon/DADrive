@@ -157,7 +157,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 continue;
             }
 
-            if (NeverSynced.IsLeftOutByTheEngine(name, stat.Kind == NodeKind.Directory))
+            if (SkippedEntries.IsUsersTemporary(name, stat.Kind == NodeKind.Directory))
             {
                 // Listed all the same: it is the engine that leaves these out, by their names.
                 temporaries++;

@@ -127,7 +127,7 @@ internal sealed class SkippedEntries
                             links++;
                         }
                     }
-                    else if (NeverSynced.IsLeftOutByTheEngine(name, entry.Kind == NodeKind.Directory))
+                    else if (IsUsersTemporary(name, entry.Kind == NodeKind.Directory))
                     {
                         temporaries++;
                     }
@@ -153,6 +153,14 @@ internal sealed class SkippedEntries
             }
         }
     }
+
+    /// <summary>
+    /// Whether a name is one the engine leaves out as a temporary file's, and the user's own (a download in a browser,
+    /// an office program's lock file). Not the engine's own temporary files, which come and go with every download:
+    /// counting those would have the card say something of every file that is coming down.
+    /// </summary>
+    public static bool IsUsersTemporary(string name, bool isFolder) =>
+        NeverSynced.IsLeftOutByTheEngine(name, isFolder) && !StaleTemporaries.IsNamedAsOne(name);
 
     /// <summary>Whether what was described is a link or a special file: there, and not a file or a folder.</summary>
     public static bool IsLinkOrSpecial(NodeStat entry) => entry.Kind == NodeKind.Other && entry.Device != 0;

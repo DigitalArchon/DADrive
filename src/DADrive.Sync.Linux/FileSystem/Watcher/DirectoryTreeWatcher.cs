@@ -574,12 +574,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             if (!isDirectory)
             {
                 // A download given its final name, say: what its folder leaves out as a temporary file has changed.
-                if (oldDirectory is not null && NeverSynced.IsLeftOutByTheEngine(raw.OldLocation.Name!, isFolder: false))
+                if (oldDirectory is not null && SkippedEntries.IsUsersTemporary(raw.OldLocation.Name!, isFolder: false))
                 {
                     _unnamableIn.Add(oldDirectory.Id);
                 }
 
-                if (newDirectory is not null && NeverSynced.IsLeftOutByTheEngine(raw.NewLocation.Name!, isFolder: false))
+                if (newDirectory is not null && SkippedEntries.IsUsersTemporary(raw.NewLocation.Name!, isFolder: false))
                 {
                     _unnamableIn.Add(newDirectory.Id);
                 }
@@ -646,7 +646,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         var name = raw.Directory.Name!;
         var present = TryDescribe(directory, name, out var stat) && stat.Id == raw.TargetId && (stat.Kind == NodeKind.Directory) == isDirectory;
-        if ((!present && !directory.Children.TryGetValue(name, out _)) || (!isDirectory && NeverSynced.IsLeftOutByTheEngine(name, isFolder: false)))
+        if ((!present && !directory.Children.TryGetValue(name, out _)) || (!isDirectory && SkippedEntries.IsUsersTemporary(name, isFolder: false)))
         {
             // Something that takes no part in sync came or went: a folder that is another file system (a btrfs
             // subvolume made or removed here) or may not be read, a link or special file, a file with a temporary
