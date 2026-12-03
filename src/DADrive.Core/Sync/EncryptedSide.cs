@@ -13,6 +13,9 @@ namespace DADrive.Core.Sync;
 /// <param name="Raw">Proton's client as it is, below DA Drive's encryption.</param>
 internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Key)
 {
+    /// <summary>How many files are compared with the Drive's at once.</summary>
+    public const int ComparedAtOnce = 4;
+
     /// <summary>How long the start of one file is waited for; the file is then not taken for the same (and is synced as any other).</summary>
     private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(60);
 

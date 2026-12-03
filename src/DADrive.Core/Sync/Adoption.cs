@@ -139,8 +139,8 @@ internal sealed class Adoption
                 continue;
             }
 
-            // In an encrypted folder: the same folder as Proton has it, read once when the first pair needs it.
-            Dictionary<string, NodeInfo<string>>? asProtonHasIt = null;
+            // In an encrypted folder: the pairs of this folder that have one size, compared together once it is listed.
+            var pairs = new List<(NodeInfo<long> Mine, string Path, string RemoteId, string Revision)>();
             await foreach (var remote in onDrive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
             {
                 if (remote.IsHeld || remote.Id is not { Length: > 0 } remoteId || !local.TryGetValue(remote.Name, out var mine))
@@ -166,29 +166,15 @@ internal sealed class Adoption
                     continue;
                 }
 
-                compared++;
                 if (encrypted is not null)
                 {
-                    if (asProtonHasIt is null)
-                    {
-                        asProtonHasIt = new Dictionary<string, NodeInfo<string>>(StringComparer.Ordinal);
-                        await foreach (var raw in encrypted.Raw.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
-                        {
-                            if (raw.Id is { Length: > 0 } rawId && !raw.IsHeld)
-                            {
-                                asProtonHasIt[rawId] = raw;
-                            }
-                        }
-                    }
+                    pairs.Add((mine, path, remoteId, revision));
 
-                    if (asProtonHasIt.TryGetValue(remoteId, out var stored)
-                        && string.Equals(stored.RevisionId, revision, StringComparison.Ordinal)
-                        && await encrypted.IsSameAsync(stored, path, mine, cancellationToken).ConfigureAwait(false))
-                    {
-                        adoption.Add(mine.Id, mine.Size, mine.LastWriteTimeUtc.Ticks, remoteId, revision);
-                    }
+                    continue;
                 }
-                else if (remote.Sha1Digest is { Length: > 0 } digest)
+
+                compared++;
+                if (remote.Sha1Digest is { Length: > 0 } digest)
                 {
                     // Read off the caller's thread pool turn by turn: a large file takes a while.
                     var reading = await Task.Run(() => ContentReader.Read(path, ReadRate.Unlimited, cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -204,6 +190,47 @@ internal sealed class Adoption
 
                 progress?.Invoke(new AdoptionProgress(compared, adoption.Count));
             }
+
+            if (encrypted is null || pairs.Count == 0)
+            {
+                continue;
+            }
+
+            // The same folder as Proton has it (its files' encrypted sizes, and the SHA-1 of what was uploaded).
+            var asProtonHasIt = new Dictionary<string, NodeInfo<string>>(StringComparer.Ordinal);
+            await foreach (var raw in encrypted.Raw.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
+            {
+                if (raw.Id is { Length: > 0 } rawId && !raw.IsHeld)
+                {
+                    asProtonHasIt[rawId] = raw;
+                }
+            }
+
+            // A few at a time: each comparison waits on the Drive for the start of a file, and one after another a
+            // folder of a thousand files took twenty minutes on a real account. (The engine itself has more transfers
+            // than this under way at once.)
+            await Parallel.ForEachAsync(
+                pairs,
+                new ParallelOptions { MaxDegreeOfParallelism = EncryptedSide.ComparedAtOnce, CancellationToken = cancellationToken },
+                async (pair, stop) =>
+                {
+                    var same = asProtonHasIt.TryGetValue(pair.RemoteId, out var stored)
+                        && string.Equals(stored.RevisionId, pair.Revision, StringComparison.Ordinal)
+                        && await encrypted.IsSameAsync(stored, pair.Path, pair.Mine, stop).ConfigureAwait(false);
+                    AdoptionProgress now;
+                    lock (adoption)
+                    {
+                        compared++;
+                        if (same)
+                        {
+                            adoption.Add(pair.Mine.Id, pair.Mine.Size, pair.Mine.LastWriteTimeUtc.Ticks, pair.RemoteId, pair.Revision);
+                        }
+
+                        now = new AdoptionProgress(compared, adoption.Count);
+                    }
+
+                    progress?.Invoke(now);
+                }).ConfigureAwait(false);
         }
 
         adoption.Save(stateDirectory);
