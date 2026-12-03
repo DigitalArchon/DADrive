@@ -801,7 +801,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             return;
         }
 
-        if (isDirectory)
+        if (isDirectory && !IsTrackedElsewhere(id, directory, name))
         {
             KeepFilesWithNamesOutside(id);
             Forget(id);
@@ -809,6 +809,24 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, id, directory.Id, name, isDirectory, Path: RelativePath(directory, name)));
     }
+
+    /// <summary>
+    /// Whether a folder that left one place is tracked at another by now: a reading of that other folder came across it
+    /// there before the event of its move was read. It has moved within the tree, and goes on being watched.
+    /// </summary>
+    /// <remarks>
+    /// The kernel tells where a renamed item went only if the folder it went into was being watched when it moved. A
+    /// folder moved into one made a moment before ("mkdir new &amp;&amp; mv old new/", a file manager's "new folder with
+    /// selection"), or into one a first reading had not reached yet, is reported as having left and no more. By then
+    /// the reading of the new folder has found it and taken it over; forgetting it at this point took its marks away,
+    /// and nothing that happened in it was reported again until a restart: what was written there was not synced.
+    /// </remarks>
+    private bool IsTrackedElsewhere(long id, WatchedDirectory leftFrom, string leftName) =>
+        _directories.TryGetValue(id, out var tracked)
+        && (tracked.ParentId != leftFrom.Id || !string.Equals(tracked.Name, leftName, StringComparison.Ordinal))
+        && _directories.TryGetValue(tracked.ParentId, out var parent)
+        && parent.Children.TryGetValue(tracked.Name, out var there)
+        && there.Id == id;
 
     private void ForgetFurtherNamesIn(long directoryId) => _furtherNames.RemoveIn(directoryId);
 

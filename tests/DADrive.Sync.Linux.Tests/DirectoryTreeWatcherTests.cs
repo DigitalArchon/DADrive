@@ -31,6 +31,33 @@ public sealed class DirectoryTreeWatcherTests
     }
 
     [Fact]
+    public async Task A_folder_moved_into_a_folder_made_a_moment_before_goes_on_being_watched()
+    {
+        // "mkdir new && mv old new/", or a file manager's "new folder with selection": the move lands before the
+        // watcher has taken up the new folder. What is written in the moved folder afterwards must still be reported.
+        using var h = await WatcherHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.InRoot("old", "deep"));
+            File.WriteAllText(x.InRoot("old", "a.txt"), "a");
+        });
+
+        var at = h.InRoot("old");
+        for (var round = 0; round < 4; round++)
+        {
+            var into = h.InRoot($"new {round}");
+            Directory.CreateDirectory(into);
+            Directory.Move(at, Path.Combine(into, "old"));
+            at = Path.Combine(into, "old");
+            await h.SettleAsync();
+
+            File.WriteAllText(Path.Combine(at, "deep", $"written {round}.txt"), "x");
+            File.WriteAllText(Path.Combine(at, $"beside {round}.txt"), "x");
+            var events = await h.SettleAsync();
+            Assert.True(events.Any(e => e.Name == $"written {round}.txt") && events.Any(e => e.Name == $"beside {round}.txt"), $"nothing was reported from the moved folder after move {round + 1}: {string.Join(", ", events.Select(e => $"{e.Change} {e.Name}"))}");
+        }
+    }
+
+    [Fact]
     public async Task Appending_to_a_file_is_reported_with_the_final_size()
     {
         using var h = await WatcherHarness.StartAsync(x => File.WriteAllText(x.InRoot("a.txt"), "12345"));
