@@ -155,6 +155,9 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   everywhere, forgetting the code on each computer, and starting again with a new one.
 - A crash between a change and the next local save of the records (5 seconds or more) loses
   that change's entry: every computer then holds it, this one included, and the user accepts it.
+  A *held* change is not exposed to that window: the batch of the change feed it came in is
+  told to be dealt with (which moves the feed's position past it) only once the hold has been
+  saved, and a save that fails leaves the batch to come again.
 - The warning for a record file that did not check out stays until that file reads right
   again; for a computer no longer used, that means until records are turned off and on.
 - The held placeholders and dropped feed entries rely on the engine behaviour patch 0007 added;

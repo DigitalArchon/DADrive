@@ -18,8 +18,15 @@ namespace DADrive.Core.Records;
 /// <param name="syncRootId">The sync folder's Drive folder: only what is inside it is the engine's concern.</param>
 /// <param name="recordsChanged">Told when the change feed shows a change in the records folder: another computer wrote.</param>
 /// <param name="driveRootId">The top folder of the Drive, where the folder of record files is; null if not known.</param>
-internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, string syncRootId, Action recordsChanged, string? driveRootId = null)
+/// <param name="saveHolds">
+/// Saves what is held, now; false if it could not be saved. Asked before the change feed is told that a batch from
+/// which something was held has been dealt with: the feed's position then moves past the held change, and from that
+/// moment the hold is the only trace of it. Saved minutes later, as it was, a service killed in between left a change
+/// that was neither held nor applied nor shown. Null where nothing is kept (tests).
+/// </param>
+internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, string syncRootId, Action recordsChanged, string? driveRootId = null, Func<bool>? saveHolds = null)
 {
+    private readonly Func<bool>? _saveHolds = saveHolds;
     private readonly Func<ChangeRecords?> _records = records;
     private readonly int _folderId = folderId;
     private readonly Action _recordsChanged = recordsChanged;
@@ -552,7 +559,18 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         {
             var target = _gate._records();
             // The records' own check comes first: it is what notices another computer writing its record files.
-            var kept = args.Entries.Where(entry => (target is null || _gate.Passes(target, entry)) && !_gate.IsOfRecordsFolder(entry)).ToList();
+            var heldSomething = false;
+            var kept = args.Entries.Where(entry =>
+            {
+                if (target is not null && !_gate.Passes(target, entry))
+                {
+                    heldSomething = true;
+
+                    return false;
+                }
+
+                return !_gate.IsOfRecordsFolder(entry);
+            }).ToList();
             if (kept.Count == args.Entries.Count)
             {
                 LogEntriesReceived?.Invoke(this, args);
@@ -560,8 +578,16 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                 return;
             }
 
-            // The engine's acknowledgement still reaches the source, so the feed's position moves on past what was held.
-            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(kept, args.ConsiderEventsProcessed)
+            // The engine's acknowledgement reaches the source, so the feed's position moves on past what was held: only
+            // once the hold is saved. If it cannot be saved, the batch is not acknowledged, and comes again.
+            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(kept, () =>
+            {
+                // (A batch that only lost entries of the records' own folder has nothing to save.)
+                if (!heldSomething || _gate._saveHolds?.Invoke() != false)
+                {
+                    args.ConsiderEventsProcessed();
+                }
+            })
             {
                 VolumeId = args.VolumeId,
                 Scope = args.Scope,

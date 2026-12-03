@@ -147,6 +147,65 @@ public sealed class RecordsGateTests
         Assert.Equal(1, recordsWritten);
     }
 
+    [Fact]
+    [Trait("Attack", "Records")]
+    public void A_batch_of_the_change_feed_from_which_something_was_held_is_dealt_with_only_once_the_hold_is_saved()
+    {
+        var saves = new List<int>();
+        var saved = true;
+        var gate = new RecordsGate(() => _inUse, 1, Root, () => { }, DriveTop, () =>
+        {
+            saves.Add(_records.Held.Count);
+
+            return saved;
+        });
+        var feed = new Feed();
+        var gated = gate.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
+        var passed = new List<string?>();
+        EventLogEntriesReceivedEventArgs<string>? given = null;
+        gated.LogEntriesReceived += (_, e) =>
+        {
+            passed.AddRange(e.Entries.Select(entry => entry.Id));
+            given = e;
+        };
+
+        // A file made in the web app, which no DA Drive recorded, beside a change that is as recorded.
+        var acknowledged = 0;
+        var batch = new EventLogEntry<string>[]
+        {
+            new(EventLogChangeType.Created) { Id = "planted", ParentId = "papers", Name = "Invoice.pdf", RevisionId = "v1" },
+            new(EventLogChangeType.Created) { Id = "will", ParentId = "papers", Name = "will.txt", RevisionId = "v1" },
+        };
+        feed.Raise(() => acknowledged++, batch);
+        Assert.Equal(["will"], passed);
+        Assert.Equal("planted", Assert.Single(_records.Held).Id);
+
+        // The engine has dealt with what it was given. The feed is told so (its position then moves past the held
+        // change) only after the hold was saved: here the save fails, and the feed is not told.
+        saved = false;
+        given!.ConsiderEventsProcessed();
+        Assert.Equal([1], saves);
+        Assert.Equal(0, acknowledged);
+
+        // The batch comes again; the save works; now the feed is told.
+        saved = true;
+        feed.Raise(() => acknowledged++, batch);
+        given!.ConsiderEventsProcessed();
+        Assert.Equal([1, 1], saves);
+        Assert.Equal(1, acknowledged);
+
+        // A batch from which nothing is held is dealt with as before, with nothing saved for it: also one that only
+        // lost an entry of the records' own folder, and also when nothing can be saved (change records are off).
+        feed.Raise(() => acknowledged++, batch[1]);
+        given!.ConsiderEventsProcessed();
+        Assert.Equal(2, acknowledged);
+        saved = false;
+        feed.Raise(() => acknowledged++, new EventLogEntry<string>(EventLogChangeType.Created) { Id = "records", ParentId = DriveTop, Name = DADriveService.RecordsFolderName, Attributes = FileAttributes.Directory }, batch[1]);
+        given!.ConsiderEventsProcessed();
+        Assert.Equal(3, acknowledged);
+        Assert.Equal(2, saves.Count);
+    }
+
     private static NodeInfo<string> File(string id, string parent, string name, string revision) =>
         NodeInfo<string>.File().WithId(id).WithParentId(parent).WithName(name).WithRevisionId(revision);
 
@@ -222,6 +281,10 @@ public sealed class RecordsGateTests
 
         public void Raise(params EventLogEntry<string>[] entries) =>
             LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(entries));
+
+        /// <param name="acknowledged">Called when whoever was given the entries says they are dealt with.</param>
+        public void Raise(Action acknowledged, params EventLogEntry<string>[] entries) =>
+            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(entries, acknowledged));
     }
 
     /// <summary>Anything the tests do not script is not expected to be asked.</summary>

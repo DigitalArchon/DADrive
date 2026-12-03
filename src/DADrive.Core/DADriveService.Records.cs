@@ -572,7 +572,7 @@ public sealed partial class DADriveService
     /// <summary>The engine's view of the Drive for a sync folder, with change records (when on) in between.</summary>
     private (Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory> Files, Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory> Events) RecordsLayers(SyncFolder folder)
     {
-        var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId);
+        var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId, SaveRecords);
 
         return (
             files => gate.Wrap(new RecordingFileSystemClientFactory(files, () => _records)),
