@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.Interop;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,13 @@ public sealed record IntegrityCheckOptions
 
     /// <summary>How long it waits before looking again, when it has nothing to do or has to wait.</summary>
     public TimeSpan Recheck { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How long after a file was last written it is looked at, if the write left its size and time as they were (a
+    /// program that puts the old time back, as an encrypted container does by default): the engine sees no change in
+    /// such a file, and the next full pass may be a month away.
+    /// </summary>
+    public TimeSpan WrittenSettle { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Whether the computer is on battery: the check then waits.</summary>
     public Func<bool> OnBattery { get; init; } = PowerSupply.OnBattery;
@@ -81,14 +89,87 @@ internal sealed class IntegrityCheck(
     private readonly CancellationTokenSource _stopping = new();
     private Task _running = Task.CompletedTask;
 
-    public void Start() => _running = Task.Run(() => RunAsync(_stopping.Token));
+    public void Start()
+    {
+        _running = Task.Run(() => RunAsync(_stopping.Token));
+        _runningSoon = Task.Run(() => RunSoonAsync(_stopping.Token));
+    }
+
+    /// <summary>The most files waiting to be looked at after a write; more are left to the next full pass.</summary>
+    private const int SoonKept = 2000;
+
+    private readonly Dictionary<string, long> _soon = new(StringComparer.Ordinal);
+    private Task _runningSoon = Task.CompletedTask;
+
+    /// <summary>
+    /// A file in the folder was written to. If that left its size and time as recorded, its content is compared with
+    /// the record once it has been left alone for a while; an ordinary edit (a new time or size) is not read at all.
+    /// Does not wait.
+    /// </summary>
+    public void CheckSoon(string path)
+    {
+        lock (_soon)
+        {
+            if (_soon.Count < SoonKept || _soon.ContainsKey(path))
+            {
+                _soon[path] = Stopwatch.GetTimestamp();
+            }
+        }
+    }
+
+    private async Task RunSoonAsync(CancellationToken cancellationToken)
+    {
+        var every = TimeSpan.FromMilliseconds(Math.Clamp(options.WrittenSettle.TotalMilliseconds / 4, 50, 5000));
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(every, cancellationToken).ConfigureAwait(false);
+                List<string> due;
+                lock (_soon)
+                {
+                    due = [.. _soon.Where(w => Stopwatch.GetElapsedTime(w.Value) >= options.WrittenSettle).Select(w => w.Key)];
+                    foreach (var path in due)
+                    {
+                        _soon.Remove(path);
+                    }
+                }
+
+                foreach (var path in due)
+                {
+                    try
+                    {
+                        NodeStat stat;
+                        using (var file = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_PATH | Libc.O_NOFOLLOW, "open"))
+                        {
+                            stat = LinuxFs.Describe(file);
+                        }
+
+                        // Only what the engine cannot see: a file whose size and time are still as recorded.
+                        if (stat.Kind == NodeKind.File && records.TryGet(stat.Id, out var record) && Same(record, stat))
+                        {
+                            Check(path, cancellationToken);
+                        }
+                    }
+                    catch (Exception ex) when (ex is LinuxIoException or IOException)
+                    {
+                        // Gone, or not to be looked at: the next full pass says what there is to say.
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stopped.
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
         await _stopping.CancelAsync().ConfigureAwait(false);
         try
         {
-            await _running.WaitAsync(StopLimit).ConfigureAwait(false);
+            await Task.WhenAll(_running, _runningSoon).WaitAsync(StopLimit).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {

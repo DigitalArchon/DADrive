@@ -406,7 +406,11 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 
 - Damage that happened before a file was first recorded cannot be told from an edit.
 - A file edited by a tool that restores the old modification time looks like damage. Choose
-  Keep for it.
+  Keep for it. Sync cannot see such an edit at all (it goes by size and time), so the check
+  looks at a file about half a minute after it was last written to, if its size and time are
+  still as recorded: the banner comes then, not at the next monthly pass. Encrypted containers
+  (VeraCrypt, by default) are changed this way; better still, turn off "preserve modification
+  timestamp of file containers" there, and they sync as ordinary edits.
 - A file changed through a long-lived memory map (some databases and virtual machine disk
   images) can keep its size and time while its content changes, and look damaged. Choose Keep
   for it, and better, keep such files out of sync folders while they are in use: Restore would

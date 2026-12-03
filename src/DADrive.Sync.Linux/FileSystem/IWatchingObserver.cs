@@ -23,4 +23,11 @@ internal interface IWatchingObserver
     /// what says it. Must not wait.
     /// </summary>
     void RootGone();
+
+    /// <summary>
+    /// A file's content, size or times changed, as the watcher saw it. The engine is told too, and takes it for an
+    /// edit only if the size or time is new; this is for whoever looks at a write that left both as they were. Must not wait.
+    /// </summary>
+    /// <param name="path">The file's full path.</param>
+    void Written(string path);
 }

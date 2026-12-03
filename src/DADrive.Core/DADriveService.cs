@@ -3085,6 +3085,16 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             OnChanged();
         };
+        engine.FileWritten += (_, path) =>
+        {
+            IntegrityCheck? check;
+            lock (_lock)
+            {
+                _checks.TryGetValue(folder.Id, out check);
+            }
+
+            check?.CheckSoon(path);
+        };
         engine.RootGone += (_, _) => _ = Task.Run(() => StopWhereGoneAsync(folder.Id, engine));
         engine.DriveFolderGone += (_, _) => _ = Task.Run(() => StopWhereDriveFolderGoneAsync(folder.Id, engine));
 

@@ -107,6 +107,40 @@ public sealed class IntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_written_in_place_with_its_old_time_put_back_is_noticed_soon_and_not_at_the_next_monthly_pass()
+    {
+        // No pass of the check runs in this test: what is found is found because the write was seen.
+        _drive.Integrity = new IntegrityCheckOptions { StartDelay = TimeSpan.FromDays(1), WrittenSettle = TimeSpan.FromMilliseconds(300), OnBattery = () => false };
+        var (service, local, remote) = await SyncedFolderAsync(("container.hc", 400_000), ("Notes.txt", 2_000));
+        await using var _ = service;
+        var container = Path.Combine(local, "container.hc");
+        var versionBefore = DriveFile(remote, "container.hc").ActiveRevisionId;
+        await _drive.WaitUntilAsync(() => service.ContentRecordsOf(service.GetState().Folders.Single().Id)?.Count == 2, "both files recorded");
+
+        // As an encrypted container is changed by default: in place, the same size, and the old time put back.
+        var time = File.GetLastWriteTimeUtc(container);
+        using (var file = File.OpenWrite(container))
+        {
+            file.Position = 100_000;
+            file.Write(new byte[50_000]);
+        }
+
+        File.SetLastWriteTimeUtc(container, time);
+
+        // An ordinary edit beside it is not read for this at all, and syncs as usual.
+        await File.AppendAllTextAsync(Path.Combine(local, "Notes.txt"), "one more line", Ct);
+
+        await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Path == container) == true, "the change that the engine cannot see, said");
+        Assert.Single(service.GetState().DamagedFiles!);
+        Assert.Equal(versionBefore, DriveFile(remote, "container.hc").ActiveRevisionId);
+
+        // "Keep this version" is the answer for a change that was the user's own: it then goes up as an edit.
+        await service.KeepDamagedFileAsync(service.GetState().Folders.Single().Id, container, Ct);
+        await _drive.WaitUntilAsync(() => DriveFile(remote, "container.hc").ActiveRevisionId != versionBefore, "the container's new content on the Drive");
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+    }
+
+    [Fact]
     public async Task An_ordinary_edit_is_not_reported_and_syncs_as_usual()
     {
         _drive.Integrity = Quick();

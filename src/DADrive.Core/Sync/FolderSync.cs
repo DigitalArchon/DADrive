@@ -185,6 +185,9 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Raised when what the folder's listings leave out, that the user would expect synced, changes.</summary>
     public event EventHandler? SkippedChanged;
 
+    /// <summary>A file in the folder was written to, as the watcher saw it: its full path.</summary>
+    public event EventHandler<string>? FileWritten;
+
     /// <summary>
     /// Before a sync folder's first sync, while what is on both sides already is being compared: how far that is, about
     /// once a second; null when it is over.
@@ -525,6 +528,8 @@ public sealed class FolderSync : IAsyncDisposable
         public void UnnamableSeen(string folderPath) => owner._skipped?.NamesChanged(folderPath);
 
         public void RootGone() => owner.RootGone?.Invoke(owner, EventArgs.Empty);
+
+        public void Written(string path) => owner.FileWritten?.Invoke(owner, path);
     }
 
     /// <summary>

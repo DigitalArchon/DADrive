@@ -239,6 +239,11 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
                 _removalWitness.OnFolderRemoved(_rootPath, events[i].Id, events[i].ParentId, events[i].Name);
             }
 
+            if (_watchingObserver is not null && events[i] is { Change: WatcherChange.Changed, IsDirectory: false, Path: { } written })
+            {
+                _watchingObserver.Written(Path.Combine(_rootPath, written));
+            }
+
             entries[i] = ToEntry(events[i]);
         }
 
