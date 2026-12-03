@@ -290,6 +290,65 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         }
     }
 
+    [Fact]
+    public async Task A_service_that_keeps_stopping_is_not_started_again_and_again_by_the_tries_that_go_on_by_themselves()
+    {
+        Directory.CreateDirectory(_folder);
+        var started = Path.Combine(_folder, "started");
+        int Starts() => File.Exists(started) ? File.ReadAllLines(started).Length : 0;
+        var daemon = new DaemonCommand("bash", ["-c", $"echo started >> '{started}'"]);
+        var connection = new ServiceConnection(SocketPath, daemon, onUiThread: Inline) { RetryAfter = [TimeSpan.FromMilliseconds(100)] };
+
+        // A service that starts, answers, and stops a moment later: four times in a row.
+        JsonNode? Answer(string method) => method == Methods.GetState ? Protocol.ToNode(FakeService.Busy()) : null;
+        Serve((method, _) => Task.FromResult(Answer(method)));
+        await connection.ConnectAsync();
+        Assert.Equal(ConnectionStatus.Connected, connection.Status);
+        for (var stop = 1; stop <= 4; stop++)
+        {
+            await _server!.DisposeAsync();
+            if (stop < 4)
+            {
+                // Started again by itself (the stand-in for the program only notes that it was started), and answering.
+                await Until(() => Starts() == stop, $"the service started again after stop {stop}");
+                Serve((method, _) => Task.FromResult(Answer(method)));
+                await Until(() => connection.Status == ConnectionStatus.Connected, $"connected again after stop {stop}");
+            }
+        }
+
+        // The fourth time it is said, and it is not started again: not at once, and not by the tries that go on by
+        // themselves every tenth of a second here (every ten seconds and more in use).
+        await Until(() => connection.Status == ConnectionStatus.Unavailable && connection.Problem?.Contains("keeps stopping", StringComparison.Ordinal) == true, "said to keep stopping");
+        Assert.Equal(3, Starts());
+
+        // Those tries still find a service that is there (started by hand, or by another window of the app): found
+        // within a few of them, and in all that time none was started from here.
+        await Task.Delay(500, Ct);
+        Serve((method, _) => Task.FromResult(Answer(method)));
+        await Until(() => connection.Status == ConnectionStatus.Connected, "a service that is there found again");
+        Assert.Equal(3, Starts());
+
+        // "Try again" is the user's word: the service is started on it.
+        await _server!.DisposeAsync();
+        await Until(() => connection.Status == ConnectionStatus.Unavailable, "said again");
+        Assert.Equal(3, Starts());
+        var asked = connection.ConnectAsync();
+        await Until(() => Starts() == 4, "started when asked for");
+        Serve((method, _) => Task.FromResult(Answer(method)));
+        await asked;
+        Assert.Equal(ConnectionStatus.Connected, connection.Status);
+
+        async Task Until(Func<bool> condition, string what)
+        {
+            var waited = Stopwatch.StartNew();
+            while (!condition())
+            {
+                Assert.True(waited.Elapsed < TimeSpan.FromSeconds(30), $"timed out waiting for: {what} (status {connection.Status}, {Starts()} starts)");
+                await Task.Delay(20, Ct);
+            }
+        }
+    }
+
     /// <summary>The window's thread, as far as these tests go: here and now.</summary>
     private static void Inline(Action action) => action();
 

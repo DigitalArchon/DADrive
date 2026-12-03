@@ -106,6 +106,20 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private int _retrying;
 
     /// <summary>
+    /// The service stopped more often than it may be started again by itself (<see cref="RestartsAllowed"/>): from
+    /// then on a service that is there is still found, but none is started until the user asks ("Try again"). The
+    /// tries that go on by themselves started one every ten seconds otherwise, each a mount of the app's image, a
+    /// question to the keyring and an engine start, for as long as the app sat in the tray.
+    /// </summary>
+    private volatile bool _keepsStopping;
+
+    /// <summary>When the connection in use was made: one that did not last is no reason to start the waits over.</summary>
+    private long _connectedAt;
+
+    /// <summary>How long a connection must have lasted for the waits between tries to start over.</summary>
+    internal TimeSpan StayedUpAfter { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
     /// Tries again by itself for as long as the service stays unavailable: connects to it if it is there (a service
     /// that was only slow is found again), and starts it if it is not. One of these runs at a time.
     /// </summary>
@@ -135,11 +149,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             Volatile.Write(ref _retrying, 0);
         }
 
-        if (_client is not null)
-        {
-            _retries = 0;
-        }
-        else if (!_quitting && _unavailable)
+        if (_client is null && !_quitting && _unavailable)
         {
             // Became unavailable again between the last look and the end of this run.
             _ = Task.Run(RetryWhileUnavailableAsync);
@@ -220,7 +230,9 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     {
         if (!byItself)
         {
+            // Asked for: tried in full, starting the service too.
             _retries = 0;
+            _keepsStopping = false;
         }
 
         await _connecting.WaitAsync().ConfigureAwait(false);
@@ -240,7 +252,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             ServiceState? state;
             while (true)
             {
-                client = await ReachServiceAsync().ConfigureAwait(false);
+                client = await ReachServiceAsync(startIfAbsent: !(byItself && _keepsStopping)).ConfigureAwait(false);
                 if (client is null)
                 {
                     return;
@@ -285,6 +297,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             };
             connected.Disconnected += (_, _) => OnDisconnected(connected);
 
+            Volatile.Write(ref _connectedAt, Stopwatch.GetTimestamp());
             _client = connected;
             client = null;
             var mismatch = state?.ServiceVersion == BuildInfo.Version
@@ -317,12 +330,20 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     }
 
     /// <summary>Connects to the service, starting it first if it is not running; null (with the status set) if it cannot be.</summary>
-    private async Task<IpcClient?> ReachServiceAsync()
+    /// <param name="startIfAbsent">Whether a service that is not there is started: not by a try made by itself once it keeps stopping.</param>
+    private async Task<IpcClient?> ReachServiceAsync(bool startIfAbsent = true)
     {
         var client = await TryConnectAsync().ConfigureAwait(false);
         if (client is not null)
         {
             return client;
+        }
+
+        if (!startIfAbsent)
+        {
+            SetStatus(ConnectionStatus.Unavailable, KeepsStoppingText);
+
+            return null;
         }
 
         if (!StartDaemon())
@@ -551,6 +572,8 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         }
     }
 
+    private static string KeepsStoppingText => $"The sync service keeps stopping. Its log is in ~/.local/state/{AppFolders.Name}/daemon.log.";
+
     private void OnDisconnected(IpcClient client)
     {
         if (_quitting || client != _client)
@@ -564,9 +587,16 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         var now = Stopwatch.GetTimestamp();
         _restarts.RemoveAll(t => Stopwatch.GetElapsedTime(t, now) > RestartWindow);
         _restarts.Add(now);
+        // A connection that lasted starts the waits between tries over; one that did not leaves them growing.
+        if (Stopwatch.GetElapsedTime(Volatile.Read(ref _connectedAt), now) >= StayedUpAfter)
+        {
+            _retries = 0;
+        }
+
         if (_restarts.Count > RestartsAllowed)
         {
-            SetStatus(ConnectionStatus.Unavailable, $"The sync service keeps stopping. Its log is in ~/.local/state/{AppFolders.Name}/daemon.log.");
+            _keepsStopping = true;
+            SetStatus(ConnectionStatus.Unavailable, KeepsStoppingText);
 
             return;
         }
