@@ -277,6 +277,45 @@ public sealed class DriveTrashScreenTests
     });
 
     [Fact]
+    public Task Stop_gives_up_the_request_that_is_out_and_what_is_gone_for_good_is_said_however_it_ends() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var went = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
+        service.Trash.AddRange(Enumerable.Range(0, 250).Select(i => new DriveItemInfo($"t{i}", "docs", $"scan {i}.pdf", false, 1_000, went, TrashedUtc: went.AddMinutes(-i))));
+        var (_, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+
+        // The request for the first hundred is out (the Drive is slow) when Stop is pressed. It is given up at once,
+        // not waited for to its end with "Deleting…" on the page and a Stop that does nothing.
+        service.Held[Methods.DeleteFromTrash] = new TaskCompletionSource();
+        drive.StartEmptyCommand.Execute(null);
+        var emptying = drive.ConfirmEmptyCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.True(drive.IsDeleting && !emptying.IsCompleted);
+        Assert.Empty(service.GivenUp);
+        drive.StopDeletingCommand.Execute(null);
+        Headless.Settle();
+        Assert.True(emptying.IsCompleted);
+        Assert.False(drive.IsDeleting);
+        Assert.Equal([Methods.DeleteFromTrash], service.GivenUp);
+        Assert.Single(Asked(service, Methods.DeleteFromTrash));
+
+        // What it says does not pretend to know more than it does: the request given up may have deleted some.
+        Assert.Equal("Stopped: 0 of 250 items were deleted for good. Of those being deleted when you pressed Stop, some may be gone as well; what is still in the trash is listed below.", model.Message);
+
+        // A request the service does not answer in time: what was deleted before it is said with it.
+        service.Held.Clear();
+        service.Calls.Clear();
+        service.FailsAfter[Methods.DeleteFromTrash] = (1, "The sync service did not answer in time");
+        drive.StartEmptyCommand.Execute(null);
+        await drive.ConfirmEmptyCommand.ExecuteAsync(null);
+        Assert.Equal("The sync service did not answer in time 100 of 250 items had been deleted for good before that; what is still in the trash is listed below.", model.Message);
+    });
+
+    [Fact]
     public Task A_trash_that_cannot_be_read_to_the_end_is_not_emptied_in_part() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

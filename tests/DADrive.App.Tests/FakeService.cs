@@ -104,6 +104,21 @@ internal sealed class FakeService : IServiceClient
             return Task.FromException<T?>(new ServiceException(refused));
         }
 
+        if (Held.TryGetValue(method, out var held))
+        {
+            return AnsweredWhenLetGoAsync<T>(method, parameters, timeout, held, cancellationToken);
+        }
+
+        if (FailsAfter.TryGetValue(method, out var fails))
+        {
+            if (fails.Answered <= 0)
+            {
+                return Task.FromException<T?>(new ServiceUnavailableException(fails.Said));
+            }
+
+            FailsAfter[method] = (fails.Answered - 1, fails.Said);
+        }
+
         object? result = method switch
         {
             Methods.DriveRoot => "root",
@@ -202,6 +217,9 @@ internal sealed class FakeService : IServiceClient
     /// <summary>Requests about an item the service refuses, with what it says: by the request and the item's ID.</summary>
     public Dictionary<(string Method, string Id), string> Refusals { get; } = [];
 
+    /// <summary>Requests that are answered so many times and then not in time (the service has stopped answering), with what the app is told.</summary>
+    public Dictionary<string, (int Answered, string Said)> FailsAfter { get; } = [];
+
     /// <summary>Requests the service does not answer until the test says so (it is busy with them), by their method.</summary>
     public Dictionary<string, TaskCompletionSource> Held { get; } = [];
 
@@ -227,6 +245,15 @@ internal sealed class FakeService : IServiceClient
         return id is not null && Refusals.TryGetValue((method, id), out var refusal)
             ? Task.FromException(new ServiceException(refusal))
             : Task.CompletedTask;
+    }
+
+    private async Task<T?> AnsweredWhenLetGoAsync<T>(string method, object? parameters, TimeSpan? timeout, TaskCompletionSource held, CancellationToken cancellationToken)
+    {
+        await WhenLetGoAsync(method, held, cancellationToken);
+        Held.Remove(method);
+        Calls.RemoveAt(Calls.FindLastIndex(c => c.Method == method));
+
+        return await CallAsync<T>(method, parameters, timeout, cancellationToken);
     }
 
     private async Task WhenLetGoAsync(string method, TaskCompletionSource held, CancellationToken cancellationToken)

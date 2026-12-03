@@ -1043,7 +1043,8 @@ public sealed partial class DriveViewModel : PageViewModel
         var deleting = _deleting = new CancellationTokenSource();
         var done = 0;
         var failed = new List<TrashFailureInfo>();
-        var gaveUp = false;
+        string? gaveUp = null;
+        var stoppedUnderWay = false;
         DeletingText = items.Count == 1 ? "Deleting…" : $"Deleting… 0 of {items.Count:N0}";
         try
         {
@@ -1054,11 +1055,30 @@ public sealed partial class DriveViewModel : PageViewModel
                     break;
                 }
 
-                TrashActionResult? result = null;
-                if (!await TryAsync(async () => result = await Service.CallAsync<TrashActionResult>(Methods.DeleteFromTrash, new RemoteIdsRequest([.. batch.Select(i => i.Info.Id)]), ChangeLimit)) || result is null)
+                TrashActionResult? result;
+                try
                 {
-                    // Said already (the service refused, or does not answer): no further request is made on it.
-                    gaveUp = true;
+                    // Stop gives the request that is out up too (the service is told): it is not waited for to its
+                    // end, up to a minute and more, with Stop pressed and nothing happening.
+                    result = await Service.CallAsync<TrashActionResult>(Methods.DeleteFromTrash, new RemoteIdsRequest([.. batch.Select(i => i.Info.Id)]), ChangeLimit, deleting.Token);
+                }
+                catch (OperationCanceledException) when (deleting.IsCancellationRequested)
+                {
+                    stoppedUnderWay = true;
+
+                    break;
+                }
+                catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+                {
+                    // The service refused, or does not answer: no further request is made on it.
+                    gaveUp = ex.Message;
+
+                    break;
+                }
+
+                if (result is null)
+                {
+                    gaveUp = "The sync service did not say what it deleted.";
 
                     break;
                 }
@@ -1080,16 +1100,25 @@ public sealed partial class DriveViewModel : PageViewModel
             }
         }
 
-        if (failed.Count > 0)
+        // What is gone for good is said whichever way it ended: it cannot be found out afterwards.
+        if (gaveUp is not null)
+        {
+            Report(items.Count == 1 ? gaveUp : $"{gaveUp} {done:N0} of {items.Count:N0} items had been deleted for good before that; what is still in the trash is listed below.");
+        }
+        else if (stoppedUnderWay)
+        {
+            Report($"Stopped: {done:N0} of {items.Count:N0} items were deleted for good. Of those being deleted when you pressed Stop, some may be gone as well; what is still in the trash is listed below.");
+        }
+        else if (failed.Count > 0)
         {
             var first = items.FirstOrDefault(i => i.Info.Id == failed[0].Id);
             Report(failed.Count == 1
                 ? $"{(first is null ? "One item" : $"\"{DisplayText.Safe(first.Name)}\"")} was not deleted. {failed[0].Problem}"
                 : $"{failed.Count:N0} items were not deleted. The first: {failed[0].Problem}");
         }
-        else if (!gaveUp && done > 0)
+        else if (done > 0)
         {
-            Report(done == 1 ? "Deleted for good." : $"{done:N0} items deleted for good.");
+            Report(done == 1 ? "Deleted for good." : done < items.Count ? $"Stopped: {done:N0} of {items.Count:N0} items were deleted for good; the rest are still in the trash." : $"{done:N0} items deleted for good.");
         }
 
         if (InTrash)
@@ -1138,7 +1167,7 @@ public sealed partial class DriveViewModel : PageViewModel
             _targets,
             "Moving to the trash…",
             "moved to the trash",
-            item => Service.CallAsync(item.IsNotOurs ? Methods.TrashNotEncrypted : Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit));
+            (item, stop) => Service.CallAsync(item.IsNotOurs ? Methods.TrashNotEncrypted : Methods.TrashDriveItem, new RemoteIdRequest(item.Info.Id), ChangeLimit, stop));
 
     [RelayCommand]
     private Task ConfirmMoveAsync()
@@ -1163,7 +1192,7 @@ public sealed partial class DriveViewModel : PageViewModel
             _targets,
             "Moving…",
             $"moved to \"{DisplayText.Safe(where)}\"",
-            item => Service.CallAsync(item.IsNotEncrypted ? Methods.MoveNotEncryptedOut : Methods.MoveDriveItem, new MoveRequest(item.Info.Id, into), ChangeLimit));
+            (item, stop) => Service.CallAsync(item.IsNotEncrypted ? Methods.MoveNotEncryptedOut : Methods.MoveDriveItem, new MoveRequest(item.Info.Id, into), ChangeLimit, stop));
     }
 
     /// <summary>
@@ -1172,11 +1201,12 @@ public sealed partial class DriveViewModel : PageViewModel
     /// and the question stays open then). Several: the question closes, and what was not done is said at the end, with
     /// the first reason.
     /// </summary>
-    private async Task ForEachAsync(IReadOnlyList<DriveItemViewModel> items, string doing, string done, Func<DriveItemViewModel, Task> act)
+    /// <param name="act">What is done to one item; given what Stop cancels, so that the request that is out is given up too.</param>
+    private async Task ForEachAsync(IReadOnlyList<DriveItemViewModel> items, string doing, string done, Func<DriveItemViewModel, CancellationToken, Task> act)
     {
         if (items.Count == 1)
         {
-            if (await TryAsync(() => act(items[0])))
+            if (await TryAsync(() => act(items[0], CancellationToken.None)))
             {
                 CancelMode();
                 await LoadAsync();
@@ -1195,6 +1225,7 @@ public sealed partial class DriveViewModel : PageViewModel
         var succeeded = 0;
         var failed = new List<(DriveItemViewModel Item, string Problem)>();
         string? gaveUp = null;
+        var stoppedUnderWay = false;
         DeletingText = $"{doing} 0 of {items.Count:N0}";
         try
         {
@@ -1207,8 +1238,15 @@ public sealed partial class DriveViewModel : PageViewModel
 
                 try
                 {
-                    await act(item);
+                    await act(item, working.Token);
                     succeeded++;
+                }
+                catch (OperationCanceledException) when (working.IsCancellationRequested)
+                {
+                    // Stopped while this one was out: given up, and not waited for.
+                    stoppedUnderWay = true;
+
+                    break;
                 }
                 catch (ServiceException ex)
                 {
@@ -1246,7 +1284,9 @@ public sealed partial class DriveViewModel : PageViewModel
         }
         else if (left > 0)
         {
-            Report($"Stopped: {succeeded:N0} of {items.Count:N0} items were {done}; the rest are as they were.");
+            Report(stoppedUnderWay
+                ? $"Stopped: {succeeded:N0} of {items.Count:N0} items were {done}. The one under way when you pressed Stop may have been as well; the rest are as they were."
+                : $"Stopped: {succeeded:N0} of {items.Count:N0} items were {done}; the rest are as they were.");
         }
         else
         {
