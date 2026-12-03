@@ -8,9 +8,19 @@ using DADrive.Ipc;
 
 namespace DADrive.App.ViewModels;
 
-public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBase
+/// <param name="inTrash">The item is shown as one in the Drive's trash: when it went there and where it was, not its state in a folder.</param>
+public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash = false) : ViewModelBase
 {
     public DriveItemInfo Info { get; } = info;
+
+    public bool InTrash { get; } = inTrash;
+
+    /// <summary>For an item in the trash: the folder it was in and goes back to.</summary>
+    public string? LocationText => !InTrash || Info.Held
+        ? null
+        : Info.Location is { Length: > 0 } location ? "Was in " + location : "Was in a folder that is gone, or in the trash itself";
+
+    public bool HasLocation => LocationText is not null;
 
     public string Name => Info.Name;
 
@@ -20,7 +30,11 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info) : ViewModelBa
 
     public string SizeText => Info.IsFolder ? (Info.Encrypted ? "Encrypted" : string.Empty) : Desktop.Bytes(Info.Size);
 
-    public string ModifiedText => Info.Held
+    public string ModifiedText => InTrash
+        ? Info.Held
+            ? "Cannot be read here"
+            : Info.TrashedUtc is { } trashed ? "In the trash since " + trashed.ToLocalTime().ToString("d", System.Globalization.CultureInfo.CurrentCulture) : "In the trash"
+        : Info.Held
         ? "Held, not synced"
         : Info.NotEncrypted
             ? "Not encrypted, not synced"
@@ -132,7 +146,7 @@ public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand 
 
 /// <summary>
 /// Browsing the Drive without syncing it: open folders, make one, rename, move, move to the trash, upload and
-/// download single files.
+/// download single files; and the Drive's trash, where an item is put back or deleted for good.
 /// </summary>
 public sealed partial class DriveViewModel : PageViewModel
 {
@@ -161,7 +175,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public RemoteFolderPickerViewModel MovePicker { get; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     [ObservableProperty]
@@ -177,10 +191,50 @@ public sealed partial class DriveViewModel : PageViewModel
     [ObservableProperty]
     public partial bool HasTransfers { get; set; }
 
-    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move" or "versions".</summary>
+    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "encrypt", "delete" or "empty".</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted))]
+    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
     public partial string Mode { get; set; } = string.Empty;
+
+    /// <summary>The Drive's trash is shown, not a folder.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(InFolder), nameof(EmptyText), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(ShowsNotEncrypted))]
+    public partial bool InTrash { get; set; }
+
+    public bool InFolder => !InTrash;
+
+    public string EmptyText => InTrash ? "The trash is empty." : "This folder is empty.";
+
+    /// <summary>What is being deleted for good and how far it has got, while it is; null otherwise.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDeleting), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
+    public partial string? DeletingText { get; set; }
+
+    public bool IsDeleting => DeletingText is not null;
+
+    public bool IsConfirmingDelete => Mode == "delete";
+
+    public bool IsConfirmingEmpty => Mode == "empty";
+
+    /// <summary>An item in the trash is selected, and nothing is being asked or done.</summary>
+    public bool CanActOnTrashed => InTrash && Selected is not null && !IsPrompting && !IsDeleting;
+
+    public bool CanEmptyTrash => InTrash && Items.Count > 0 && !IsLoading && !IsPrompting && !IsDeleting;
+
+    /// <summary>The items "Empty trash" is for: the ones shown when it was asked, and no others.</summary>
+    private IReadOnlyList<DriveItemViewModel> _toEmpty = [];
+
+    public string DeleteQuestion => Target switch
+    {
+        null => string.Empty,
+        { IsHeld: true } => "Delete this item for good? It cannot be read on this computer, so DA Drive cannot say what it is. This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
+        { IsFolder: true } item => $"Delete the folder \"{DisplayText.Safe(item.Name)}\" for good, with everything in it? This cannot be undone: it is gone from your Drive, with every earlier version of its files, and Proton cannot bring it back.",
+        var item => $"Delete \"{DisplayText.Safe(item.Name)}\" for good? This cannot be undone: it is gone from your Drive, with every earlier version of it, and Proton cannot bring it back.",
+    };
+
+    public string EmptyQuestion => _toEmpty.Count == 1
+        ? "Delete the 1 item in the trash for good? This cannot be undone: it is gone from your Drive, and Proton cannot bring it back."
+        : $"Delete all {_toEmpty.Count:N0} items in the trash for good, folders with everything in them? This cannot be undone: they are gone from your Drive, and Proton cannot bring them back.";
 
     /// <summary>The versions the Drive keeps of <see cref="Target"/>, the newest first.</summary>
     public ObservableCollection<VersionItemViewModel> Versions { get; } = [];
@@ -208,7 +262,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// is selected by then.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(RestoreQuestion), nameof(EncryptQuestion))]
+    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(RestoreQuestion), nameof(EncryptQuestion), nameof(DeleteQuestion))]
     public partial DriveItemViewModel? Target { get; set; }
 
     /// <summary>The folder a new folder goes into: the one shown when it was asked for.</summary>
@@ -262,14 +316,14 @@ public sealed partial class DriveViewModel : PageViewModel
     };
 
     /// <summary>The words above are shown while such an item is selected and nothing else is being asked.</summary>
-    public bool ShowsNotEncrypted => Selected is { IsNotOurs: true } && !IsPrompting;
+    public bool ShowsNotEncrypted => Selected is { IsNotOurs: true } && !IsPrompting && !InTrash;
 
     [ObservableProperty]
     public partial string NameInput { get; set; } = string.Empty;
 
-    public bool HasSelection => Selected is not null;
+    public bool HasSelection => Selected is not null && !InTrash;
 
-    public bool SelectedIsFile => Selected is { IsFolder: false };
+    public bool SelectedIsFile => Selected is { IsFolder: false } && !InTrash;
 
     /// <summary>The selected item is in an encrypted folder and was not made by DA Drive for it.</summary>
     public bool SelectedIsNotEncrypted => Selected is { IsNotEncrypted: true };
@@ -324,9 +378,11 @@ public sealed partial class DriveViewModel : PageViewModel
         {
             // Signed out: nothing of the account before is left for the next, a question half asked included.
             _loading?.Cancel();
+            _deleting?.Cancel();
             Path.Clear();
             Items.Clear();
             Selected = null;
+            InTrash = false;
             CancelMode();
         }
 
@@ -394,6 +450,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         CancelMode();
+        InTrash = false;
         Path.Clear();
         foreach (var place in path.Folders)
         {
@@ -416,7 +473,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartEncryptAsync()
     {
-        if (Selected is not { IsNotEncrypted: true } item)
+        if (Selected is not { IsNotEncrypted: true } item || InTrash)
         {
             return;
         }
@@ -478,7 +535,8 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task OpenAsync(DriveItemViewModel? item)
     {
-        if (item is { IsFolder: true })
+        // A folder in the trash is not opened: it is put back, or deleted, as a whole.
+        if (item is { IsFolder: true } && !InTrash)
         {
             var crumb = new Crumb(item.Info.Id, item.Name);
             Path.Add(crumb);
@@ -495,6 +553,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task GoToAsync(Crumb crumb)
     {
+        InTrash = false;
         while (Path.Count > 1 && Path[^1] != crumb)
         {
             Path.RemoveAt(Path.Count - 1);
@@ -509,6 +568,11 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartNewFolder()
     {
+        if (InTrash)
+        {
+            return;
+        }
+
         NameInput = string.Empty;
         _targetFolderId = CurrentId;
         Mode = "new-folder";
@@ -517,7 +581,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartRename()
     {
-        if (Selected is { IsNotOurs: false } item)
+        if (Selected is { IsNotOurs: false } item && !InTrash)
         {
             Target = item;
             NameInput = item.Name;
@@ -528,7 +592,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartTrash()
     {
-        if (Selected is { } item)
+        if (Selected is { } item && !InTrash)
         {
             Target = item;
             Mode = "trash";
@@ -538,7 +602,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartMoveAsync()
     {
-        if (Selected is { IsContentNotOurs: false } item)
+        if (Selected is { IsContentNotOurs: false } item && !InTrash)
         {
             Target = item;
             Mode = "move";
@@ -550,7 +614,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartVersionsAsync()
     {
-        if (Selected is not { IsFolder: false, IsNotOurs: false } item)
+        if (Selected is not { IsFolder: false, IsNotOurs: false } item || InTrash)
         {
             return;
         }
@@ -609,11 +673,167 @@ public sealed partial class DriveViewModel : PageViewModel
         }
     }
 
+    /// <summary>Shows the Drive's trash in place of the folder (which is where "Back" leads).</summary>
+    [RelayCommand]
+    private async Task ShowTrashAsync()
+    {
+        if (Path.Count == 0 || IsDeleting)
+        {
+            return;
+        }
+
+        CancelMode();
+        InTrash = true;
+        await LoadAsync();
+    }
+
+    [RelayCommand]
+    private async Task LeaveTrashAsync()
+    {
+        _deleting?.Cancel();
+        CancelMode();
+        InTrash = false;
+        await LoadAsync();
+    }
+
+    /// <summary>Puts the selected item back where it was. Nothing is lost by it, so nothing is asked.</summary>
+    [RelayCommand]
+    private async Task RestoreFromTrashAsync()
+    {
+        if (!CanActOnTrashed || Selected is not { } item)
+        {
+            return;
+        }
+
+        TrashActionResult? result = null;
+        if (!await TryAsync(async () => result = await Service.CallAsync<TrashActionResult>(Methods.RestoreFromTrash, new RemoteIdsRequest([item.Info.Id]), ChangeLimit)) || result is null)
+        {
+            // The trash may have changed since it was shown (the service says so): shown as it is now.
+            await LoadAsync();
+
+            return;
+        }
+
+        if (result.Failed.Count > 0)
+        {
+            Report($"\"{DisplayText.Safe(item.Name)}\" was not put back. {result.Failed[0].Problem}");
+
+            return;
+        }
+
+        Report(item.Info.Location is { Length: > 0 } location ? $"\"{DisplayText.Safe(item.Name)}\" is back in {DisplayText.Safe(location)}." : $"\"{DisplayText.Safe(item.Name)}\" is back where it was.");
+        await LoadAsync();
+    }
+
+    [RelayCommand]
+    private void StartDelete()
+    {
+        if (CanActOnTrashed && Selected is { } item)
+        {
+            Target = item;
+            Mode = "delete";
+        }
+    }
+
+    [RelayCommand]
+    private void StartEmpty()
+    {
+        if (CanEmptyTrash)
+        {
+            _toEmpty = [.. Items];
+            OnPropertyChanged(nameof(EmptyQuestion));
+            Mode = "empty";
+        }
+    }
+
+    [RelayCommand]
+    private Task ConfirmDeleteAsync() => Target is { } item && IsConfirmingDelete ? DeleteForGoodAsync([item]) : Task.CompletedTask;
+
+    [RelayCommand]
+    private Task ConfirmEmptyAsync() => IsConfirmingEmpty ? DeleteForGoodAsync(_toEmpty) : Task.CompletedTask;
+
+    /// <summary>Stops deleting; what was deleted so far is gone, the rest stays in the trash.</summary>
+    [RelayCommand]
+    private void StopDeleting() => _deleting?.Cancel();
+
+    private CancellationTokenSource? _deleting;
+
+    /// <summary>How many items one request deletes: each is answered well within its time, and the next can be held back.</summary>
+    private const int DeletedAtOnce = 100;
+
+    /// <summary>Deletes for good the items the question named, a request at a time, saying how far it has got.</summary>
+    private async Task DeleteForGoodAsync(IReadOnlyList<DriveItemViewModel> items)
+    {
+        CancelMode();
+        if (items.Count == 0 || IsDeleting)
+        {
+            return;
+        }
+
+        var deleting = _deleting = new CancellationTokenSource();
+        var done = 0;
+        var failed = new List<TrashFailureInfo>();
+        var gaveUp = false;
+        DeletingText = items.Count == 1 ? "Deleting…" : $"Deleting… 0 of {items.Count:N0}";
+        try
+        {
+            foreach (var batch in items.Chunk(DeletedAtOnce))
+            {
+                if (deleting.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                TrashActionResult? result = null;
+                if (!await TryAsync(async () => result = await Service.CallAsync<TrashActionResult>(Methods.DeleteFromTrash, new RemoteIdsRequest([.. batch.Select(i => i.Info.Id)]), ChangeLimit)) || result is null)
+                {
+                    // Said already (the service refused, or does not answer): no further request is made on it.
+                    gaveUp = true;
+
+                    break;
+                }
+
+                done += result.Done;
+                failed.AddRange(result.Failed);
+                if (items.Count > 1)
+                {
+                    DeletingText = $"Deleting… {done + failed.Count:N0} of {items.Count:N0}";
+                }
+            }
+        }
+        finally
+        {
+            DeletingText = null;
+            if (_deleting == deleting)
+            {
+                _deleting = null;
+            }
+        }
+
+        if (failed.Count > 0)
+        {
+            var first = items.FirstOrDefault(i => i.Info.Id == failed[0].Id);
+            Report(failed.Count == 1
+                ? $"{(first is null ? "One item" : $"\"{DisplayText.Safe(first.Name)}\"")} was not deleted. {failed[0].Problem}"
+                : $"{failed.Count:N0} items were not deleted. The first: {failed[0].Problem}");
+        }
+        else if (!gaveUp && done > 0)
+        {
+            Report(done == 1 ? "Deleted for good." : $"{done:N0} items deleted for good.");
+        }
+
+        if (InTrash)
+        {
+            await LoadAsync();
+        }
+    }
+
     [RelayCommand]
     private void CancelMode()
     {
         Mode = string.Empty;
         Target = null;
+        _toEmpty = [];
         EncryptSurvey = null;
         RestoreCandidate = null;
         Versions.Clear();
@@ -666,6 +886,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         _loading?.Cancel();
         IsLoading = false;
+        OnPropertyChanged(nameof(CanEmptyTrash));
     }
 
     private CancellationTokenSource? _loading;
@@ -684,41 +905,47 @@ public sealed partial class DriveViewModel : PageViewModel
         _loading?.Cancel();
         var loading = _loading = new CancellationTokenSource();
 
+        var inTrash = InTrash;
+        var reading = inTrash ? "Reading the trash…" : "Reading the folder…";
         IsLoading = true;
         IsEmpty = false;
-        LoadingText = "Reading the folder…";
+        LoadingText = reading;
         OnPropertyChanged(nameof(CurrentId));
         Items.Clear();
         Selected = null;
+        OnPropertyChanged(nameof(CanEmptyTrash));
 
         try
         {
-            var problem = await DriveListing.ReadAsync(
-                Service,
-                CurrentId,
-                items =>
+            void Take(IReadOnlyList<DriveItemInfo> items)
+            {
+                if (loading != _loading)
                 {
-                    if (loading != _loading)
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    foreach (var item in items)
-                    {
-                        Items.Add(new DriveItemViewModel(item));
-                    }
+                foreach (var item in items)
+                {
+                    Items.Add(new DriveItemViewModel(item, inTrash));
+                }
 
-                    LoadingText = $"Reading the folder… {Items.Count} items so far";
-                },
-                loading.Token);
+                LoadingText = $"{reading} {Items.Count} items so far";
+            }
+
+            var problem = inTrash
+                ? await DriveListing.ReadTrashAsync(Service, Take, loading.Token)
+                : await DriveListing.ReadAsync(Service, CurrentId, Take, loading.Token);
 
             if (loading != _loading)
             {
                 return true;
             }
 
-            // Folders first, then by name, once all has come: sorting as items come would move the list under the pointer.
-            var sorted = Items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            // Once all has come (sorting as items come would move the list under the pointer). A folder: folders first,
+            // then by name. The trash: what went there last first.
+            var sorted = inTrash
+                ? Items.OrderByDescending(i => i.Info.TrashedUtc ?? DateTime.MinValue).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
+                : Items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             Items.Clear();
             foreach (var item in sorted)
             {
@@ -749,6 +976,7 @@ public sealed partial class DriveViewModel : PageViewModel
             if (loading == _loading)
             {
                 IsLoading = false;
+                OnPropertyChanged(nameof(CanEmptyTrash));
             }
         }
 

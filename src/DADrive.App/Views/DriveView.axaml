@@ -11,7 +11,7 @@
     <StackPanel DockPanel.Dock="Top" Spacing="12" Margin="0,0,0,12">
       <TextBlock Classes="h1" Text="Drive" />
 
-      <ItemsControl ItemsSource="{Binding Path}">
+      <ItemsControl ItemsSource="{Binding Path}" IsVisible="{Binding InFolder}">
         <ItemsControl.ItemsPanel>
           <ItemsPanelTemplate>
             <StackPanel Orientation="Horizontal" />
@@ -28,7 +28,7 @@
         </ItemsControl.ItemTemplate>
       </ItemsControl>
 
-      <WrapPanel Orientation="Horizontal">
+      <WrapPanel Orientation="Horizontal" IsVisible="{Binding InFolder}">
         <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource PlusIcon}" Width="13" Height="13" /><TextBlock Text="New folder" /></StackPanel>
         </Button>
@@ -45,7 +45,53 @@
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Content="Refresh" Command="{Binding RefreshCommand}" />
+        <Button Margin="0,0,8,6" Content="Open the trash" Command="{Binding ShowTrashCommand}" />
       </WrapPanel>
+
+      <!-- The Drive's trash: what was removed from the Drive, by sync, on this page or in Proton's own apps. -->
+      <StackPanel Spacing="8" IsVisible="{Binding InTrash}">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <PathIcon Data="{StaticResource TrashIcon}" Width="15" Height="15" VerticalAlignment="Center" />
+          <TextBlock Text="Trash" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBlock Classes="wrap small muted"
+                   Text="What was removed from your Drive, on any of your devices. It stays here, and counts against your Drive's space, until it is deleted for good. Restore puts an item back where it was; in a synced folder it then comes back to your computers too." />
+        <WrapPanel Orientation="Horizontal">
+          <Button Margin="0,0,8,6" Content="Back to My files" Command="{Binding LeaveTrashCommand}" />
+          <Button Margin="0,0,8,6" Content="Restore" Command="{Binding RestoreFromTrashCommand}" IsEnabled="{Binding CanActOnTrashed}" />
+          <Button Margin="0,0,8,6" Content="Delete for good…" Command="{Binding StartDeleteCommand}" IsEnabled="{Binding CanActOnTrashed}" />
+          <Button Margin="0,0,8,6" Content="Empty the trash…" Command="{Binding StartEmptyCommand}" IsEnabled="{Binding CanEmptyTrash}" />
+          <Button Margin="0,0,8,6" Content="Refresh" Command="{Binding RefreshCommand}" IsEnabled="{Binding !IsDeleting}" />
+        </WrapPanel>
+      </StackPanel>
+
+      <Border Classes="attention" IsVisible="{Binding IsConfirmingDelete}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding DeleteQuestion}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Content="Delete for good" Command="{Binding ConfirmDeleteCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <Border Classes="attention" IsVisible="{Binding IsConfirmingEmpty}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding EmptyQuestion}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Content="Delete them all for good" Command="{Binding ConfirmEmptyCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <Border Classes="notice" IsVisible="{Binding IsDeleting}">
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <controls:BusyDots IsActive="{Binding IsDeleting}" VerticalAlignment="Center" />
+          <TextBlock Classes="small" Text="{Binding DeletingText}" VerticalAlignment="Center" />
+          <Button Classes="link" Content="Stop" Command="{Binding StopDeletingCommand}" />
+        </StackPanel>
+      </Border>
 
       <!-- An item in an encrypted folder that DA Drive did not make: what it is, and what can be done about it. -->
       <Border Classes="attention" IsVisible="{Binding ShowsNotEncrypted}">
@@ -199,7 +245,7 @@
             </StackPanel>
           </Border>
         </StackPanel>
-        <TextBlock Classes="muted" Text="This folder is empty." Margin="16" IsVisible="{Binding IsEmpty}" />
+        <TextBlock Classes="muted" Text="{Binding EmptyText}" Margin="16" IsVisible="{Binding IsEmpty}" />
         <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:DriveItemViewModel">
@@ -209,7 +255,10 @@
                   <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
                   <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" />
                 </Panel>
-                <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                  <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Classes="small muted" Text="{Binding LocationText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasLocation}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
                 <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />
                 <TextBlock Grid.Column="3" Classes="small muted" Text="{Binding ModifiedText}" VerticalAlignment="Center" />
               </Grid>

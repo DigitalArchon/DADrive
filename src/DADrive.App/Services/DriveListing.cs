@@ -16,9 +16,16 @@ public static class DriveListing
     /// <param name="onItems">Given each batch of items as it comes, on the caller's thread.</param>
     /// <returns>Why the reading stopped short, or null if the whole folder was read.</returns>
     /// <exception cref="OperationCanceledException">Stopped through <paramref name="cancellationToken"/>.</exception>
-    public static async Task<string?> ReadAsync(IServiceClient service, string folderId, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken)
+    public static Task<string?> ReadAsync(IServiceClient service, string folderId, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken) =>
+        ReadAsync(service, () => service.CallAsync<int>(Methods.StartListing, new RemoteIdRequest(folderId)), onItems, cancellationToken);
+
+    /// <summary>Reads the Drive's trash the same way: the items that were moved there, as they come.</summary>
+    public static Task<string?> ReadTrashAsync(IServiceClient service, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken) =>
+        ReadAsync(service, () => service.CallAsync<int>(Methods.StartTrashListing), onItems, cancellationToken);
+
+    private static async Task<string?> ReadAsync(IServiceClient service, Func<Task<int>> start, Action<IReadOnlyList<DriveItemInfo>> onItems, CancellationToken cancellationToken)
     {
-        var listing = await service.CallAsync<int>(Methods.StartListing, new RemoteIdRequest(folderId));
+        var listing = await start();
         var finished = false;
         try
         {

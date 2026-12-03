@@ -97,6 +97,8 @@ Some of this is still in progress, and some of it no client can do. The
 **It does not lose your files**
 - Deletes go to the desktop Trash locally and to Proton's trash on the Drive. A local file
   replaced by a newer version from the Drive goes to the Trash too.
+- Proton's trash is on the Drive page: an item is put back with one click, and deleted for
+  good only when you ask for exactly that. Sync never deletes anything for good.
 - When many files are removed or replaced at once, in either direction, the rest is held
   until you say so.
 - A sync folder that goes missing is never taken as "delete everything".

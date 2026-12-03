@@ -104,6 +104,8 @@ internal sealed class FakeService : IServiceClient
             Methods.DriveRoot => "root",
             Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.StartListing => StartListing(((RemoteIdRequest)parameters!).Id),
+            Methods.StartTrashListing => StartTrashListing(),
+            Methods.RestoreFromTrash or Methods.DeleteFromTrash => OutOfTrash((RemoteIdsRequest)parameters!),
             Methods.ListingPage => Page((ListingPageRequest)parameters!),
             Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
@@ -150,9 +152,33 @@ internal sealed class FakeService : IServiceClient
         return _listings.Count;
     }
 
+    /// <summary>What is in the Drive's trash.</summary>
+    public List<DriveItemInfo> Trash { get; } = [];
+
+    /// <summary>Items in the trash that are neither put back nor deleted, with what the service says of each, by ID.</summary>
+    public Dictionary<string, string> StaysInTrash { get; } = [];
+
+    private const string TrashListing = "\0trash";
+
+    private int StartTrashListing()
+    {
+        _listings.Add(TrashListing);
+
+        return _listings.Count;
+    }
+
+    /// <summary>Put back or deleted, the items are no longer in the trash; those that stay are answered for.</summary>
+    private TrashActionResult OutOfTrash(RemoteIdsRequest request)
+    {
+        var failed = request.Ids.Where(StaysInTrash.ContainsKey).Select(id => new TrashFailureInfo(id, StaysInTrash[id])).ToList();
+        var done = Trash.RemoveAll(i => request.Ids.Contains(i.Id) && !StaysInTrash.ContainsKey(i.Id));
+
+        return new TrashActionResult(done, failed);
+    }
+
     private ListingPage Page(ListingPageRequest request)
     {
-        var items = Drive.GetValueOrDefault(_listings[request.ListingId - 1], []);
+        var items = _listings[request.ListingId - 1] == TrashListing ? Trash : Drive.GetValueOrDefault(_listings[request.ListingId - 1], []);
 
         return new ListingPage([.. items.Skip(request.From)], Done: true, Problem: null);
     }

@@ -230,6 +230,36 @@ back something signed earlier than what your computers have seen, which is exact
 server rolling a file back looks like, and DA Drive holds it. (And for a file in an encrypted
 folder, the web app can only hand you the encrypted bytes.)
 
+**The trash.** What is removed from your Drive goes to Proton's trash: files you removed in
+a sync folder, items moved to the trash on the Drive page, and what you removed on your phone
+or in Proton's web app. It stays there, and counts against your Drive's space, until it is
+deleted for good. **Open the trash** shows it, what went there last first: each item with its
+name, its size, the day it went, and the folder it was in. What is inside a folder in the
+trash is not listed on its own: it is in the trash with the folder.
+- **Restore** puts the selected item back where it was. Nothing is lost by that, so nothing
+  is asked. In a sync folder it then comes back to your computers like any new item. If
+  something of the same name is in that folder by now, or the folder itself is gone (or in the
+  trash too: restore that first), the item stays in the trash and DA Drive says which it is.
+- **Delete for good…** deletes the selected item from your Drive, a folder with everything
+  in it, after asking. **Empty the trash…** does the same for everything the trash showed
+  when you asked, a hundred items at a time; it says how far it has got and can be stopped,
+  and what was not yet deleted then stays in the trash. Something that goes to the trash
+  after you were asked is not part of that yes.
+- **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
+  it: only these two buttons do, and only for items the trash was just shown to hold. Proton
+  cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
+  a sync folder that is on this computer's list is not deleted while it is on the list:
+  restore it, or take the sync folder off the list first.
+- An item from an [encrypted folder](#encrypted-folders) is listed by its real name on a
+  computer that has the folder's key. On one that has not, nothing of it is shown, and it can
+  only be put back or deleted as it is. An item that cannot be read or verified is listed as
+  **Unreadable item**.
+- With [change records](#change-records) on, an item you restore here is recorded as your
+  own doing, so your other computers take it back without asking. One restored in Proton's
+  web app is a change no DA Drive made, and is held for you to accept like any other.
+- What is in the trash, and when it went there, is Proton's word. Names are read and checked
+  as everywhere else.
+
 ### Checking your Drive
 
 The Account page has **Check my Drive**. It reads every file and folder on your Drive the way
@@ -695,8 +725,8 @@ folder instead: a server that hid the header would otherwise get every new file 
   the old Drive folder and empty Proton's trash. Even then, Proton's own backups are out of
   anyone's reach.
 - **No changing the code.** A new code would only lock the folder's key again, while the old
-  header stays in Proton's version history. For a new code, make a new encrypted folder under
-  it and move the files across.
+  header stays in Proton's version history. For a new code, the files go up again under it:
+  see **If your code gets out**, below.
 - **Modification times are not hidden.**
 
 **What is not yours in it.** Anything in the folder that was not made by a DA Drive with the
@@ -777,6 +807,40 @@ folders' keys.
 
 Which account a sign-in is for is something the server says, so DA Drive asks you and never
 acts on it by itself.
+
+**If your code gets out.** The code by itself opens nothing. It matters to someone who can
+also get at what is on your Drive: Proton, or anyone who gets into your Proton account. Such
+a reader, with the code, opens every encrypted folder made under it, and change records made
+under it no longer vouch for anything. DA Drive has no button that swaps the code, because a
+swap that leaves the files as they are on the Drive protects nothing: the key of each folder
+would stay the same, with its old header still in Proton's version history. What does help is
+to put the files up again under a new code and delete the old copies:
+
+1. Let one computer finish syncing each encrypted folder, so that it holds everything. Its
+   local folder is what goes up again. A backup of it first does no harm.
+2. On every computer: take each encrypted folder off the list of sync folders (Folders page;
+   the files stay where they are), turn change records off if they are on, then Account,
+   **DA Drive code**, **Forget it on this computer**.
+3. On the computer from step 1: **Create a code**, and keep the new code and its recovery
+   sheet where you keep such things. Then **Add a folder**, the same local folder, **A new
+   encrypted Drive folder**, under a name the old one does not have. Everything goes up again,
+   under a new key that only the new code opens.
+4. On each other computer: paste the new code, then **Add a folder**, its own local copy of
+   the folder, **An encrypted Drive folder from another computer**, and pick the new one. The
+   files already there are compared with the Drive's by size and time and taken for the same:
+   they are not fetched again, and nothing is doubled.
+5. On the Drive page, move the old folder to the trash, **Open the trash**, and **Delete for
+   good…**. Turn change records on again if you use them (on one computer, then join on the
+   rest).
+
+If there is room on your Drive for both, do step 5 last, as written: until the new folder is
+up, the old one is your only copy on the Drive. If there is not, do it after step 2, and know
+that your computers then hold the only copies until step 3 has finished.
+
+What this cannot do: whatever was on Proton's servers under the old code may have been copied
+before you deleted it, and Proton's own backups are out of anyone's reach. Someone who holds
+both such a copy and the old code can read it for good. The steps protect everything you add
+or change from then on, and they take the old copies out of your account.
 
 **Getting your files back without DA Drive's sync.** Download the folder in Proton's web app
 (it gives a zip), then:
