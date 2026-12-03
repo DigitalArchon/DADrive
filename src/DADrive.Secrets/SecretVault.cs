@@ -149,6 +149,31 @@ public sealed class SecretVault
         await keyring.ClearAsync(KeyName, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Sets aside everything stored with a key that is no longer to be had, so that a vault can be made anew under
+    /// a new key: the folder is renamed, not deleted. Should the old key turn up (it was in another keyring), what
+    /// was stored can still be read with it by hand; without it, it is of no use to anyone.
+    /// </summary>
+    /// <returns>Where it is now; null if there was nothing to set aside.</returns>
+    public static string? SetAside(string directory)
+    {
+        if (!HasStoredItems(directory))
+        {
+            return null;
+        }
+
+        var trimmed = Path.TrimEndingDirectorySeparator(directory);
+        var aside = $"{trimmed}.set-aside-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
+        for (var n = 2; Directory.Exists(aside) || File.Exists(aside); n++)
+        {
+            aside = $"{trimmed}.set-aside-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{n}";
+        }
+
+        Directory.Move(trimmed, aside);
+
+        return aside;
+    }
+
     /// <summary>Stores an item, replacing what was stored under that name.</summary>
     public void Write(string name, ReadOnlySpan<byte> plaintext)
     {

@@ -54,4 +54,22 @@ internal sealed class MemoryKeyring : ISecretStore
     }
 
     public Task<bool> ClearAsync(string name, CancellationToken cancellationToken) => Task.FromResult(_secrets.Remove(name));
+
+    /// <summary>Another keyring is in use in the session (or this one was reset): what was kept in it is out of reach. Gives what it held.</summary>
+    public Dictionary<string, string> TakeAway()
+    {
+        var held = new Dictionary<string, string>(_secrets);
+        _secrets.Clear();
+
+        return held;
+    }
+
+    /// <summary>The keyring that was out of reach is in use again.</summary>
+    public void PutBack(Dictionary<string, string> held)
+    {
+        foreach (var (name, secret) in held)
+        {
+            _secrets[name] = secret;
+        }
+    }
 }

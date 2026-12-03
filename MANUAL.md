@@ -56,6 +56,15 @@ without being asked; it is where trust in the server matters most.
   signed in without the keyring, sign out first. A remote desktop session (xrdp, for one) may
   have no keyring of its own even where the computer's own desktop has one: start DA Drive in
   the computer's own session.
+  If the keyring answers but has no key for what DA Drive kept on this computer (another
+  keyring is in use in this session, the keyring's question was closed, or the keyring was
+  reset), DA Drive makes no new key by itself: that would make your stored sign-in, your DA
+  Drive code and your encrypted folders' keys unreadable for good. The first screen says so
+  and offers two ways on. **Try the keyring again**, once the keyring it was set up with is
+  unlocked, brings everything back. **Start afresh on this computer…** is for a keyring that
+  is gone: after a second question, what was kept is set aside (the folder `vault` in DA
+  Drive's data folder is renamed, not deleted), and you sign in again and paste your DA
+  Drive code again. Your files and your list of sync folders are not touched.
 - Sync folders on **ext4 or btrfs**. DA Drive refuses folders on other file systems: it
   relies on file IDs and change notifications that it has tested on these two.
 - It is built and tested for Linux Mint and CachyOS first.

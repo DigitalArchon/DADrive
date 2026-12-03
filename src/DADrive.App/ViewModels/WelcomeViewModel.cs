@@ -40,6 +40,26 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial bool CanRetryKeyring { get; set; }
 
+    /// <summary>
+    /// The keyring has no key for what is kept on this computer: it can be tried again, or what was kept can be set
+    /// aside. That is asked twice, as the code and folder keys kept here are not used again after it.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowsStartAfresh))]
+    public partial bool CanStartAfresh { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowsStartAfresh))]
+    public partial bool IsConfirmingAfresh { get; set; }
+
+    public bool ShowsStartAfresh => CanStartAfresh && !IsConfirmingAfresh;
+
+    public static string AfreshQuestion =>
+        "Start afresh on this computer? The sign-in, the DA Drive code and the keys of encrypted folders that DA Drive kept here are set aside and no longer used: "
+        + "you sign in again, and your encrypted folders open again only once you paste your DA Drive code (or enter it from your recovery sheet). "
+        + "If you do not have the code, find it first: on another computer that has it, or in your password manager. "
+        + "Your files, here and on your Drive, and your list of sync folders stay as they are.";
+
     [ObservableProperty]
     public partial bool ShowLink { get; set; }
 
@@ -53,7 +73,14 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         SignInUrl = state.Account.SignInUrl;
         SignInError = state.Account.SignInError;
         Problem = state.Problem;
-        CanRetryKeyring = state.Account.KeyringUnavailable && !state.Account.Starting && !state.Account.SignInInProgress && !state.Account.SignedIn;
+        var idle = !state.Account.Starting && !state.Account.SignInInProgress && !state.Account.SignedIn;
+        CanRetryKeyring = (state.Account.KeyringUnavailable || state.Account.StoredSecretsLocked) && idle;
+        CanStartAfresh = state.Account.StoredSecretsLocked && idle;
+        if (!CanStartAfresh)
+        {
+            IsConfirmingAfresh = false;
+        }
+
         IsTestDrive = state.Account.BackendKind == "test";
 
         // The sign-in page opens in the browser by itself, once. Its address carries a key: it is not kept once the
@@ -95,6 +122,32 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         try
         {
             await service.CallAsync(Methods.RetryKeyring);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            report(ex.Message);
+        }
+    }
+
+    [RelayCommand]
+    private void AskStartAfresh() => IsConfirmingAfresh = CanStartAfresh;
+
+    [RelayCommand]
+    private void CancelStartAfresh() => IsConfirmingAfresh = false;
+
+    /// <summary>Sets aside what the keyring has no key for, after the question: only reached through it.</summary>
+    [RelayCommand]
+    private async Task StartAfreshAsync()
+    {
+        if (!IsConfirmingAfresh)
+        {
+            return;
+        }
+
+        IsConfirmingAfresh = false;
+        try
+        {
+            await service.CallAsync(Methods.StartAfresh);
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
         {

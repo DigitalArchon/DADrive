@@ -48,6 +48,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.CancelSignIn();
                 return null;
 
+            case Methods.StartAfresh:
+                await service.StartAfreshAsync();
+                return null;
+
             case Methods.RetryKeyring:
                 await service.RetryKeyringAsync();
                 return null;

@@ -284,6 +284,19 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>The keyring could not be used when the vault was last opened: it can be tried again (<see cref="RetryKeyringAsync"/>).</summary>
     private volatile bool _keyringUnavailable;
 
+    /// <summary>
+    /// The keyring answered and has no key for what is kept on this computer: another keyring is in use in this
+    /// session, or the keyring was reset. The key may yet be reached (<see cref="RetryKeyringAsync"/>), or what was
+    /// kept is set aside on the user's word (<see cref="StartAfreshAsync"/>).
+    /// </summary>
+    private volatile bool _vaultKeyMissing;
+
+    internal const string VaultKeyMissingText =
+        "The desktop keyring has no key for what DA Drive keeps on this computer (your sign-in, your DA Drive code, the keys of encrypted folders)."
+        + " That happens when another keyring is in use in this session than the one DA Drive was set up with, when the keyring's question was closed, or when the keyring was reset."
+        + " If the keyring it was set up with can be unlocked, do that and choose \"Try the keyring again\"."
+        + " If it is gone for good, choose \"Start afresh on this computer\": you then sign in again, and paste your DA Drive code again for your encrypted folders. Your files are not touched either way.";
+
     /// <summary>Opens the vault, whose key is in the desktop keyring; without it, says why in words that tell the user what to do.</summary>
     private async Task OpenVaultAsync(CancellationToken cancellationToken)
     {
@@ -291,15 +304,19 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _vault = await SecretVault.OpenAsync(_keyring, _paths.VaultDirectory, _logger, cancellationToken).ConfigureAwait(false);
             _keyringUnavailable = false;
+            _vaultKeyMissing = false;
             _problem = null;
         }
         catch (VaultKeyMissingException ex)
         {
-            _problem = "The keyring has no key for the sign-in stored on this computer. Sign in again to start afresh.";
+            _vaultKeyMissing = true;
+            _keyringUnavailable = false;
+            _problem = VaultKeyMissingText;
             _logger.LogWarning("The vault could not be opened: {ExceptionType}", ex.GetType().Name);
         }
         catch (SecretStoreUnavailableException ex)
         {
+            _vaultKeyMissing = false;
             _keyringUnavailable = true;
             _problem = KeyringProblemText(ex.Problem);
 
@@ -330,7 +347,16 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// user's word: each try can put a question on the screen. Only while signed out: a sign-in made without the
     /// keyring is held in memory, and is not moved into it.
     /// </summary>
-    public Task RetryKeyringAsync()
+    public Task RetryKeyringAsync() => OpenVaultAgain(afresh: false);
+
+    /// <summary>
+    /// When the keyring has no key for what is kept on this computer: sets all of that aside (renamed, not deleted)
+    /// and starts with a new key. Only on the user's word: the sign-in, the DA Drive code and the folder keys kept
+    /// here are no longer used after it. Nothing of the user's files, or of the list of sync folders, is touched.
+    /// </summary>
+    public Task StartAfreshAsync() => OpenVaultAgain(afresh: true);
+
+    private Task OpenVaultAgain(bool afresh)
     {
         lock (_lock)
         {
@@ -339,9 +365,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException("DA Drive is still starting: if your desktop asks to unlock its keyring, unlock it.");
             }
 
-            if (_vault is not null || !_keyringUnavailable)
+            if (_vault is not null || !(afresh ? _vaultKeyMissing : _keyringUnavailable || _vaultKeyMissing))
             {
-                throw new ServiceException("The keyring is in use already");
+                throw new ServiceException(afresh ? "There is nothing to start afresh: the keyring has the key for what is kept on this computer." : "The keyring is in use already");
             }
 
             if (_backend is not null || _signIn is not null)
@@ -357,6 +383,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             try
             {
+                if (afresh && SecretVault.SetAside(_paths.VaultDirectory) is { } aside)
+                {
+                    _logger.LogWarning("What was kept under a key the keyring no longer has was set aside, on the user's word, as {Name}", Path.GetFileName(aside));
+                }
+
                 await OpenVaultAsync(_stopping.Token).ConfigureAwait(false);
                 if (_vault is not null)
                 {
@@ -705,7 +736,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _storage?.TotalBytes,
                     !started,
                     _keyringUnavailable && _vault is null,
-                    _otherAccount),
+                    _otherAccount,
+                    _vaultKeyMissing && _vault is null),
                 folders,
                 [.. _activity],
                 heldFolders,

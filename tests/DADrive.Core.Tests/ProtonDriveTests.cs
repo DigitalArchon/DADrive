@@ -242,6 +242,71 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task A_keyring_without_the_key_for_what_is_kept_here_is_tried_again_or_what_was_kept_is_set_aside_on_the_users_word()
+    {
+        // A sign-in and a DA Drive code, kept in the vault under the key in the keyring.
+        string code;
+        await using (var first = await _drive.StartServiceAsync())
+        {
+            code = await first.CreateCodeAsync(Ct);
+        }
+
+        // Another keyring is in use in this session (or the keyring was reset): it answers, and has no key.
+        var held = _drive.Keyring.TakeAway();
+        await using var service = _drive.CreateService();
+        await service.StartAsync(Ct);
+        var state = service.GetState();
+        Assert.False(state.Account.SignedIn);
+        Assert.True(state.Account.StoredSecretsLocked);
+        Assert.False(state.Account.KeyringUnavailable);
+        Assert.Equal(DADriveService.VaultKeyMissingText, state.Problem);
+        Assert.Contains("Try the keyring again", state.Problem, StringComparison.Ordinal);
+        Assert.Contains("Start afresh on this computer", state.Problem, StringComparison.Ordinal);
+        var kept = Directory.GetFiles(_drive.Paths.VaultDirectory).Select(Path.GetFileName).Order().ToList();
+        Assert.NotEmpty(kept);
+
+        // Tried again while it still has none: nothing is lost by trying, and nothing is made anew.
+        await service.RetryKeyringAsync();
+        await _drive.WaitUntilAsync(() => !service.GetState().Account.Starting, "tried again");
+        Assert.True(service.GetState().Account.StoredSecretsLocked);
+        Assert.Equal(kept, Directory.GetFiles(_drive.Paths.VaultDirectory).Select(Path.GetFileName).Order());
+        Assert.Empty(_drive.Keyring.TakeAway());
+
+        // The keyring it was set up with is back: tried again, everything kept is in use again, the code too.
+        _drive.Keyring.PutBack(held);
+        await service.RetryKeyringAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "the stored sign-in resumed");
+        Assert.False(service.GetState().Account.StoredSecretsLocked);
+        Assert.Null(service.GetState().Problem);
+        Assert.Equal(code, service.ShowCode());
+        Assert.Contains("nothing to start afresh", (await Assert.ThrowsAsync<ServiceException>(() => service.StartAfreshAsync())).Message, StringComparison.Ordinal);
+        await service.DisposeAsync();
+
+        // Gone for good this time. Starting afresh is the user's choice: what was kept is set aside whole, not deleted,
+        // a new key is made, and DA Drive is signed out with nothing wrong.
+        _drive.Keyring.TakeAway();
+        await using var again = _drive.CreateService();
+        await again.StartAsync(Ct);
+        Assert.True(again.GetState().Account.StoredSecretsLocked);
+        await again.StartAfreshAsync();
+        await _drive.WaitUntilAsync(() => !again.GetState().Account.Starting && !again.GetState().Account.StoredSecretsLocked, "started afresh");
+        state = again.GetState();
+        Assert.False(state.Account.SignedIn);
+        Assert.Null(state.Problem);
+        var aside = Assert.Single(Directory.GetDirectories(Path.GetDirectoryName(_drive.Paths.VaultDirectory)!, "vault.set-aside-*"));
+        Assert.Equal(kept, Directory.GetFiles(aside).Select(Path.GetFileName).Order());
+
+        // Signed in again in the browser, it works as on a new computer: no code is held, and one can be entered.
+        await again.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => again.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(again.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => again.GetState().Account.SignedIn, "signed in again");
+        Assert.False(again.GetState().Code!.Held);
+        await again.EnterCodeAsync(code, Ct);
+        Assert.Equal(code, again.ShowCode());
+    }
+
+    [Fact]
     public async Task A_sign_in_made_without_the_keyring_is_not_moved_into_it()
     {
         _drive.Keyring.Unavailable = KeyringProblem.NoService;

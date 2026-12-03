@@ -188,6 +188,34 @@ public sealed class ScreenTests
         Headless.Settle();
         Assert.Null(TryAgain());
         Assert.False(model.Welcome.CanSignIn);
+
+        // The keyring answers and has no key for what is kept here: it can be tried again, or what was kept set aside.
+        // That second way is asked about first, and says what it costs; nothing is sent before the answer.
+        Button? Named(string content) => window.GetVisualDescendants().OfType<Button>().SingleOrDefault(button => button.IsEffectivelyVisible && Equals(button.Content, content));
+        service.Set(FakeService.SignedOut() with { Problem = "The desktop keyring has no key for what DA Drive keeps on this computer.", Account = FakeService.SignedOut().Account with { StoredSecretsLocked = true } });
+        Headless.Settle();
+        Assert.NotNull(TryAgain());
+        Assert.NotNull(Named("Start afresh on this computer…"));
+        Assert.Null(Named("Start afresh"));
+        Headless.Screenshot(window, "01d-keyring-has-no-key");
+        var before = service.Calls.Count;
+        await model.Welcome.StartAfreshCommand.ExecuteAsync(null);
+        Assert.Equal(before, service.Calls.Count);
+        model.Welcome.AskStartAfreshCommand.Execute(null);
+        Headless.Settle();
+        Assert.Null(Named("Start afresh on this computer…"));
+        Assert.NotNull(Named("Start afresh"));
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text?.Contains("open again only once you paste your DA Drive code", StringComparison.Ordinal) == true);
+        Headless.Screenshot(window, "01e-start-afresh-question");
+        Assert.Equal(before, service.Calls.Count);
+        model.Welcome.CancelStartAfreshCommand.Execute(null);
+        Headless.Settle();
+        Assert.Null(Named("Start afresh"));
+        Assert.Equal(before, service.Calls.Count);
+        model.Welcome.AskStartAfreshCommand.Execute(null);
+        await model.Welcome.StartAfreshCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.StartAfresh, service.Calls[^1].Method);
+        Assert.False(model.Welcome.IsConfirmingAfresh);
     });
 
     [Fact]

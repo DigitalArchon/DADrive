@@ -68,7 +68,8 @@ public sealed record AccountInfo(
     long? TotalBytes,
     bool Starting = false,
     bool KeyringUnavailable = false,
-    OtherAccountInfo? OtherAccount = null);
+    OtherAccountInfo? OtherAccount = null,
+    bool StoredSecretsLocked = false);
 
 /// <summary>
 /// The account signed in is not the one this computer is set up for. Nothing is synced and nothing of the set-up is
@@ -343,6 +344,13 @@ public static class Methods
 
     /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
     public const string RetryKeyring = "retryKeyring";
+
+    /// <summary>
+    /// When the keyring has no key for what DA Drive keeps on this computer (<see cref="AccountInfo.StoredSecretsLocked"/>):
+    /// sets that aside and starts with a new key. Only on the user's word, given twice: the sign-in, the DA Drive code
+    /// and the keys of encrypted folders kept here are then no longer used. Answers at once.
+    /// </summary>
+    public const string StartAfresh = "startAfresh";
 
     /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
     public const string RecheckHeldItems = "recheckHeldItems";

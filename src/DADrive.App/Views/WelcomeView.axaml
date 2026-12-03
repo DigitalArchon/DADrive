@@ -26,7 +26,17 @@
       <Border Classes="attention" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}">
         <StackPanel Spacing="10">
           <TextBlock Classes="wrap" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
-          <Button Content="Try the keyring again" Command="{Binding RetryKeyringCommand}" IsVisible="{Binding CanRetryKeyring}" HorizontalAlignment="Left" />
+          <WrapPanel Orientation="Horizontal">
+            <Button Margin="0,0,8,6" Content="Try the keyring again" Command="{Binding RetryKeyringCommand}" IsVisible="{Binding CanRetryKeyring}" />
+            <Button Margin="0,0,8,6" Content="Start afresh on this computer…" Command="{Binding AskStartAfreshCommand}" IsVisible="{Binding ShowsStartAfresh}" />
+          </WrapPanel>
+          <StackPanel Spacing="10" IsVisible="{Binding IsConfirmingAfresh}">
+            <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding AfreshQuestion}" />
+            <WrapPanel Orientation="Horizontal">
+              <Button Margin="0,0,8,6" Content="Cancel" Command="{Binding CancelStartAfreshCommand}" />
+              <Button Margin="0,0,8,6" Content="Start afresh" Command="{Binding StartAfreshCommand}" />
+            </WrapPanel>
+          </StackPanel>
         </StackPanel>
       </Border>
 
