@@ -1007,6 +1007,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 ForgetDriveCheck();
             }
 
+            ForgetListings();
+
             if (forgetSetUp)
             {
                 // The sync folders are forgotten, so what was held about them is too.
@@ -2547,6 +2549,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             ForgetDriveCheck();
         }
 
+        ForgetListings();
         Gate.Reset();
         _safety?.Changed();
         if (_journal is not null)

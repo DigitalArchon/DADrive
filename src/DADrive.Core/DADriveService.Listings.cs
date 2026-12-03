@@ -160,6 +160,36 @@ public sealed partial class DADriveService
         }
     }
 
+    /// <summary>
+    /// Ends every listing and forgets what they read: at sign-out, so that pages of the account before (file names)
+    /// can no longer be fetched by a listing's number.
+    /// </summary>
+    private void ForgetListings()
+    {
+        List<Listing> gone;
+        lock (_lock)
+        {
+            gone = [.. _listings.Values];
+            _listings.Clear();
+        }
+
+        foreach (var listing in gone)
+        {
+            try
+            {
+                listing.Cancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            lock (listing.Gate)
+            {
+                listing.Items.Clear();
+            }
+        }
+    }
+
     /// <param name="read">Gives the items to list, one by one.</param>
     /// <param name="atTop">The top of the Drive is being read.</param>
     /// <param name="inTrash">The Drive's trash is being read: its items are remembered as ones that may be deleted for good.</param>
@@ -202,7 +232,13 @@ public sealed partial class DADriveService
                 var item = enumerator.Current;
                 if (item.Id.Length > LongestId || item.ParentId.Length > LongestId)
                 {
-                    // Not an ID Proton gives: left out, as nothing could be done with it.
+                    // Not an ID Proton gives: left out, as nothing could be done with it. A listing nobody asks about
+                    // any more ends here too: a stream of nothing but such items would otherwise keep it reading.
+                    if (Stopwatch.GetElapsedTime(Volatile.Read(ref listing.LastAsked)) > ListingUnwantedAfter)
+                    {
+                        break;
+                    }
+
                     continue;
                 }
 

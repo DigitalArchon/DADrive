@@ -213,8 +213,12 @@ public sealed class NotSyncedTests : IDisposable
         await service.AddFolderAsync(local, remote, "Sync", Ct);
         await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 4 && service.GetState().Status == OverallStatus.UpToDate, "all four up");
 
-        // Signed out: the folder stays on the list, and the app says that it is not being synced.
+        // Signed out: the folder stays on the list, and the app says that it is not being synced. What the Drive page
+        // had listed of the account (file names) can no longer be fetched.
+        var listing = service.StartListing(remote);
+        await _drive.WaitUntilAsync(() => service.ListingPage(listing, 0).Items.Count == 4, "the folder listed for the Drive page");
         await service.SignOutAsync(Ct);
+        Assert.Contains("listing has ended", Assert.Throws<ServiceException>(() => service.ListingPage(listing, 0)).Message, StringComparison.Ordinal);
         var signedOut = service.GetState();
         Assert.False(signedOut.Account.SignedIn);
         Assert.Equal(local, Assert.Single(signedOut.Folders).LocalPath);

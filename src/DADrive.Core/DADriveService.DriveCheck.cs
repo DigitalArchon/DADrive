@@ -101,6 +101,11 @@ public sealed partial class DADriveService
         return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, DescribeHeld(item.Reason), place?.Location, place?.IsFolder);
     }
 
+    /// <summary>The most folders one check reads, and the longest path it follows: far beyond any real Drive.</summary>
+    private const int DriveCheckMostFolders = 2_000_000;
+
+    private const int DriveCheckLongestPath = 32_768;
+
     private async Task RunDriveCheckAsync(IDriveBrowser browser, string root, CancellationTokenSource check)
     {
         var folders = 0;
@@ -119,6 +124,15 @@ public sealed partial class DADriveService
             {
                 while (queue.TryDequeue(out var folder))
                 {
+                    // A Drive that never ends (a server can serve a tree without end) is not read until memory runs out.
+                    if (folders >= DriveCheckMostFolders || queue.Count > DriveCheckMostFolders || folder.Path.Length > DriveCheckLongestPath)
+                    {
+                        _logger.LogWarning("The check of the Drive stopped: more folders, or deeper ones, than are checked in one go");
+                        problem = $"Stopped after {folders:N0} folders: the Drive holds more folders, or deeper ones, than DA Drive checks in one go. What was read so far was checked.";
+
+                        return;
+                    }
+
                     try
                     {
                         await ReadFolderAsync(folder).ConfigureAwait(false);
