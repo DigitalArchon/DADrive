@@ -80,13 +80,26 @@ internal sealed record RecordsFile(
 internal sealed class RecordsFileException(string message) : Exception(message);
 
 /// <summary>
-/// The record files' format. Everything after the header is compressed, then locked with AES-256-GCM under the group's
-/// key; the header (format, kind, group, computer, sequence numbers) is bound to it as associated data, so no part of a
-/// file can be changed, moved to another computer's name or put back in an older place in the sequence unnoticed.
+/// The record files' format. Everything after the header is compressed, padded, then locked with AES-256-GCM under the
+/// group's key; the header (format, kind, group, computer, sequence numbers) is bound to it as associated data, so no
+/// part of a file can be changed, moved to another computer's name or put back in an older place in the sequence unnoticed.
 /// </summary>
+/// <remarks>
+/// The entries hold names in plain (of files in encrypted folders too), and compress the better the more alike the
+/// names are: unpadded, a file's length says how well each new name compressed against those before it. So what is
+/// locked is the compressed entries with their length in front, filled up with zeros to a size out of a coarse set
+/// (<see cref="PaddedLength"/>): the length on the Drive says roughly how much is recorded, and no more.
+/// </remarks>
 internal static class RecordsFormat
 {
-    private const byte FormatVersion = 1;
+    /// <summary>Format 1: the compressed entries as they are. Read still; written by versions before the padding.</summary>
+    private const byte UnpaddedFormat = 1;
+
+    /// <summary>Format 2: a 4-byte length (big-endian), the compressed entries, zeros up to <see cref="PaddedLength"/>.</summary>
+    private const byte FormatVersion = 2;
+
+    /// <summary>The least a padded file's content takes, however little is recorded.</summary>
+    private const int SmallestPadded = 4096;
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int HeaderSize = 5 + 1 + 1 + 16 + 16 + 8 + 8;
@@ -99,18 +112,52 @@ internal static class RecordsFormat
 
     private static ReadOnlySpan<byte> Magic => "DADRC"u8;
 
-    public static byte[] Write(DADriveCode code, RecordsFile file)
+    public static byte[] Write(DADriveCode code, RecordsFile file) => Write(code, file, FormatVersion);
+
+    /// <summary>
+    /// The length a content of <paramref name="length"/> bytes is filled up to: at least 4 KiB, and above that the next
+    /// length whose low bits are zero, as many of them as leave it within a ninth of the content (the "Padmé" scheme).
+    /// Lengths that differ by little fall on the same one; the more is recorded, the coarser the steps.
+    /// </summary>
+    internal static int PaddedLength(int length)
+    {
+        if (length <= SmallestPadded)
+        {
+            return SmallestPadded;
+        }
+
+        var exponent = 31 - int.LeadingZeroCount(length);
+        var kept = 32 - int.LeadingZeroCount(exponent);
+        var mask = (1 << (exponent - kept)) - 1;
+
+        return checked((length + mask) & ~mask);
+    }
+
+    /// <param name="format">The format to write: the current one, or (for tests of reading it) the one before padding.</param>
+    internal static byte[] Write(DADriveCode code, RecordsFile file, byte format)
     {
         var header = new byte[HeaderSize];
         Magic.CopyTo(header);
-        header[5] = FormatVersion;
+        header[5] = format;
         header[6] = (byte)file.Kind;
         code.RecordsGroup.AsSpan(0, 16).CopyTo(header.AsSpan(7));
         file.Computer.TryWriteBytes(header.AsSpan(23), bigEndian: true, out _);
         BinaryPrimitives.WriteInt64BigEndian(header.AsSpan(39), file.Sequence);
         BinaryPrimitives.WriteInt64BigEndian(header.AsSpan(47), file.BaseSequence);
 
-        var plaintext = Compress(Payload(file));
+        var compressed = Compress(Payload(file));
+        byte[] plaintext;
+        if (format == UnpaddedFormat)
+        {
+            plaintext = compressed;
+        }
+        else
+        {
+            plaintext = new byte[PaddedLength(4 + compressed.Length)];
+            BinaryPrimitives.WriteInt32BigEndian(plaintext, compressed.Length);
+            compressed.CopyTo(plaintext, 4);
+        }
+
         var output = new byte[HeaderSize + NonceSize + plaintext.Length + TagSize];
         header.CopyTo(output, 0);
         var nonce = output.AsSpan(HeaderSize, NonceSize);
@@ -133,7 +180,7 @@ internal static class RecordsFormat
             throw new RecordsFileException("Not a record file");
         }
 
-        if (data[5] != FormatVersion)
+        if (data[5] is not (FormatVersion or UnpaddedFormat))
         {
             throw new RecordsFileException("A record file of a format this version does not know");
         }
@@ -168,7 +215,21 @@ internal static class RecordsFormat
 
         try
         {
-            var (name, entries) = ReadPayload(Decompress(plaintext));
+            var compressed = plaintext;
+            if (data[5] != UnpaddedFormat)
+            {
+                // The length in front, and nothing but zeros after what it covers.
+                if (plaintext.Length < 4
+                    || BinaryPrimitives.ReadInt32BigEndian(plaintext) is var length && (length < 0 || length > plaintext.Length - 4)
+                    || plaintext.AsSpan(4 + length).ContainsAnyExcept((byte)0))
+                {
+                    throw new InvalidDataException("Not padded as a record file is");
+                }
+
+                compressed = plaintext[4..(4 + length)];
+            }
+
+            var (name, entries) = ReadPayload(Decompress(compressed));
 
             return new RecordsFile(kind, computer, name, sequence, baseSequence, entries);
         }

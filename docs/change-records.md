@@ -32,10 +32,16 @@ the server never sees, so they can tell their own changes from anyone else's.
   lets the user see that two computers have the same code.
 - **Keys**: HKDF-SHA-256 (salt `DA Drive change records`, info `v1 key and group`) gives 48
   bytes: a 32-byte AES-256-GCM key and a 16-byte group ID.
-- **Files** (`RecordsFormat`): `DADRC` | format 1 | kind (1 base, 2 recent) | group ID (16) |
+- **Files** (`RecordsFormat`): `DADRC` | format 2 | kind (1 base, 2 recent) | group ID (16) |
   computer GUID (16, big-endian) | sequence (8) | base sequence (8) | nonce (12) | ciphertext |
-  tag (16). The header is the AES-GCM associated data; the plaintext is Brotli-compressed:
-  the computer's name, then entries.
+  tag (16). The header is the AES-GCM associated data. The plaintext is a 4-byte big-endian
+  length, then that many bytes of Brotli-compressed content (the computer's name, then
+  entries), then zeros up to a padded length: at least 4 KiB, and above that the next length
+  whose low bits are zero, as many as keep it within a ninth of the content ("Padmé"). The
+  entries hold names in plain, and compress the better the more alike the names are; without
+  the padding a file's length on the Drive gave that away. Anything but zeros after the
+  content is refused. Format 1 (the compressed content as it is, written before the padding)
+  is still read.
 - **Entry** (`RecordEntry`): item, parent and version as 128-bit truncated SHA-256 of their
   Drive IDs (only equality is asked of them); name; folder or file; removed; SHA-256 of the
   content (when known); change count; time recorded (informational only).

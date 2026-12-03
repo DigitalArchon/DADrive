@@ -628,7 +628,10 @@ its sequence and the code's group are bound into the lock. So a record file cann
 put under another computer's name, or replaced by an older one of its own without DA Drive
 noticing: such a file is not used, the Account page says so (and goes on saying so until that
 very file reads right again), and the changes it would have covered stay held. The server sees
-only that the files change when your computers make changes. Do not delete the folder. If it
+only that the files change when your computers make changes, and their length, which is
+padded so that it says roughly how much is recorded and nothing of the names. (A version of
+DA Drive from before the padding does not read these files: update all your computers
+together.) Do not delete the folder. If it
 goes, each computer makes it again, or finds the one another made, and writes all its records
 to it; the Account page says the folder was removed, and until every computer has written
 again, the others hold its changes.

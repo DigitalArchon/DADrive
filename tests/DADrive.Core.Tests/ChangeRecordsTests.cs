@@ -35,6 +35,53 @@ public sealed class ChangeRecordsTests
     }
 
     [Fact]
+    public void A_record_files_length_says_roughly_how_much_is_recorded_and_nothing_of_the_names()
+    {
+        // Review finding F9: the entries were compressed and locked as they were, so the file's length on the Drive
+        // was the compressed size of the names (plain, of files in encrypted folders too): how well a new name
+        // compressed against the others showed in it.
+        RecordsFile With(params string[] names) => new(
+            RecordsFileKind.Recent,
+            Guid.Parse("11111111-2222-3333-4444-555555555555"),
+            "laptop",
+            7,
+            5,
+            [.. names.Select((name, i) => new RecordEntry(IdKey.Of($"file {i}"), IdKey.Of("folder"), name, false, IdKey.Of($"v{i}"), ContentA, i + 1, false, _now))]);
+
+        // A handful of entries, whatever their names: one length, the least there is.
+        var alike = RecordsFormat.Write(Code, With("Report 2026.odt", "Report 2025.odt", "Report 2024.odt"));
+        var unlike = RecordsFormat.Write(Code, With("x9$Kq-ledger#77.ods", "Zürich notes ÅÄÖ.md", "f"));
+        var one = RecordsFormat.Write(Code, With("a"));
+        Assert.Equal(alike.Length, unlike.Length);
+        Assert.Equal(alike.Length, one.Length);
+        Assert.True(alike.Length > 4096);
+
+        // Many entries: lengths fall on few steps, each within a ninth above what it holds.
+        var lengths = new HashSet<int>();
+        for (var count = 200; count <= 260; count++)
+        {
+            var written = RecordsFormat.Write(Code, With([.. Enumerable.Range(0, count).Select(i => $"Scan {Guid.NewGuid():N} {i}.pdf")]));
+            Assert.Equal(count, RecordsFormat.Read(Code, written).Entries.Count);
+            lengths.Add(written.Length);
+        }
+
+        Assert.InRange(lengths.Count, 1, 12);
+        foreach (var length in (int[])[1, 4096, 4097, 5000, 70_000, 1_000_000, 50_000_000])
+        {
+            var padded = RecordsFormat.PaddedLength(length);
+            Assert.InRange(padded, Math.Max(length, 4096), Math.Max(4096, length + (length / 8)));
+            Assert.Equal(padded, RecordsFormat.PaddedLength(padded));
+        }
+
+        // What is after the entries is zeros and nothing else, checked like the rest: a file padded with anything else
+        // was not written by DA Drive. And a file written before the padding is read as before.
+        var before = RecordsFormat.Write(Code, With("Report 2026.odt", "Notes.md"), format: 1);
+        Assert.True(before.Length < 4096);
+        Assert.Equal(["Report 2026.odt", "Notes.md"], RecordsFormat.Read(Code, before).Entries.Select(e => e.Name));
+        Assert.Equal(["a"], RecordsFormat.Read(Code, one).Entries.Select(e => e.Name));
+    }
+
+    [Fact]
     public void A_record_file_reads_back_whole_and_any_change_to_it_or_another_code_is_refused()
     {
         var entries = new[]
