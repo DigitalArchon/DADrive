@@ -467,8 +467,19 @@ internal sealed class EncryptedFolderGuard : IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Still known for this run. A record that is missing at the next start has the folders read again.
+                // Still known for this run. A record that is missing at the next start has the folders read again:
+                // so the record from before, which lacks what could not be saved, is taken away. Left in place it
+                // read well at the next start, nothing was read again, and an encrypted folder found in this run was
+                // no longer known: its files came down under their encrypted names, and files put into it went up plain.
                 _logger.LogWarning("What is known of encrypted folders in this sync folder could not be saved ({ExceptionType})", ex.GetType().Name);
+                try
+                {
+                    File.Delete(_stateFile);
+                }
+                catch (Exception gone) when (gone is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogError("The earlier record of encrypted folders in this sync folder could not be removed either ({ExceptionType}): it no longer says all that is known", gone.GetType().Name);
+                }
             }
         }
     }

@@ -167,6 +167,39 @@ public sealed class EncryptedFolderGuardTests : IDisposable
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task A_record_that_could_not_be_saved_does_not_leave_the_one_before_to_be_trusted_at_the_next_start()
+    {
+        // A first start: the record is written, with nothing in it.
+        var file = _folder.Combine("found.json");
+        var guard = new EncryptedFolderGuard(file, NullLogger.Instance, "root", engineHasState: false);
+        var client = guard.Wrap(new Factory(_drive)).CreateClient(default);
+        await guard.ReadyAsync(Ct);
+        Assert.True(System.IO.File.Exists(file));
+
+        // An encrypted folder is found (another computer made one inside this sync folder), and the record cannot be
+        // written: the disk is full, here stood in for by something in the way of the file it is written through.
+        Directory.CreateDirectory(file + ".new");
+        _drive.Children["root"] = [Folder("private", "root", "Private")];
+        _drive.Children["private"] = [File("header", "private", FolderHeader.FileName), File("one", "private", "kA3x0")];
+        await ListAsync(client, "root");
+        await ListAsync(client, "private");
+        Assert.Equal(["private"], guard.Found);
+
+        // The record from before is gone: it said "no encrypted folder here", and would have been believed.
+        Assert.False(System.IO.File.Exists(file));
+
+        // The next start, with the engine's own state there, reads the folders again before anything is passed on, and
+        // finds the encrypted folder.
+        Directory.Delete(file + ".new");
+        var later = new EncryptedFolderGuard(file, NullLogger.Instance, "root", engineHasState: true);
+        later.Wrap(new Factory(_drive)).CreateClient(default);
+        await later.ReadyAsync(Ct);
+        Assert.Equal(["private"], later.Found);
+        Assert.True(System.IO.File.Exists(file));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task With_its_record_lost_the_guard_reads_the_sync_folder_again_before_anything_is_passed_on()
     {
         _drive.Children["root"] = [Folder("docs", "root", "Documents"), Folder("private", "root", "Private")];
