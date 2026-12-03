@@ -134,6 +134,35 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(false, null, false)]
+    [InlineData(true, "Full", false)]
+    [InlineData(true, "Discharging", true)]
+    public void The_battery_of_a_wireless_mouse_or_headset_is_not_the_computers(bool laptop, string? ownBattery, bool onBattery)
+    {
+        // As the kernel lists them: a desktop on mains, or a laptop, each with a wireless mouse and a headset, whose
+        // batteries are always "Discharging".
+        var supplies = Directory.CreateDirectory(_folder.Combine("power_supply")).FullName;
+        Supply("AC", ("type", "Mains"), ("online", ownBattery == "Discharging" ? "0" : "1"));
+        Supply("hidpp_battery_0", ("type", "Battery"), ("status", "Discharging"), ("scope", "Device"), ("model_name", "Wireless Mouse"));
+        Supply("hid-0003:046D:C52B.0004-battery", ("type", "Battery"), ("status", "Discharging"), ("scope", "Device"));
+        if (laptop)
+        {
+            Supply("BAT0", ("type", "Battery"), ("status", ownBattery!), ("scope", "System"));
+        }
+
+        Assert.Equal(onBattery, PowerSupply.OnBattery(supplies));
+
+        void Supply(string name, params (string File, string Value)[] values)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(supplies, name)).FullName;
+            foreach (var (file, value) in values)
+            {
+                File.WriteAllText(Path.Combine(folder, file), value + "\n");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("Discharging", "Mains", "0", true)]
     [InlineData("Charging", "Mains", "1", false)]
     [InlineData("Full", "Mains", "1", false)]

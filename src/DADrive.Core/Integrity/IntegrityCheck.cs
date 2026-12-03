@@ -437,8 +437,11 @@ internal static class PowerSupply
             }
 
             // A battery that is discharging: nothing else powers the computer. That holds however it is charged (a
-            // laptop charged over USB-C has no "Mains" supply), and a desktop has no battery.
-            return Directory.GetDirectories(root).Any(s => Read(s, "type") == "Battery" && Read(s, "status") == "Discharging");
+            // laptop charged over USB-C has no "Mains" supply), and a desktop has no battery. The computer's own
+            // battery, that is: a wireless mouse, keyboard, headset or game controller is listed here too, as a
+            // battery that is discharging (it always is), told apart by its scope, "Device". Taken for the computer's
+            // own, it kept the check from ever running on a desktop with a wireless mouse.
+            return Directory.GetDirectories(root).Any(s => Read(s, "type") == "Battery" && Read(s, "status") == "Discharging" && Read(s, "scope") != "Device");
         }
         catch (IOException)
         {
