@@ -596,7 +596,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
                     // can hand out its blocks for the current one. What came is therefore also held against the SHA-1
                     // of the encrypted content in the version's signed details, as a plain download is against its own.
                     var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
-                    using var came = new Backend.Sha1WriteStream(decrypting);
+                    using var came = new Backend.Sha1WriteStream(decrypting, Backend.Sha1WriteStream.AtMostFor(source.Size));
                     await source.CopyContentToAsync(came, cancellationToken).ConfigureAwait(false);
                     await decrypting.CompleteAsync(cancellationToken).ConfigureAwait(false);
                     if (!came.Matches(signed.Sha1))
