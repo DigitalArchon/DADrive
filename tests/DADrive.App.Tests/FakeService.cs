@@ -194,11 +194,23 @@ internal sealed class FakeService : IServiceClient
         return new ListingPage([.. items.Skip(request.From)], Done: true, Problem: null);
     }
 
+    /// <summary>Requests about an item the service refuses, with what it says: by the request and the item's ID.</summary>
+    public Dictionary<(string Method, string Id), string> Refusals { get; } = [];
+
     public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null)
     {
         Calls.Add((method, parameters));
+        var id = parameters switch
+        {
+            RemoteIdRequest about => about.Id,
+            MoveRequest move => move.Id,
+            DownloadRequest download => download.Id,
+            _ => null,
+        };
 
-        return Task.CompletedTask;
+        return id is not null && Refusals.TryGetValue((method, id), out var refusal)
+            ? Task.FromException(new ServiceException(refusal))
+            : Task.CompletedTask;
     }
 
     public Task QuitServiceAsync()

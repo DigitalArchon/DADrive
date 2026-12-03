@@ -215,6 +215,15 @@ The Drive page shows your whole Drive. You can open folders, upload, download, r
 and delete without syncing anything. An item DA Drive cannot read or cannot verify is shown
 as **Unreadable item**, without a name (see [Held items](#held-items)).
 
+**Several items at once.** Hold Ctrl and click to add items to the selection, or Shift and
+click for a run of them, as in a file manager; the page says how many are selected. **Move…**
+and **Move to trash** then act on all of them after one question that says how many, one
+after another, saying how far they have got; they can be stopped part-way, and if some could
+not be done the page says how many, and why the first. **Download…** with several selected
+asks for a folder and saves each file into it under its own name (folders among them are left
+out: a folder is synced, not downloaded). A new name and a file's versions are for one item.
+In the trash, **Restore** and **Delete for good…** work on several the same way.
+
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and
 the download fails, saying so, and the file that was there is left as it was.

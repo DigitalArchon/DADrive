@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.ComponentModel;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -11,12 +13,71 @@ namespace DADrive.App.Views;
 
 public sealed partial class DriveView : UserControl
 {
+    private DriveViewModel? _shown;
+    private bool _selectingFromModel;
+
     public DriveView()
     {
         InitializeComponent();
+        DataContextChanged += (_, _) =>
+        {
+            if (_shown is not null)
+            {
+                _shown.PropertyChanged -= ModelChanged;
+            }
+
+            _shown = Model;
+            if (_shown is not null)
+            {
+                _shown.PropertyChanged += ModelChanged;
+            }
+        };
     }
 
     private DriveViewModel? Model => DataContext as DriveViewModel;
+
+    /// <summary>The list's selection, one item or several, is the page's: what the buttons act on.</summary>
+    private void SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!_selectingFromModel && Model is { } model && ItemList.SelectedItems is { } selected)
+        {
+            model.SetSelection([.. selected.OfType<DriveItemViewModel>()]);
+        }
+    }
+
+    /// <summary>And the other way: an item the page selects itself (it was opened at that item) shows as selected in the list.</summary>
+    private void ModelChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(DriveViewModel.Selection) || sender is not DriveViewModel model || ItemList.SelectedItems is not { } selected)
+        {
+            return;
+        }
+
+        var inList = selected.OfType<DriveItemViewModel>().ToList();
+        if (inList.Count == model.Selection.Count && inList.All(model.Selection.Contains))
+        {
+            return;
+        }
+
+        _selectingFromModel = true;
+        try
+        {
+            selected.Clear();
+            foreach (var item in model.Selection)
+            {
+                selected.Add(item);
+            }
+
+            if (model.Selection.Count > 0)
+            {
+                ItemList.ScrollIntoView(model.Selection[0]);
+            }
+        }
+        finally
+        {
+            _selectingFromModel = false;
+        }
+    }
 
     private void OpenItem(object? sender, RoutedEventArgs e)
     {
@@ -68,14 +129,34 @@ public sealed partial class DriveView : UserControl
 
     private async void Download(object? sender, RoutedEventArgs e)
     {
-        if (Model is not { Selected: { IsFolder: false } file } model)
+        if (Model is not { } model || !model.SelectedIsFile)
         {
             return;
         }
 
-        if (await SaveAsAsync("Save as", file.Name) is { } path)
+        // What was selected when the dialog opened: the page may have moved on by the time it closes.
+        var chosen = model.Selection.ToList();
+        if (chosen is [{ IsFolder: false } file])
         {
-            await model.DownloadAsync(file, path);
+            // One file: where to save it, and under what name.
+            if (await SaveAsAsync("Save as", file.Name) is { } path)
+            {
+                await model.DownloadAsync(file, path);
+            }
+
+            return;
+        }
+
+        // Several: a folder to put them in, each under its own name.
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
+        {
+            return;
+        }
+
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose a folder to download into", AllowMultiple = false });
+        if (folders.Count == 1 && folders[0].TryGetLocalPath() is { } folder)
+        {
+            await model.DownloadManyAsync(chosen, folder);
         }
     }
 

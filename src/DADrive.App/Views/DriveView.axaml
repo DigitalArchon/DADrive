@@ -47,6 +47,7 @@
         <Button Margin="0,0,8,6" Content="Refresh" Command="{Binding RefreshCommand}" />
         <Button Margin="0,0,8,6" Content="Open the trash" Command="{Binding ShowTrashCommand}" />
       </WrapPanel>
+      <TextBlock Classes="small muted" Text="{Binding SelectionText}" IsVisible="{Binding HasSeveralSelected}" />
 
       <!-- The Drive's trash: what was removed from the Drive, by sync, on this page or in Proton's own apps. -->
       <StackPanel Spacing="8" IsVisible="{Binding InTrash}">
@@ -247,7 +248,7 @@
           </Border>
         </StackPanel>
         <TextBlock Classes="muted" Text="{Binding EmptyText}" Margin="16" IsVisible="{Binding IsEmpty}" />
-        <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
+        <ListBox x:Name="ItemList" ItemsSource="{Binding Items}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="vm:DriveItemViewModel">
               <Grid ColumnDefinitions="Auto,*,110,170">
