@@ -266,11 +266,10 @@ public sealed class ServiceTests
     [Fact]
     public async Task An_engine_that_overruns_its_stop_is_waited_for_before_the_folder_starts_again_or_goes()
     {
-        var limit = DADriveService.EngineStopLimit;
-        DADriveService.EngineStopLimit = TimeSpan.FromTicks(1);
-        try
         {
+            // This service's own limit: no other test's engines are cut short by it.
             await using var f = await ServiceFixture.StartAsync();
+            f.Service.EngineStopLimit = TimeSpan.FromTicks(1);
             await f.SignInAsync();
             var documents = await f.DriveItemAsync("Documents");
             var local = Directory.CreateDirectory(Path.Combine(f.Home, "Docs")).FullName;
@@ -304,10 +303,6 @@ public sealed class ServiceTests
             }
 
             Assert.Empty((await f.GetStateAsync()).Folders);
-        }
-        finally
-        {
-            DADriveService.EngineStopLimit = limit;
         }
     }
 

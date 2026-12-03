@@ -46,7 +46,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private const int PreviewCountLimit = 10_000;
 
     /// <summary>How long an engine is given to stop before it is let go of (and kept track of until it has stopped).</summary>
-    internal static TimeSpan EngineStopLimit { get; set; } = TimeSpan.FromSeconds(10);
+    internal TimeSpan EngineStopLimit { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>How long a sign-in waits for the session before it to be closed here.</summary>
     private static readonly TimeSpan SessionCloseLimit = TimeSpan.FromSeconds(30);
