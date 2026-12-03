@@ -18,6 +18,46 @@ public sealed partial class DADriveService
     /// <summary>The items the newest look at the trash showed. Guarded by <see cref="_lock"/>.</summary>
     private readonly HashSet<string> _listedInTrash = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The trash's items with the names of those from an encrypted folder in plain, where this computer has the folder's
+    /// key at hand: the folders it syncs, and those the Drive page has opened since DA Drive started. A name is taken
+    /// for one of a folder's only if that folder's key opens it, which no other name does; nothing is asked of the
+    /// Drive for it. On a computer without the key such an item shows as Proton has it: a name that says nothing.
+    /// </summary>
+    private async IAsyncEnumerable<DriveItem> TrashInPlainAsync(IAsyncEnumerable<DriveItem> trash, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        List<Encrypted.EncryptedFolder> open;
+        lock (_lock)
+        {
+            open = [.. _encrypted.Values.Select(kept => kept.Folder).Concat(_browsing?.Opened ?? []).Where(folder => !folder.Locked).DistinctBy(folder => folder.RootId)];
+        }
+
+        await foreach (var item in trash.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            yield return item.Held ? item : InPlain(item);
+        }
+
+        DriveItem InPlain(DriveItem item)
+        {
+            foreach (var folder in open)
+            {
+                try
+                {
+                    if (folder.Names.TryDecrypt(item.Name, out var plain))
+                    {
+                        return item with { Name = plain, Size = item.Size is { } stored && DADrive.Encryption.ContentFormat.TryPlainSize(stored, out var size) ? size : item.Size };
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The folder was taken off this computer meanwhile: its key is gone with it.
+                }
+            }
+
+            return item;
+        }
+    }
+
     /// <summary>Puts items in the Drive's trash back where they were. In a synced folder they then come back to this computer too.</summary>
     public async Task<TrashActionResult> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {

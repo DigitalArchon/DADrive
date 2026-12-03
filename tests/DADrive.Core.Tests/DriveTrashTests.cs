@@ -7,6 +7,10 @@ namespace DADrive.Core.Tests;
 /// <summary>Reads the Drive's trash through the service as the app does: started, then fetched in pages until done.</summary>
 internal static class TrashListing
 {
+    /// <summary>Where an item in the trash was, as the app asks when the item is selected: the path of the folder it was in.</summary>
+    public static async Task<string> PlaceAsync(DADriveService service, DriveItemInfo item, CancellationToken cancellationToken) =>
+        string.Join('/', (await service.DrivePathAsync(item.ParentId, cancellationToken)).Folders.Select(f => f.Name));
+
     public static async Task<IReadOnlyList<DriveItemInfo>> ReadAsync(DADriveService service, CancellationToken cancellationToken)
     {
         var listing = service.StartTrashListing();
@@ -89,12 +93,13 @@ public sealed class DriveTrashTests : IDisposable
             async () => (await TrashListing.ReadAsync(service, Ct)).Count == 3 && !File.Exists(Path.Combine(local, "Papers", "b.txt")) && !Directory.Exists(Path.Combine(local, "Papers", "Old")),
             "the three in the Drive's trash, and gone from this computer");
 
-        // Each with its name, what it is, how large, when it went and where it was. What is in the folder is not listed.
+        // Each with its name, what it is, how large and when it went. What is in the folder is not listed. Where each
+        // was is asked for the one that is looked at, by the folder it was in.
         var trash = (await TrashListing.ReadAsync(service, Ct)).OrderBy(i => i.Name, StringComparer.Ordinal).ToList();
         Assert.Equal(["Old", "a.txt", "b.txt"], trash.Select(i => i.Name));
         Assert.Equal([true, false, false], trash.Select(i => i.IsFolder));
         Assert.Equal([null, "content of a.txt".Length, "content of Papers/b.txt".Length], trash.Select(i => i.Size));
-        Assert.Equal(["My files/Sync/Papers", "My files/Sync", "My files/Sync/Papers"], trash.Select(i => i.Location));
+        Assert.Equal(["My files/Sync/Papers", "My files/Sync", "My files/Sync/Papers"], await Task.WhenAll(trash.Select(i => TrashListing.PlaceAsync(service, i, Ct))));
         Assert.All(trash, i => Assert.InRange(i.TrashedUtc!.Value, DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(1)));
         Assert.All(trash, i => Assert.False(i.Held));
 
@@ -194,7 +199,7 @@ public sealed class DriveTrashTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem?.Contains("is no longer there", StringComparison.Ordinal) == true, "the folder saying its Drive folder is gone");
 
         var inTrash = Assert.Single(await TrashListing.ReadAsync(service, Ct));
-        Assert.Equal(("Sync", true, "My files"), (inTrash.Name, inTrash.IsFolder, inTrash.Location));
+        Assert.Equal(("Sync", true, "My files"), (inTrash.Name, inTrash.IsFolder, await TrashListing.PlaceAsync(service, inTrash, Ct)));
         var kept = await service.DeleteFromTrashAsync([inTrash.Id], Ct);
         Assert.Equal(0, kept.Done);
         Assert.Contains("is synced with", Assert.Single(kept.Failed).Problem, StringComparison.Ordinal);
@@ -252,8 +257,8 @@ public sealed class DriveTrashTests : IDisposable
 
         var trash = await TrashListing.ReadAsync(service, Ct);
         Assert.Equal(2, trash.Count);
-        Assert.Equal(("good.txt", false, "My files/Sync"), trash.Single(i => i.Id == good.Id) is var g ? (g.Name, g.Held, g.Location) : default);
-        Assert.Equal(("Unreadable item", true, null), trash.Single(i => i.Id == bad.Id) is var b ? (b.Name, b.Held, b.Location) : default);
+        Assert.Equal(("good.txt", false), trash.Single(i => i.Id == good.Id) is var g ? (g.Name, g.Held) : default);
+        Assert.Equal(("Unreadable item", true, (long?)null), trash.Single(i => i.Id == bad.Id) is var b ? (b.Name, b.Held, b.Size) : default);
 
         // It can still be deleted for good, by what it is: an item in the trash.
         Assert.Equal(1, (await service.DeleteFromTrashAsync([bad.Id], Ct)).Done);
@@ -276,17 +281,20 @@ public sealed class DriveTrashEncryptedTests : EncryptedFolderSyncBase
         await a.TrashDriveItemAsync(pdf.Id, Ct);
         await A.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "ledger.ods")) && !File.Exists(Path.Combine(local, "Taxes", "2025.pdf")), "both gone from this computer");
 
-        // On the computer with the key: the names and sizes the user knows, and where each was.
+        // On the computer with the key: the names and sizes the user knows, and where each was (in plain too).
         var trash = (await TrashListing.ReadAsync(a, Ct)).OrderBy(i => i.Name, StringComparer.Ordinal).ToList();
         Assert.Equal(["2025.pdf", "ledger.ods"], trash.Select(i => i.Name));
         Assert.Equal(["taxes".Length, "the ledger, forty bytes of it at the least".Length], trash.Select(i => i.Size));
-        Assert.Equal(["My files/Private/Taxes", "My files/Private"], trash.Select(i => i.Location));
+        Assert.Equal(["My files/Private/Taxes", "My files/Private"], await Task.WhenAll(trash.Select(i => TrashListing.PlaceAsync(a, i, Ct))));
 
-        // On a computer of the same account without the code: nothing of them is shown, not even Proton's name for them.
+        // On a computer of the same account without the code: the items are there as Proton has them, under names and
+        // sizes that say nothing of the real ones.
         await using var b = await B.StartServiceAsync();
         var elsewhere = await TrashListing.ReadAsync(b, Ct);
         Assert.Equal(2, elsewhere.Count);
-        Assert.All(elsewhere, i => Assert.True(i.Held && i.Size is null && i.Location is null && i.Name.Contains("cannot open", StringComparison.Ordinal)));
+        Assert.All(elsewhere, i => Assert.DoesNotContain(i.Name, (string[])["2025.pdf", "ledger.ods", "Taxes"]));
+        Assert.All(elsewhere, i => Assert.DoesNotContain(i.Name, i2 => i2 == '.'));
+        Assert.Empty(elsewhere.Select(i => i.Size).Intersect(trash.Select(i => i.Size)));
 
         // Put back, they are the folder's own again: synced here, in plain, with nothing said to be not encrypted.
         Assert.Equal(2, (await a.RestoreFromTrashAsync([ledger.Id, pdf.Id], Ct)).Done);

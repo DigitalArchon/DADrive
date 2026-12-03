@@ -77,7 +77,7 @@ public sealed partial class DADriveService
             _listedInTrash.Clear();
         }
 
-        _ = Task.Run(() => ReadListingAsync(browser, browser.EnumerateTrashAsync, atTop: false, inTrash: true, listing));
+        _ = Task.Run(() => ReadListingAsync(browser, token => TrashInPlainAsync(browser.EnumerateTrashAsync(token), token), atTop: false, inTrash: true, listing));
 
         return listing.Id;
     }

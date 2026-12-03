@@ -66,7 +66,7 @@ public sealed class CodeReplacedTests : EncryptedFolderSyncBase
         Assert.Equal(5, everythingOld.Count);
         await a.TrashDriveItemAsync(old.RemoteFolderId, Ct);
         var inTrash = Assert.Single(await TrashListing.ReadAsync(a, Ct));
-        Assert.Equal((old.RemoteFolderId, "Private", "My files"), (inTrash.Id, inTrash.Name, inTrash.Location));
+        Assert.Equal((old.RemoteFolderId, "Private", "My files"), (inTrash.Id, inTrash.Name, await TrashListing.PlaceAsync(a, inTrash, Ct)));
         Assert.Equal(1, (await a.DeleteFromTrashAsync([inTrash.Id], Ct)).Done);
         Assert.Equal(everythingOld.Order(), A.Proton.Drive.DeletedForGood.Order());
 

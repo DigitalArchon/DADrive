@@ -15,12 +15,6 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
 
     public bool InTrash { get; } = inTrash;
 
-    /// <summary>For an item in the trash: the folder it was in and goes back to.</summary>
-    public string? LocationText => !InTrash || Info.Held
-        ? null
-        : Info.Location is { Length: > 0 } location ? "Was in " + location : "Was in a folder that is gone, or in the trash itself";
-
-    public bool HasLocation => LocationText is not null;
 
     public string Name => Info.Name;
 
@@ -211,6 +205,69 @@ public sealed partial class DriveViewModel : PageViewModel
     public partial string? DeletingText { get; set; }
 
     public bool IsDeleting => DeletingText is not null;
+
+    /// <summary>
+    /// Where the item selected in the trash was, and so where Restore puts it; null while nothing is selected or it is
+    /// not known yet. Asked of the Drive when an item is selected, not for every item of the trash: a trash of
+    /// thousands would take minutes to show.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrashedPlace))]
+    public partial string? TrashedPlaceText { get; set; }
+
+    public bool HasTrashedPlace => TrashedPlaceText is not null;
+
+    /// <summary>The folders items in the trash were in, by the folder's ID, as far as asked: its path, or null if it is gone.</summary>
+    private readonly Dictionary<string, string?> _trashedPlaces = [];
+
+    partial void OnSelectedChanged(DriveItemViewModel? value) => _ = ShowTrashedPlaceAsync(value);
+
+    private async Task ShowTrashedPlaceAsync(DriveItemViewModel? item)
+    {
+        TrashedPlaceText = null;
+        if (!InTrash || item is null || item.IsHeld)
+        {
+            return;
+        }
+
+        var place = item.Info.Location;
+        if (place is not { Length: > 0 })
+        {
+            var parent = item.Info.ParentId;
+            if (parent.Length == 0)
+            {
+                return;
+            }
+
+            if (!_trashedPlaces.TryGetValue(parent, out place))
+            {
+                try
+                {
+                    var path = await Service.CallAsync<DrivePathInfo>(Methods.DrivePath, new RemoteIdRequest(parent), ChangeLimit);
+                    place = path is { Folders.Count: > 0 } ? string.Join("/", path.Folders.Select(f => f.Name)) : null;
+                }
+                catch (ServiceException)
+                {
+                    // The folder cannot be read where it was: it is gone, or in the trash itself.
+                    place = null;
+                }
+                catch (ServiceUnavailableException)
+                {
+                    return;
+                }
+
+                _trashedPlaces[parent] = place;
+            }
+        }
+
+        // Still the same item: another may have been selected while the Drive was asked.
+        if (InTrash && ReferenceEquals(Selected, item))
+        {
+            TrashedPlaceText = place is { Length: > 0 }
+                ? $"\"{DisplayText.Safe(item.Name)}\" was in {DisplayText.Safe(place)}. Restore puts it back there."
+                : $"The folder \"{DisplayText.Safe(item.Name)}\" was in is gone, or in the trash itself. Restore that folder first: this item then goes back into it.";
+        }
+    }
 
     public bool IsConfirmingDelete => Mode == "delete";
 
@@ -721,7 +778,8 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
-        Report(item.Info.Location is { Length: > 0 } location ? $"\"{DisplayText.Safe(item.Name)}\" is back in {DisplayText.Safe(location)}." : $"\"{DisplayText.Safe(item.Name)}\" is back where it was.");
+        var place = item.Info.Location ?? _trashedPlaces.GetValueOrDefault(item.Info.ParentId);
+        Report(place is { Length: > 0 } ? $"\"{DisplayText.Safe(item.Name)}\" is back in {DisplayText.Safe(place)}." : $"\"{DisplayText.Safe(item.Name)}\" is back where it was.");
         await LoadAsync();
     }
 
@@ -913,6 +971,7 @@ public sealed partial class DriveViewModel : PageViewModel
         OnPropertyChanged(nameof(CurrentId));
         Items.Clear();
         Selected = null;
+        _trashedPlaces.Clear();
         OnPropertyChanged(nameof(CanEmptyTrash));
 
         try

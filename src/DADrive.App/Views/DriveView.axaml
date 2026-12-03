@@ -55,7 +55,7 @@
           <TextBlock Text="Trash" FontWeight="SemiBold" VerticalAlignment="Center" />
         </StackPanel>
         <TextBlock Classes="wrap small muted"
-                   Text="What was removed from your Drive, on any of your devices. It stays here, and counts against your Drive's space, until it is deleted for good. Restore puts an item back where it was; in a synced folder it then comes back to your computers too." />
+                   Text="What was removed from your Drive, on any of your devices. It stays here, and counts against your Drive's space, until it is deleted for good. Select an item to see where it was. Restore puts it back there; in a synced folder it then comes back to your computers too." />
         <WrapPanel Orientation="Horizontal">
           <Button Margin="0,0,8,6" Content="Back to My files" Command="{Binding LeaveTrashCommand}" />
           <Button Margin="0,0,8,6" Content="Restore" Command="{Binding RestoreFromTrashCommand}" IsEnabled="{Binding CanActOnTrashed}" />
@@ -63,6 +63,7 @@
           <Button Margin="0,0,8,6" Content="Empty the trash…" Command="{Binding StartEmptyCommand}" IsEnabled="{Binding CanEmptyTrash}" />
           <Button Margin="0,0,8,6" Content="Refresh" Command="{Binding RefreshCommand}" IsEnabled="{Binding !IsDeleting}" />
         </WrapPanel>
+        <TextBlock Classes="wrap small" Text="{Binding TrashedPlaceText}" IsVisible="{Binding HasTrashedPlace}" />
       </StackPanel>
 
       <Border Classes="attention" IsVisible="{Binding IsConfirmingDelete}">
@@ -255,10 +256,7 @@
                   <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
                   <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" />
                 </Panel>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                  <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Classes="small muted" Text="{Binding LocationText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasLocation}" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />
                 <TextBlock Grid.Column="3" Classes="small muted" Text="{Binding ModifiedText}" VerticalAlignment="Center" />
               </Grid>

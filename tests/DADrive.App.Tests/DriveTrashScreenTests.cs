@@ -14,11 +14,15 @@ public sealed class DriveTrashScreenTests
         var went = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
         service.Trash.AddRange(
         [
-            new DriveItemInfo("t1", "docs", "Budget 2025.ods", false, 48_000, went.AddDays(-30), TrashedUtc: went, Location: "My files/Documents"),
-            new DriveItemInfo("t2", "root", "Old projects", true, null, null, TrashedUtc: went.AddDays(1), Location: "My files"),
-            new DriveItemInfo("t3", "gone", "notes.txt", false, 312, went.AddDays(-3), TrashedUtc: went.AddDays(-2), Location: null),
+            new DriveItemInfo("t1", "docs", "Budget 2025.ods", false, 48_000, went.AddDays(-30), TrashedUtc: went),
+            new DriveItemInfo("t2", "root", "Old projects", true, null, null, TrashedUtc: went.AddDays(1)),
+            new DriveItemInfo("t3", "gone", "notes.txt", false, 312, went.AddDays(-3), TrashedUtc: went.AddDays(-2)),
             new DriveItemInfo("t4", string.Empty, "Unreadable item", false, null, null, Held: true, TrashedUtc: went.AddDays(-5)),
         ]);
+
+        // Where the folders the items were in are; the folder "gone" is itself no longer there.
+        service.Paths["docs"] = new DrivePathInfo([new DrivePlaceInfo("root", "My files"), new DrivePlaceInfo("docs", "Documents")]);
+        service.Paths["root"] = new DrivePathInfo([new DrivePlaceInfo("root", "My files")]);
 
         return service;
     }
@@ -41,11 +45,11 @@ public sealed class DriveTrashScreenTests
         Assert.True(drive.InTrash && !drive.InFolder);
         Assert.Equal(Methods.StartTrashListing, service.Calls.Last(c => c.Method is Methods.StartListing or Methods.StartTrashListing).Method);
 
-        // What went there last comes first; each says when it went and where it was, as far as that is known.
+        // What went there last comes first; each says when it went. Nothing is asked of the Drive for where they were
+        // until one is selected: a trash of thousands shows in the time its names take.
         Assert.Equal(["Old projects", "Budget 2025.ods", "notes.txt", "Unreadable item"], drive.Items.Select(i => i.Name));
-        Assert.Equal(
-            ["Was in My files", "Was in My files/Documents", "Was in a folder that is gone, or in the trash itself", null],
-            drive.Items.Select(i => i.LocationText));
+        Assert.DoesNotContain(service.Calls, c => c.Method == Methods.DrivePath);
+        Assert.False(drive.HasTrashedPlace);
         Assert.All(drive.Items.Take(3), i => Assert.StartsWith("In the trash since ", i.ModifiedText, StringComparison.Ordinal));
         Assert.Equal("Cannot be read here", drive.Items[3].ModifiedText);
         Assert.True(drive.CanEmptyTrash);
@@ -53,8 +57,25 @@ public sealed class DriveTrashScreenTests
         Headless.Settle();
         Headless.Screenshot(window, "10e-drive-trash");
 
+        // Selected, an item says where it was, which is where Restore puts it; one whose folder is gone says that.
+        drive.Selected = drive.Items[1];
+        Assert.Equal("\"Budget 2025.ods\" was in My files/Documents. Restore puts it back there.", drive.TrashedPlaceText);
+        Assert.Equal((Methods.DrivePath, (object?)new RemoteIdRequest("docs")), service.Calls[^1]);
+        Headless.Settle();
+        Headless.Screenshot(window, "10e2-drive-trash-selected");
+        drive.Selected = drive.Items[2];
+        Assert.Equal("The folder \"notes.txt\" was in is gone, or in the trash itself. Restore that folder first: this item then goes back into it.", drive.TrashedPlaceText);
+        drive.Selected = drive.Items[3];
+        Assert.False(drive.HasTrashedPlace);
+
+        // Asked once for a folder, however often its items are selected.
+        drive.Selected = drive.Items[1];
+        drive.Selected = drive.Items[2];
+        Assert.Equal(2, service.Calls.Count(c => c.Method == Methods.DrivePath));
+
         // Nothing that is for a folder's items is done to one in the trash; and a folder there is not opened.
         drive.Selected = drive.Items[0];
+        Assert.Equal("\"Old projects\" was in My files. Restore puts it back there.", drive.TrashedPlaceText);
         Assert.True(drive.CanActOnTrashed);
         Assert.False(drive.HasSelection || drive.SelectedIsFile);
         var before = service.Calls.Count;
@@ -73,6 +94,7 @@ public sealed class DriveTrashScreenTests
         Assert.True(drive.InFolder);
         Assert.Equal(inFolder, drive.Items.Count);
         Assert.DoesNotContain(drive.Items, i => i.InTrash);
+        Assert.False(drive.HasTrashedPlace);
         Assert.Equal("This folder is empty.", drive.EmptyText);
     });
 
@@ -141,7 +163,7 @@ public sealed class DriveTrashScreenTests
     {
         var service = new FakeService { State = FakeService.Busy() };
         var went = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
-        service.Trash.AddRange(Enumerable.Range(0, 250).Select(i => new DriveItemInfo($"t{i}", "docs", $"scan {i:000}.pdf", false, 1_000, went, TrashedUtc: went.AddMinutes(-i), Location: "My files/Scans")));
+        service.Trash.AddRange(Enumerable.Range(0, 250).Select(i => new DriveItemInfo($"t{i}", "docs", $"scan {i:000}.pdf", false, 1_000, went, TrashedUtc: went.AddMinutes(-i))));
         var (window, model) = Headless.Open(service);
         var drive = model.Drive;
         model.SelectedPage = drive;
@@ -159,7 +181,7 @@ public sealed class DriveTrashScreenTests
         Assert.Empty(Asked(service, Methods.DeleteFromTrash));
 
         // Something that turned up in the trash after the question was asked is not part of the yes.
-        service.Trash.Add(new DriveItemInfo("late", "docs", "removed just now.txt", false, 5, went, TrashedUtc: went.AddMinutes(5), Location: "My files"));
+        service.Trash.Add(new DriveItemInfo("late", "docs", "removed just now.txt", false, 5, went, TrashedUtc: went.AddMinutes(5)));
 
         // Two stay (the service says why): said, with the first reason, and the trash shows what is left.
         service.StaysInTrash["t7"] = "That Drive folder is synced with /home/jamie/Scans on this computer. Restore it to sync again, or take the folder off the list of sync folders first (Folders page).";

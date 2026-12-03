@@ -235,7 +235,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// there: not synced, and only downloaded as it is or moved to the trash.
 /// </param>
 /// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as Proton says.</param>
-/// <param name="Location">For an item in the Drive's trash: the folder it was in and goes back to, as a path from "My files"; null if that folder is gone or in the trash itself.</param>
+/// <param name="Location">For an item in the Drive's trash, where the listing knows it: the folder it was in and goes back to, as a path from "My files". Null where it is to be asked for with <see cref="Methods.DrivePath"/> of <paramref name="ParentId"/> (which is refused if that folder is gone, or in the trash itself).</param>
 public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>

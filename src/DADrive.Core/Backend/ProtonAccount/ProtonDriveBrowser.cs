@@ -22,12 +22,14 @@ internal sealed class ProtonDriveBrowser(
     IDriveVersions? versions = null,
     IDriveTrash? trash = null) : IDriveBrowser
 {
-    /// <summary>The most folders asked about to say where the items in the trash were: the rest are listed without it.</summary>
-    private const int PlacesLookedUpAtMost = 500;
-
     /// <summary>Deeper than any real Drive; the server could otherwise describe a loop.</summary>
     private const int MaxDepth = 256;
 
+    /// <summary>
+    /// What is in the trash, as Proton has it: nothing is asked of the Drive for an item beyond its own details, so a
+    /// trash of thousands is listed in the time its details take. Where an item was is asked when it is wanted (its
+    /// parent is given), and a name from an encrypted folder is opened by whoever holds the folders' keys.
+    /// </summary>
     public async IAsyncEnumerable<DriveItem> EnumerateTrashAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if (trash is null)
@@ -35,89 +37,12 @@ internal sealed class ProtonDriveBrowser(
             yield break;
         }
 
-        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
-        var places = new Dictionary<string, string?>(StringComparer.Ordinal);
-        var lookedUp = 0;
+        await clientAsync(cancellationToken).ConfigureAwait(false);
         await foreach (var node in trash.EnumerateAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (node.Name is not { } name)
-            {
-                yield return new DriveItem(node.Id, node.ParentId ?? string.Empty, "Unreadable item", node.IsFolder, null, null, Held: true, TrashedUtc: node.TrashedUtc);
-
-                continue;
-            }
-
-            // From an encrypted folder: its name and size are DA Drive's, to be opened with the folder's key. Where the
-            // item was cannot always be made out (the folder it was in may be gone too): it is then shown as Proton has it.
-            var size = node.Size;
-            var locked = false;
-            if (node.ParentId is { Length: > 0 } && client is Encrypted.IEncryptedPlaces encrypted)
-            {
-                try
-                {
-                    var asked = (node.IsFolder ? NodeInfo<string>.Directory() : NodeInfo<string>.File()).WithId(node.Id).WithParentId(node.ParentId);
-                    if (await encrypted.FolderOfAsync(asked, cancellationToken).ConfigureAwait(false) is { } folder)
-                    {
-                        if (folder.Locked)
-                        {
-                            locked = true;
-                        }
-                        else if (folder.Names.TryDecrypt(name, out var plain))
-                        {
-                            name = plain;
-                            size = size is { } stored && DADrive.Encryption.ContentFormat.TryPlainSize(stored, out var plainSize) ? plainSize : size;
-                        }
-                    }
-                }
-                catch (Exception ex) when (ex is FileSystemClientException or HeldItemException or CryptographicException)
-                {
-                }
-            }
-
-            if (locked)
-            {
-                // In an encrypted folder this computer cannot open: nothing of it can be told from here.
-                yield return new DriveItem(node.Id, node.ParentId ?? string.Empty, "Item of an encrypted folder this computer cannot open", node.IsFolder, null, null, Held: true, TrashedUtc: node.TrashedUtc);
-
-                continue;
-            }
-
-            var place = node.ParentId is { Length: > 0 } parent ? await PlaceAsync(parent, 0).ConfigureAwait(false) : null;
-
-            yield return new DriveItem(node.Id, node.ParentId ?? string.Empty, name, node.IsFolder, node.IsFolder ? null : size, node.ModifiedUtc, TrashedUtc: node.TrashedUtc, Location: place);
-        }
-
-        // The folder's path from "My files", read through the checked path (so in plain inside an encrypted folder);
-        // null where a folder on the way cannot be read: it is gone, in the trash itself, or held.
-        async Task<string?> PlaceAsync(string folderId, int depth)
-        {
-            if (places.TryGetValue(folderId, out var known))
-            {
-                return known;
-            }
-
-            string? path = null;
-            if (depth < MaxDepth && lookedUp < PlacesLookedUpAtMost)
-            {
-                lookedUp++;
-                try
-                {
-                    var info = await CurrentAsync(client, folderId, cancellationToken).ConfigureAwait(false);
-                    if (info.Attributes.HasFlag(FileAttributes.Directory))
-                    {
-                        path = info.ParentId is { Length: > 0 } above
-                            ? await PlaceAsync(above, depth + 1).ConfigureAwait(false) is { } upper ? upper + "/" + info.Name : null
-                            : "My files";
-                    }
-                }
-                catch (Exception ex) when (ex is FileSystemClientException or HeldItemException or CryptographicException)
-                {
-                }
-            }
-
-            places[folderId] = path;
-
-            return path;
+            yield return node.Name is { } name
+                ? new DriveItem(node.Id, node.ParentId ?? string.Empty, name, node.IsFolder, node.IsFolder ? null : node.Size, node.ModifiedUtc, TrashedUtc: node.TrashedUtc)
+                : new DriveItem(node.Id, node.ParentId ?? string.Empty, "Unreadable item", node.IsFolder, null, null, Held: true, TrashedUtc: node.TrashedUtc);
         }
     }
 

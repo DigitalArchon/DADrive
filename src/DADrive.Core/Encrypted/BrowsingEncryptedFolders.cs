@@ -107,6 +107,9 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
         _clock = clock ?? TimeProvider.System;
     }
 
+    /// <summary>The encrypted folders this view has opened since it was made (with the code, from their headers): their keys are at hand.</summary>
+    internal IReadOnlyList<EncryptedFolder> Opened => [.. _looked.Values.Where(found => found.Folder is { Locked: false }).Select(found => found.Folder!)];
+
     public bool IsRoot(string id) =>
         _keptHere(id) is not null || (_looked.TryGetValue(id, out var found) && found.Folder is not null);
 

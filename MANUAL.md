@@ -234,8 +234,10 @@ folder, the web app can only hand you the encrypted bytes.)
 a sync folder, items moved to the trash on the Drive page, and what you removed on your phone
 or in Proton's web app. It stays there, and counts against your Drive's space, until it is
 deleted for good. **Open the trash** shows it, what went there last first: each item with its
-name, its size, the day it went, and the folder it was in. What is inside a folder in the
-trash is not listed on its own: it is in the trash with the folder.
+name, its size and the day it went. Select an item and DA Drive says which folder it was in.
+What is inside a folder in the trash is not listed on its own: it is in the trash with the
+folder. A trash of thousands of items takes a minute or two to read; the items show as they
+come, and the reading can be stopped.
 - **Restore** puts the selected item back where it was. Nothing is lost by that, so nothing
   is asked. In a sync folder it then comes back to your computers like any new item. If
   something of the same name is in that folder by now, or the folder itself is gone (or in the
@@ -251,9 +253,10 @@ trash is not listed on its own: it is in the trash with the folder.
   a sync folder that is on this computer's list is not deleted while it is on the list:
   restore it, or take the sync folder off the list first.
 - An item from an [encrypted folder](#encrypted-folders) is listed by its real name on a
-  computer that has the folder's key. On one that has not, nothing of it is shown, and it can
-  only be put back or deleted as it is. An item that cannot be read or verified is listed as
-  **Unreadable item**.
+  computer that has the folder's key at hand: one that syncs the folder, or has opened it on
+  the Drive page since DA Drive started. On any other it is listed as Proton has it, under a
+  name of letters and digits that says nothing, and can be put back or deleted as it is. An
+  item that cannot be read or verified is listed as **Unreadable item**.
 - With [change records](#change-records) on, an item you restore here is recorded as your
   own doing, so your other computers take it back without asking. One restored in Proton's
   web app is a change no DA Drive made, and is held for you to accept like any other.
