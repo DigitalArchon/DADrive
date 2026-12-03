@@ -53,15 +53,31 @@ internal sealed class FurtherNames
     private readonly Lock _lock = new();
     private TaskCompletionSource _scanned = NewScan();
 
-    /// <summary>Completes once the watcher has looked through the whole folder, so that every further name is known.</summary>
+    private bool _scanExpected;
+
+    /// <summary>
+    /// Completes once the watcher has looked through the whole folder, so that every further name is known. Complete
+    /// from the start where no watcher has been announced (<see cref="ExpectScan"/>): there is then nothing to wait
+    /// for, and a listing made before the folder is watched (the comparison before its first sync) is not held up.
+    /// Seen in review: it waited its full time for every file with more than one name, hours for a folder of them.
+    /// </summary>
     public Task Scanned
     {
         get
         {
             lock (_lock)
             {
-                return _scanned.Task;
+                return _scanExpected ? _scanned.Task : Task.CompletedTask;
             }
+        }
+    }
+
+    /// <summary>A watcher is going to look through the folder: from now on, which names are further names is waited for.</summary>
+    public void ExpectScan()
+    {
+        lock (_lock)
+        {
+            _scanExpected = true;
         }
     }
 
@@ -218,6 +234,7 @@ internal sealed class FurtherNames
     {
         lock (_lock)
         {
+            _scanExpected = true;
             _names.Clear();
             _byFile.Clear();
             if (_scanned.Task.IsCompleted)

@@ -58,6 +58,36 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_of_files_with_several_names_is_listed_at_once_where_no_watcher_is_at_work()
+    {
+        // As the comparison before a folder's first sync lists it: through the folder's own client, before anything
+        // watches the folder. Each of these files has a second name somewhere else (a deduplicated photo library, a
+        // package store, a backup made with links).
+        var elsewhere = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_root)!, "elsewhere " + Path.GetFileName(_root))).FullName;
+        try
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                File.WriteAllText(In($"photo {i:00}.jpg"), $"photo {i}");
+                TestFolder.HardLink(In($"photo {i:00}.jpg"), Path.Combine(elsewhere, $"copy {i:00}.jpg"));
+            }
+
+            var nothing = new NoExtras();
+            var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), furtherNames: new FurtherNames(), syncRootPath: _root);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var entries = await client.EnumerateAsync(Folder(_root), Ct).ToListAsync(Ct);
+
+            // All of them, and not after half a minute for each (which it was: twenty minutes for these forty).
+            Assert.Equal(40, entries.Count);
+            Assert.InRange(System.Diagnostics.Stopwatch.GetElapsedTime(started), TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            Directory.Delete(elsewhere, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Links_special_files_and_files_named_as_temporary_ones_are_counted_so_that_nobody_takes_them_for_synced()
     {
         File.WriteAllText(In("a.txt"), "a");

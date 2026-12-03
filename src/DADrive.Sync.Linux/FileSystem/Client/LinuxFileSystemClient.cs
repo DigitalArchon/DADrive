@@ -605,6 +605,9 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
     private bool IsSyncRoot(long folderId) => _syncRootId != 0 && folderId == _syncRootId;
 
+    /// <summary>The scan that was waited for its full time, and is not waited for again.</summary>
+    private Task? _scanNotWaitedFor;
+
     /// <summary>
     /// Whether a name of a file with several is a further name. Which is which is known once the watcher has looked
     /// through the whole folder; that is waited for, for a while at most.
@@ -616,13 +619,19 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             return false;
         }
 
-        try
+        // Waited for once: a scan that did not end in time is not waited for again for the next file with several names.
+        var scanned = _furtherNames.Scanned;
+        if (!ReferenceEquals(scanned, Volatile.Read(ref _scanNotWaitedFor)))
         {
-            await _furtherNames.Scanned.WaitAsync(FurtherNamesWait, cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            // Not known yet: listed. Should it be a further name, the engine takes it for a move, as before.
+            try
+            {
+                await scanned.WaitAsync(FurtherNamesWait, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Not known yet: listed. Should it be a further name, the engine takes it for a move, as before.
+                Volatile.Write(ref _scanNotWaitedFor, scanned);
+            }
         }
 
         return _furtherNames.Contains(directoryId, name, id);

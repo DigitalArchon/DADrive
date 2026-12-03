@@ -148,6 +148,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _logger = logger;
         _expectedRootId = expectedRootId;
         _furtherNames = furtherNames ?? new FurtherNames();
+        _furtherNames.ExpectScan();
     }
 
     /// <summary>
