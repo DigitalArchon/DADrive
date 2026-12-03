@@ -81,6 +81,12 @@ public sealed record AccountInfo(
 /// <param name="HasCode">Whether that account's DA Drive code is kept here.</param>
 public sealed record OtherAccountInfo(string? SetUpFor, int Folders, int EncryptedFolders, bool HasCode);
 
+/// <param name="ItemsLeft">
+/// While the folder is syncing: how many items still have a change to be synced (files and folders, found changed on
+/// either side and not yet carried over), counted up to <see cref="MostItemsCounted"/>. Null when nothing is left, or
+/// not known yet.
+/// </param>
+/// <param name="ItemsToSync">The most <paramref name="ItemsLeft"/> has been since the folder last had nothing left: what the progress is a part of.</param>
 public sealed record FolderInfo(
     int Id,
     string LocalPath,
@@ -95,7 +101,13 @@ public sealed record FolderInfo(
     string? EncryptionNote = null,
     IReadOnlyList<NotEncryptedItemInfo>? NotEncrypted = null,
     string? EncryptionCheck = null,
-    DateTime? PausedSinceUtc = null);
+    DateTime? PausedSinceUtc = null,
+    int? ItemsLeft = null,
+    int? ItemsToSync = null)
+{
+    /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
+    public const int MostItemsCounted = 20_000;
+}
 
 /// <summary>
 /// An item in an encrypted folder on the Drive that DA Drive did not make for it (put there in Proton's web app, most

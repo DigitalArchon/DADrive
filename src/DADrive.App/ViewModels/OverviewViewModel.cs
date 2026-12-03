@@ -93,6 +93,13 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
     [ObservableProperty]
     public partial bool HasStorage { get; set; }
 
+    /// <summary>How much of what there was to sync is done, in percent, while folders sync and it can be said.</summary>
+    [ObservableProperty]
+    public partial double SyncPercent { get; set; }
+
+    [ObservableProperty]
+    public partial bool ShowsSyncProgress { get; set; }
+
     public override void Update(ServiceState state)
     {
         HasFolders = state.Folders.Count > 0;
@@ -100,12 +107,20 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
         var missing = state.Folders.Count(f => f.Status is FolderStatus.Missing);
         var incomplete = state.Folders.Count(f => f.Status is FolderStatus.Incomplete);
 
+        // What the folders that are syncing have left between them. (The transfers running now are a dozen at most,
+        // however many items wait behind them: they say what is being done, not how much there is to do.)
+        var syncing = state.Folders.Where(f => f is { Status: FolderStatus.Syncing, ItemsLeft: > 0 }).ToList();
+        int? left = syncing.Count > 0 ? syncing.Sum(f => Math.Min(f.ItemsLeft!.Value, FolderInfo.MostItemsCounted)) : null;
+        var uncounted = syncing.Any(f => f.ItemsLeft >= FolderInfo.MostItemsCounted);
+        int? toSync = syncing.Count > 0 && !uncounted ? syncing.Sum(f => Math.Max(f.ItemsToSync ?? 0, f.ItemsLeft!.Value)) : null;
+        var leftText = left is { } n ? SyncProgress.Left(uncounted ? FolderInfo.MostItemsCounted : n) : null;
+
         (Headline, HeadlineIcon) = state.Status switch
         {
             OverallStatus.NotSyncing => ("No folders are being synced yet", "InfoIcon"),
             OverallStatus.Starting => ("Getting ready…", "SyncIcon"),
             OverallStatus.UpToDate => ("Everything is up to date", "CheckIcon"),
-            OverallStatus.Syncing => (inProgress > 0 ? $"Syncing {inProgress} item{(inProgress == 1 ? string.Empty : "s")}…" : "Syncing…", "SyncIcon"),
+            OverallStatus.Syncing => (leftText is null ? "Syncing…" : $"Syncing: {leftText}", "SyncIcon"),
             OverallStatus.Paused => ("Syncing is paused", "PauseIcon"),
             OverallStatus.NeedsAttention => ("Something needs your attention", "WarningIcon"),
             OverallStatus.Offline => ("Offline: changes will sync when the connection is back", "WarningIcon"),
@@ -120,8 +135,12 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             OverallStatus.NeedsAttention when state.DamagedFiles is { Count: > 0 } => "A file is damaged on this computer; see above.",
             OverallStatus.NeedsAttention when incomplete > 0 && state.Problem is null => "Not everything in a sync folder is synced. See Folders: the folder says what, and why.",
             OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
+            OverallStatus.Syncing when inProgress > 0 => inProgress == 1 ? "1 item is being synced right now." : $"{inProgress} items are being synced right now.",
             _ => $"{state.Folders.Count} folder{(state.Folders.Count == 1 ? string.Empty : "s")} synced",
         };
+
+        ShowsSyncProgress = state.Status == OverallStatus.Syncing && SyncProgress.IsCounted(left, toSync);
+        SyncPercent = ShowsSyncProgress ? SyncProgress.Percent(left, toSync) : 0;
 
         HasStorage = state.Account.TotalBytes is > 0;
         if (state.Account is { UsedBytes: { } used, TotalBytes: { } total } && total > 0)

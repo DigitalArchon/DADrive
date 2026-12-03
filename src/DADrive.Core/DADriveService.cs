@@ -418,6 +418,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         TakeUpSafetyRecord();
         _ = PruneJournalDailyAsync();
         _ = KeepRemindersFreshAsync();
+        _ = WatchProgressAsync();
         _ = CountRunningTimeAsync();
         _ = RecheckHeldItemsRegularlyAsync();
         _ = ReadRecordsWhileHeldAsync();
@@ -655,7 +656,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     EncryptionNoteOf(f),
                     f.Encrypted ? NotEncryptedShownIn(f.Id) : null,
                     f.Encrypted ? _encrypted.GetValueOrDefault(f.RemoteFolderId)?.Folder.Key.Check : null,
-                    f.Paused ? f.PausedSinceUtc : null))
+                    f.Paused ? f.PausedSinceUtc : null,
+                    ItemsLeftIn(f)?.Left,
+                    ItemsLeftIn(f)?.Most))
                 .ToList();
             var reminder = Reminders.Describe(
                 DateTime.UtcNow,

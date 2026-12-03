@@ -129,6 +129,13 @@ are synced to the other. Some details:
   after three days, and then once a week, DA Drive says so with a desktop notification and
   asks for your attention until it is resumed or signed in. A paused folder's card says for
   how many days.
+- While a folder syncs, its card and the overview say how much is left ("about 2,340 items
+  left"), with a bar. The number is the engine's own list of changes it has found and not yet
+  carried over, files and folders together, counted every few seconds; at the start of a
+  large sync it grows while the folder is still being read. Above 20,000 it says "more than
+  20,000". The line under it on the overview ("12 items are being synced right now") is only
+  what is in hand at this moment: Proton's engine works on about a dozen at a time, however
+  many wait behind them.
 - A folder says "Up to date" only when everything in it that should be synced is. While a
   file keeps failing for a reason that does not pass by itself (no room left on your Drive or
   on this computer's disk, a file you may not read, a name that cannot be used), or a folder
@@ -1076,6 +1083,12 @@ to anyone.
       list;
   14. telling names apart by case, as Linux and the Drive do;
   15. reading a file's time as the instant it names, in UTC, whatever this computer's zone;
+  16. trying again at once what failed before, when you ask for a sync or answer what
+      something was held for (the engine's own retries are left as they are);
+  17. taking a file that is on both sides already, and the same, for one file (DA Drive
+      compares them first; see [seeding](#sync-folders));
+  18. saying how many changes are left to sync, for the progress shown while a folder syncs
+      (a count only: nothing the engine does is changed);
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.

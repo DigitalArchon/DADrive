@@ -89,6 +89,35 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         _ => "Stopped",
     };
 
+    /// <summary>How many items the folder still has to sync, while it syncs; set on the card as it changes (see <see cref="SetProgress"/>).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasProgress), nameof(ProgressText), nameof(ProgressPercent), nameof(ShowsProgressBar))]
+    public partial int? ItemsLeft { get; set; }
+
+    /// <summary>The most it has had left since it last had nothing left: what the bar is a part of.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ProgressPercent), nameof(ShowsProgressBar))]
+    public partial int? ItemsToSync { get; set; }
+
+    public bool HasProgress => Info.Status == FolderStatus.Syncing && ItemsLeft is > 0;
+
+    public string ProgressText => ItemsLeft is { } left ? SyncProgress.Left(left, capital: true) + " to sync" : string.Empty;
+
+    public double ProgressPercent => SyncProgress.Percent(ItemsLeft, ItemsToSync);
+
+    /// <summary>A bar only where there is a whole to be part of: not while more is left than is counted.</summary>
+    public bool ShowsProgressBar => HasProgress && SyncProgress.IsCounted(ItemsLeft, ItemsToSync);
+
+    /// <summary>
+    /// What the folder has left changes every few seconds while it syncs: it is set on the card that is there, so that
+    /// the card and its buttons are not replaced under the pointer each time.
+    /// </summary>
+    internal void SetProgress(int? left, int? toSync)
+    {
+        ItemsLeft = left;
+        ItemsToSync = toSync;
+    }
+
     public string StatusIcon => Info.Status switch
     {
         FolderStatus.UpToDate => "CheckIcon",
@@ -248,8 +277,14 @@ public sealed partial class FoldersViewModel : PageViewModel
 
         var confirming = Folders.Where(f => f.IsConfirmingRemove).Select(f => f.Info.Id).ToHashSet();
 
-        // A card that has not changed stays: its buttons are not replaced under the pointer.
-        ListSync.Update(Folders, state.Folders, card => card.Info, folder => new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) });
+        // A card that has not changed stays: its buttons are not replaced under the pointer. How much a folder has
+        // left to sync is not part of that: it is set on the card afterwards.
+        IReadOnlyList<FolderInfo> steady = [.. state.Folders.Select(folder => folder with { ItemsLeft = null, ItemsToSync = null })];
+        ListSync.Update(Folders, steady, card => card.Info, folder => new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) });
+        for (var i = 0; i < Folders.Count && i < state.Folders.Count; i++)
+        {
+            Folders[i].SetProgress(state.Folders[i].ItemsLeft, state.Folders[i].ItemsToSync);
+        }
 
         HasFolders = Folders.Count > 0;
     }

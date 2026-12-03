@@ -56,7 +56,7 @@ internal sealed class FakeService : IServiceClient
         OverallStatus.Syncing,
         new AccountInfo(true, "jamie@example.com", "proton", false, null, null, 1_480_000_000_000, 3_000_000_000_000),
         [
-            new FolderInfo(1, "/home/jamie/Documents", "docs", "Documents", false, FolderStatus.Syncing, null),
+            new FolderInfo(1, "/home/jamie/Documents", "docs", "Documents", false, FolderStatus.Syncing, null, ItemsLeft: 2_340, ItemsToSync: 9_000),
             new FolderInfo(2, "/home/jamie/Pictures/Camera", "photos", "Photos", false, FolderStatus.UpToDate, null),
             new FolderInfo(3, "/mnt/data/Music", "music", "Music", true, FolderStatus.Paused, null),
         ],

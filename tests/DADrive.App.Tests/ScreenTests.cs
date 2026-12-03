@@ -218,7 +218,13 @@ public sealed class ScreenTests
         var (window, model) = Headless.Open(service, theme == "dark" ? ThemeVariant.Dark : ThemeVariant.Light);
 
         Assert.True(model.ShowShell);
-        Assert.Equal("Syncing 2 items…", model.Overview.Headline);
+
+        // What is left of the sync, not how many transfers happen to be running (a dozen at most, whatever waits
+        // behind them: "Syncing 12 items…" stood there for as long as a large sync took).
+        Assert.Equal("Syncing: about 2,340 items left", model.Overview.Headline);
+        Assert.Equal("2 items are being synced right now.", model.Overview.Detail);
+        Assert.True(model.Overview.ShowsSyncProgress);
+        Assert.Equal(74, model.Overview.SyncPercent);
         Assert.Equal("1.5 TB of 3 TB used", model.Overview.StorageText);
         Assert.Equal(7, model.Overview.Activity.Count);
         Assert.StartsWith("Failed: The file is in use", model.Overview.Activity[5].What);
@@ -669,7 +675,33 @@ public sealed class ScreenTests
 
         Assert.Equal(["Documents", "Camera", "Music"], model.Folders.Folders.Select(f => f.LocalName));
         Assert.Equal("Resume", model.Folders.Folders[2].PauseLabel);
+
+        // The folder that is syncing says how much it has left, with a bar; the others say nothing of the kind.
+        var syncing = model.Folders.Folders[0];
+        Assert.True(syncing.HasProgress && syncing.ShowsProgressBar);
+        Assert.Equal(("About 2,340 items left to sync", 74.0), (syncing.ProgressText, syncing.ProgressPercent));
+        Assert.DoesNotContain(model.Folders.Folders.Skip(1), f => f.HasProgress);
         Headless.Screenshot(window, "05-folders");
+
+        // The number changes every few seconds: the card stays the one it was (its buttons are not replaced under
+        // the pointer), and says the new number.
+        service.Set(service.State! with { Folders = [service.State.Folders[0] with { ItemsLeft = 1_170 }, .. service.State.Folders.Skip(1)] });
+        Assert.Same(syncing, model.Folders.Folders[0]);
+        Assert.Equal(("About 1,170 items left to sync", 87.0), (syncing.ProgressText, syncing.ProgressPercent));
+        Assert.Equal("Syncing: about 1,170 items left", model.Overview.Headline);
+
+        // More than is counted: said so, without a bar that would mean nothing. One item: in the singular.
+        service.Set(service.State! with { Folders = [service.State.Folders[0] with { ItemsLeft = FolderInfo.MostItemsCounted, ItemsToSync = FolderInfo.MostItemsCounted }, .. service.State.Folders.Skip(1)] });
+        Assert.Equal(("More than 20,000 items left to sync", false), (syncing.ProgressText, syncing.ShowsProgressBar));
+        Assert.Equal(("Syncing: more than 20,000 items left", false), (model.Overview.Headline, model.Overview.ShowsSyncProgress));
+        service.Set(service.State! with { Folders = [service.State.Folders[0] with { ItemsLeft = 1, ItemsToSync = 9_000 }, .. service.State.Folders.Skip(1)] });
+        Assert.Equal("1 item left to sync", syncing.ProgressText);
+
+        // Nothing left, and up to date: nothing is said of progress any more.
+        service.Set(service.State! with { Status = OverallStatus.UpToDate, Folders = [service.State.Folders[0] with { Status = FolderStatus.UpToDate, ItemsLeft = null, ItemsToSync = null }, .. service.State.Folders.Skip(1)] });
+        Assert.False(model.Folders.Folders[0].HasProgress);
+        Assert.Equal(("Everything is up to date", false), (model.Overview.Headline, model.Overview.ShowsSyncProgress));
+        service.Set(FakeService.Busy());
 
         model.Folders.StartAddingCommand.Execute(null);
         Assert.False(model.Folders.NextCommand.CanExecute(null));

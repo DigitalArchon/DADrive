@@ -62,6 +62,9 @@ public sealed record FolderSyncOptions
     /// <summary>How often a sync folder that is not where it was is looked for again; ten seconds if not given.</summary>
     public TimeSpan? MissingLookEvery { get; init; }
 
+    /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
+    public TimeSpan? ProgressEvery { get; init; }
+
     /// <summary>How often the Drive is asked whether a sync folder's Drive folder, found gone from the Drive, is back; two minutes if not given.</summary>
     public TimeSpan? DriveFolderLookEvery { get; init; }
 
@@ -215,6 +218,28 @@ public sealed class FolderSync : IAsyncDisposable
     public bool HasUnreadable => _skipped?.HasUnreadable == true;
 
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
+
+    /// <summary>
+    /// How many items still have a change to be synced, counted up to <paramref name="most"/>: what the engine has found
+    /// changed on either side and not yet carried over (a DA Drive patch lets it be asked). Null if the engine is not
+    /// running, or does not answer within the limit; it is then not waited for.
+    /// </summary>
+    public async Task<int?> CountLeftAsync(int most, TimeSpan limit)
+    {
+        if (_agent is not { } agent)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await agent.CountChangesToSyncAsync(most, CancellationToken.None).WaitAsync(limit).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Starts the engine. Returns false if it could not start (the folder is missing or not the one set up, for example).</summary>
     public async Task<bool> StartAsync(CancellationToken cancellationToken)

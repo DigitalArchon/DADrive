@@ -141,6 +141,10 @@
                       <TextBlock Classes="small" Text="{Binding StatusText}" VerticalAlignment="Center" />
                     </StackPanel>
                   </Grid>
+                  <StackPanel Spacing="3" IsVisible="{Binding HasProgress}">
+                    <ProgressBar Value="{Binding ProgressPercent}" Maximum="100" Height="4" IsVisible="{Binding ShowsProgressBar}" />
+                    <TextBlock Classes="small muted" Text="{Binding ProgressText}" />
+                  </StackPanel>
                   <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                   <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                   <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />

@@ -1,0 +1,79 @@
+# Lets DA Drive ask the engine how many items still have a change to be synced, so that a folder that is syncing can
+# say how much it has left.
+#
+# The engine reports what it is doing now (the transfers running, a dozen at a time however many wait behind them)
+# and what it has done, never what is left: an app built on it can show "Syncing 12 items" for an hour. What is left
+# is in the engine's own two trees of detected updates, which is what it goes by itself to tell whether there is
+# anything to sync. The count walks them on the engine's scheduler, between two of its steps, up to a given number,
+# and changes nothing: no timing, no request and no decision of the engine's is touched.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+index bb2a6c8..204c976 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+@@ -313,6 +313,12 @@ internal class SyncAgent : IDisposable
+         }
+     }
+ 
++    /// <summary>DA Drive: how many items still have a change to be synced, counted up to <paramref name="most"/> (see the engine's own method).</summary>
++    public Task<int> CountChangesToSyncAsync(int most, CancellationToken cancellationToken)
++    {
++        return _syncEngine.CountChangesToSyncAsync(most, cancellationToken);
++    }
++
+     public async Task<LooseCompoundAltIdentity<string>?> GetRemoteIdFromNodeIdOrDefaultAsync(long remoteNodeId, CancellationToken cancellationToken)
+     {
+         try
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
+index 3fd70c4..79f5ebe 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
+@@ -275,6 +275,48 @@ public class SyncEngine<TId> : IInitializable, IExecutionStatisticsProvider
+         };
+     }
+ 
++    /// <summary>
++    /// DA Drive: how many items have a change, found on either side, that is not synced yet; counted up to
++    /// <paramref name="most"/>. Read from the two trees of detected updates, which is what the engine itself goes by to
++    /// tell whether anything is left (<see cref="GetHasChangesToSync"/>), on its own scheduler between two of its steps.
++    /// Nothing is changed by it.
++    /// </summary>
++    public Task<int> CountChangesToSyncAsync(int most, CancellationToken cancellationToken)
++    {
++        return Schedule(
++            () =>
++            {
++                var remote = CountChanged(RemoteUpdateTree.Root, most);
++
++                return remote >= most ? most : remote + CountChanged(LocalUpdateTree.Root, most - remote);
++            },
++            cancellationToken);
++    }
++
++    private static int CountChanged(UpdateTreeNode<TId> root, int most)
++    {
++        var count = 0;
++        var folders = new Stack<UpdateTreeNode<TId>>();
++        folders.Push(root);
++        while (count < most && folders.TryPop(out var folder))
++        {
++            foreach (var child in folder.Children)
++            {
++                if (child.Model.Status != Proton.Drive.Sdk.Sync.Engine.Shared.UpdateStatus.Unchanged && ++count >= most)
++                {
++                    break;
++                }
++
++                if (child.Type == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory)
++                {
++                    folders.Push(child);
++                }
++            }
++        }
++
++        return count;
++    }
++
+     private bool GetHasChangesToSync()
+     {
+         return !RemoteUpdateTree.Root.IsLeaf || !LocalUpdateTree.Root.IsLeaf;

@@ -14,6 +14,7 @@
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
             <TextBlock Classes="h2" FontSize="18" Text="{Binding Headline}" />
             <TextBlock Classes="muted wrap" Text="{Binding Detail}" />
+            <ProgressBar Value="{Binding SyncPercent}" Maximum="100" Height="6" Margin="0,6,0,0" IsVisible="{Binding ShowsSyncProgress}" />
           </StackPanel>
           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <Button Classes="accent" Content="Add a folder" Command="{Binding GoToFoldersCommand}" IsVisible="{Binding !HasFolders}" />
