@@ -2865,6 +2865,43 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// How long after the last delete from the trash Proton is asked once more how much of the Drive is used. Proton
+    /// counts what was deleted a little after it says it is deleted (seen on a real account: asked right away, the
+    /// figure was the one from before, and stayed on the Account page until the next regular look).
+    /// </summary>
+    internal TimeSpan StorageSettlesAfter { get; set; } = TimeSpan.FromSeconds(30);
+
+    private CancellationTokenSource? _storageLookAgain;
+
+    /// <summary>
+    /// After items were deleted for good: the figure is asked for at once, and once more a while after the last of
+    /// them (a trash emptied a hundred items at a time is asked about once at its end, not a hundred times).
+    /// </summary>
+    private async Task RefreshStorageAfterDeletingAsync(IDriveBackend backend)
+    {
+        var again = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        Interlocked.Exchange(ref _storageLookAgain, again)?.Cancel();
+        try
+        {
+            await RefreshStorageAsync(backend).ConfigureAwait(false);
+            await Task.Delay(StorageSettlesAfter, again.Token).ConfigureAwait(false);
+            if (_backend == backend)
+            {
+                await RefreshStorageAsync(backend).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping, or more was deleted since: that delete asks again.
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _storageLookAgain, null, again);
+            again.Dispose();
+        }
+    }
+
     private async Task RefreshStorageAsync(IDriveBackend backend)
     {
         try

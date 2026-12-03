@@ -63,6 +63,9 @@ public sealed class DriveTrashTests : IDisposable
         return (service, local, remote);
     }
 
+    /// <summary>How many times Proton was asked about the account (which is where how much is used comes from).</summary>
+    private int UserRequests() => _drive.Proton.Requests.Count(r => r.Uri.AbsolutePath == "/core/v4/users");
+
     private static async Task<DriveItemInfo> OnDriveAsync(DADriveService service, string folderId, params string[] path)
     {
         DriveItemInfo? found = null;
@@ -158,10 +161,21 @@ public sealed class DriveTrashTests : IDisposable
         _drive.Proton.Drive.SaidTrashed.Clear();
 
         // Shown, and deleted: gone from the Drive, and from the trash.
+        Assert.Equal(1234, service.GetState().Account.UsedBytes);
+        service.StorageSettlesAfter = TimeSpan.FromMilliseconds(300);
+        var askedBefore = UserRequests();
         var deleted = await service.DeleteFromTrashAsync([one.Id], Ct);
         Assert.Equal((1, 0), (deleted.Done, deleted.Failed.Count));
         Assert.Equal([one.Id], _drive.Proton.Drive.DeletedForGood);
         Assert.Empty(await TrashListing.ReadAsync(service, Ct));
+
+        // Proton counts what was deleted a little after saying it is deleted: asked at once, it says what it said
+        // before. It is asked once more a while later, and the figure shown is then the new one.
+        await _drive.WaitUntilAsync(() => UserRequests() > askedBefore, "asked how much is used right after the delete");
+        Assert.Equal(1234, service.GetState().Account.UsedBytes);
+        _drive.Proton.UsedSpace = 1000;
+        await _drive.WaitUntilAsync(() => service.GetState().Account.UsedBytes == 1000, "the figure after the delete, once Proton has counted");
+        Assert.Equal(askedBefore + 2, UserRequests());
 
         // Asked for twice (the button pressed again): the second is not taken as a new wish.
         await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([one.Id], Ct));

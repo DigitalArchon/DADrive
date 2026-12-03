@@ -339,6 +339,9 @@ internal sealed class FakeProton : HttpMessageHandler
         return Json(answer());
     }
 
+    /// <summary>How much of the account's storage the server says is used.</summary>
+    public long UsedSpace { get; set; } = 1234;
+
     private JsonNode User() => new JsonObject
     {
         ["Code"] = 1000,
@@ -348,7 +351,7 @@ internal sealed class FakeProton : HttpMessageHandler
             ["Name"] = "dadrive-test",
             ["Email"] = AnswersAsUser == UserId ? Email : $"{AnswersAsUser}@proton.invalid",
             ["Type"] = 1,
-            ["UsedSpace"] = 1234,
+            ["UsedSpace"] = UsedSpace,
             ["MaxSpace"] = 5_368_709_120L,
             ["Currency"] = "EUR",
             ["Keys"] = new JsonArray(new JsonObject

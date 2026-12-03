@@ -97,7 +97,7 @@ public sealed partial class DADriveService
             if (_backend is { } backend)
             {
                 // What was deleted no longer counts against the Drive's space.
-                _ = RefreshStorageAsync(backend);
+                _ = RefreshStorageAfterDeletingAsync(backend);
             }
         }
 
