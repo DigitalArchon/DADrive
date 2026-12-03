@@ -124,7 +124,7 @@ internal sealed class ProtonDriveBrowser(
             key = folder.Key ?? throw Encrypted.EncryptedFileSystemClient.LockedHere(fileId);
         }
 
-        var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+        var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
         try
         {
@@ -356,7 +356,7 @@ internal sealed class ProtonDriveBrowser(
     /// </summary>
     internal static async Task DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+        var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
 
         try

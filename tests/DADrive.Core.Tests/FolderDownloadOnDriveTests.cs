@@ -29,7 +29,10 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         await a.CreateDriveFolderAsync(top, "Nothing yet", Ct);
         var sources = Directory.CreateDirectory(A.Folder.Combine("sources")).FullName;
         var uploads = new List<int>();
-        foreach (var (name, parent, text) in new[] { ("route.gpx", top, "<gpx>the route</gpx>"), ("notes ü.txt", top, "notes"), ("beach.jpg", day, new string('b', 70_000)), ("empty.txt", day, string.Empty) })
+        // One with a name as long as a name may be (255 bytes): what is added to a name on the way must not be the end of it.
+        var longest = new string('n', 247) + " 写.txt";
+        Assert.Equal(255, System.Text.Encoding.UTF8.GetByteCount(longest));
+        foreach (var (name, parent, text) in new[] { ("route.gpx", top, "<gpx>the route</gpx>"), ("notes ü.txt", top, "notes"), ("beach.jpg", day, new string('b', 70_000)), ("empty.txt", day, string.Empty), (longest, day, "the longest name") })
         {
             await File.WriteAllTextAsync(Path.Combine(sources, name), text, Ct);
             uploads.Add(a.StartUpload(Path.Combine(sources, name), parent));
@@ -53,6 +56,7 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
             {
                 [Path.Combine("Day 1", "beach.jpg")] = new string('b', 70_000),
                 [Path.Combine("Day 1", "empty.txt")] = string.Empty,
+                [Path.Combine("Day 1", longest)] = "the longest name",
                 ["notes ü.txt"] = "notes",
                 ["route.gpx"] = "<gpx>the route</gpx>",
             },
@@ -61,7 +65,7 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         Assert.Empty(Directory.EnumerateFiles(here, ".~*", SearchOption.AllDirectories));
 
         // Each file's content fetched once (the empty one has none).
-        Assert.Equal(3, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
+        Assert.Equal(4, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
 
         // A second time into the same place: refused, with what is there left as it is.
         await File.WriteAllTextAsync(Path.Combine(here, "route.gpx"), "edited since", Ct);
@@ -72,13 +76,19 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
 
         // Under another name beside it, as a download of one file can be; and a name that is no name is not taken.
         Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, a.StartDownloadFolder(day, "Day 1, a copy", downloads))).Status);
-        Assert.Equal(["beach.jpg", "empty.txt"], Directory.EnumerateFiles(Path.Combine(downloads, "Day 1, a copy")).Select(Path.GetFileName).Order());
+        Assert.Equal(["beach.jpg", "empty.txt", longest], Directory.EnumerateFiles(Path.Combine(downloads, "Day 1, a copy")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+        // And that file by itself, as a download of one file.
+        var longNamed = (await a.ListDriveAsync(day, Ct)).Single(i => i.Name == longest);
+        Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, a.StartDownload(longNamed.Id, longest, downloads))).Status);
+        Assert.Equal("the longest name", await File.ReadAllTextAsync(Path.Combine(downloads, longest), Ct));
+        Assert.Empty(Directory.EnumerateFiles(downloads, ".~*", SearchOption.AllDirectories));
         Assert.Throws<ServiceException>(() => a.StartDownloadFolder(day, "../outside", downloads));
 
         // A file is not a folder: nothing is made for it.
         var file = (await a.ListDriveAsync(top, Ct)).Single(i => i.Name == "route.gpx");
         Assert.Equal(ActivityStatus.Failed, (await EndedAsync(A, a, a.StartDownloadFolder(file.Id, "route as a folder", downloads))).Status);
-        Assert.Equal(["Day 1, a copy", "Holiday 2026"], Directory.EnumerateFileSystemEntries(downloads).Select(Path.GetFileName).Order());
+        Assert.Equal(["Day 1, a copy", "Holiday 2026", longest], Directory.EnumerateFileSystemEntries(downloads).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Empty(A.Proton.Unexpected);
     }
 

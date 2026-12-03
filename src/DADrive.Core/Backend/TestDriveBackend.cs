@@ -147,7 +147,7 @@ public sealed class TestDriveBackend : IDriveBackend
         public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
         {
             var content = drive.ReadContent(id);
-            var temporary = Path.Combine(Path.GetDirectoryName(localFilePath)!, $".~{Path.GetFileName(localFilePath)}-download.tmp");
+            var temporary = DownloadTemporary.For(localFilePath);
             var created = false;
 
             try

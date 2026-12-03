@@ -21,6 +21,29 @@ public sealed record TrashFailure(string Id, string Problem);
 /// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
 public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);
 
+/// <summary>The file a download from the Drive page is written to until it is complete and has its name.</summary>
+internal static class DownloadTemporary
+{
+    /// <summary>
+    /// Beside the file to be, under a name the sync leaves out (".~", ".tmp"). A name may be 255 bytes: where the
+    /// file's own is too long to carry the additions, a short name made from it stands in (the same each time, so
+    /// that two downloads to one name still meet). Seen on a real account: a file with a name of 250 bytes could
+    /// not be downloaded at all.
+    /// </summary>
+    public static string For(string localFilePath)
+    {
+        var name = Path.GetFileName(localFilePath);
+        var temporary = $".~{name}-download.tmp";
+        if (System.Text.Encoding.UTF8.GetByteCount(temporary) > 255)
+        {
+            var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name));
+            temporary = $".~{Convert.ToHexString(digest, 0, 16)}-download.tmp";
+        }
+
+        return Path.Combine(Path.GetDirectoryName(localFilePath)!, temporary);
+    }
+}
+
 /// <summary>What the Drive browser can do. Everything is by ID: the Drive has no paths.</summary>
 /// <summary>One of the versions the Drive keeps of a file.</summary>
 /// <param name="Id">The version's ID on the Drive.</param>
