@@ -122,7 +122,12 @@ internal sealed class ProtonDriveHarness : IDisposable
 
     public Task WaitUntilAsync(Func<bool> condition, string what) => WaitUntilAsync(() => Task.FromResult(condition()), what);
 
-    public async Task WaitUntilAsync(Func<Task<bool>> condition, string what)
+    /// <param name="what">Asked for only if the wait runs out: it can then say how things stand.</param>
+    public Task WaitUntilAsync(Func<bool> condition, Func<string> what) => WaitUntilAsync(() => Task.FromResult(condition()), what);
+
+    public Task WaitUntilAsync(Func<Task<bool>> condition, string what) => WaitUntilAsync(condition, () => what);
+
+    public async Task WaitUntilAsync(Func<Task<bool>> condition, Func<string> what)
     {
         var deadline = DateTime.UtcNow.AddSeconds(90);
         while (!await condition())
@@ -130,7 +135,7 @@ internal sealed class ProtonDriveHarness : IDisposable
             if (DateTime.UtcNow > deadline)
             {
                 var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
-                Assert.Fail($"Timed out waiting for {what}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}");
+                Assert.Fail($"Timed out waiting for {what()}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}");
             }
 
             await Task.Delay(100, Ct);

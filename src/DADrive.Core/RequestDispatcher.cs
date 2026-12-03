@@ -197,6 +197,15 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.TrashDriveItemAsync(Params<RemoteIdRequest>().Id, ct);
                 return null;
 
+            case Methods.StartTrashListing:
+                return Protocol.ToNode(service.StartTrashListing());
+
+            case Methods.RestoreFromTrash:
+                return Protocol.ToNode(await service.RestoreFromTrashAsync(Params<RemoteIdsRequest>().Ids, ct));
+
+            case Methods.DeleteFromTrash:
+                return Protocol.ToNode(await service.DeleteFromTrashAsync(Params<RemoteIdsRequest>().Ids, ct));
+
             case Methods.Upload:
             {
                 var request = Params<UploadRequest>();

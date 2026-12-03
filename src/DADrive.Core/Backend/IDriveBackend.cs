@@ -11,7 +11,12 @@ public sealed record StorageUse(long UsedBytes, long TotalBytes);
 /// <param name="Held">The item could not be read (decrypted, or verified): its name is unknown and it is not synced.</param>
 /// <param name="NotEncrypted">In an encrypted folder, and not made by DA Drive for it: shown as Proton has it, and not synced.</param>
 /// <param name="ContentNotOurs">In an encrypted folder, under a name DA Drive made, with something else under it than DA Drive put there: shown by that name, and not synced.</param>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false);
+/// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as the Drive says (for show).</param>
+/// <param name="Location">For an item in the Drive's trash: the folder it was in and goes back to, as a path from "My files"; null if that folder cannot be read (it is gone, or in the trash itself).</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null);
+
+/// <summary>An item in the Drive's trash that could not be restored, or deleted, and why (in words for the user).</summary>
+public sealed record TrashFailure(string Id, string Problem);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
 public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);
@@ -71,6 +76,28 @@ public interface IDriveBrowser
 
     /// <summary>Moves the item to the Drive's trash, from where it can be restored.</summary>
     Task TrashAsync(string id, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// What is in the Drive's trash, one by one as it is read: the items that were moved there themselves (what was in
+    /// a folder that was moved there is in the trash with it, and not listed). Names are as the user knows them: of an
+    /// item from an encrypted folder, decrypted where this computer can.
+    /// </summary>
+    IAsyncEnumerable<DriveItem> EnumerateTrashAsync(CancellationToken cancellationToken) => AsyncEnumerable.Empty<DriveItem>();
+
+    /// <summary>
+    /// Puts items in the Drive's trash back where they were. Those that could not be put back are returned with the
+    /// reason (something of the name is there now, the folder they were in is gone); the rest were.
+    /// </summary>
+    Task<IReadOnlyList<TrashFailure>> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive has no trash to restore from");
+
+    /// <summary>
+    /// Deletes items in the Drive's trash for good: the one thing done to the Drive that cannot be undone. Only ever
+    /// asked for by the user, item by item or for what the trash was shown to hold. Those that could not be deleted
+    /// are returned with the reason.
+    /// </summary>
+    Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive has no trash to delete from");
 
     Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken);
 

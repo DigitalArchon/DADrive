@@ -101,6 +101,42 @@ public sealed class TestDriveBackend : IDriveBackend
             return Task.CompletedTask;
         }
 
+        public async IAsyncEnumerable<DriveItem> EnumerateTrashAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+            foreach (var i in drive.ListTrash())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var above = drive.NamesDownTo(i.ParentId);
+
+                yield return new DriveItem(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.Modified, TrashedUtc: i.Trashed, Location: above is null ? null : string.Join('/', above.Prepend("My files")));
+            }
+        }
+
+        public Task<IReadOnlyList<TrashFailure>> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+            Task.FromResult(Each(ids, drive.RestoreItem));
+
+        public Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+            Task.FromResult(Each(ids, drive.DeleteTrashedItem));
+
+        private static IReadOnlyList<TrashFailure> Each(IReadOnlyList<string> ids, Action<string> act)
+        {
+            var failed = new List<TrashFailure>();
+            foreach (var id in ids)
+            {
+                try
+                {
+                    act(id);
+                }
+                catch (Exception ex) when (ex is Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException or InvalidOperationException)
+                {
+                    failed.Add(new TrashFailure(id, Failures.Describe(ex)));
+                }
+            }
+
+            return failed;
+        }
+
         public async Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
         {
             var content = await File.ReadAllBytesAsync(localFilePath, cancellationToken).ConfigureAwait(false);

@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>Reads the Drive's trash through the service as the app does: started, then fetched in pages until done.</summary>
+internal static class TrashListing
+{
+    public static async Task<IReadOnlyList<DriveItemInfo>> ReadAsync(DADriveService service, CancellationToken cancellationToken)
+    {
+        var listing = service.StartTrashListing();
+        var items = new List<DriveItemInfo>();
+        while (true)
+        {
+            var page = service.ListingPage(listing, items.Count);
+            items.AddRange(page.Items);
+            if (page.Done)
+            {
+                Assert.Null(page.Problem);
+
+                return items;
+            }
+
+            if (page.Items.Count == 0)
+            {
+                await Task.Delay(20, cancellationToken);
+            }
+        }
+    }
+}
+
+/// <summary>
+/// The Drive's trash on the Drive page: what is in it and where each item was, putting an item back, and deleting for
+/// good, which only ever takes what a look at the trash has shown.
+/// </summary>
+public sealed class DriveTrashTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    private async Task<(DADriveService Service, string Local, string Remote)> SyncedAsync(params string[] files)
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        foreach (var file in files)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(local, file))!);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, file), "content of " + file);
+        }
+
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        return (service, local, remote);
+    }
+
+    private static async Task<DriveItemInfo> OnDriveAsync(DADriveService service, string folderId, params string[] path)
+    {
+        DriveItemInfo? found = null;
+        foreach (var name in path)
+        {
+            found = (await service.ListDriveAsync(folderId, Ct)).Single(i => i.Name == name);
+            folderId = found.Id;
+        }
+
+        return found!;
+    }
+
+    [Fact]
+    public async Task What_went_to_the_trash_is_listed_with_where_it_was_and_put_back_it_is_synced_again_without_a_copy()
+    {
+        var (service, local, remote) = await SyncedAsync("a.txt", "Papers/b.txt", "Papers/Old/c.txt", "Papers/Old/d.txt");
+        await using var _ = service;
+        Assert.Empty(await TrashListing.ReadAsync(service, Ct));
+
+        // One removed on this computer (sync moves it to the Drive's trash), one moved there on the Drive page, and a
+        // folder with what is in it.
+        File.Delete(Path.Combine(local, "a.txt"));
+        var b = await OnDriveAsync(service, remote, "Papers", "b.txt");
+        await service.TrashDriveItemAsync(b.Id, Ct);
+        var old = await OnDriveAsync(service, remote, "Papers", "Old");
+        await service.TrashDriveItemAsync(old.Id, Ct);
+        await _drive.WaitUntilAsync(
+            async () => (await TrashListing.ReadAsync(service, Ct)).Count == 3 && !File.Exists(Path.Combine(local, "Papers", "b.txt")) && !Directory.Exists(Path.Combine(local, "Papers", "Old")),
+            "the three in the Drive's trash, and gone from this computer");
+
+        // Each with its name, what it is, how large, when it went and where it was. What is in the folder is not listed.
+        var trash = (await TrashListing.ReadAsync(service, Ct)).OrderBy(i => i.Name, StringComparer.Ordinal).ToList();
+        Assert.Equal(["Old", "a.txt", "b.txt"], trash.Select(i => i.Name));
+        Assert.Equal([true, false, false], trash.Select(i => i.IsFolder));
+        Assert.Equal([null, "content of a.txt".Length, "content of Papers/b.txt".Length], trash.Select(i => i.Size));
+        Assert.Equal(["My files/Sync/Papers", "My files/Sync", "My files/Sync/Papers"], trash.Select(i => i.Location));
+        Assert.All(trash, i => Assert.InRange(i.TrashedUtc!.Value, DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(1)));
+        Assert.All(trash, i => Assert.False(i.Held));
+
+        // Put back, the file is where it was on the Drive and comes back to this computer; so does the folder, whole.
+        var restored = await service.RestoreFromTrashAsync([b.Id], Ct);
+        Assert.Equal((1, 0), (restored.Done, restored.Failed.Count));
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Papers", "b.txt")), "b.txt back on this computer");
+        Assert.Equal("content of Papers/b.txt", await File.ReadAllTextAsync(Path.Combine(local, "Papers", "b.txt"), Ct));
+        Assert.Equal(1, (await service.RestoreFromTrashAsync([old.Id], Ct)).Done);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Papers", "Old", "c.txt")) && File.Exists(Path.Combine(local, "Papers", "Old", "d.txt")), "the folder back, with what was in it");
+        Assert.Equal(["a.txt"], (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name));
+
+        // Something of the same name is there by now: the one in the trash stays there, and the answer says why.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "a.txt"), "a new a.txt");
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "a.txt"), "the new a.txt on the Drive");
+        var a = (await TrashListing.ReadAsync(service, Ct)).Single();
+        var refused = await service.RestoreFromTrashAsync([a.Id], Ct);
+        Assert.Equal(0, refused.Done);
+        Assert.Contains("Something of the same name", Assert.Single(refused.Failed).Problem, StringComparison.Ordinal);
+        Assert.Equal(["a.txt"], (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name));
+
+        // And nothing was doubled on the way, here or on the Drive.
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date at the end");
+        Assert.Equal("a new a.txt", await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct));
+        Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(local, "*", SearchOption.AllDirectories), p => p.Contains("(#", StringComparison.Ordinal));
+        Assert.Equal(4, Directory.GetFiles(local, "*", SearchOption.AllDirectories).Length);
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task Deleting_for_good_takes_only_what_the_trash_was_shown_to_hold_and_it_is_gone_from_the_Drive()
+    {
+        var (service, local, remote) = await SyncedAsync("keep.txt", "one.txt", "two.txt", "Gone/three.txt");
+        await using var _ = service;
+        var keep = await OnDriveAsync(service, remote, "keep.txt");
+        var one = await OnDriveAsync(service, remote, "one.txt");
+        var two = await OnDriveAsync(service, remote, "two.txt");
+        var gone = await OnDriveAsync(service, remote, "Gone");
+        var three = await OnDriveAsync(service, gone.Id, "three.txt");
+        await service.TrashDriveItemAsync(one.Id, Ct);
+
+        // Not shown in the trash yet: nothing is deleted on the word of the request alone, least of all a file in use.
+        var notShown = await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([one.Id], Ct));
+        Assert.Contains("Open it again", notShown.Message, StringComparison.Ordinal);
+        Assert.Equal(["one.txt"], (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name));
+        await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([keep.Id], Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([one.Id, keep.Id], Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([], Ct));
+        await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([.. Enumerable.Range(0, DADriveService.TrashActionMost + 1).Select(i => $"id-{i}")], Ct));
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // A server that lists a file in use as being in the trash: it is not shown there, so it cannot be chosen.
+        _drive.Proton.Drive.SaidTrashed.Add(keep.Id);
+        Assert.Equal(["one.txt"], (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name));
+        await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([keep.Id], Ct));
+        _drive.Proton.Drive.SaidTrashed.Clear();
+
+        // Shown, and deleted: gone from the Drive, and from the trash.
+        var deleted = await service.DeleteFromTrashAsync([one.Id], Ct);
+        Assert.Equal((1, 0), (deleted.Done, deleted.Failed.Count));
+        Assert.Equal([one.Id], _drive.Proton.Drive.DeletedForGood);
+        Assert.Empty(await TrashListing.ReadAsync(service, Ct));
+
+        // Asked for twice (the button pressed again): the second is not taken as a new wish.
+        await Assert.ThrowsAsync<ServiceException>(() => service.DeleteFromTrashAsync([one.Id], Ct));
+
+        // The whole trash, as it was shown: a file and a folder, with what is in the folder.
+        await service.TrashDriveItemAsync(two.Id, Ct);
+        await service.TrashDriveItemAsync(gone.Id, Ct);
+        var shown = await TrashListing.ReadAsync(service, Ct);
+        Assert.Equal(2, shown.Count);
+        Assert.Equal(2, (await service.DeleteFromTrashAsync([.. shown.Select(i => i.Id)], Ct)).Done);
+        Assert.Equal(new[] { one.Id, two.Id, gone.Id, three.Id }.Order(), _drive.Proton.Drive.DeletedForGood.Order());
+        Assert.Empty(await TrashListing.ReadAsync(service, Ct));
+
+        // What was not in the trash is as it was, on the Drive and here.
+        await _drive.WaitUntilAsync(
+            () => Directory.GetFileSystemEntries(local).Length == 1,
+            () => "only keep.txt left here; there is: " + string.Join(", ", Directory.EnumerateFileSystemEntries(local, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(local, p))));
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Status == OverallStatus.UpToDate,
+            () => "up to date at the end; the folder says: " + System.Text.Json.JsonSerializer.Serialize(service.GetState().Folders.Single()));
+        Assert.Equal("content of keep.txt", await File.ReadAllTextAsync(Path.Combine(local, "keep.txt"), Ct));
+        Assert.Equal(["keep.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task A_sync_folders_own_Drive_folder_in_the_trash_is_not_deleted_for_good_from_here_and_restored_it_syncs_again()
+    {
+        var (service, local, remote) = await SyncedAsync("paper.txt");
+        await using var _ = service;
+
+        // Moved to the trash in Proton's web app.
+        var web = await _drive.SignInAsync();
+        await web.Browser.TrashAsync(remote, Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Problem?.Contains("is no longer there", StringComparison.Ordinal) == true, "the folder saying its Drive folder is gone");
+
+        var inTrash = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal(("Sync", true, "My files"), (inTrash.Name, inTrash.IsFolder, inTrash.Location));
+        var kept = await service.DeleteFromTrashAsync([inTrash.Id], Ct);
+        Assert.Equal(0, kept.Done);
+        Assert.Contains("is synced with", Assert.Single(kept.Failed).Problem, StringComparison.Ordinal);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // Put back from the Drive page, it syncs again by itself: what is made here from then on goes up.
+        Assert.Equal(1, (await service.RestoreFromTrashAsync([inTrash.Id], Ct)).Done);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single() is { Problem: null, Status: FolderStatus.UpToDate }, "the folder syncing again once its Drive folder is back");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "made after.txt"), "made after");
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 2, "a file made after that on the Drive");
+        Assert.Equal(2, Directory.GetFiles(local).Length);
+        Assert.Empty(await TrashListing.ReadAsync(service, Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task An_item_in_the_trash_that_does_not_check_out_is_listed_without_a_name_and_the_rest_are_as_they_are()
+    {
+        var (service, _, remote) = await SyncedAsync("good.txt", "bad.txt");
+        await using var __ = service;
+        var good = await OnDriveAsync(service, remote, "good.txt");
+        var bad = await OnDriveAsync(service, remote, "bad.txt");
+        await service.TrashDriveItemAsync(good.Id, Ct);
+        await service.TrashDriveItemAsync(bad.Id, Ct);
+
+        // The server gives the one in the trash a name of its own making: not signed by the account, so not shown.
+        var node = _drive.Proton.Drive.Find(bad.Id)!;
+        node.NameSignatureEmail = "someone-else@example.com";
+
+        var trash = await TrashListing.ReadAsync(service, Ct);
+        Assert.Equal(2, trash.Count);
+        Assert.Equal(("good.txt", false, "My files/Sync"), trash.Single(i => i.Id == good.Id) is var g ? (g.Name, g.Held, g.Location) : default);
+        Assert.Equal(("Unreadable item", true, null), trash.Single(i => i.Id == bad.Id) is var b ? (b.Name, b.Held, b.Location) : default);
+
+        // It can still be deleted for good, by what it is: an item in the trash.
+        Assert.Equal(1, (await service.DeleteFromTrashAsync([bad.Id], Ct)).Done);
+        Assert.Equal(["good.txt"], (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name));
+    }
+}
+
+/// <summary>The trash and encrypted folders: names are shown in plain where this computer has the key, and nowhere else.</summary>
+public sealed class DriveTrashEncryptedTests : EncryptedFolderSyncBase
+{
+    [Fact]
+    public async Task An_item_from_an_encrypted_folder_is_listed_in_plain_and_put_back_it_is_one_of_the_folders_own_again()
+    {
+        var (a, local, folder, _) = await FirstComputerAsync(("ledger.ods", "the ledger, forty bytes of it at the least"), ("Taxes/2025.pdf", "taxes"));
+        await using var _a = a;
+        var ledger = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "ledger.ods");
+        var taxes = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "Taxes");
+        var pdf = (await a.ListDriveAsync(taxes.Id, Ct)).Single(i => i.Name == "2025.pdf");
+        await a.TrashDriveItemAsync(ledger.Id, Ct);
+        await a.TrashDriveItemAsync(pdf.Id, Ct);
+        await A.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "ledger.ods")) && !File.Exists(Path.Combine(local, "Taxes", "2025.pdf")), "both gone from this computer");
+
+        // On the computer with the key: the names and sizes the user knows, and where each was.
+        var trash = (await TrashListing.ReadAsync(a, Ct)).OrderBy(i => i.Name, StringComparer.Ordinal).ToList();
+        Assert.Equal(["2025.pdf", "ledger.ods"], trash.Select(i => i.Name));
+        Assert.Equal(["taxes".Length, "the ledger, forty bytes of it at the least".Length], trash.Select(i => i.Size));
+        Assert.Equal(["My files/Private/Taxes", "My files/Private"], trash.Select(i => i.Location));
+
+        // On a computer of the same account without the code: nothing of them is shown, not even Proton's name for them.
+        await using var b = await B.StartServiceAsync();
+        var elsewhere = await TrashListing.ReadAsync(b, Ct);
+        Assert.Equal(2, elsewhere.Count);
+        Assert.All(elsewhere, i => Assert.True(i.Held && i.Size is null && i.Location is null && i.Name.Contains("cannot open", StringComparison.Ordinal)));
+
+        // Put back, they are the folder's own again: synced here, in plain, with nothing said to be not encrypted.
+        Assert.Equal(2, (await a.RestoreFromTrashAsync([ledger.Id, pdf.Id], Ct)).Done);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "ledger.ods")) && File.Exists(Path.Combine(local, "Taxes", "2025.pdf")), "both back on this computer");
+        Assert.Equal("the ledger, forty bytes of it at the least", await File.ReadAllTextAsync(Path.Combine(local, "ledger.ods"), Ct));
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.Null(a.GetState().Folders.Single().NotEncrypted);
+        Assert.Empty(await TrashListing.ReadAsync(a, Ct));
+        Assert.Empty(A.Proton.Unexpected);
+    }
+}
+
+/// <summary>The trash and change records: what one computer puts back is its own doing, and no computer holds it.</summary>
+public sealed class DriveTrashRecordsTests : ChangeRecordsSyncBase
+{
+    [Fact]
+    public async Task What_one_computer_puts_back_from_the_trash_reaches_the_other_without_being_held()
+    {
+        var (a, aLocal, remote) = await FirstComputerAsync();
+        await using var _a = a;
+
+        // A folder moved into the sync folder with its file in it, as one: made in place and filled afterwards, the
+        // folder's own time changes under the engine, which then waits a minute before it removes it here.
+        var box = Directory.CreateDirectory(A.Folder.Combine("Box, being made")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(box, "inside.txt"), "inside the box");
+        Directory.Move(box, Path.Combine(aLocal, "Box"));
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var _b = b;
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "Box", "inside.txt")), "the box on B");
+
+        // A moves a file and a folder to the trash on its Drive page: gone from both computers.
+        var listed = await a.ListDriveAsync(remote, Ct);
+        var before = listed.Single(i => i.Name == "before.txt");
+        var onDrive = listed.Single(i => i.Name == "Box");
+        await a.TrashDriveItemAsync(before.Id, Ct);
+        await a.TrashDriveItemAsync(onDrive.Id, Ct);
+        await A.WaitUntilAsync(
+            () => !File.Exists(Path.Combine(bLocal, "before.txt")) && !Directory.Exists(Path.Combine(bLocal, "Box"))
+                && !File.Exists(Path.Combine(aLocal, "before.txt")) && !Directory.Exists(Path.Combine(aLocal, "Box")),
+            "both gone from both computers");
+
+        // B puts them back: its own doing, recorded, so they come back on A too, and nothing is held on either.
+        Assert.Equal(2, (await TrashListing.ReadAsync(b, Ct)).Count);
+        Assert.Equal(2, (await b.RestoreFromTrashAsync([before.Id, onDrive.Id], Ct)).Done);
+        await A.WaitUntilAsync(
+            () => File.Exists(Path.Combine(aLocal, "before.txt")) && File.Exists(Path.Combine(aLocal, "Box", "inside.txt"))
+                && File.Exists(Path.Combine(bLocal, "before.txt")) && File.Exists(Path.Combine(bLocal, "Box", "inside.txt")),
+            "both back on both computers");
+        Assert.Equal("from before", await File.ReadAllTextAsync(Path.Combine(aLocal, "before.txt"), Ct));
+        Assert.Equal("inside the box", await File.ReadAllTextAsync(Path.Combine(bLocal, "Box", "inside.txt"), Ct));
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate && b.GetState().Status == OverallStatus.UpToDate, "both up to date");
+        Assert.Equal((0, 0), (a.GetState().Records!.HeldChangeCount, b.GetState().Records!.HeldChangeCount));
+        Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(aLocal, "*", SearchOption.AllDirectories).Concat(Directory.EnumerateFileSystemEntries(bLocal, "*", SearchOption.AllDirectories)), p => p.Contains("(#", StringComparison.Ordinal));
+        Assert.Empty(A.Proton.Unexpected);
+    }
+}

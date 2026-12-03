@@ -234,7 +234,16 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// The item is in an encrypted folder under a name DA Drive made, with something else under it than DA Drive put
 /// there: not synced, and only downloaded as it is or moved to the trash.
 /// </param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false);
+/// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as Proton says.</param>
+/// <param name="Location">For an item in the Drive's trash: the folder it was in and goes back to, as a path from "My files"; null if that folder is gone or in the trash itself.</param>
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null);
+
+/// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
+/// <param name="Done">How many were.</param>
+/// <param name="Failed">Those that were not, each with why.</param>
+public sealed record TrashActionResult(int Done, IReadOnlyList<TrashFailureInfo> Failed);
+
+public sealed record TrashFailureInfo(string Id, string Problem);
 
 /// <summary>A folder on the Drive and the folders above it, from "My files" down, for opening the Drive page there.</summary>
 public sealed record DrivePathInfo(IReadOnlyList<DrivePlaceInfo> Folders);
@@ -371,6 +380,18 @@ public static class Methods
     public const string RenameDriveItem = "renameDriveItem";
     public const string MoveDriveItem = "moveDriveItem";
     public const string TrashDriveItem = "trashDriveItem";
+
+    /// <summary>Starts reading the Drive's trash; answers with the listing's number at once. Its items come as a folder's do (<see cref="ListingPage"/>).</summary>
+    public const string StartTrashListing = "startTrashListing";
+
+    /// <summary>Puts items in the Drive's trash back where they were (<see cref="RemoteIdsRequest"/>): a <see cref="TrashActionResult"/>.</summary>
+    public const string RestoreFromTrash = "restoreFromTrash";
+
+    /// <summary>
+    /// Deletes items in the Drive's trash for good (<see cref="RemoteIdsRequest"/>): a <see cref="TrashActionResult"/>.
+    /// It cannot be undone, and is only ever asked for by the user. Only items a listing of the trash showed are taken.
+    /// </summary>
+    public const string DeleteFromTrash = "deleteFromTrash";
     public const string Upload = "upload";
     public const string Download = "download";
 
@@ -457,6 +478,9 @@ public sealed record DamagedFileRequest(int FolderId, string Path);
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
+
+/// <summary>Some items on the Drive, by ID: at most a hundred in one request.</summary>
+public sealed record RemoteIdsRequest(IReadOnlyList<string> Ids);
 
 /// <param name="ForgetFolders">Also take the sync folders off this computer's list (their files stay): otherwise they are kept, and go on when the same account signs in again.</param>
 public sealed record SignOutRequest(bool ForgetFolders);

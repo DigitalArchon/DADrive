@@ -19,8 +19,151 @@ namespace DADrive.Core.Backend.ProtonAccount;
 internal sealed class ProtonDriveBrowser(
     Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync,
     Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null,
-    IDriveVersions? versions = null) : IDriveBrowser
+    IDriveVersions? versions = null,
+    IDriveTrash? trash = null) : IDriveBrowser
 {
+    /// <summary>The most folders asked about to say where the items in the trash were: the rest are listed without it.</summary>
+    private const int PlacesLookedUpAtMost = 500;
+
+    /// <summary>Deeper than any real Drive; the server could otherwise describe a loop.</summary>
+    private const int MaxDepth = 256;
+
+    public async IAsyncEnumerable<DriveItem> EnumerateTrashAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (trash is null)
+        {
+            yield break;
+        }
+
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var places = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var lookedUp = 0;
+        await foreach (var node in trash.EnumerateAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (node.Name is not { } name)
+            {
+                yield return new DriveItem(node.Id, node.ParentId ?? string.Empty, "Unreadable item", node.IsFolder, null, null, Held: true, TrashedUtc: node.TrashedUtc);
+
+                continue;
+            }
+
+            // From an encrypted folder: its name and size are DA Drive's, to be opened with the folder's key. Where the
+            // item was cannot always be made out (the folder it was in may be gone too): it is then shown as Proton has it.
+            var size = node.Size;
+            var locked = false;
+            if (node.ParentId is { Length: > 0 } && client is Encrypted.IEncryptedPlaces encrypted)
+            {
+                try
+                {
+                    var asked = (node.IsFolder ? NodeInfo<string>.Directory() : NodeInfo<string>.File()).WithId(node.Id).WithParentId(node.ParentId);
+                    if (await encrypted.FolderOfAsync(asked, cancellationToken).ConfigureAwait(false) is { } folder)
+                    {
+                        if (folder.Locked)
+                        {
+                            locked = true;
+                        }
+                        else if (folder.Names.TryDecrypt(name, out var plain))
+                        {
+                            name = plain;
+                            size = size is { } stored && DADrive.Encryption.ContentFormat.TryPlainSize(stored, out var plainSize) ? plainSize : size;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is FileSystemClientException or HeldItemException or CryptographicException)
+                {
+                }
+            }
+
+            if (locked)
+            {
+                // In an encrypted folder this computer cannot open: nothing of it can be told from here.
+                yield return new DriveItem(node.Id, node.ParentId ?? string.Empty, "Item of an encrypted folder this computer cannot open", node.IsFolder, null, null, Held: true, TrashedUtc: node.TrashedUtc);
+
+                continue;
+            }
+
+            var place = node.ParentId is { Length: > 0 } parent ? await PlaceAsync(parent, 0).ConfigureAwait(false) : null;
+
+            yield return new DriveItem(node.Id, node.ParentId ?? string.Empty, name, node.IsFolder, node.IsFolder ? null : size, node.ModifiedUtc, TrashedUtc: node.TrashedUtc, Location: place);
+        }
+
+        // The folder's path from "My files", read through the checked path (so in plain inside an encrypted folder);
+        // null where a folder on the way cannot be read: it is gone, in the trash itself, or held.
+        async Task<string?> PlaceAsync(string folderId, int depth)
+        {
+            if (places.TryGetValue(folderId, out var known))
+            {
+                return known;
+            }
+
+            string? path = null;
+            if (depth < MaxDepth && lookedUp < PlacesLookedUpAtMost)
+            {
+                lookedUp++;
+                try
+                {
+                    var info = await CurrentAsync(client, folderId, cancellationToken).ConfigureAwait(false);
+                    if (info.Attributes.HasFlag(FileAttributes.Directory))
+                    {
+                        path = info.ParentId is { Length: > 0 } above
+                            ? await PlaceAsync(above, depth + 1).ConfigureAwait(false) is { } upper ? upper + "/" + info.Name : null
+                            : "My files";
+                    }
+                }
+                catch (Exception ex) when (ex is FileSystemClientException or HeldItemException or CryptographicException)
+                {
+                }
+            }
+
+            places[folderId] = path;
+
+            return path;
+        }
+    }
+
+    public async Task<IReadOnlyList<TrashFailure>> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        if (trash is null)
+        {
+            throw new NotSupportedException("This Drive has no trash to restore from");
+        }
+
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var failed = await trash.RestoreAsync(ids, cancellationToken).ConfigureAwait(false);
+        var notRestored = failed.Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
+
+        // Back on the Drive by this computer's doing: said to whatever keeps note of that (change records), as the
+        // item is now. One that is back and cannot be read here is noted nowhere, and is held like any such item.
+        if (client is IRestoredItems noting)
+        {
+            foreach (var id in ids.Where(id => !notRestored.Contains(id)))
+            {
+                try
+                {
+                    noting.Restored(await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false));
+                }
+                catch (Exception ex) when (ex is FileSystemClientException or HeldItemException or CryptographicException)
+                {
+                }
+            }
+        }
+
+        return [.. failed.Select(f => new TrashFailure(f.Id, Failures.DescribeRestore(f.Error)))];
+    }
+
+    public async Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        if (trash is null)
+        {
+            throw new NotSupportedException("This Drive has no trash to delete from");
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        var failed = await trash.DeleteAsync(ids, cancellationToken).ConfigureAwait(false);
+
+        return [.. failed.Select(f => new TrashFailure(f.Id, Failures.DescribeTrashDelete(f.Error)))];
+    }
+
     public async Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken)
     {
         if (versions is null)
@@ -186,9 +329,6 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken)
     {
-        // Deeper than any real Drive; the server could otherwise describe a loop.
-        const int MaxDepth = 256;
-
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var chain = new List<string>();
         for (var current = id; current is { Length: > 0 } && chain.Count < MaxDepth;)
@@ -449,6 +589,15 @@ internal sealed class ProtonDriveBrowser(
 }
 
 /// <summary>An item on the Drive that could not be read or verified: DA Drive leaves it as it is.</summary>
+/// <summary>
+/// Told of an item put back from the Drive's trash by this computer, as it is on the Drive now: implemented by the
+/// layer on the Drive page's client that keeps note of what this computer does (change records).
+/// </summary>
+internal interface IRestoredItems
+{
+    void Restored(NodeInfo<string> now);
+}
+
 internal sealed class HeldItemException : Exception
 {
     public HeldItemException()

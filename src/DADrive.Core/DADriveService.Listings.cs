@@ -56,7 +56,28 @@ public sealed partial class DADriveService
             _listings[listing.Id] = listing;
         }
 
-        _ = Task.Run(() => ReadListingAsync(browser, folderId, listing));
+        var atTop = _backend is { } signedIn && folderId == signedIn.RootFolderId;
+        _ = Task.Run(() => ReadListingAsync(browser, token => browser.EnumerateAsync(folderId, token), atTop, inTrash: false, listing));
+
+        return listing.Id;
+    }
+
+    /// <summary>Starts reading the Drive's trash and returns at once; its items come with <see cref="ListingPage"/>, as a folder's do.</summary>
+    public int StartTrashListing()
+    {
+        var browser = Browser();
+        Listing listing;
+        lock (_lock)
+        {
+            ForgetUnwantedListings();
+            listing = new Listing(_nextListingId++, CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token));
+            _listings[listing.Id] = listing;
+
+            // What can be deleted for good is what the newest look at the trash showed.
+            _listedInTrash.Clear();
+        }
+
+        _ = Task.Run(() => ReadListingAsync(browser, browser.EnumerateTrashAsync, atTop: false, inTrash: true, listing));
 
         return listing.Id;
     }
@@ -139,15 +160,22 @@ public sealed partial class DADriveService
         }
     }
 
-    private async Task ReadListingAsync(IDriveBrowser browser, string folderId, Listing listing)
+    /// <param name="read">Gives the items to list, one by one.</param>
+    /// <param name="atTop">The top of the Drive is being read.</param>
+    /// <param name="inTrash">The Drive's trash is being read: its items are remembered as ones that may be deleted for good.</param>
+    private async Task ReadListingAsync(IDriveBrowser browser, Func<CancellationToken, IAsyncEnumerable<DriveItem>> read, bool atTop, bool inTrash, Listing listing)
     {
         string? problem = null;
         var token = listing.Cancel.Token;
+        var what = inTrash ? "the trash's" : "this folder's";
+
+        DriveItemInfo ToInfo(DriveItem item) =>
+            new(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, !inTrash && item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted, item.ContentNotOurs, item.TrashedUtc, item.Location);
 
         // The top of the Drive is read whole first, then its folders are asked about, then it is given out: which of
         // them are encrypted folders is marked from the start. (It is short: the folders a Drive has at its top.)
-        var top = _backend is { } signedIn && folderId == signedIn.RootFolderId ? new List<DriveItem>() : null;
-        var enumerator = browser.EnumerateAsync(folderId, token).GetAsyncEnumerator(token);
+        var top = atTop ? new List<DriveItem>() : null;
+        var enumerator = read(token).GetAsyncEnumerator(token);
         var stuck = false;
         try
         {
@@ -161,7 +189,7 @@ public sealed partial class DADriveService
                 catch (TimeoutException)
                 {
                     stuck = true;
-                    problem = "The Drive stopped sending this folder's items. What came is shown; try again later for the rest.";
+                    problem = $"The Drive stopped sending {what} items. What came is shown; try again later for the rest.";
 
                     break;
                 }
@@ -191,16 +219,26 @@ public sealed partial class DADriveService
                     continue;
                 }
 
+                if (inTrash)
+                {
+                    lock (_lock)
+                    {
+                        _listedInTrash.Add(item.Id);
+                    }
+                }
+
                 int count;
                 lock (listing.Gate)
                 {
-                    listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted, item.ContentNotOurs));
+                    listing.Items.Add(ToInfo(item));
                     count = listing.Items.Count;
                 }
 
                 if (count >= ListingMostItems)
                 {
-                    problem = $"This folder has more than {ListingMostItems:N0} items; only the first {ListingMostItems:N0} are shown.";
+                    problem = inTrash
+                        ? $"The trash holds more than {ListingMostItems:N0} items; only the first {ListingMostItems:N0} are shown."
+                        : $"This folder has more than {ListingMostItems:N0} items; only the first {ListingMostItems:N0} are shown.";
 
                     break;
                 }
@@ -241,7 +279,7 @@ public sealed partial class DADriveService
         catch (Exception ex)
         {
             _logger.LogWarning("Listing a Drive folder failed: {ExceptionType}", ex.GetType().Name);
-            problem = ex is ServiceException ? ex.Message : "The Drive folder could not be read.";
+            problem = ex is ServiceException ? ex.Message : inTrash ? "The Drive's trash could not be read." : "The Drive folder could not be read.";
         }
 
         try
@@ -261,7 +299,7 @@ public sealed partial class DADriveService
                 {
                     foreach (var item in top)
                     {
-                        listing.Items.Add(new DriveItemInfo(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted, item.ContentNotOurs));
+                        listing.Items.Add(ToInfo(item));
                     }
                 }
             }

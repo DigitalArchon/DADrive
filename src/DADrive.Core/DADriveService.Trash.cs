@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Core.Backend;
+using DADrive.Ipc;
+
+namespace DADrive.Core;
+
+/// <summary>
+/// The Drive's trash on the Drive page: what is in it (read like a folder, see <see cref="StartTrashListing"/>), putting
+/// an item back, and deleting items for good. Deleting for good is the one thing DA Drive does that cannot be undone:
+/// it is never done by sync, only ever on the user's word, and only to items a look at the trash has shown.
+/// </summary>
+public sealed partial class DADriveService
+{
+    /// <summary>The most items put back or deleted in one request: each request answers within its time whatever the trash holds.</summary>
+    internal const int TrashActionMost = 100;
+
+    /// <summary>The items the newest look at the trash showed. Guarded by <see cref="_lock"/>.</summary>
+    private readonly HashSet<string> _listedInTrash = new(StringComparer.Ordinal);
+
+    /// <summary>Puts items in the Drive's trash back where they were. In a synced folder they then come back to this computer too.</summary>
+    public async Task<TrashActionResult> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var asked = ListedInTrash(ids);
+        var failed = await Changing(browser => browser.RestoreFromTrashAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false);
+        NoLongerInTrash(asked, failed);
+
+        return new TrashActionResult(asked.Count - failed.Count, [.. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
+    }
+
+    /// <summary>Deletes items in the Drive's trash for good.</summary>
+    public async Task<TrashActionResult> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var asked = ListedInTrash(ids);
+
+        // What a sync folder here is synced with is not deleted for good while the folder is on the list: restored, it
+        // syncs again; deleted, it never can.
+        var kept = new List<TrashFailureInfo>();
+        var toDelete = new List<string>(asked.Count);
+        foreach (var id in asked)
+        {
+            if (_folders.Folders.FirstOrDefault(f => f.RemoteFolderId == id) is { } synced)
+            {
+                kept.Add(new TrashFailureInfo(id, $"That Drive folder is synced with {synced.LocalPath} on this computer. Restore it to sync again, or take the folder off the list of sync folders first (Folders page)."));
+            }
+            else
+            {
+                toDelete.Add(id);
+            }
+        }
+
+        IReadOnlyList<TrashFailure> failed = [];
+        if (toDelete.Count > 0)
+        {
+            failed = await Browse(browser => browser.DeleteFromTrashAsync(toDelete, cancellationToken), cancellationToken).ConfigureAwait(false);
+            NoLongerInTrash(toDelete, failed);
+            if (_backend is { } backend)
+            {
+                // What was deleted no longer counts against the Drive's space.
+                _ = RefreshStorageAsync(backend);
+            }
+        }
+
+        return new TrashActionResult(toDelete.Count - failed.Count, [.. kept, .. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
+    }
+
+    /// <summary>
+    /// The items asked for, if each is one the newest look at the trash showed: nothing else is put back, and above all
+    /// nothing else is deleted, whatever the request names.
+    /// </summary>
+    private List<string> ListedInTrash(IReadOnlyList<string>? ids)
+    {
+        if (ids is not { Count: > 0 })
+        {
+            throw new ServiceException("Nothing was chosen.");
+        }
+
+        if (ids.Count > TrashActionMost)
+        {
+            throw new ServiceException($"At most {TrashActionMost} items are taken from the trash in one request.");
+        }
+
+        var asked = ids.Distinct(StringComparer.Ordinal).ToList();
+        lock (_lock)
+        {
+            if (asked.Any(id => id is not { Length: > 0 and <= LongestId } || !_listedInTrash.Contains(id)))
+            {
+                throw new ServiceException("The trash has changed since it was shown. Open it again.");
+            }
+        }
+
+        return asked;
+    }
+
+    private void NoLongerInTrash(IReadOnlyList<string> asked, IReadOnlyList<TrashFailure> failed)
+    {
+        var still = failed.Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            _listedInTrash.ExceptWith(asked.Where(id => !still.Contains(id)));
+        }
+    }
+}

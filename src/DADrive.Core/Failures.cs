@@ -83,6 +83,25 @@ internal static class Failures
         return match.Success ? $"its {match.Groups["what"].Value} is not verified: {match.Groups["status"].Value}" : "it could not be decrypted or verified";
     }
 
+    /// <summary>Why an item in the Drive's trash could not be put back, from Proton's answer for it (of which only the number is shown).</summary>
+    public static string DescribeRestore(Exception exception) => exception switch
+    {
+        Proton.Sdk.Api.ProtonApiException { Code: 2500 } => "Something of the same name is now in the folder it was in. Rename or move that one first, then restore this.",
+        Proton.Sdk.Api.ProtonApiException { Code: 2501 } => "It is no longer in the trash, or the folder it was in is gone or in the trash itself (then restore that folder first).",
+        Proton.Sdk.Api.ProtonApiException api => $"Proton did not put it back (its answer: {api.Code}).",
+        ArgumentException or InvalidDataException => "Proton did not put it back.",
+        _ => Describe(exception),
+    };
+
+    /// <summary>Why an item in the Drive's trash could not be deleted for good.</summary>
+    public static string DescribeTrashDelete(Exception exception) => exception switch
+    {
+        Proton.Sdk.Api.ProtonApiException { Code: 2501 } => "It is no longer in the trash.",
+        Proton.Sdk.Api.ProtonApiException api => $"Proton did not delete it (its answer: {api.Code}).",
+        ArgumentException or InvalidDataException => "Proton did not delete it.",
+        _ => Describe(exception),
+    };
+
     /// <summary>Why the sync engine could not do something, from what it reported.</summary>
     /// <param name="toDrive">Whether it was going up to the Drive (true) or coming down to this computer (false), where that is known: it says which of the two is full.</param>
     public static string Describe(FileSystemErrorCode code, string? message, bool? toDrive = null) =>

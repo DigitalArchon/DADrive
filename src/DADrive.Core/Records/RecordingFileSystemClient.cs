@@ -18,8 +18,18 @@ internal sealed class RecordingFileSystemClientFactory(IRemoteFileSystemClientFa
 /// was uploaded, as it was read), a rename or move, a removal. Nothing it does can make an operation fail.
 /// </summary>
 /// <param name="records">The records to write to, or null while change records are off (looked up at each change).</param>
-internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces
+internal sealed class RecordingFileSystemClient(IFileSystemClient<string> inner, Func<ChangeRecords?> records) : FileSystemClientDecoratorBase<string>(inner), Encrypted.IEncryptedPlaces, Backend.ProtonAccount.IRestoredItems
 {
+    /// <summary>Put back from the Drive's trash by this computer (the Drive page): recorded as it is now, so that no computer holds it as a change nobody made.</summary>
+    public void Restored(NodeInfo<string> now)
+    {
+        if (records() is { } target && now.Id is { Length: > 0 } id && now.ParentId is { Length: > 0 } parent && !string.IsNullOrEmpty(now.Name))
+        {
+            var isFolder = now.Attributes.HasFlag(FileAttributes.Directory);
+            target.RecordRestored(id, parent, now.Name, isFolder, isFolder || string.IsNullOrEmpty(now.RevisionId) ? null : now.RevisionId);
+        }
+    }
+
     private readonly Encrypted.IEncryptedPlaces? _places = inner as Encrypted.IEncryptedPlaces;
 
     /// <summary>Passed down to the layer that knows the encrypted folders; without one, nothing is in an encrypted folder.</summary>

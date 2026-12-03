@@ -353,6 +353,27 @@ internal sealed class ChangeRecords
         RecordOwn(id, seen, sha256);
     }
 
+    /// <summary>
+    /// An item put back from the Drive's trash by this computer, as it is on the Drive now. A file's content is the one
+    /// recorded for that version, where some computer's records still have it.
+    /// </summary>
+    public void RecordRestored(string id, string parentId, string name, bool isFolder, string? revisionId)
+    {
+        var item = IdKey.Of(id);
+        var revision = isFolder ? UInt128.Zero : IdKey.Of(revisionId);
+        byte[]? sha256 = null;
+        if (!isFolder)
+        {
+            lock (_lock)
+            {
+                sha256 = _others.Values.Select(other => other.Get(item)).Append(_own.GetValueOrDefault(item)).Append(_starting.GetValueOrDefault(item))
+                    .FirstOrDefault(e => e is { Removed: false, IsFolder: false, Sha256: not null } && e.Revision == revision)?.Sha256;
+            }
+        }
+
+        RecordOwn(id, new ObservedItem(item, IdKey.Of(parentId), name, isFolder, revision, false), sha256);
+    }
+
     /// <summary>An item removed (to the Drive's trash) by this computer.</summary>
     public void RecordRemoved(string id)
     {

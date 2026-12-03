@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.DependencyInjection;
+using Proton.Drive.Sdk;
+using Proton.Drive.Sdk.Nodes;
+using Proton.Drive.Sdk.Sync.Client.Sdk;
+using Proton.Sdk;
+using Proton.Sdk.Api;
+
+namespace DADrive.Core.Backend.ProtonAccount;
+
+/// <summary>An item in the Drive's trash, as Proton has it.</summary>
+/// <param name="Name">Its name as Proton's own encryption gives it (in an encrypted folder: still DA Drive's); null if it cannot be read or does not check out.</param>
+/// <param name="Size">A file's size as its signed details give it (in an encrypted folder: the encrypted size).</param>
+internal sealed record TrashedNode(string Id, string? ParentId, string? Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, DateTime? TrashedUtc);
+
+/// <summary>Lists the Drive's trash, puts items in it back, and deletes them for good.</summary>
+internal interface IDriveTrash
+{
+    IAsyncEnumerable<TrashedNode> EnumerateAsync(CancellationToken cancellationToken);
+
+    /// <returns>The items that were not put back, each with what Proton answered.</returns>
+    Task<IReadOnlyList<(string Id, Exception Error)>> RestoreAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken);
+
+    /// <returns>The items that were not deleted, each with what Proton answered.</returns>
+    Task<IReadOnlyList<(string Id, Exception Error)>> DeleteAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// The Drive's trash, through Proton's SDK: the requests Proton's own apps make for it. Proton's sync engine never
+/// looks at the trash, so its client has none of this.
+/// </summary>
+/// <remarks>
+/// What is in the trash, and when it went there, is the server's word. An item's name is read as any item's is: with
+/// the account's keys, and used only if its signatures check out (DA Drive's patch to the SDK refuses the item
+/// otherwise); one that fails is listed as unreadable, by its ID alone. Putting an item back changes nothing that is
+/// trusted: it then shows where it was and is read, checked and synced like anything else there.
+/// </remarks>
+internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveTrash
+{
+    /// <summary>How many items' details are asked for in one request: the SDK's own batch.</summary>
+    private const int Batch = 50;
+
+    private const int LongestId = 256;
+
+    public async IAsyncEnumerable<TrashedNode> EnumerateAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var client = Client();
+        var batch = new List<NodeUid>(Batch);
+        await foreach (var uid in client.EnumerateTrashNodeUidsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            // Of this account's Drive only, whatever the list says.
+            if (IdOf(uid) is null)
+            {
+                continue;
+            }
+
+            batch.Add(uid);
+            if (batch.Count < Batch)
+            {
+                continue;
+            }
+
+            foreach (var node in await ReadAsync(client, batch, cancellationToken).ConfigureAwait(false))
+            {
+                yield return node;
+            }
+
+            batch.Clear();
+        }
+
+        foreach (var node in await ReadAsync(client, batch, cancellationToken).ConfigureAwait(false))
+        {
+            yield return node;
+        }
+    }
+
+    public Task<IReadOnlyList<(string Id, Exception Error)>> RestoreAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+        ActAsync(ids, (client, uids) => client.RestoreNodesAsync(uids, cancellationToken), cancellationToken);
+
+    public Task<IReadOnlyList<(string Id, Exception Error)>> DeleteAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+        ActAsync(ids, (client, uids) => client.DeleteNodesAsync(uids, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<(string Id, Exception Error)>> ActAsync(
+        IReadOnlyList<string> ids,
+        Func<ProtonDriveClient, IEnumerable<NodeUid>, IAsyncEnumerable<NodeActionResult>> act,
+        CancellationToken cancellationToken)
+    {
+        var failed = new List<(string Id, Exception Error)>();
+        var uids = new List<NodeUid>();
+        foreach (var id in ids)
+        {
+            if (id.Length is > 0 and <= LongestId && NodeUid.TryParse($"{volumeId}~{id}", out var parsed) && parsed is { } uid && IdOf(uid) == id)
+            {
+                uids.Add(uid);
+            }
+            else
+            {
+                failed.Add((id, new ArgumentException("Not an item's ID")));
+            }
+        }
+
+        // Each item has its own answer: one that fails does not stop the others.
+        var answered = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var result in act(Client(), uids).WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            if (IdOf(result.NodeUid) is not { } id || !answered.Add(id))
+            {
+                continue;
+            }
+
+            if (result.Result.TryGetError(out var error))
+            {
+                failed.Add((id, error));
+            }
+        }
+
+        // Asked about and not answered for: not taken as done.
+        failed.AddRange(uids.Select(IdOf).Where(id => id is not null && !answered.Contains(id)).Select(id => (id!, (Exception)new InvalidDataException("Proton did not answer for the item"))));
+
+        return failed;
+    }
+
+    private ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
+
+    /// <summary>
+    /// The details of a batch of trashed items, asked for together; if that fails over one of them (an item that does not
+    /// check out fails the whole answer), one by one, so that one bad item shows as unreadable and the rest as they are.
+    /// </summary>
+    private async Task<List<TrashedNode>> ReadAsync(ProtonDriveClient client, List<NodeUid> uids, CancellationToken cancellationToken)
+    {
+        var read = new List<TrashedNode>(uids.Count);
+        if (uids.Count == 0)
+        {
+            return read;
+        }
+
+        try
+        {
+            await foreach (var node in client.EnumerateNodesAsync(uids.ToAsyncEnumerable(), cancellationToken).ConfigureAwait(false))
+            {
+                if (ToTrashed(node) is { } trashed)
+                {
+                    read.Add(trashed);
+                }
+            }
+
+            return read;
+        }
+        catch (Exception ex) when (IsOfOneItem(ex))
+        {
+            read.Clear();
+        }
+
+        foreach (var uid in uids)
+        {
+            try
+            {
+                if (await client.GetNodeAsync(uid, cancellationToken).ConfigureAwait(false) is { } node && ToTrashed(node) is { } trashed)
+                {
+                    read.Add(trashed);
+                }
+            }
+            catch (Exception ex) when (IsOfOneItem(ex))
+            {
+                // Cannot be read, or does not check out: there, by its ID, with nothing of it shown.
+                read.Add(new TrashedNode(IdOf(uid)!, null, null, false, null, null, null));
+            }
+        }
+
+        return read;
+    }
+
+    /// <summary>A failure that is about an item (it cannot be decrypted, or verified), not about reaching Proton.</summary>
+    private static bool IsOfOneItem(Exception exception) =>
+        exception is not (OperationCanceledException or HttpRequestException or TimeoutException or ProtonApiException or IOException);
+
+    private TrashedNode? ToTrashed(Node node)
+    {
+        // Only what is in the trash, whatever was listed as being there: nothing else can be deleted from this list.
+        if (IdOf(node.Uid) is not { } id || node.TrashTime is not { } trashed)
+        {
+            return null;
+        }
+
+        var file = node as FileNode;
+
+        return new TrashedNode(
+            id,
+            node.ParentUid is { } parent ? IdOf(parent) : null,
+            node.Name.TryGetValueElseError(out var name, out _) && name.Length > 0 ? name : null,
+            node is FolderNode,
+            file?.ActiveRevision.ClaimedSize is { } size and >= 0 ? size : null,
+            file?.ActiveRevision.ClaimedModificationTime,
+            trashed.Year is > 2000 and < 9999 ? DateTime.SpecifyKind(trashed, DateTimeKind.Utc) : null);
+    }
+
+    /// <summary>The item's ID within this account's Drive; null for an ID of another volume, or one no item has.</summary>
+    private string? IdOf(NodeUid uid)
+    {
+        var text = uid.ToString();
+        var prefix = volumeId + "~";
+
+        return text.StartsWith(prefix, StringComparison.Ordinal) && text.Length - prefix.Length is > 0 and <= LongestId ? text[prefix.Length..] : null;
+    }
+}

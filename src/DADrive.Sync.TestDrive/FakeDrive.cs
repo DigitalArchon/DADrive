@@ -309,6 +309,82 @@ public sealed class FakeDrive
         }
     }
 
+    /// <summary>The items in the trash that were moved there themselves, with when, and the folder each was in.</summary>
+    public IReadOnlyList<(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime Modified, DateTime? Trashed)> ListTrash()
+    {
+        lock (_lock)
+        {
+            return _nodes.Values
+                .Where(n => n.Trashed && n.ParentId is not null)
+                .Select(n => (n.Id, n.ParentId!, n.Name, n.IsFolder, n.IsFolder ? (long?)null : n.Content!.Length, n.ModificationTime, n.TrashedAt))
+                .ToList();
+        }
+    }
+
+    /// <summary>The names of the folders from the top down to a folder, without the top's own; null if one of them is gone or in the trash.</summary>
+    public IReadOnlyList<string>? NamesDownTo(string folderId)
+    {
+        lock (_lock)
+        {
+            var names = new List<string>();
+            for (var id = folderId; id != RootId;)
+            {
+                if (!_nodes.TryGetValue(id, out var node) || node.Trashed || node.ParentId is null || names.Count > _nodes.Count)
+                {
+                    return null;
+                }
+
+                names.Insert(0, node.Name);
+                id = node.ParentId;
+            }
+
+            return names;
+        }
+    }
+
+    /// <summary>Puts an item in the trash back where it was.</summary>
+    public void RestoreItem(string id)
+    {
+        lock (_lock)
+        {
+            if (!_nodes.TryGetValue(id, out var node) || !node.Trashed || node.ParentId is null)
+            {
+                throw new FileSystemClientException<string>("Not in the trash", FileSystemErrorCode.ObjectNotFound, id);
+            }
+
+            ThrowIfNotFolder(GetActive(node.ParentId));
+            ThrowIfNameTaken(node.ParentId, node.Name, exceptId: id);
+            node = node with { Trashed = false, TrashedAt = null };
+            _nodes[id] = node;
+            Report(EventLogChangeType.CreatedOrMovedTo, node);
+        }
+    }
+
+    /// <summary>Deletes an item in the trash for good, with all that is in it.</summary>
+    public void DeleteTrashedItem(string id)
+    {
+        lock (_lock)
+        {
+            if (!_nodes.TryGetValue(id, out var node) || !node.Trashed)
+            {
+                throw new FileSystemClientException<string>("Not in the trash", FileSystemErrorCode.ObjectNotFound, id);
+            }
+
+            var gone = new List<string> { id };
+            for (var i = 0; i < gone.Count; i++)
+            {
+                gone.AddRange(_nodes.Values.Where(n => n.ParentId == gone[i]).Select(n => n.Id));
+            }
+
+            foreach (var each in gone)
+            {
+                _nodes.Remove(each);
+            }
+
+            Version++;
+        }
+    }
+
     // What follows is what the engine's remote client calls.
 
     internal NodeInfo<string> GetInfo(string id)
@@ -678,7 +754,7 @@ public sealed class FakeDrive
 
     private void MoveToTrash(string id)
     {
-        var node = _nodes[id] with { Trashed = true };
+        var node = _nodes[id] with { Trashed = true, TrashedAt = Truncate(DateTime.UtcNow) };
         _nodes[id] = node;
         Report(EventLogChangeType.Deleted, node);
     }
@@ -712,5 +788,7 @@ public sealed class FakeDrive
         public int RevisionCount { get; init; }
 
         public bool Trashed { get; init; }
+
+        public DateTime? TrashedAt { get; init; }
     }
 }

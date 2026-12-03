@@ -229,6 +229,11 @@ internal sealed class FakeDrive
             ("DELETE", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions", var rev]) => DeleteDraftRevision(id, rev),
             ("POST", ["drive", "v2", "volumes", VolumeId, "delete_multiple"]) => DeleteDrafts(json!),
 
+            // The trash, as Proton's own apps ask for it.
+            ("GET", ["drive", "volumes", VolumeId, "trash"]) => TrashList(query),
+            ("PUT", ["drive", "v2", "volumes", VolumeId, "trash", "restore_multiple"]) => RestoreFromTrash(json!),
+            ("POST", ["drive", "v2", "volumes", VolumeId, "trash", "delete_multiple"]) => DeleteFromTrash(json!),
+
             _ => null,
         };
     }
@@ -250,7 +255,7 @@ internal sealed class FakeDrive
             ["EventID"] = $"event-{e.Place}",
             ["EventType"] = e.Type,
             ["CreateTime"] = (int)Now(),
-            ["Link"] = LegacyLink(_nodes[e.LinkId]),
+            ["Link"] = LegacyLink(_nodes.GetValueOrDefault(e.LinkId) ?? _goneForGood[e.LinkId]),
             ["ContextShareID"] = ShareId,
         })];
 
@@ -603,6 +608,109 @@ internal sealed class FakeDrive
             {
                 responses.Add(new JsonObject { ["LinkID"] = id, ["Response"] = new JsonObject { ["Code"] = 2501, ["Error"] = "Not found" } });
             }
+        }
+
+        return Ok(new JsonObject { ["Code"] = 1001, ["Responses"] = responses });
+    }
+
+    /// <summary>As a server can: items listed as being in the trash that are not (they are there, in use).</summary>
+    public HashSet<string> SaidTrashed { get; } = [];
+
+    /// <summary>The items in the trash that were moved there themselves: what is in a trashed folder goes with it.</summary>
+    private HttpResponseMessage TrashList(Dictionary<string, string> query)
+    {
+        var page = int.Parse(query.GetValueOrDefault("page", "0"), CultureInfo.InvariantCulture);
+        var size = int.Parse(query.GetValueOrDefault("pageSize", "500"), CultureInfo.InvariantCulture);
+        var trashed = _order
+            .Where(n => (n.State == LinkState.Trashed || SaidTrashed.Contains(n.Id)) && n.ParentId is not null)
+            .Skip(page * size)
+            .Take(size)
+            .ToList();
+
+        return Ok(new JsonObject
+        {
+            ["Trash"] = new JsonArray(new JsonObject
+            {
+                ["ShareID"] = ShareId,
+                ["LinkIDs"] = new JsonArray([.. trashed.Select(n => (JsonNode)n.Id)]),
+                ["ParentIDs"] = new JsonArray([.. trashed.Select(n => (JsonNode)n.ParentId!)]),
+            }),
+        });
+    }
+
+    private HttpResponseMessage RestoreFromTrash(JsonObject json) => EachLink(json, node =>
+    {
+        if (node.State != LinkState.Trashed)
+        {
+            return (2501, "Not in the trash");
+        }
+
+        if (node.ParentId is null || !_nodes.TryGetValue(node.ParentId, out var parent) || parent.State != LinkState.Active)
+        {
+            return (2501, "The parent folder is not there");
+        }
+
+        if (NameTaken(node.ParentId, node.Hash, node.Id))
+        {
+            return (2500, "A file or folder with that name already exists");
+        }
+
+        node.State = LinkState.Active;
+        node.TrashTime = null;
+        Changed(node, EventType.UpdateMetadata);
+
+        return null;
+    });
+
+    /// <summary>Deleted for good: the item and all that is in it are gone from the Drive, with what was stored for them.</summary>
+    private HttpResponseMessage DeleteFromTrash(JsonObject json) => EachLink(json, node =>
+    {
+        if (node.State != LinkState.Trashed)
+        {
+            return (2501, "Not in the trash");
+        }
+
+        var gone = new List<Node> { node };
+        for (var i = 0; i < gone.Count; i++)
+        {
+            gone.AddRange(_order.Where(n => n.ParentId == gone[i].Id));
+        }
+
+        foreach (var each in gone)
+        {
+            _nodes.Remove(each.Id);
+            _order.Remove(each);
+            DeletedForGood.Add(each.Id);
+            _goneForGood[each.Id] = each;
+        }
+
+        // The change feed speaks of what is on the Drive: of an item that is gone for good it says that, and nothing
+        // it said of it before.
+        Events.RemoveAll(e => e.Type != EventType.Delete && _goneForGood.ContainsKey(e.LinkId));
+        foreach (var each in gone)
+        {
+            Changed(each, EventType.Delete);
+        }
+
+        return null;
+    });
+
+    private readonly Dictionary<string, Node> _goneForGood = [];
+
+    /// <summary>The items deleted for good, in the order they went.</summary>
+    public List<string> DeletedForGood { get; } = [];
+
+    private HttpResponseMessage EachLink(JsonObject json, Func<Node, (int Code, string Error)?> act)
+    {
+        var responses = new JsonArray();
+        foreach (var id in json["LinkIDs"]!.AsArray().Select(i => i!.GetValue<string>()))
+        {
+            var refusal = _nodes.TryGetValue(id, out var node) ? act(node) : (2501, "Not found");
+            responses.Add(new JsonObject
+            {
+                ["LinkID"] = id,
+                ["Response"] = refusal is { } refused ? new JsonObject { ["Code"] = refused.Code, ["Error"] = refused.Error } : new JsonObject { ["Code"] = 1000 },
+            });
         }
 
         return Ok(new JsonObject { ["Code"] = 1001, ["Responses"] = responses });
