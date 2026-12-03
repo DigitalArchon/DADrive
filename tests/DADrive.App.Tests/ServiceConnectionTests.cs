@@ -198,6 +198,15 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
 
             // Ended, as the kernel has it. (This process is its parent here, and hears of the end a moment later: asking
             // it at once whether its child "has exited" says no on a busy machine.)
+            // (Quit takes a process whose memory is gone for ended, which it is: killed, it gives its memory back a
+            // moment before the kernel marks it as ended. On a busy machine that moment showed; so the mark is given
+            // a second to appear.)
+            var marked = Stopwatch.StartNew();
+            while (!EndedInTheKernel(stuck.Id) && marked.Elapsed < TimeSpan.FromSeconds(1))
+            {
+                await Task.Delay(5, Ct);
+            }
+
             Assert.True(EndedInTheKernel(stuck.Id), "still running when Quit returned");
             Assert.True(took < TimeSpan.FromSeconds(5), $"Quit took {took}");
             Assert.True(stuck.WaitForExit(TimeSpan.FromSeconds(10)));
