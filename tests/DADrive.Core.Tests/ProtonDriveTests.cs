@@ -214,7 +214,7 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.False(state.Account.SignedIn);
         Assert.True(state.Account.KeyringUnavailable);
         Assert.Contains("no keyring to keep secrets in yet", state.Problem, StringComparison.Ordinal);
-        Assert.Contains("encrypted folders and change records cannot be used", state.Problem, StringComparison.Ordinal);
+        Assert.Contains("DA Drive does not sign in without it", state.Problem, StringComparison.Ordinal);
         Assert.Contains("Try the keyring again", state.Problem, StringComparison.Ordinal);
         Assert.DoesNotContain("/org/freedesktop", state.Problem, StringComparison.Ordinal);
 
@@ -262,6 +262,7 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Equal(DADriveService.VaultKeyMissingText, state.Problem);
         Assert.Contains("Try the keyring again", state.Problem, StringComparison.Ordinal);
         Assert.Contains("Start afresh on this computer", state.Problem, StringComparison.Ordinal);
+        Assert.Equal(DADriveService.VaultKeyMissingText, (await Assert.ThrowsAsync<ServiceException>(() => service.BeginSignInAsync())).Message);
         var kept = Directory.GetFiles(_drive.Paths.VaultDirectory).Select(Path.GetFileName).Order().ToList();
         Assert.NotEmpty(kept);
 
@@ -307,21 +308,35 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
-    public async Task A_sign_in_made_without_the_keyring_is_not_moved_into_it()
+    public async Task Without_the_keyring_nobody_is_signed_in()
     {
+        // No keyring answers: DA Drive starts, says so, and does not sign anyone in. Nothing is asked of Proton, and no
+        // sign-in page is made: a sign-in held in memory only is not a way DA Drive runs.
         _drive.Keyring.Unavailable = KeyringProblem.NoService;
-        await using var service = await _drive.StartServiceAsync();
+        await using var service = _drive.CreateService();
+        await service.StartAsync(Ct);
         Assert.Contains("No keyring answered in this desktop session", service.GetState().Problem, StringComparison.Ordinal);
-        await Assert.ThrowsAsync<ServiceException>(() => service.CreateCodeAsync(Ct));
+        var requests = _drive.Proton.Requests.Count;
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => service.BeginSignInAsync());
+        Assert.Contains("DA Drive does not sign in without it", refused.Message, StringComparison.Ordinal);
+        var state = service.GetState();
+        Assert.False(state.Account.SignInInProgress);
+        Assert.Null(state.Account.SignInUrl);
+        Assert.False(state.Account.SignedIn);
+        Assert.Equal(requests, _drive.Proton.Requests.Count);
 
-        // Signed in (held in memory): the keyring is tried again only after signing out.
+        // The keyring is put right and tried again: nothing is wrong any more.
         _drive.Keyring.Unavailable = null;
-        Assert.Contains("Sign out first", (await Assert.ThrowsAsync<ServiceException>(() => service.RetryKeyringAsync())).Message, StringComparison.Ordinal);
-        await service.SignOutAsync(Ct);
         await service.RetryKeyringAsync();
         await _drive.WaitUntilAsync(() => !service.GetState().Account.Starting && !service.GetState().Account.KeyringUnavailable, "the keyring in use");
-        Assert.False(service.GetState().Account.SignedIn);
         Assert.Null(service.GetState().Problem);
+
+        // With the keyring in use, signing in works, and is kept.
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn, "signed in");
+        Assert.NotEmpty(Directory.GetFiles(_drive.Paths.VaultDirectory));
     }
 
     [Fact]

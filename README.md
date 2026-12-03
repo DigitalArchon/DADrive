@@ -118,7 +118,7 @@ edited it holds the file and offers to restore the good copy from your Drive.
   [above](#against-proton-itself-end-to-end-encryption-means-little)).
 - The session, your keys and what DA Drive has learnt about your files are encrypted on disk,
   with the key in your desktop keyring (GNOME Keyring, KDE Wallet); there is no plain-text
-  fallback. The rest (the sync engine's records, with file names, as the files themselves are
+  fallback, and without a keyring DA Drive does not sign in. The rest (the sync engine's records, with file names, as the files themselves are
   not encrypted either) is kept in folders only your user account can open.
 - The log names no files and not your account.
 

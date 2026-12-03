@@ -21,7 +21,15 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     [NotifyPropertyChangedFor(nameof(CanSignIn))]
     public partial bool Starting { get; set; }
 
-    public bool CanSignIn => !SignInInProgress && !Starting;
+    /// <summary>
+    /// The keyring cannot be used, or has no key for what is kept here: there is no signing in until that is put
+    /// right, and the service would refuse it.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSignIn))]
+    public partial bool NeedsKeyring { get; set; }
+
+    public bool CanSignIn => !SignInInProgress && !Starting && !NeedsKeyring;
 
     [ObservableProperty]
     public partial string? SignInUrl { get; set; }
@@ -74,7 +82,8 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         SignInError = state.Account.SignInError;
         Problem = state.Problem;
         var idle = !state.Account.Starting && !state.Account.SignInInProgress && !state.Account.SignedIn;
-        CanRetryKeyring = (state.Account.KeyringUnavailable || state.Account.StoredSecretsLocked) && idle;
+        NeedsKeyring = state.Account.KeyringUnavailable || state.Account.StoredSecretsLocked;
+        CanRetryKeyring = NeedsKeyring && idle;
         CanStartAfresh = state.Account.StoredSecretsLocked && idle;
         if (!CanStartAfresh)
         {

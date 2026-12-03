@@ -181,6 +181,10 @@ public sealed class ScreenTests
         Headless.Settle();
         Headless.Screenshot(window, "01c-no-keyring");
         Assert.NotNull(TryAgain());
+
+        // And there is no signing in without it: the button is not there to press.
+        Assert.False(model.Welcome.CanSignIn);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible && button.Command == model.Welcome.SignInCommand);
         await model.Welcome.RetryKeyringCommand.ExecuteAsync(null);
         Assert.Equal(Methods.RetryKeyring, service.Calls[^1].Method);
 

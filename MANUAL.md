@@ -45,15 +45,15 @@ without being asked; it is where trust in the server matters most.
 ### What you need
 
 - A Linux desktop with a keyring: GNOME Keyring (GNOME, Cinnamon and others) or KDE Wallet.
-  DA Drive keeps its secrets encrypted, with the key in the keyring. Without a keyring it
-  cannot keep you signed in, and encrypted folders and change records cannot be used (their
-  code is kept there). The first screen says so, and why as far as DA Drive can tell: no
+  DA Drive keeps its secrets encrypted, with the key in the keyring. **Without a keyring it
+  does not sign in at all**: there is no second, weaker way of running in which your sign-in
+  is held somewhere else. The first screen says so, and why as far as DA Drive can tell: no
   keyring answered in the session (given ten seconds), there is no keyring to keep secrets in
   yet (the desktop's question about making or unlocking one was closed, or could not be shown
   because the screen was locked), or its question went unanswered for two minutes. **Try the
   keyring again** on that screen tries once more, and resumes a sign-in kept from before;
-  DA Drive does not try by itself, as each try can put a question on your screen. If you
-  signed in without the keyring, sign out first. A remote desktop session (xrdp, for one) may
+  DA Drive does not try by itself, as each try can put a question on your screen. Until it
+  works, the screen has no sign-in button. A remote desktop session (xrdp, for one) may
   have no keyring of its own even where the computer's own desktop has one: start DA Drive in
   the computer's own session.
   If the keyring answers but has no key for what DA Drive kept on this computer (another
@@ -1013,7 +1013,7 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | 4 | Leaks through shared links | Not applicable | Not applicable: DA Drive makes no links |
 | 5 | Encryption without integrity | Passes | Passes: the encryption library refuses it |
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
-| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders. A name or a version older than one DA Drive has seen for the item is held (an hour's allowance for clocks). What was seen is kept when the server ends the session, and forgotten when you sign out; it needs the keyring, without which a restart forgets it. Swapping two names for newer ones, or rolling back before DA Drive first saw an item, cannot be told apart from a real change; a local version replaced goes to the Trash all the same, and many at once are held |
+| 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders. A name or a version older than one DA Drive has seen for the item is held (an hour's allowance for clocks). What was seen is kept when the server ends the session, and forgotten when you sign out. Swapping two names for newer ones, or rolling back before DA Drive first saw an item, cannot be told apart from a real change; a local version replaced goes to the Trash all the same, and many at once are held |
 | 8 | Metadata the server can change | Partly fails | **Fixed**: a changed author is refused; sizes, times and checksums are taken only from what you signed (unknown without it); the file type the server sets never renames a file, and its "checksum verified" flag is ignored |
 | 9 | Files planted by the server | Fails | **Fixed**: held, not synced, and never moved or signed as yours |
 | 10 | Folders planted by the server | Fails | **Fixed**: held, and nothing is uploaded into a planted folder |
@@ -1132,7 +1132,7 @@ Only the requests the work needs, to Proton, over HTTPS:
   Drive code, the change records (what each of your computers recorded, and the changes held),
   and each encrypted folder's key with its header, each in
   a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to
-  anything readable: without the keyring, DA Drive cannot keep you signed in, and says so.
+  anything readable, and none to memory: without the keyring, DA Drive does not sign in, and says so.
 - **A restore under way** (`~/.local/share/dadrive/restore`): the Drive's copy of a file being
   put back, while it downloads; in a folder only your user account can open, and emptied when
   DA Drive starts.

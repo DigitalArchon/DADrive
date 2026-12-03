@@ -20,7 +20,8 @@ namespace DADrive.Core.Backend.ProtonAccount;
 
 /// <summary>
 /// Where the API layer keeps what must survive a restart (the session and the key passphrase): in the vault,
-/// encrypted with the key from the desktop keyring. Without a vault, in memory only.
+/// encrypted with the key from the desktop keyring. The service signs nobody in without a vault; made without one (as
+/// tests of this layer alone do), it keeps them in memory only.
 /// </summary>
 internal sealed class VaultRepositoryFactory(SecretVault? vault, ILogger logger) : IRepositoryFactory
 {

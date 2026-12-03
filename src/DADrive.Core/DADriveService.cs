@@ -353,7 +353,15 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
-    /// <summary>Why the keyring could not be used, and what goes without it, for the user.</summary>
+    /// <summary>
+    /// DA Drive does not sign in without the keyring (the owner's rule): a sign-in held in memory only would be a
+    /// second, weaker way of running, with nothing to keep the DA Drive code or what was seen signed.
+    /// </summary>
+    internal const string NeedsKeyringText =
+        "DA Drive does not sign in without it: your sign-in, your DA Drive code and the keys of encrypted folders are kept under a key that only the keyring holds, and nowhere else."
+        + " Once that is put right, choose \"Try the keyring again\" on the first screen, or restart DA Drive.";
+
+    /// <summary>Why the keyring could not be used, and that nothing goes without it, for the user.</summary>
     internal static string KeyringProblemText(KeyringProblem problem)
     {
         var why = problem switch
@@ -365,15 +373,14 @@ public sealed partial class DADriveService : IAsyncDisposable
             _ => "The desktop keyring refused to keep DA Drive's key.",
         };
 
-        return why + " You can use DA Drive without it, but you will have to sign in each time it starts, and encrypted folders and change records cannot be used: their code is kept there."
-            + " Once that is put right, choose \"Try the keyring again\" on the first screen (sign out first if you are signed in), or restart DA Drive.";
+        return why + " " + NeedsKeyringText;
     }
 
     /// <summary>
     /// Tries the keyring again, when it could not be used at the start, and returns at once: the state says "starting"
     /// while it is tried (the desktop may ask to unlock it), and a sign-in stored before is then resumed. Only on the
-    /// user's word: each try can put a question on the screen. Only while signed out: a sign-in made without the
-    /// keyring is held in memory, and is not moved into it.
+    /// user's word: each try can put a question on the screen. Nobody is signed in meanwhile: without the keyring
+    /// there is no sign-in (<see cref="BeginSignInAsync"/>).
     /// </summary>
     public Task RetryKeyringAsync() => OpenVaultAgain(afresh: false);
 
@@ -396,11 +403,6 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (_vault is not null || !(afresh ? _vaultKeyMissing : _keyringUnavailable || _vaultKeyMissing))
             {
                 throw new ServiceException(afresh ? "There is nothing to start afresh: the keyring has the key for what is kept on this computer." : "The keyring is in use already");
-            }
-
-            if (_backend is not null || _signIn is not null)
-            {
-                throw new ServiceException("Sign out first: a sign-in made without the keyring is not moved into it.");
             }
 
             _startEnded = false;
@@ -853,6 +855,13 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (_backend is not null)
         {
             throw new ServiceException("Already signed in");
+        }
+
+        // No sign-in without the vault, so without the keyring that holds its key. (The Test Drive has no account and
+        // keeps no secret: it never opens a vault.)
+        if (_provider.Kind != "test" && _vault is null)
+        {
+            throw new ServiceException(_vaultKeyMissing ? VaultKeyMissingText : _problem ?? NeedsKeyringText);
         }
 
         var cancel = new CancellationTokenSource(TimeSpan.FromMinutes(10));

@@ -23,8 +23,8 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// Kept in the vault, so encrypted: it holds item IDs and times, no names, and the ID of the account it is about. It
 /// outlives the session: a server that ends the session (any refused request does) and offers old names or versions
 /// once the user has signed in again is caught as well. It is deleted when the user signs out, and replaced when another
-/// account signs in. Without a vault (no keyring), it is kept in memory only, and a restart or a new session forgets
-/// what was seen. Recording never waits on the disk: a save follows a moment later.
+/// account signs in. (There is no sign-in without a vault: only tests make one without.) Recording never waits on the
+/// disk: a save follows a moment later.
 /// </para>
 /// </remarks>
 internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable

@@ -18,7 +18,7 @@ public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] 
 /// <remarks>
 /// <para>
 /// Kept in the vault, so encrypted: it holds no names, but a content hash can still say "this is that known file".
-/// Without a vault (no keyring), it is kept in memory only.
+/// Without a vault (the Test Drive, which has none), it is kept in memory only.
 /// </para>
 /// <para>
 /// Recording never waits on the disk: it updates memory, and a background save follows a little later (at most one
