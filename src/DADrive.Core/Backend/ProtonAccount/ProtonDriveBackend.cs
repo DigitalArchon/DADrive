@@ -323,13 +323,26 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         while (!stopping.IsCancellationRequested)
         {
             StartSessionResult? result = null;
+
+            // Each attempt with a token of its own, ended when the attempt is given up on. An attempt that was only
+            // no longer waited for went on by itself (on a network that drops packets, up to four times half a
+            // minute), and when it came through after a later one had, it started Proton's session a second time
+            // under engines that were already running: every upload and download then failed until a restart.
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+            var starting = _authentication.StartSessionAsync(attempt.Token);
             try
             {
-                result = await _authentication.StartSessionAsync(stopping).WaitAsync(AttemptLimit, stopping).ConfigureAwait(false);
+                result = await starting.WaitAsync(AttemptLimit, stopping).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested)
             {
                 return;
+            }
+            catch (TimeoutException)
+            {
+                await attempt.CancelAsync().ConfigureAwait(false);
+                _ = starting.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                _logger.LogInformation("Resuming the Proton session was given up on after {Limit} s; it is tried again", (int)AttemptLimit.TotalSeconds);
             }
             catch (Exception ex)
             {
