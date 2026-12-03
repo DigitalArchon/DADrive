@@ -236,12 +236,18 @@ as **Unreadable item**, without a name (see [Held items](#held-items)).
 
 **Several items at once.** Hold Ctrl and click to add items to the selection, or Shift and
 click for a run of them, as in a file manager; the page says how many are selected. **Move…**
-and **Move to trash** then act on all of them after one question that says how many, one
-after another, saying how far they have got; they can be stopped part-way, and if some could
-not be done the page says how many, and why the first. **Download…** with several selected
+and **Move to trash** then act on all of them after one question that says how many and
+names the first three, one after another, saying how far they have got; they can be stopped
+part-way, and if some could not be done the page says how many, and why the first. A
+selection lasts as long as the list it was made in: reading the folder again, opening
+another page or going to the trash clears it. **Download…** with several selected
 asks for a folder and saves each item into it under its own name, files and folders alike. A
 new name and a file's versions are for one item. In the trash, **Restore** and **Delete for
 good…** work on several the same way.
+
+**Move…** shows your Drive's folders. Click a folder to choose it, or double-click to go
+into it; the button names the folder the items will go to ("Move to …"), so that a folder
+you clicked is never mistaken for the one above it.
 
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and

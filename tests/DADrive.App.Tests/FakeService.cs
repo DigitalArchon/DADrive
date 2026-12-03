@@ -99,6 +99,11 @@ internal sealed class FakeService : IServiceClient
     public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null)
     {
         Calls.Add((method, parameters));
+        if (parameters is null && Refusals.TryGetValue((method, string.Empty), out var refused))
+        {
+            return Task.FromException<T?>(new ServiceException(refused));
+        }
+
         object? result = method switch
         {
             Methods.DriveRoot => "root",

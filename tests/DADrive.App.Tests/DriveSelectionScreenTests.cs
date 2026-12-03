@@ -70,7 +70,7 @@ public sealed class DriveSelectionScreenTests
         // To the trash: asked once, for all of them by their number; a yes sends one request for each.
         drive.SetSelection([Item("Budget 2026.ods"), Item("notes.md"), Item("Music")]);
         drive.StartTrashCommand.Execute(null);
-        Assert.Equal("Move these 3 items to your Drive's trash? They can be restored from there. Those in a synced folder are also moved to this computer's Trash.", drive.TrashQuestion);
+        Assert.Equal("Move these 3 items to your Drive's trash: \"Budget 2026.ods\", \"notes.md\" and \"Music\"? They can be restored from there. Those in a synced folder are also moved to this computer's Trash.", drive.TrashQuestion);
         Headless.Settle();
         Headless.Screenshot(window, "10j-drive-several-to-trash");
         Assert.Empty(Sent(service, Methods.TrashDriveItem));
@@ -91,15 +91,17 @@ public sealed class DriveSelectionScreenTests
         Assert.Equal(3, Sent(service, Methods.TrashDriveItem).Count);
         Assert.Equal("1 of 3 items were not moved to the trash. The first, \"Documents\": That Drive folder is synced with /home/jamie/Documents on this computer. To throw it away, take the folder off the list of sync folders first (Folders page).", model.Message);
 
-        // Moved: into the folder shown in the picker, each by its own request.
+        // Moved: into the folder gone into in the picker, each by its own request; the button says where to.
         service.Calls.Clear();
         drive.SetSelection([Item("Budget 2026.ods"), Item("notes.md")]);
         await drive.StartMoveCommand.ExecuteAsync(null);
-        Assert.Equal("Move these 2 items to:", drive.MoveHeading);
+        Assert.Equal("Move these 2 items (\"Budget 2026.ods\" and \"notes.md\") to:", drive.MoveHeading);
+        Assert.Equal("Move to \"My files\"", drive.MoveHereText);
         await drive.MovePicker.OpenCommand.ExecuteAsync(drive.MovePicker.Folders.First(f => f.Name == "Documents"));
+        Assert.Equal("Move to \"Documents\"", drive.MoveHereText);
         await drive.ConfirmMoveCommand.ExecuteAsync(null);
         Assert.Equal([new MoveRequest("f1", "docs"), new MoveRequest("f3", "docs")], Sent(service, Methods.MoveDriveItem));
-        Assert.Equal("2 items moved.", model.Message);
+        Assert.Equal("2 items moved to \"Documents\".", model.Message);
 
         // Downloaded: each under its own name into the folder chosen, a file as a file and a folder with all that is in it.
         service.Calls.Clear();
@@ -118,6 +120,98 @@ public sealed class DriveSelectionScreenTests
         Assert.StartsWith("Move \"Photos\" to your Drive's trash?", drive.TrashQuestion, StringComparison.Ordinal);
         await drive.ConfirmTrashCommand.ExecuteAsync(null);
         Assert.Equal([new RemoteIdRequest("photos")], Sent(service, Methods.TrashDriveItem));
+    });
+
+    [Fact]
+    public Task A_folder_clicked_in_the_move_panel_is_where_the_items_go_and_the_button_says_so() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+
+        // "Move…" opens at the top of the Drive. A folder there is clicked once, as one clicks what one means, and
+        // not gone into: that folder is where the item goes, and the button names it. (It went to "My files".)
+        drive.Selected = drive.Items.Single(i => i.Name == "notes.md");
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Headless.Settle();
+        var list = window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Name == "MoveList");
+        var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && b.Command == drive.ConfirmMoveCommand);
+        Assert.Equal("Move to \"My files\"", button.GetVisualDescendants().OfType<TextBlock>().Single().Text);
+        list.SelectedItem = drive.MovePicker.Folders.Single(f => f.Name == "Photos");
+        Headless.Settle();
+        Assert.Equal("photos", drive.MovePicker.ChosenId);
+        Assert.Equal("Move to \"Photos\"", button.GetVisualDescendants().OfType<TextBlock>().Single().Text);
+        Headless.Screenshot(window, "10l-drive-move-folder-clicked");
+        service.Calls.Clear();
+        await drive.ConfirmMoveCommand.ExecuteAsync(null);
+        Assert.Equal([new MoveRequest("f3", "photos")], Sent(service, Methods.MoveDriveItem));
+
+        // Opened again for another item: nothing of the last move is shown or chosen, also while the top of the Drive
+        // has not answered yet, and if it never does.
+        drive.Selected = drive.Items.Single(i => i.Name == "Budget 2026.ods");
+        service.Refusals[(Methods.DriveRoot, string.Empty)] = "Not connected to the Drive yet";
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Assert.Empty(drive.MovePicker.Folders);
+        Assert.Equal("Move here", drive.MoveHereText);
+        service.Calls.Clear();
+        await drive.ConfirmMoveCommand.ExecuteAsync(null);
+        Assert.Empty(Sent(service, Methods.MoveDriveItem));
+    });
+
+    [Fact]
+    public Task What_was_selected_is_no_longer_selected_once_its_list_is_gone() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var went = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
+        service.Trash.AddRange(Enumerable.Range(0, 5).Select(i => new DriveItemInfo($"t{i}", "docs", $"scan {i}.pdf", false, 1_000, went, TrashedUtc: went.AddMinutes(-i))));
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+        Headless.Settle();
+
+        // Three items selected in the trash, in the list itself; then another page, and back.
+        var list = window.GetVisualDescendants().OfType<ListBox>().Single(l => l.Name == "ItemList");
+        foreach (var item in drive.Items.Take(3))
+        {
+            list.SelectedItems!.Add(item);
+        }
+
+        Assert.Equal(3, drive.Selection.Count);
+        Assert.True(drive.CanActOnTrashed);
+        model.SelectedPage = model.Pages.First(p => p != drive);
+        Headless.Settle();
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        Headless.Settle();
+
+        // The list is read anew and nothing in it is selected: nothing is said to be, and nothing can be done to
+        // "the three". (They stayed selected, unseen, with "Delete for good…" live for them.)
+        Assert.True(drive.InTrash);
+        Assert.Empty(drive.Selection);
+        Assert.Equal(string.Empty, drive.SelectionText);
+        Assert.False(drive.CanActOnTrashed);
+        drive.StartDeleteCommand.Execute(null);
+        Assert.False(drive.IsConfirmingDelete);
+        service.Calls.Clear();
+        await drive.RestoreFromTrashCommand.ExecuteAsync(null);
+        Assert.Empty(Sent(service, Methods.RestoreFromTrash));
+
+        // The same in a folder, and for a list read again in place.
+        await drive.LeaveTrashCommand.ExecuteAsync(null);
+        drive.SetSelection([drive.Items[0], drive.Items[1]]);
+        Assert.True(drive.HasSelection);
+        await drive.RefreshCommand.ExecuteAsync(null);
+        Assert.Empty(drive.Selection);
+        Assert.False(drive.HasSelection || drive.CanDownload || drive.SelectedCanMove);
+
+        // Signed out: nothing of the account before stays selected.
+        drive.SetSelection([drive.Items[0], drive.Items[1]]);
+        drive.Update(FakeService.SignedOut());
+        Assert.Empty(drive.Selection);
     });
 
     [Fact]
@@ -207,7 +301,7 @@ public sealed class DriveSelectionScreenTests
         // Deleted for good: one question that says how many, and a yes for those it named.
         drive.SetSelection([drive.Items[0], drive.Items[2]]);
         drive.StartDeleteCommand.Execute(null);
-        Assert.StartsWith("Delete these 2 items for good, folders with everything in them? This cannot be undone", drive.DeleteQuestion, StringComparison.Ordinal);
+        Assert.StartsWith("Delete these 2 items for good, folders with everything in them: \"scan 2.pdf\" and \"scan 4.pdf\"? This cannot be undone", drive.DeleteQuestion, StringComparison.Ordinal);
         Headless.Settle();
         Headless.Screenshot(window, "10k-drive-trash-several-delete");
         Assert.Empty(Sent(service, Methods.DeleteFromTrash));

@@ -48,6 +48,16 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
     public async Task StartAsync()
     {
+        // Nothing of the last use is shown while the top of the Drive is asked for, or if that fails: what it showed
+        // was where the last items went, with the button to move there live.
+        _loading?.Cancel();
+        Path.Clear();
+        Folders.Clear();
+        Selected = null;
+        OnPropertyChanged(nameof(CurrentId));
+        OnPropertyChanged(nameof(CurrentName));
+        OnPropertyChanged(nameof(ChosenId));
+        OnPropertyChanged(nameof(ChosenName));
         try
         {
             var root = await service.CallAsync<string>(Methods.DriveRoot);

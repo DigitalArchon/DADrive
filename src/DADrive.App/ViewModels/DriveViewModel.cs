@@ -160,6 +160,8 @@ public sealed partial class DriveViewModel : PageViewModel
         : base(service, report)
     {
         MovePicker = new RemoteFolderPickerViewModel(service, report);
+        MovePicker.PropertyChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
+        MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
     }
 
     public override string Title => "Drive";
@@ -352,7 +354,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public string DeleteQuestion => Target switch
     {
         null => string.Empty,
-        _ when _targets.Count > 1 => $"Delete these {_targets.Count:N0} items for good, folders with everything in them? This cannot be undone: they are gone from your Drive, with every earlier version of them, and Proton cannot bring them back.",
+        _ when _targets.Count > 1 => $"Delete these {_targets.Count:N0} items for good, folders with everything in them: {Named(_targets)}? This cannot be undone: they are gone from your Drive, with every earlier version of them, and Proton cannot bring them back.",
         { IsHeld: true } => "Delete this item for good? It cannot be read on this computer, so DA Drive cannot say what it is. This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
         { IsFolder: true } item => $"Delete the folder \"{DisplayText.Safe(item.Name)}\" for good, with everything in it? This cannot be undone: it is gone from your Drive, with every earlier version of its files, and Proton cannot bring it back.",
         var item => $"Delete \"{DisplayText.Safe(item.Name)}\" for good? This cannot be undone: it is gone from your Drive, with every earlier version of it, and Proton cannot bring it back.",
@@ -408,15 +410,31 @@ public sealed partial class DriveViewModel : PageViewModel
     public string TrashQuestion => Target switch
     {
         null => string.Empty,
-        _ when _targets.Count > 1 => $"Move these {_targets.Count:N0} items to your Drive's trash? They can be restored from there. Those in a synced folder are also moved to this computer's Trash.",
+        _ when _targets.Count > 1 => $"Move these {_targets.Count:N0} items to your Drive's trash: {Named(_targets)}? They can be restored from there. Those in a synced folder are also moved to this computer's Trash.",
         { IsNotOurs: true } item => $"Move \"{DisplayText.Safe(item.Name)}\" to your Drive's trash? It can be restored from there. It was never synced, so nothing changes on your computers.",
         var item => $"Move \"{DisplayText.Safe(item.Name)}\" to your Drive's trash? It can be restored from there. If it is in a synced folder, it is also moved to this computer's Trash.",
     };
 
+    /// <summary>The first few of the items a question is about, by name, so that it says which it means and not only how many.</summary>
+    private static string Named(IReadOnlyList<DriveItemViewModel> items)
+    {
+        const int Shown = 3;
+        var names = items.Take(Shown).Select(item => item.IsHeld ? "an item that cannot be read" : $"\"{DisplayText.Safe(item.Name)}\"").ToList();
+
+        return items.Count > Shown
+            ? $"{string.Join(", ", names)} and {Counted(items.Count - Shown, "other")}"
+            : $"{string.Join(", ", names.SkipLast(1))} and {names[^1]}";
+    }
+
+    /// <summary>What "Move here" will do, said on the button: the folder clicked in the list is where the items go, not the folder the list is of.</summary>
+    public string MoveHereText => MovePicker.Path.Count == 0
+        ? "Move here"
+        : $"Move to \"{DisplayText.Safe(MovePicker is { IsAtTop: true, HasChosenInList: false } ? "My files" : MovePicker.ChosenName)}\"";
+
     public string MoveHeading => Target switch
     {
         null => "Move to:",
-        _ when _targets.Count > 1 => $"Move these {_targets.Count:N0} items to:",
+        _ when _targets.Count > 1 => $"Move these {_targets.Count:N0} items ({Named(_targets)}) to:",
         { IsNotEncrypted: true } item => $"Move \"{DisplayText.Safe(item.Name)}\" out of the encrypted folder, as it is, to a folder that is not encrypted:",
         var item => $"Move \"{DisplayText.Safe(item.Name)}\" to:",
     };
@@ -522,7 +540,7 @@ public sealed partial class DriveViewModel : PageViewModel
             _deleting?.Cancel();
             Path.Clear();
             Items.Clear();
-            Selected = null;
+            SetSelection([]);
             InTrash = false;
             CancelMode();
         }
@@ -1130,13 +1148,21 @@ public sealed partial class DriveViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
-        // Into the folder shown in the picker when "Move here" was pressed, for every one of them.
-        var into = MovePicker.CurrentId;
+        // Into the folder the button named when it was pressed, for every one of them: the folder clicked in the list,
+        // or else the folder the list is of. (It was the latter whatever was clicked: a folder clicked once and not
+        // gone into had the items moved to the folder above it.)
+        var into = MovePicker.ChosenId;
+        if (into.Length == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var where = MovePicker is { IsAtTop: true, HasChosenInList: false } ? "My files" : MovePicker.ChosenName;
 
         return ForEachAsync(
             _targets,
             "Moving…",
-            "moved",
+            $"moved to \"{DisplayText.Safe(where)}\"",
             item => Service.CallAsync(item.IsNotEncrypted ? Methods.MoveNotEncryptedOut : Methods.MoveDriveItem, new MoveRequest(item.Info.Id, into), ChangeLimit));
     }
 
@@ -1263,7 +1289,10 @@ public sealed partial class DriveViewModel : PageViewModel
         LoadingText = reading;
         OnPropertyChanged(nameof(CurrentId));
         Items.Clear();
-        Selected = null;
+
+        // What was selected was selected in the list that is gone: several items too (which "the one selected" being
+        // none already says nothing of). They stayed selected, unseen, with every button for them live.
+        SetSelection([]);
         _trashedPlaces.Clear();
         OnPropertyChanged(nameof(CanEmptyTrash));
 
