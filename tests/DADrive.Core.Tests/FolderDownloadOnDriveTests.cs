@@ -93,6 +93,52 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task A_folder_download_stopped_from_the_Drive_page_says_where_what_had_arrived_is_and_fetches_no_more()
+    {
+        await using var a = await A.StartServiceAsync();
+        var top = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Films", Ct);
+        var sources = Directory.CreateDirectory(A.Folder.Combine("sources")).FullName;
+        var uploads = new List<int>();
+        for (var i = 0; i < 6; i++)
+        {
+            await File.WriteAllTextAsync(Path.Combine(sources, $"film {i}.mkv"), $"film {i}", Ct);
+            uploads.Add(a.StartUpload(Path.Combine(sources, $"film {i}.mkv"), top));
+        }
+
+        foreach (var upload in uploads)
+        {
+            Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, upload)).Status);
+        }
+
+        // The Drive sends the content of two files, and keeps the others waiting.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        A.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
+        var downloads = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
+        var part = Path.Combine(downloads, "Films.part");
+        var download = a.StartDownloadFolder(top, "Films", downloads);
+        await A.WaitUntilAsync(() => Directory.Exists(part) && Directory.GetFiles(part, "film *").Length == 2 && Volatile.Read(ref sent) > 2, "two files arrived, and a third asked for");
+
+        // Stopped, as "Cancel" on its line does: it shows as stopped at once, and then says where what had arrived is.
+        a.CancelTransfer(download);
+        Assert.Equal(ActivityStatus.Cancelled, a.GetState().Transfers.Single(t => t.Id == download).Status);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == download).Error is not null, "the stopped download saying where what had arrived is");
+        var stopped = a.GetState().Transfers.Single(t => t.Id == download);
+        Assert.Equal((ActivityStatus.Cancelled, "What had arrived is in \"Films.part\", in the folder you chose."), (stopped.Status, stopped.Error));
+
+        // Whatever the Drive sends after that is not written: the two that arrived, whole, and no half file.
+        var askedFor = Volatile.Read(ref sent);
+        A.Proton.HoldAnswer = null;
+        release.SetResult();
+        await A.WaitUntilAsync(() => Directory.GetFiles(part, ".~*").Length == 0, "no half file left");
+        Assert.Equal(2, Directory.GetFiles(part).Length);
+        Assert.All(Directory.GetFiles(part), file => Assert.Equal(Path.GetFileNameWithoutExtension(file), File.ReadAllText(file)));
+        Assert.False(Directory.Exists(Path.Combine(downloads, "Films")));
+        Assert.InRange(askedFor, 3, 2 + Backend.FolderDownload.FilesAtOnce);
+        Assert.Equal(askedFor, Volatile.Read(ref sent));
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task An_encrypted_folder_is_downloaded_in_plain_where_its_code_is_and_not_at_all_where_it_is_not()
     {

@@ -2087,7 +2087,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
-                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled, Error = stoppedNote?.Invoke() } : t);
+                // Shown as stopped already, if it was stopped from the Drive page: what there is to say of it is added.
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Cancelled, Error = t.Error ?? stoppedNote?.Invoke() } : t);
             }
             catch (Exception ex)
             {
