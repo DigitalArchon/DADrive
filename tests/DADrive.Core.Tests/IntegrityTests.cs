@@ -97,7 +97,7 @@ public sealed class IntegrityTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().DamagedFiles?.Any(d => d.Path == thesis) == true, "the damage reported");
         var state = service.GetState();
         var damaged = Assert.Single(state.DamagedFiles!);
-        Assert.Contains("without the file being edited", damaged.Problem, StringComparison.Ordinal);
+        Assert.Contains("changed while its size and time stayed as they were", damaged.Problem, StringComparison.Ordinal);
         Assert.Equal(OverallStatus.NeedsAttention, state.Status);
 
         // The Drive keeps the good copy: nothing was uploaded.
