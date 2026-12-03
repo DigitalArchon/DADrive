@@ -118,8 +118,12 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   accepted is put into the change feed again as the item is now (`ReleaseAsync`, the same way
   held items are rechecked), and the engine takes it up through every check. It stays on a
   saved list until the gate has seen the item pass (or held it again), and is passed on again
-  every five minutes and at start until then, for an hour at most: a fetch that fails, or a
-  stop before the next poll, does not lose it.
+  every five minutes and at start until then. It is given up only after it was put before
+  the engine twelve times and an hour has passed since the first: a go in which the Drive
+  could not be asked about the item is not counted, so an hour offline, a fetch that fails,
+  or a stop before the next poll does not lose it. A change made on this computer's own Drive
+  page that the change feed told of before it was recorded (and that was held for that
+  moment) is put on the same list when it is recorded.
 - **A newly held change** has the other computers' records read again some seconds later (twice
   the write delay and the read delay: time for the computer that made it to have written its
   record), whether or not the change feed shows a record file written: a computer that began

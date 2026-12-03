@@ -389,6 +389,7 @@ internal sealed class ChangeRecords
 
     private void RecordOwn(string id, ObservedItem seen, byte[]? sha256)
     {
+        bool passOn;
         lock (_lock)
         {
             _ids[seen.Item] = id;
@@ -402,11 +403,29 @@ internal sealed class ChangeRecords
             // Once a DA Drive has recorded an item, how it was found at the start says nothing more about it: when the
             // record of its removal is later dropped, the item is one no DA Drive knows of, not one "as found".
             _starting.Remove(seen.Item);
-            Release(seen.Item);
+
+            // Held meanwhile: the change feed told of this very change before it was recorded here (a change made on
+            // the Drive page is recorded when the Drive's answer is back, and the feed can be read in between). The
+            // gate held it and dropped the feed's entry, so the engine has not been shown it: it is passed on again,
+            // as a change accepted or vouched for is. Without that it never reached the sync folder.
+            passOn = _held.Remove(seen.Item);
+            if (passOn)
+            {
+                _releasing[seen.Item] = (id, seen.Removed);
+            }
+        }
+
+        if (passOn)
+        {
+            HeldChanged?.Invoke(this, EventArgs.Empty);
+            ReleaseWanted?.Invoke(this, EventArgs.Empty);
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>A change was put among those to be passed on to the sync engine, by other than an answer of the user's: whoever passes them on is asked to.</summary>
+    public event EventHandler? ReleaseWanted;
 
     // --- Deciding.
 

@@ -224,5 +224,7 @@ public interface IDriveBackend : IAsyncDisposable
     /// Has the sync engines take these items up again, each as it is on the Drive now (or as gone, for one removed): for
     /// changes that were held and have since been recorded by a DA Drive, or accepted by the user.
     /// </summary>
-    Task ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken) => Task.CompletedTask;
+    /// <returns>The items that were put before the engines again; one the Drive could not be asked about is not among them.</returns>
+    Task<IReadOnlyList<string>> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<string>>([.. items.Select(item => item.Id)]);
 }

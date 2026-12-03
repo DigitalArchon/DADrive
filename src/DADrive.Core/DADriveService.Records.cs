@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 using DADrive.Core.Backend;
 using DADrive.Core.Configuration;
@@ -37,8 +38,16 @@ public sealed partial class DADriveService
     /// <summary>Which problem is shown when there are several: tampering first.</summary>
     private static readonly string[] RecordsProblemOrder = ["altered", "replayed", "kept", "folder", "written", "starting"];
 
-    /// <summary>How many times a change is passed on to the engines before DA Drive stops trying (the item's next change, or its folder's next listing, takes it up).</summary>
+    /// <summary>
+    /// How many times a change is passed on to the engines, and for how long at least, before DA Drive stops trying
+    /// (the item's next change, or its folder's next listing, takes it up). Only goes in which the Drive answered
+    /// count: counted by calls alone, an hour offline after an accept, or a dozen accepts in a row while the Drive
+    /// could not be reached, gave up a change that was accepted, recorded for the others, and never applied here.
+    /// </summary>
     private const int ReleaseAttemptsAtMost = 12;
+
+    /// <inheritdoc cref="ReleaseAttemptsAtMost"/>
+    internal TimeSpan ReleaseTriedFor { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>The change records in use; null while they are off. Every layer looks it up at each use.</summary>
     private ChangeRecords? _records;
@@ -53,7 +62,7 @@ public sealed partial class DADriveService
     /// <summary>Other computers' record files that did not check out, and those put back older, by name, until each reads right again.</summary>
     private readonly HashSet<string> _recordsAltered = new(StringComparer.Ordinal);
     private readonly HashSet<string> _recordsReplayed = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _releaseAttempts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Answered, long Since)> _releaseAttempts = new(StringComparer.Ordinal);
     private readonly Lock _recordsSaveOrder = new();
     private long _recordsSaveAsked;
     private long _recordsSaveDone;
@@ -129,6 +138,7 @@ public sealed partial class DADriveService
 
         records.Changed -= OnRecordsChanged;
         records.HeldChanged -= OnRecordsHeldChanged;
+        records.ReleaseWanted -= OnRecordsReleaseWanted;
         ForgetRecords();
         OnChanged();
 
@@ -148,6 +158,7 @@ public sealed partial class DADriveService
             SaveRecords();
             records.Changed -= OnRecordsChanged;
             records.HeldChanged -= OnRecordsHeldChanged;
+            records.ReleaseWanted -= OnRecordsReleaseWanted;
         }
 
         lock (_lock)
@@ -286,6 +297,7 @@ public sealed partial class DADriveService
 
             records.Changed += OnRecordsChanged;
             records.HeldChanged += OnRecordsHeldChanged;
+            records.ReleaseWanted += OnRecordsReleaseWanted;
             _ = ReadStartingPointAsync(records, backend, [.. _folders.Folders], turningOn: true);
         }
         finally
@@ -492,6 +504,7 @@ public sealed partial class DADriveService
 
             records.Changed += OnRecordsChanged;
             records.HeldChanged += OnRecordsHeldChanged;
+            records.ReleaseWanted += OnRecordsReleaseWanted;
             if (unstarted.Count > 0)
             {
                 _ = ReadStartingPointAsync(records, backend, unstarted, turningOn: false);
@@ -558,6 +571,25 @@ public sealed partial class DADriveService
         lock (_lock)
         {
             return _records is not null && !_recordsLearning.Contains(folderId) ? _records : null;
+        }
+    }
+
+    /// <summary>An own change that was held before it was recorded is to be shown to the engines again: now, not at the next regular go.</summary>
+    private void OnRecordsReleaseWanted(object? sender, EventArgs e)
+    {
+        if (sender is ChangeRecords records && records == _records)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await ReleasePendingAsync(records, _stopping.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Stopping: it is on the saved list, and passed on at the next start.
+                }
+            });
         }
     }
 
@@ -1093,6 +1125,7 @@ public sealed partial class DADriveService
     private async Task ReleasePendingAsync(ChangeRecords records, CancellationToken cancellationToken)
     {
         var pending = records.PendingReleases;
+        var passedOn = await ReleaseAsync(pending, cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
             foreach (var gone in _releaseAttempts.Keys.Except(pending.Select(p => p.Id)).ToList())
@@ -1100,38 +1133,42 @@ public sealed partial class DADriveService
                 _releaseAttempts.Remove(gone);
             }
 
-            foreach (var (id, _) in pending)
+            // Only what was put before the engines counts as tried: an item the Drive could not be asked about was not.
+            foreach (var id in passedOn)
             {
-                var attempts = _releaseAttempts.GetValueOrDefault(id) + 1;
-                _releaseAttempts[id] = attempts;
-                if (attempts > ReleaseAttemptsAtMost)
+                var (attempts, since) = _releaseAttempts.TryGetValue(id, out var tried) ? tried : (0, Stopwatch.GetTimestamp());
+                _releaseAttempts[id] = (++attempts, since);
+                if (attempts > ReleaseAttemptsAtMost && Stopwatch.GetElapsedTime(since) > ReleaseTriedFor)
                 {
                     records.ForgetRelease(id);
                     _releaseAttempts.Remove(id);
                 }
             }
         }
-
-        await ReleaseAsync(records.PendingReleases, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
+    /// <returns>The items that were put before the engines again; none where the Drive could not be reached.</returns>
+    private async Task<IReadOnlyList<string>> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
     {
         if (items.Count == 0 || _backend is not { } backend)
         {
-            return;
+            return [];
         }
 
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(RecordsTransferLimit);
-            await backend.ReleaseAsync(items, limit.Token).ConfigureAwait(false);
+            var passedOn = await backend.ReleaseAsync(items, limit.Token).ConfigureAwait(false);
             SyncNow();
+
+            return passedOn;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Held changes could not be passed on: {ExceptionType}", ex.GetType().Name);
+
+            return [];
         }
     }
 

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Text;
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// A change the user accepted is passed on to the sync engine until it has arrived, also when the Drive could not be
+/// reached while it was accepted: a go in which the Drive did not answer is not counted as a try.
+/// </summary>
+public sealed class ChangeRecordsPassedOnTests : ChangeRecordsSyncBase
+{
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task Changes_accepted_one_after_another_while_the_Drive_cannot_be_reached_all_arrive_once_it_can()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+
+        // Fourteen files made in the web app: none recorded by a DA Drive, all held.
+        using var key = A.Proton.UnlockedAddressKey();
+        var planted = Enumerable.Range(0, 14)
+            .Select(i => ServerCrypto.PlantFile(Server, remote, $"scan {i:00}.pdf", Encoding.UTF8.GetBytes($"scan {i}"), key, FakeProton.Email))
+            .ToList();
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 14, "all fourteen held");
+
+        // The Drive stops answering for single items (the connection dropped), and the user goes down the list
+        // accepting them one by one. Each accept tries to pass on everything accepted so far, and cannot.
+        var failing = true;
+        A.Proton.AnswerWith = request =>
+            Volatile.Read(ref failing) && request.Method == HttpMethod.Get && planted.Any(p => request.RequestUri!.AbsolutePath.EndsWith("/links/" + p.Id, StringComparison.Ordinal))
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+                {
+                    // An answer that is not tried again by Proton's client, so that each go ends at once.
+                    Content = new StringContent("""{"Code":2000,"Error":"not now"}""", Encoding.UTF8, "application/json"),
+                }
+                : null;
+        foreach (var file in planted.Take(13))
+        {
+            await a.AcceptHeldChangeAsync(file.Id, a.GetState().Records!.HeldChanges.Single(h => h.Id == file.Id).Token, Ct);
+        }
+
+        Assert.Equal(1, a.GetState().Records!.HeldChangeCount);
+        Assert.Empty(Directory.EnumerateFiles(local, "scan *"));
+
+        // It answers again, and the last one is accepted: every one of them arrives. (The first of them had by then
+        // been "tried" thirteen times without the Drive once answering, which counted as trying, and was given up.)
+        Volatile.Write(ref failing, false);
+        var last = planted[^1];
+        await a.AcceptHeldChangeAsync(last.Id, a.GetState().Records!.HeldChanges.Single(h => h.Id == last.Id).Token, Ct);
+        await A.WaitUntilAsync(
+            () => Directory.EnumerateFiles(local, "scan *").Count() == 14,
+            () => "all fourteen on this computer; there are: " + string.Join(", ", Directory.EnumerateFiles(local, "scan *").Select(Path.GetFileName).Order()));
+        Assert.Equal("scan 0", await File.ReadAllTextAsync(Path.Combine(local, "scan 00.pdf"), Ct));
+    }
+}

@@ -241,6 +241,40 @@ public sealed class ChangeRecordsTests
     }
 
     [Fact]
+    public void An_own_change_that_the_change_feed_told_of_before_it_was_recorded_is_passed_on_to_the_engine()
+    {
+        var records = New();
+        records.AddStarting("file", "docs", "Budget.ods", false, "v1");
+        var wanted = 0;
+        records.ReleaseWanted += (_, _) => wanted++;
+
+        // The user moves and renames the file on the Drive page. The Drive has done it and answers; before the answer
+        // is back (and the change recorded), a sync folder's reading of the change feed shows the file in its new
+        // place. No record says so yet: the gate holds it, and the feed's entry is dropped.
+        records.Hold("file", 1, Seen("file", "archive", "Budget 2025.ods", "v1"), "Budget 2025.ods");
+        Assert.Single(records.Held);
+        Assert.Empty(records.PendingReleases);
+
+        // The answer is back, and the change is recorded as this computer's own. It is no longer held, and it is among
+        // what is shown to the engine again: the engine never saw the feed's entry, and without this the move would
+        // not reach the sync folder until the folder was next listed.
+        records.RecordMoved("file", "archive", "Budget 2025.ods");
+        Assert.Empty(records.Held);
+        Assert.Equal([("file", false)], records.PendingReleases);
+        Assert.Equal(1, wanted);
+
+        // The same for a removal; and a change recorded with nothing held asks for nothing.
+        records.AddStarting("other", "docs", "old.txt", false, "v1");
+        records.Hold("other", 1, ObservedItem.Gone(IdKey.Of("other")), string.Empty);
+        records.RecordRemoved("other");
+        Assert.Contains(("other", true), records.PendingReleases);
+        Assert.Equal(2, wanted);
+        records.RecordPresent("new", "docs", "new.txt", false, "v1", ContentA);
+        Assert.Equal(2, wanted);
+        Assert.Equal(2, records.PendingReleases.Count);
+    }
+
+    [Fact]
     public void Accepting_a_change_records_it_for_the_other_computers_a_new_version_once_its_content_is_known()
     {
         var records = New();

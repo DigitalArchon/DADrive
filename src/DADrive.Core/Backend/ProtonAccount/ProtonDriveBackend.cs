@@ -262,11 +262,11 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// Puts each item, as it is now (or as gone), in the change feed's next answer, as the held items' recheck does: the
     /// engines then take it up like any change, through every check.
     /// </summary>
-    public async Task ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
     {
         if (items.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
         {
-            return;
+            return [];
         }
 
         var links = _api.Services.GetRequiredService<ILinkApiClient>();
@@ -302,6 +302,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         }
 
         feed.Recheck(VolumeId, events);
+
+        return [.. events.Select(e => e.Link!.Id)];
     }
 
     private async Task<IFileSystemClient<string>> BrowserClientAsync(CancellationToken cancellationToken)
