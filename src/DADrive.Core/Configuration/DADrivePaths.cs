@@ -31,6 +31,23 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>The running service's process ID, written as it starts: so the app can end it before it answers.</summary>
     public string ProcessIdFile => Path.Combine(RuntimeDirectory, "daemon.pid");
 
+    /// <summary>
+    /// Where the service's log files are (XDG_STATE_HOME, or ~/.local/state, then the app's own folder). Known here so
+    /// that it is never made a sync folder, or part of one: the log changes with every sync, and would go up without end.
+    /// </summary>
+    public string LogDirectory { get; init; } = DefaultLogDirectory();
+
+    public static string DefaultLogDirectory()
+    {
+        var stateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+        if (string.IsNullOrEmpty(stateHome) || !Path.IsPathRooted(stateHome))
+        {
+            stateHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
+        }
+
+        return Path.Combine(stateHome, AppFolders.Name);
+    }
+
     public static DADrivePaths FromEnvironment()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

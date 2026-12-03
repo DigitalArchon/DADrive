@@ -39,14 +39,8 @@ if (instance is null)
 // Before anything that can take long (the keyring): Quit in the app can then end this even before it answers.
 File.WriteAllText(paths.ProcessIdFile, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-var stateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-if (string.IsNullOrEmpty(stateHome) || !Path.IsPathRooted(stateHome))
-{
-    stateHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
-}
-
 // The detailed log (Settings) goes to a file of its own, deleted when it is turned off.
-using var log = new FileLoggerProvider(Path.Combine(stateHome, AppFolders.Name, "daemon.log"), Path.Combine(stateHome, AppFolders.Name, "daemon-detailed.log"));
+using var log = new FileLoggerProvider(Path.Combine(paths.LogDirectory, "daemon.log"), Path.Combine(paths.LogDirectory, "daemon-detailed.log"));
 var logger = log.CreateLogger("Daemon");
 
 var backendKind = Environment.GetEnvironmentVariable("DADRIVE_BACKEND") ?? "proton";

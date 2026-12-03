@@ -28,7 +28,7 @@ internal sealed class ServiceFixture : IAsyncDisposable
     {
         // A socket path must be short (108 bytes), so the runtime folder goes in /tmp.
         RuntimeDirectory = Path.Combine(Path.GetTempPath(), "stw-" + Guid.NewGuid().ToString("N")[..10]);
-        Paths = new DADrivePaths(_folder.Combine("config"), _folder.Combine("data"), RuntimeDirectory);
+        Paths = new DADrivePaths(_folder.Combine("config"), _folder.Combine("data"), RuntimeDirectory) { LogDirectory = _folder.Combine("state", "dadrive") };
         TrashPath = _folder.Combine("Trash");
         Home = _folder.Combine("home");
         Directory.CreateDirectory(Home);

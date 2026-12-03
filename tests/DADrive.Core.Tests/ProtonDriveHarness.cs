@@ -43,7 +43,7 @@ internal sealed class ProtonDriveHarness : IDisposable
     /// <summary>The desktop keyring, kept across restarts of the service (it holds the vault's key).</summary>
     public MemoryKeyring Keyring { get; } = new();
 
-    public DADrivePaths Paths => new(Folder.Combine("config"), Folder.Combine("data"), _runtime);
+    public DADrivePaths Paths => new(Folder.Combine("config"), Folder.Combine("data"), _runtime) { LogDirectory = Folder.Combine("state", "dadrive") };
 
     /// <summary>The integrity check's timings; by default it never starts during a test.</summary>
     public Integrity.IntegrityCheckOptions Integrity { get; set; } = new() { StartDelay = TimeSpan.FromDays(1) };

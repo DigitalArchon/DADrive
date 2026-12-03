@@ -1995,9 +1995,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             return "That folder holds too much that should not be synced. Choose a folder inside it.";
         }
 
-        if (IsSameOrInside(path, _paths.DataDirectory) || IsSameOrInside(_paths.DataDirectory, path) || IsSameOrInside(path, _paths.ConfigDirectory))
+        // DA Drive's own folders, in neither direction: not one of them, not inside one, and not a folder that holds
+        // one. (Its settings folder was refused only from inside: "~/.config" as a sync folder was taken, and each
+        // computer's list of sync folders and its settings, the limit on removals among them, then came from the
+        // other. Its log folder was not looked at: a log that changes with every sync goes up without end.)
+        foreach (var own in (string[])[_paths.DataDirectory, _paths.ConfigDirectory, _paths.LogDirectory])
         {
-            return "That folder holds DA Drive's own records and cannot be synced.";
+            if (Overlap(path, own))
+            {
+                return "That folder is, holds or is inside one of DA Drive's own folders (its settings, its records or its log) and cannot be synced.";
+            }
         }
 
         if (path.Split('/').Any(part => part is ".Trash" || part.StartsWith(".Trash-", StringComparison.Ordinal)) || IsSameOrInside(path, Path.Combine(home, ".local", "share", "Trash")))
@@ -2007,7 +2014,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         foreach (var other in _folders.Folders)
         {
-            if (IsSameOrInside(path, other.LocalPath) || IsSameOrInside(other.LocalPath, path))
+            if (Overlap(path, other.LocalPath))
             {
                 return $"That folder overlaps one that is already synced ({other.LocalPath}).";
             }
@@ -2033,6 +2040,31 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         static bool IsSameOrInside(string path, string folder) =>
             path == folder || path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "/", StringComparison.Ordinal);
+
+        // By how the paths are written, and by what the folders are: a folder reached through a link somewhere above
+        // it ("~/Documents" leading to "/data/Documents") is the same folder under another path, and went past every
+        // comparison of texts.
+        static bool Overlap(string one, string other) =>
+            IsSameOrInside(one, other) || IsSameOrInside(other, one) || IsInsideByIdentity(one, other) || IsInsideByIdentity(other, one);
+
+        // Whether a folder is the other, or lies in it, going up from it folder by folder and asking each what it is.
+        static bool IsInsideByIdentity(string inner, string outer)
+        {
+            if (!LinuxRootInspector.TryIdentify(outer, out var target))
+            {
+                return false;
+            }
+
+            for (var at = Path.TrimEndingDirectorySeparator(inner); !string.IsNullOrEmpty(at) && at != "/"; at = Path.GetDirectoryName(at))
+            {
+                if (LinuxRootInspector.TryIdentify(at, out var here) && here.FolderId == target.FolderId && here.FileSystemId == target.FileSystemId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     private IDriveBrowser Browser()
