@@ -993,9 +993,11 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
 
         // Moved back from the Drive page, as the card says: synced again, and what was put there comes down in plain.
         await a.MoveDriveItemAsync(folder.RemoteFolderId, a.DriveRoot(), Ct);
-        await A.WaitUntilAsync(() => File.Exists(Path.Combine(aLocal, "Inner", "from B with the code.txt")), "synced again, with what was put there meanwhile");
+        // Both files that were put there, whichever comes down first: one being here says nothing of the other yet.
+        await A.WaitUntilAsync(
+            () => File.Exists(Path.Combine(aLocal, "Inner", "from B with the code.txt")) && File.Exists(Path.Combine(aLocal, "from the page.txt")),
+            "synced again, with what was put there meanwhile");
         Assert.Equal(Secret + "from B with the code.txt", await File.ReadAllTextAsync(Path.Combine(aLocal, "Inner", "from B with the code.txt"), Ct));
-        Assert.True(File.Exists(Path.Combine(aLocal, "from the page.txt")));
     }
 
     [Fact]
