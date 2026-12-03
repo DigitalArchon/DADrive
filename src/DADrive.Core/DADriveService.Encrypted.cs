@@ -226,7 +226,7 @@ public sealed partial class DADriveService
 
             try
             {
-                return await RegisterEncryptedAsync(localPath, root, remoteId, name, key).ConfigureAwait(false);
+                return await RegisterEncryptedAsync(localPath, root, remoteId, name, key, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteId))
             {
@@ -310,7 +310,7 @@ public sealed partial class DADriveService
             Keep(remoteFolderId, key, header);
             try
             {
-                return await RegisterEncryptedAsync(localPath, root, remoteFolderId, remoteFolderName, key).ConfigureAwait(false);
+                return await RegisterEncryptedAsync(localPath, root, remoteFolderId, remoteFolderName, key, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception) when (!_folders.Folders.Any(f => f.RemoteFolderId == remoteFolderId))
             {
@@ -814,19 +814,17 @@ public sealed partial class DADriveService
         }
     }
 
-    private async Task<FolderInfo> RegisterEncryptedAsync(string localPath, SyncRootIdentity root, string remoteFolderId, string remoteFolderName, FolderKey key)
+    /// <param name="cancellationToken">The request's: given up before the folder is saved, nothing is saved; given up while it starts, it is taken off the list again.</param>
+    private async Task<FolderInfo> RegisterEncryptedAsync(string localPath, SyncRootIdentity root, string remoteFolderId, string remoteFolderName, FolderKey key, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var id = FirstUnusedFolderId(_folders.NextId);
         var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId, Encrypted: true, EncryptedFolderId: key.IdText);
         SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
         _foldersNotice = null;
         StartRecordsForNewFolder(folder);
 
-        // Saved: it starts, whether the app that asked is still waiting or not.
-        await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
-        OnChanged();
-
-        return GetState().Folders.Single(f => f.Id == folder.Id);
+        return await StartNewFolderAsync(folder, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Where an encrypted sync folder's Drive folder is: an encrypted folder is a folder at the top of the Drive.</summary>

@@ -762,9 +762,32 @@ public sealed class ScreenTests
         Assert.Contains("merged", model.Folders.PreviewText);
         Headless.Screenshot(window, "08-add-folder-step3");
 
+        // "Start syncing", and while the service is at it (it reads both folders first), Cancel: the request is given
+        // up, so that the service does not add the folder after all, and nothing is said of a failure. (Cancel only
+        // hid the wizard: the folder turned up later, and the two trees were merged.)
+        service.Held[Methods.AddFolder] = new TaskCompletionSource();
+        var adding = model.Folders.AddCommand.ExecuteAsync(null);
+        Assert.True(model.Folders.IsBusy && model.Folders.IsAdding);
+        Assert.Empty(service.GivenUp);
+        model.Message = null;
+        model.Folders.CancelAddingCommand.Execute(null);
+        Headless.Settle();
+        Assert.True(adding.IsCompleted);
+        Assert.Equal([Methods.AddFolder], service.GivenUp);
+        Assert.False(model.Folders.IsAdding || model.Folders.IsBusy);
+        Assert.Null(model.Message);
+
+        // Asked for again and left alone, it is added.
+        service.Held.Clear();
+        model.Folders.StartAddingCommand.Execute(null);
+        model.Folders.LocalPath = "/home/jamie/Projects";
+        await model.Folders.NextCommand.ExecuteAsync(null);
+        await model.Folders.Picker.OpenCommand.ExecuteAsync(model.Folders.Picker.Folders[0]);
+        await model.Folders.NextCommand.ExecuteAsync(null);
         await model.Folders.AddCommand.ExecuteAsync(null);
         Assert.Equal((Methods.AddFolder, (object?)new FolderRequest("/home/jamie/Projects", "docs", "Documents")), service.Calls[^1]);
         Assert.False(model.Folders.IsAdding);
+        Assert.Single(service.GivenUp);
 
         model.Folders.Folders[0].AskToRemoveCommand.Execute(null);
         Headless.Screenshot(window, "09-stop-syncing-confirmation");
@@ -1234,9 +1257,9 @@ public sealed class ScreenTests
 
         public Task ConnectAsync() => Task.CompletedTask;
 
-        public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null) => throw new ServiceException("That name cannot be used");
+        public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => throw new ServiceException("That name cannot be used");
 
-        public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null) => throw new ServiceException("That name cannot be used");
+        public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default) => throw new ServiceException("That name cannot be used");
 
         public Task QuitServiceAsync() => Task.CompletedTask;
     }

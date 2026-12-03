@@ -99,6 +99,34 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Engine starts that overran their time and have not come back from the disk yet, by sync folder.</summary>
     private readonly Dictionary<int, Task<PreparedEngine>> _stillStarting = [];
 
+    /// <summary>
+    /// For each engine start that is out: what ends it when the folder is no longer to be started (paused, removed,
+    /// signed out, the clocks apart). A start can be at the comparison before a first sync for hours; without this it
+    /// went on reading files and asking the Drive after the folder was paused or removed, and then started an engine
+    /// for it. Under the lock.
+    /// </summary>
+    private readonly Dictionary<int, CancellationTokenSource> _starts = [];
+
+    /// <summary>Ends the start of a folder's engine that is still out, if one is: nothing of it is used.</summary>
+    private void CancelStart(int folderId)
+    {
+        CancellationTokenSource? start;
+        lock (_lock)
+        {
+            _starts.TryGetValue(folderId, out start);
+        }
+
+        try
+        {
+            start?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Over already.
+        }
+    }
+
+
     /// <summary>Folders the engines could not list, since when and why; the most kept is <see cref="ListingFailuresKept"/>.</summary>
     private readonly Dictionary<(int FolderId, string Path), (DateTime Since, string Reason)> _listingFailures = [];
 
@@ -1145,17 +1173,15 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException("The Drive folder could not be found");
             }
 
+            // Given up meanwhile (Cancel in the wizard): nothing is saved.
+            cancellationToken.ThrowIfCancellationRequested();
             var id = FirstUnusedFolderId(_folders.NextId);
             var folder = new SyncFolder(id, Path.TrimEndingDirectorySeparator(Path.GetFullPath(localPath)), root.FolderId, remoteFolderId, remoteFolderName, LocalFileSystemId: root.FileSystemId);
             SaveFolders(_folders with { NextId = id + 1, Folders = [.. _folders.Folders, folder], AccountId = _backend!.AccountId, AccountName = _backend.AccountName });
             _foldersNotice = null;
             StartRecordsForNewFolder(folder);
 
-            // Saved: it starts, whether the app that asked is still waiting or not.
-            await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
-            OnChanged();
-
-            return GetState().Folders.Single(f => f.Id == folder.Id);
+            return await StartNewFolderAsync(folder, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -1228,6 +1254,67 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            await RemoveFolderHeldAsync(folderId).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// For a folder that was just added, when the app gave the request up while it was starting ("Cancel" in the
+    /// add-folder wizard, pressed during "Start syncing"): the start is waited for, briefly, or ended, and the folder
+    /// is taken off the list again, so that Cancel means the folder was not added. Its files, here and on the Drive,
+    /// are as they were. Called holding <see cref="_changes"/>.
+    /// </summary>
+    /// <returns>Never: it throws, as a request given up does.</returns>
+    private async Task<FolderInfo> StartNewFolderAsync(SyncFolder folder, CancellationToken requestToken)
+    {
+        // Saved: it starts, whether the app that asked is still waiting or not. Unless the app says it no longer wants it.
+        var starting = StartEngineAsync(folder, _stopping.Token);
+        try
+        {
+            await starting.WaitAsync(requestToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (requestToken.IsCancellationRequested && !_stopping.IsCancellationRequested)
+        {
+            _logger.LogInformation("Adding sync folder {FolderId} was given up while it was starting: it is taken off the list again", folder.Id);
+            CancelStart(folder.Id);
+            try
+            {
+                await starting.WaitAsync(EngineStopLimit).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+            {
+                // Ended, or still on its way out: the removal below deals with either.
+            }
+
+            try
+            {
+                await RemoveFolderHeldAsync(folder.Id).ConfigureAwait(false);
+            }
+            catch (ServiceException)
+            {
+                // Its engine has not stopped yet: the folder stays on the list, where it can be removed in a moment.
+            }
+
+            OnChanged();
+
+            throw;
+        }
+
+        OnChanged();
+
+        return GetState().Folders.Single(f => f.Id == folder.Id);
+    }
+
+    /// <summary>Takes a folder off the list and forgets what was kept for it. Called holding <see cref="_changes"/>.</summary>
+    private async Task RemoveFolderHeldAsync(int folderId)
+    {
+        {
             var stopped = await StopEngineAsync(folderId).ConfigureAwait(false);
             lock (_lock)
             {
@@ -1273,12 +1360,6 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
         }
-        finally
-        {
-            _changes.Release();
-        }
-
-        OnChanged();
     }
 
     public async Task SetFolderPausedAsync(int folderId, bool paused, CancellationToken cancellationToken)
@@ -3006,7 +3087,14 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
         }
 
-        var preparing = Task.Run(() => PrepareEngineAsync(folder, backend, cancellationToken), CancellationToken.None);
+        // A start of its own for this go, ended when the folder is paused or removed, or the account goes.
+        var start = new CancellationTokenSource();
+        lock (_lock)
+        {
+            _starts[folder.Id] = start;
+        }
+
+        var preparing = Task.Run(() => PrepareEngineAsync(folder, backend, cancellationToken, start.Token), CancellationToken.None);
         PreparedEngine prepared;
         try
         {
@@ -3021,7 +3109,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             _logger.LogWarning("Sync folder {FolderId} did not answer in time while its engine was starting; it is not synced until it does", folder.Id);
-            _ = TakeUpWhenStartedAsync(folder.Id, backend, preparing);
+            _ = TakeUpWhenStartedAsync(folder.Id, backend, preparing, start);
             if (ex is OperationCanceledException)
             {
                 throw;
@@ -3029,8 +3117,29 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             return;
         }
+        catch
+        {
+            EndOfStart(folder.Id, start);
 
+            throw;
+        }
+
+        EndOfStart(folder.Id, start);
         TakeUp(prepared);
+    }
+
+    /// <summary>A start has come back: its token is no longer the folder's.</summary>
+    private void EndOfStart(int folderId, CancellationTokenSource start)
+    {
+        lock (_lock)
+        {
+            if (_starts.GetValueOrDefault(folderId) == start)
+            {
+                _starts.Remove(folderId);
+            }
+        }
+
+        start.Dispose();
     }
 
     /// <summary>Whether an engine could not start because its own record of the folder (its databases) cannot be read as one.</summary>
@@ -3055,7 +3164,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Everything about starting a folder's engine that waits on the folder's disk. Changes nothing that is shared (but
     /// the folder's content record, opened once and kept): <see cref="TakeUp"/> does that, when the result is used.
     /// </summary>
-    private async Task<PreparedEngine> PrepareEngineAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    /// <param name="whileWanted">Cancelled when the folder is no longer to be started: see <see cref="_starts"/>.</param>
+    private async Task<PreparedEngine> PrepareEngineAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken, CancellationToken whileWanted)
     {
         if (_folderOptions.BeforeEngineStart is { } before)
         {
@@ -3197,7 +3307,15 @@ public sealed partial class DADriveService : IAsyncDisposable
         string? startProblem = null;
         try
         {
-            started = await engine.StartAsync(cancellationToken).ConfigureAwait(false);
+            started = await engine.StartAsync(cancellationToken, whileWanted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (whileWanted.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // No longer wanted while it was starting (at its first comparison, most likely): no engine was made.
+            _logger.LogInformation("The start of sync folder {FolderId} was ended: it is no longer to be started", folder.Id);
+            await engine.DisposeAsync().ConfigureAwait(false);
+
+            throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -3638,17 +3756,26 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Waits for an engine start that overran its time to come back from the disk. If the folder should still be syncing
     /// with the same account and nothing else has started it, the engine is taken up then; otherwise it is stopped.
     /// </summary>
-    private async Task TakeUpWhenStartedAsync(int folderId, IDriveBackend backend, Task<PreparedEngine> preparing)
+    private async Task TakeUpWhenStartedAsync(int folderId, IDriveBackend backend, Task<PreparedEngine> preparing, CancellationTokenSource start)
     {
         PreparedEngine? prepared = null;
         try
         {
             prepared = await preparing.ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (start.IsCancellationRequested)
+        {
+            // Ended because the folder was paused or removed meanwhile.
+        }
         catch (Exception ex)
         {
             _logger.LogWarning("The late start of sync folder {FolderId} failed: {ExceptionType}", folderId, ex.GetType().Name);
         }
+
+        // A start that was ended is not used, even if it came through all the same: what it was given to work with
+        // (the folder's content records) was closed when the folder was stopped.
+        var ended = start.IsCancellationRequested;
+        EndOfStart(folderId, start);
 
         lock (_lock)
         {
@@ -3672,13 +3799,30 @@ public sealed partial class DADriveService : IAsyncDisposable
                 var wanted = _backend == backend && _backendReady && !_clockHeld
                     && _folders.Folders.Any(f => f.Id == folderId && !f.Paused)
                     && !_engines.ContainsKey(folderId);
-                if (wanted && prepared is not null)
+                if (wanted && prepared is not null && !ended)
                 {
                     TakeUp(prepared);
                     taken = true;
                 }
                 else if (wanted)
                 {
+                    // Wanted again (paused and resumed while the start was out), or the start failed: started anew,
+                    // once what the ended start may have got going has stopped.
+                    if (prepared is { Started: true, Engine: { } stale })
+                    {
+                        if (!await stale.StopAsync(EngineStopLimit).ConfigureAwait(false))
+                        {
+                            lock (_lock)
+                            {
+                                _stillStopping[folderId] = stale;
+                            }
+
+                            _ = ForgetWhenStoppedAsync(folderId, stale);
+                        }
+
+                        prepared = null;
+                    }
+
                     await StartEngineAsync(_folders.Folders.First(f => f.Id == folderId), _stopping.Token).ConfigureAwait(false);
                 }
             }
@@ -3730,6 +3874,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <param name="driveFolderGone">The engine is stopped because the folder's Drive folder is gone from the Drive: the folder goes on saying so.</param>
     private async Task<bool> StopEngineAsync(int folderId, bool missing = false, bool driveFolderGone = false)
     {
+        // A start that is still out ends here too: it must not go on comparing, or bring an engine, for a folder that
+        // was just stopped.
+        CancelStart(folderId);
         FolderSync? engine;
         lock (_lock)
         {
@@ -4241,11 +4388,19 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         FolderSync[] engines;
         int[] folderIds;
+        int[] starting;
         lock (_lock)
         {
             engines = [.. _engines.Values];
             folderIds = [.. _content.Keys];
+            starting = [.. _starts.Keys];
             _engines.Clear();
+        }
+
+        // Starts that are still out end with the engines.
+        foreach (var folderId in starting)
+        {
+            CancelStart(folderId);
         }
 
         // Side by side, each with its own limit, so stopping takes at most that long in all. One that overruns is kept

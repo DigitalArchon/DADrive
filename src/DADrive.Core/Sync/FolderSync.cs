@@ -255,12 +255,20 @@ public sealed class FolderSync : IAsyncDisposable
     }
 
     /// <summary>Starts the engine. Returns false if it could not start (the folder is missing or not the one set up, for example).</summary>
-    public async Task<bool> StartAsync(CancellationToken cancellationToken)
+    /// <param name="whileWanted">
+    /// Cancelled when the folder is no longer to be started (paused, removed, signed out). Looked at up to the moment
+    /// the engine itself is made: the comparison before a first sync, which can take hours, ends with it, and no
+    /// engine is started for a folder that is no longer wanted. Once the engine is being started, it is stopped as an
+    /// engine is.
+    /// </param>
+    public async Task<bool> StartAsync(CancellationToken cancellationToken, CancellationToken whileWanted = default)
     {
         if (_agent is not null)
         {
             return true;
         }
+
+        using var wanted = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, whileWanted);
 
         Directory.CreateDirectory(_stateDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
@@ -325,7 +333,7 @@ public sealed class FolderSync : IAsyncDisposable
         Adoption? adoption = null;
         if (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart)
         {
-            adoption = await CompareUntilDoneAsync(localFiles, guardedRemote, cancellationToken).ConfigureAwait(false);
+            adoption = await CompareUntilDoneAsync(localFiles, guardedRemote, wanted.Token).ConfigureAwait(false);
         }
 
         // From here on the folder is watched: which of a file's several names is the synced one is waited for.
@@ -336,6 +344,8 @@ public sealed class FolderSync : IAsyncDisposable
             engineRemote = new AdoptingRemoteFactory(guardedRemote, adoption);
         }
 
+        // Still wanted? From here on an engine exists, and syncs.
+        wanted.Token.ThrowIfCancellationRequested();
         var userService = _userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
         var rootDeletion = new RootDeletionReporter(_ => DriveFolderGone?.Invoke(this, EventArgs.Empty));

@@ -338,11 +338,27 @@ public sealed partial class FoldersViewModel : PageViewModel
         }
     }
 
+    /// <summary>The request to add the folder, while it is out: Cancel and Back give it up.</summary>
+    private CancellationTokenSource? _adding;
+
+    /// <summary>
+    /// Closes the wizard. While "Start syncing" is out, the request is given up too: the service then does not add the
+    /// folder, or takes it off the list again if it had got as far as starting it. (Cancel only hid the wizard: the
+    /// folder appeared a minute later all the same, and the merge of the two trees began.)
+    /// </summary>
     [RelayCommand]
-    private void CancelAdding() => Step = 0;
+    private void CancelAdding()
+    {
+        _adding?.Cancel();
+        Step = 0;
+    }
 
     [RelayCommand]
-    private void Back() => Step = Math.Max(1, Step - 1);
+    private void Back()
+    {
+        _adding?.Cancel();
+        Step = Math.Max(1, Step - 1);
+    }
 
     [RelayCommand(CanExecute = nameof(CanGoNext))]
     private async Task NextAsync()
@@ -393,21 +409,31 @@ public sealed partial class FoldersViewModel : PageViewModel
     private async Task AddAsync()
     {
         IsBusy = true;
+        using var adding = _adding = new CancellationTokenSource();
         try
         {
             Func<Task> add = Kind switch
             {
-                FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120)),
-                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(120)),
-                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(90)),
+                FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
+                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(120), adding.Token),
+                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(90), adding.Token),
             };
-            if (await TryAsync(add))
+            if (await TryAsync(add) && !adding.IsCancellationRequested)
             {
                 Step = 0;
             }
         }
+        catch (OperationCanceledException) when (adding.IsCancellationRequested)
+        {
+            // Given up by Cancel or Back: the service was told, and nothing is to be said.
+        }
         finally
         {
+            if (_adding == adding)
+            {
+                _adding = null;
+            }
+
             IsBusy = false;
         }
     }

@@ -35,9 +35,11 @@ public interface IServiceClient
 
     /// <exception cref="ServiceException">The service refused, with a message for the user.</exception>
     /// <exception cref="ServiceUnavailableException">No answer in time.</exception>
-    Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null);
+    /// <exception cref="OperationCanceledException">Given up through <paramref name="cancellationToken"/>: the service is told, and gives the request up too.</exception>
+    Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default);
 
-    Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null);
+    /// <inheritdoc cref="CallAsync{T}"/>
+    Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default);
 
     /// <summary>Asks the service to stop; if it does not answer within a couple of seconds, ends it.</summary>
     Task QuitServiceAsync();
@@ -373,18 +375,18 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         }
     }
 
-    public async Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null)
+    public async Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         var client = _client is { IsConnected: true } connected ? connected : throw new ServiceUnavailableException("Not connected to the sync service");
 
-        return await client.CallAsync<T>(method, parameters, timeout).ConfigureAwait(false);
+        return await client.CallAsync<T>(method, parameters, timeout, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null)
+    public async Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         var client = _client is { IsConnected: true } connected ? connected : throw new ServiceUnavailableException("Not connected to the sync service");
 
-        await client.CallAsync(method, parameters, timeout).ConfigureAwait(false);
+        await client.CallAsync(method, parameters, timeout, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

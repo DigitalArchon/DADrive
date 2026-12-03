@@ -96,7 +96,7 @@ internal sealed class FakeService : IServiceClient
         return Task.CompletedTask;
     }
 
-    public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null)
+    public Task<T?> CallAsync<T>(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         Calls.Add((method, parameters));
         if (parameters is null && Refusals.TryGetValue((method, string.Empty), out var refused))
@@ -202,9 +202,20 @@ internal sealed class FakeService : IServiceClient
     /// <summary>Requests about an item the service refuses, with what it says: by the request and the item's ID.</summary>
     public Dictionary<(string Method, string Id), string> Refusals { get; } = [];
 
-    public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null)
+    /// <summary>Requests the service does not answer until the test says so (it is busy with them), by their method.</summary>
+    public Dictionary<string, TaskCompletionSource> Held { get; } = [];
+
+    /// <summary>The requests the app gave up while they were out: the service is told, and gives them up too.</summary>
+    public List<string> GivenUp { get; } = [];
+
+    public Task CallAsync(string method, object? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         Calls.Add((method, parameters));
+        if (Held.TryGetValue(method, out var held))
+        {
+            return WhenLetGoAsync(method, held, cancellationToken);
+        }
+
         var id = parameters switch
         {
             RemoteIdRequest about => about.Id,
@@ -216,6 +227,20 @@ internal sealed class FakeService : IServiceClient
         return id is not null && Refusals.TryGetValue((method, id), out var refusal)
             ? Task.FromException(new ServiceException(refusal))
             : Task.CompletedTask;
+    }
+
+    private async Task WhenLetGoAsync(string method, TaskCompletionSource held, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await held.Task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            GivenUp.Add(method);
+
+            throw;
+        }
     }
 
     public Task QuitServiceAsync()

@@ -133,7 +133,13 @@ Add a folder on your computer and choose where it goes on your Drive. Changes on
 are synced to the other. In the list of Drive folders, the folder you click is the one
 chosen, and is named beside "Sync with"; double-click a folder to go into it and choose from
 what is inside. With no folder clicked at the top, what is chosen is "My files", your whole
-Drive, and the app says so. Some details:
+Drive, and the app says so. **Cancel** closes the wizard at any step, also after **Start
+syncing** while the folder is still being set up: the folder is then not added (or is taken
+off the list again), and nothing is synced. Some details:
+
+- **Pause**, **Remove** and signing out stop a folder at once, also while it is still at the
+  comparison before its first sync: the comparison ends, nothing more is asked of the Drive
+  for it, and no syncing starts. Resumed, it is compared from where it had got to.
 
 - A file being written is left alone until it has not changed for a few seconds, then
   uploaded. The app shows it as waiting.
