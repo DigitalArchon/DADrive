@@ -676,6 +676,8 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
         try
         {
+            // Marked as a download in progress: only what carries the mark is ever cleaned up after a run that was killed.
+            _ = StaleTemporaries.Mark(file);
             var stat = Describe(file, 0);
             var parentPath = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(finalInfo.Path))!;
 

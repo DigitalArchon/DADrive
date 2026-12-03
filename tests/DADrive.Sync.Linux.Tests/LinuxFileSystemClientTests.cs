@@ -8,6 +8,7 @@ using Proton.Drive.Sdk.Sync.Shared.FileSystem.Photos;
 using Proton.Drive.Shared.Extensions;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
 
 namespace DADrive.Sync.Linux.Tests;
 
@@ -509,6 +510,74 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     /// <summary>Shared with the group, made executable, or private: the new version is as the file was.</summary>
+    private static bool CarriesTheDownloadMark(string path)
+    {
+        using var file = new SafeFd(Libc.OpenAt(Libc.AT_FDCWD, path, Libc.O_RDONLY, 0));
+
+        return StaleTemporaries.IsMarked(file);
+    }
+
+    [Fact]
+    public async Task The_file_a_download_replaces_is_never_taken_for_a_left_over_download_however_the_run_ends()
+    {
+        // The Trash is on another file system here (as for a sync folder in a subvolume of its own), so the version
+        // replaced is copied there: the longest the user's file ever sits under the download's name.
+        File.WriteAllText(In("thesis.odt"), "the user's version, edited an hour ago and not yet synced");
+        File.SetLastWriteTimeUtc(In("thesis.odt"), DateTime.UtcNow.AddHours(-1));
+        var before = await _client.GetInfoAsync(FileAt(In("thesis.odt")), Ct);
+        const string TempName = ".~thesis.odt-Temp-k3j2h1.tmp";
+        var looked = false;
+        var otherDisk = Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N")[..10]);
+        var homeTrash = Path.Combine(otherDisk, "Trash");
+        var trash = new DesktopTrash(homeTrash, _ => false)
+        {
+            AfterCopy = () =>
+            {
+                // The run is killed here: this is what the next start finds, and what its cleaner would do.
+                looked = true;
+                Assert.Equal("the user's version, edited an hour ago and not yet synced", File.ReadAllText(In(TempName)));
+                Assert.Equal("the Drive's version", File.ReadAllText(In("thesis.odt")));
+                Assert.False(CarriesTheDownloadMark(In(TempName)));
+                Assert.False(CarriesTheDownloadMark(In("thesis.odt")));
+                using var folder = new SafeFd(Libc.OpenAt(Libc.AT_FDCWD, _root, Libc.O_RDONLY | Libc.O_DIRECTORY, 0));
+                Assert.False(StaleTemporaries.TryRemove(folder, TempName, DateTime.UtcNow.AddHours(1)));
+                Assert.True(File.Exists(In(TempName)));
+            },
+        };
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, trash, NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root);
+
+        try
+        {
+        await using (var revision = await client.CreateRevisionAsync(Known(before, In("thesis.odt")), 19, SomeTime, TempName, null!, null!, null, Ct))
+        {
+            // While it comes down it is marked as a download: a run killed now leaves a file the next one removes.
+            await revision.WriteContentAsync(new MemoryStream("the Drive's version"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            Assert.True(CarriesTheDownloadMark(In(TempName)));
+            File.SetLastWriteTimeUtc(In(TempName), DateTime.UtcNow.AddHours(-2));
+            using (var folder = new SafeFd(Libc.OpenAt(Libc.AT_FDCWD, _root, Libc.O_RDONLY | Libc.O_DIRECTORY, 0)))
+            {
+                Assert.False(StaleTemporaries.TryRemove(folder, "thesis.odt", DateTime.UtcNow));
+            }
+
+            await revision.FinishAsync(FileContentChecksum.Empty, Ct);
+        }
+
+        Assert.True(looked);
+        Assert.Equal("the Drive's version", File.ReadAllText(In("thesis.odt")));
+        Assert.False(CarriesTheDownloadMark(In("thesis.odt")));
+        Assert.Equal("the user's version, edited an hour ago and not yet synced", File.ReadAllText(Path.Combine(homeTrash, "files", "thesis.odt")));
+        Assert.Equal(["thesis.odt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
+        }
+        finally
+        {
+            if (Directory.Exists(otherDisk))
+            {
+                Directory.Delete(otherDisk, recursive: true);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead)]

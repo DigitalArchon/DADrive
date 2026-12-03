@@ -175,6 +175,17 @@ internal static unsafe partial class Libc
     [LibraryImport(LibraryName, EntryPoint = "fsync", SetLastError = true)]
     public static partial int FSync(int fd);
 
+    [LibraryImport(LibraryName, EntryPoint = "fsetxattr", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int FSetXAttr(int fd, string name, byte* value, nuint size, int flags);
+
+    [LibraryImport(LibraryName, EntryPoint = "fgetxattr", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint FGetXAttr(int fd, string name, byte* value, nuint size);
+
+    [LibraryImport(LibraryName, EntryPoint = "fremovexattr", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int FRemoveXAttr(int fd, string name);
+
+    public const int ENODATA = 61;
+
     [LibraryImport(LibraryName, EntryPoint = "pread64", SetLastError = true)]
     public static partial nint PRead(int fd, byte* buffer, nuint count, long offset);
 

@@ -147,6 +147,14 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         }
 
         var hashes = VerifyChecksum(expectedChecksum, cancellationToken);
+
+        // No longer a download in progress, before it can change places with the file it replaces: whatever is found
+        // under this name from here on may be the user's own file, and is not to be cleaned up (see StaleTemporaries).
+        if (!StaleTemporaries.Unmark(_file))
+        {
+            throw new FileSystemClientException<long>("The downloaded file could not be made ready to take its name", FileSystemErrorCode.Unknown, FileInfo.Id);
+        }
+
         SetLastWriteTime();
 
         // Content and times reach the disk before the file gets its real name.

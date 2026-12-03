@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Diagnostics;
+using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Watcher;
 
 namespace DADrive.Sync.Linux.Tests;
@@ -608,6 +609,13 @@ public sealed class DirectoryTreeWatcherTests
         }
     }
 
+    /// <summary>Gives a file the mark a download carries while it is in progress.</summary>
+    private static void MarkAsDownload(string path)
+    {
+        using var file = new SafeFd(DADrive.Sync.Linux.Interop.Libc.OpenAt(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, DADrive.Sync.Linux.Interop.Libc.O_RDONLY, 0));
+        Assert.True(StaleTemporaries.Mark(file));
+    }
+
     [Fact]
     public async Task Unfinished_downloads_left_by_an_earlier_run_are_removed_at_the_start_and_nothing_else_is()
     {
@@ -618,24 +626,35 @@ public sealed class DirectoryTreeWatcherTests
 
         // Left by a run that was killed in the middle of two downloads (seen on a real account), named as the engine
         // names them, and as this file layer does for a name the engine's would make too long.
+        // Each carries the mark a download is given when its file is made.
         File.WriteAllText(In(".~holiday.mkv-Temp-23jnjt.tmp"), "half of it");
         File.WriteAllText(In("Films", "2024", ".~dadrive-Temp-0123456789ab.tmp"), "half of another");
+        MarkAsDownload(In(".~holiday.mkv-Temp-23jnjt.tmp"));
+        MarkAsDownload(In("Films", "2024", ".~dadrive-Temp-0123456789ab.tmp"));
 
         // Not such a file, however like one it looks: a folder, a file with a second name, other names.
         Directory.CreateDirectory(In(".~folder-Temp-abc123.tmp"));
         File.WriteAllText(In("Films", ".~two names-Temp-abc123.tmp"), "kept");
+        MarkAsDownload(In("Films", ".~two names-Temp-abc123.tmp"));
         TestFolder.HardLink(In("Films", ".~two names-Temp-abc123.tmp"), In("Films", "second name.txt"));
         string[] others = ["~holiday.mkv-Temp-23jnjt.tmp", ".~holiday.mkv-Temp-23jnjt.tmp.bak", ".~holiday.mkv-temp-23jnjt.tmp", ".~holiday.mkv-Temp-23.tmp", ".~lock.report.odt#", "holiday.mkv", ".~-Temp-toolongasuffix1.tmp"];
         foreach (var name in others)
         {
             File.WriteAllText(In(name), "kept");
+            MarkAsDownload(In(name));
         }
+
+        // And, above all, not the user's own file, left under a download's name by a run that was killed in the moment
+        // a download had changed places with it and it had not reached the Trash yet: named as a download, one name,
+        // old. It carries no mark, and it is the only copy of what the user had.
+        File.WriteAllText(In("Films", ".~thesis.odt-Temp-k3j2h1.tmp"), "the user's own version, never synced");
 
         var began = DateTime.UtcNow;
 
         // What this run is downloading: written after it began.
         await Task.Delay(100, TestContext.Current.CancellationToken);
         File.WriteAllText(In("Films", ".~being downloaded.mkv-Temp-zz99zz.tmp"), "this run's own");
+        MarkAsDownload(In("Films", ".~being downloaded.mkv-Temp-zz99zz.tmp"));
 
         using var watcher = new DirectoryTreeWatcher(root, _ => { }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, staleTemporariesBefore: began);
         watcher.Start();
@@ -648,9 +667,11 @@ public sealed class DirectoryTreeWatcherTests
         Assert.True(File.Exists(In("Films", ".~two names-Temp-abc123.tmp")));
         Assert.All(others, name => Assert.True(File.Exists(In(name)), name));
         Assert.Equal("this run's own", File.ReadAllText(In("Films", ".~being downloaded.mkv-Temp-zz99zz.tmp")));
+        Assert.Equal("the user's own version, never synced", File.ReadAllText(In("Films", ".~thesis.odt-Temp-k3j2h1.tmp")));
 
         // Without a time to go by (a watcher not started for a sync folder's run), nothing is removed.
         File.WriteAllText(In(".~holiday.mkv-Temp-23jnjt.tmp"), "half of it");
+        MarkAsDownload(In(".~holiday.mkv-Temp-23jnjt.tmp"));
         File.SetLastWriteTimeUtc(In(".~holiday.mkv-Temp-23jnjt.tmp"), began.AddHours(-1));
         watcher.Stop();
         using var plain = new DirectoryTreeWatcher(root, _ => { }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
