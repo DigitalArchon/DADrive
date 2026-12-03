@@ -121,6 +121,9 @@ internal sealed class Adoption
     {
         var adoption = new Adoption();
         var compared = 0;
+        // In an encrypted folder: every pair of one size, with the Drive's file as Proton has it, compared once the
+        // whole folder has been walked.
+        var toCompare = new List<(NodeInfo<long> Mine, string Path, string RemoteId, string Revision, NodeInfo<string>? Stored)>();
         var pending = new Stack<(string Path, long Id, string RemoteId)>();
         pending.Push((localRoot, localRootId, remoteRootId));
         while (pending.TryPop(out var folder))
@@ -206,15 +209,23 @@ internal sealed class Adoption
                 }
             }
 
-            // A few at a time: each comparison waits on the Drive for the start of a file, and one after another a
-            // folder of a thousand files took twenty minutes on a real account. (The engine itself has more transfers
-            // than this under way at once.)
+            foreach (var pair in pairs)
+            {
+                toCompare.Add((pair.Mine, pair.Path, pair.RemoteId, pair.Revision, asProtonHasIt.GetValueOrDefault(pair.RemoteId)));
+            }
+        }
+
+        if (encrypted is not null && toCompare.Count > 0)
+        {
+            // A few at a time, across the whole folder: each comparison waits on the Drive for the start of a file, and
+            // one after another a folder of a thousand files took twenty minutes on a real account. (The engine itself
+            // has more transfers than this under way at once.)
             await Parallel.ForEachAsync(
-                pairs,
+                toCompare,
                 new ParallelOptions { MaxDegreeOfParallelism = EncryptedSide.ComparedAtOnce, CancellationToken = cancellationToken },
                 async (pair, stop) =>
                 {
-                    var same = asProtonHasIt.TryGetValue(pair.RemoteId, out var stored)
+                    var same = pair.Stored is { } stored
                         && string.Equals(stored.RevisionId, pair.Revision, StringComparison.Ordinal)
                         && await encrypted.IsSameAsync(stored, pair.Path, pair.Mine, stop).ConfigureAwait(false);
                     AdoptionProgress now;
