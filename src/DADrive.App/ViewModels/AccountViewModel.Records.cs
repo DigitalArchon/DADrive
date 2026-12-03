@@ -66,17 +66,27 @@ public sealed partial class AccountViewModel
         var held = records?.HeldChanges ?? [];
         var count = Math.Max(records?.HeldChangeCount ?? 0, held.Count);
         MoreHeldChangesText = count > held.Count ? $"And {count - held.Count} more, not listed here." : string.Empty;
+        // Row by row: one that has not changed stays where it is, with its button. (The list was emptied and filled
+        // again at any difference, each time with new buttons under the pointer.)
         var rows = held.Select(HeldChangeRow.From).ToList();
         if (!rows.SequenceEqual(HeldChanges))
         {
-            HeldChanges.Clear();
-            foreach (var row in rows)
+            var was = HeldChanges.ToList();
+            ListSync.Update(HeldChanges, rows, row => row, row => row);
+            if (rows.Count < was.Count || !rows.Take(was.Count).SequenceEqual(was))
             {
-                HeldChanges.Add(row);
+                // Rows went, so those below moved up: a click meant for the one that went must not land on its neighbour.
+                _heldChangesMovedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             }
         }
 
         HasHeldChanges = HeldChanges.Count > 0;
+        if (!HasHeldChanges)
+        {
+            IsConfirmingAcceptAll = false;
+        }
+
+        OnPropertyChanged(nameof(AcceptAllQuestion));
     }
 
     internal static string DescribeRecords(RecordsInfo? records)
@@ -146,14 +156,50 @@ public sealed partial class AccountViewModel
         }
     }
 
+    private long _heldChangesMovedAt;
+
+    /// <summary>
+    /// For how long after rows of the list moved an "Accept" is not taken: when a change is accepted its row goes, and
+    /// the next one moves up under the pointer. A second click (a slow double click, or one made because the row did
+    /// not go at once) accepted that next change, which nobody had looked at: a change none of the user's computers made.
+    /// </summary>
+    internal TimeSpan HeldChangesSettle { get; set; } = TimeSpan.FromMilliseconds(800);
+
     [RelayCommand]
-    private Task AcceptChangeAsync(HeldChangeRow row) => TryAsync(() => Service.CallAsync(Methods.AcceptHeldChange, new HeldChangeRequest(row.Id, row.Token)));
+    private Task AcceptChangeAsync(HeldChangeRow row) =>
+        _heldChangesMovedAt != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(_heldChangesMovedAt) < HeldChangesSettle
+            ? Task.CompletedTask
+            : TryAsync(() => Service.CallAsync(Methods.AcceptHeldChange, new HeldChangeRequest(row.Id, row.Token)));
+
+    /// <summary>"Accept all" is asked about first: it syncs up to a hundred changes none of the user's computers made.</summary>
+    [ObservableProperty]
+    public partial bool IsConfirmingAcceptAll { get; set; }
+
+    public string AcceptAllQuestion => HeldChanges.Count == 1
+        ? "Accept the one change listed here? It is synced to this computer, and your other computers then take it without asking."
+        : $"Accept all {HeldChanges.Count:N0} changes listed here? Each is synced to this computer, and your other computers then take it without asking. None of your computers made them: look at them first.";
+
+    [RelayCommand]
+    private void AskAcceptAll() => IsConfirmingAcceptAll = HasHeldChanges;
+
+    [RelayCommand]
+    private void CancelAcceptAll() => IsConfirmingAcceptAll = false;
 
     // Exactly the changes listed here, each as it is listed: one that has changed since, or is not listed, stays held.
     [RelayCommand]
-    private Task AcceptAllChangesAsync() => TryAsync(() => Service.CallAsync(
-        Methods.AcceptHeldChanges,
-        new HeldChangesRequest([.. HeldChanges.Select(c => new HeldChangeRequest(c.Id, c.Token))])));
+    private Task AcceptAllChangesAsync()
+    {
+        if (!IsConfirmingAcceptAll)
+        {
+            return Task.CompletedTask;
+        }
+
+        IsConfirmingAcceptAll = false;
+
+        return TryAsync(() => Service.CallAsync(
+            Methods.AcceptHeldChanges,
+            new HeldChangesRequest([.. HeldChanges.Select(c => new HeldChangeRequest(c.Id, c.Token))])));
+    }
 
     [RelayCommand]
     private Task ReadRecordsNowAsync() => TryAsync(() => Service.CallAsync(Methods.ReadRecordsNow));

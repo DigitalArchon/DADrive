@@ -1184,11 +1184,41 @@ public sealed class ScreenTests
         await model.Account.AcceptChangeCommand.ExecuteAsync(model.Account.HeldChanges[0]);
         // An answer names the change as it was shown, so it cannot count for another the item has become since.
         Assert.Equal((Methods.AcceptHeldChange, new HeldChangeRequest("link-7", "as-shown-7")), (service.Calls[^1].Method, (HeldChangeRequest)service.Calls[^1].Parameters!));
+
+        // "Accept all" is asked about first: it syncs what none of the user's computers made. Nothing is sent before the yes.
+        var sent = service.Calls.Count;
+        await model.Account.AcceptAllChangesCommand.ExecuteAsync(null);
+        Assert.Equal(sent, service.Calls.Count);
+        model.Account.AskAcceptAllCommand.Execute(null);
+        Assert.True(model.Account.IsConfirmingAcceptAll);
+        Assert.StartsWith("Accept all 2 changes listed here?", model.Account.AcceptAllQuestion, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "13d-account-accept-all-question");
+        model.Account.CancelAcceptAllCommand.Execute(null);
+        Assert.Equal(sent, service.Calls.Count);
+        model.Account.AskAcceptAllCommand.Execute(null);
         await model.Account.AcceptAllChangesCommand.ExecuteAsync(null);
         Assert.Equal(Methods.AcceptHeldChanges, service.Calls[^1].Method);
         Assert.Equal(
             [new HeldChangeRequest("link-7", "as-shown-7"), new HeldChangeRequest("link-8", "as-shown-8")],
             ((HeldChangesRequest)service.Calls[^1].Parameters!).Changes);
+        Assert.False(model.Account.IsConfirmingAcceptAll);
+
+        // The first change was accepted and its row goes: the row below moves up, to where the pointer is. The row
+        // itself is the one it was (not made anew), and a click that lands on it just then is not taken as an answer
+        // to a change nobody looked at.
+        var below = model.Account.HeldChanges[1];
+        service.Set(service.State! with { Records = service.State.Records! with { HeldChanges = [removal], HeldChangeCount = 1 } });
+        Assert.Same(below, Assert.Single(model.Account.HeldChanges));
+        sent = service.Calls.Count;
+        model.Account.HeldChangesSettle = TimeSpan.FromHours(1);
+        await model.Account.AcceptChangeCommand.ExecuteAsync(model.Account.HeldChanges[0]);
+        Assert.Equal(sent, service.Calls.Count);
+
+        // A moment later it is an answer like any other.
+        model.Account.HeldChangesSettle = TimeSpan.Zero;
+        await model.Account.AcceptChangeCommand.ExecuteAsync(model.Account.HeldChanges[0]);
+        Assert.Equal((Methods.AcceptHeldChange, new HeldChangeRequest("link-8", "as-shown-8")), (service.Calls[^1].Method, (HeldChangeRequest)service.Calls[^1].Parameters!));
     });
 
     [Fact]

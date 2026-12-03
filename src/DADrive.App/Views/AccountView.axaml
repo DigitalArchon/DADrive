@@ -134,9 +134,18 @@
         <TextBlock Classes="wrap small muted" IsVisible="{Binding HasHeldChanges}"
                    Text="Nothing on this computer was changed because of these. Look at each on the Drive page or on the web before you accept it: accepting syncs it here, and your other computers then take it without asking." />
         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasHeldChanges}">
-          <Button Content="Accept all" Command="{Binding AcceptAllChangesCommand}" />
+          <Button Content="Accept all…" Command="{Binding AskAcceptAllCommand}" IsVisible="{Binding !IsConfirmingAcceptAll}" />
           <Button Content="Read the other computers' records now" Command="{Binding ReadRecordsNowCommand}" />
         </StackPanel>
+        <Border Classes="attention" IsVisible="{Binding IsConfirmingAcceptAll}">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="wrap" Text="{Binding AcceptAllQuestion}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Cancel" Command="{Binding CancelAcceptAllCommand}" />
+              <Button Content="Accept all" Command="{Binding AcceptAllChangesCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
         <ItemsControl ItemsSource="{Binding HeldChanges}" IsVisible="{Binding HasHeldChanges}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
