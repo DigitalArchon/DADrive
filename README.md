@@ -158,6 +158,9 @@ DADRIVE_BACKEND=test "$out/app/dadrive"
   changes, and what they cannot do.
 - [Encrypted folders](docs/encrypted-folders-plan.md): the design and its limits, and
   [their format](docs/encrypted-folders-format.md), byte for byte.
+- How sync goes wrong elsewhere, as people report it, and where the safeguards here came
+  from: [OneDrive, Dropbox and Google Drive](docs/research/sync-failures-onedrive-dropbox-google-drive.md),
+  and [Proton Drive, Seafile and others](docs/research/sync-failures-proton-seafile-and-others.md).
 
 ## How it is built
 
