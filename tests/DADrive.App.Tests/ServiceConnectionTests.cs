@@ -47,7 +47,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             return null;
         });
 
-        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline);
+        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null };
         await connection.ConnectAsync();
         Assert.Equal(ConnectionStatus.Unavailable, connection.Status);
         Assert.NotNull(connection.Problem);
@@ -56,6 +56,49 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         await connection.ConnectAsync();
         Assert.Equal(2, asked);
         Assert.Equal(ConnectionStatus.Unavailable, connection.Status);
+    }
+
+    [Fact]
+    public async Task A_service_that_was_only_slow_is_found_again_without_anyone_pressing_Try_again()
+    {
+        var answering = true;
+        Serve(async (method, ct) =>
+        {
+            if (method == Methods.GetState)
+            {
+                return Protocol.ToNode(FakeService.Busy());
+            }
+
+            if (!Volatile.Read(ref answering))
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+
+            return null;
+        });
+
+        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = [TimeSpan.FromMilliseconds(200)], PingEvery = TimeSpan.FromMilliseconds(300), PingLimit = TimeSpan.FromMilliseconds(300) };
+        await connection.ConnectAsync();
+        Assert.Equal(ConnectionStatus.Connected, connection.Status);
+
+        // Frozen for a while (seen on a real account: a minute): the next ping goes unanswered, and it is said.
+        Volatile.Write(ref answering, false);
+        await UntilAsync(() => connection.Status == ConnectionStatus.Unavailable, "the service not answering was not noticed");
+
+        // It answers again: found again by itself, and connected.
+        Volatile.Write(ref answering, true);
+        await UntilAsync(() => connection.Status == ConnectionStatus.Connected && connection.State is not null, "the service that answers again was not found again");
+        Assert.Null(connection.Problem);
+
+        static async Task UntilAsync(Func<bool> condition, string otherwise)
+        {
+            var start = Stopwatch.GetTimestamp();
+            while (!condition())
+            {
+                Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(40), otherwise);
+                await Task.Delay(100, Ct);
+            }
+        }
     }
 
     [Fact]
@@ -77,7 +120,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             return null;
         });
 
-        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline);
+        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null, PingEvery = TimeSpan.FromMilliseconds(300), PingLimit = TimeSpan.FromMilliseconds(300) };
         await connection.ConnectAsync();
         Assert.Equal(ConnectionStatus.Connected, connection.Status);
 
@@ -145,7 +188,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), stuck.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
         try
         {
-            var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline);
+            var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null };
             var quitting = Stopwatch.StartNew();
 
             await connection.QuitServiceAsync();
@@ -195,7 +238,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), other.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
         try
         {
-            await new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline).QuitServiceAsync();
+            await new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null }.QuitServiceAsync();
 
             Assert.False(other.HasExited);
         }
@@ -220,7 +263,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
                 _ => null,
             }));
 
-            var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline);
+            var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline) { RetryAfter = null };
             await connection.ConnectAsync();
 
             Assert.Equal(1, quit);

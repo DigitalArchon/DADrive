@@ -51,7 +51,6 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 {
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan StartupWait = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan PingEvery = TimeSpan.FromSeconds(10);
 
     /// <summary>How many times in <see cref="RestartWindow"/> a service that went away is started again by itself.</summary>
     private const int RestartsAllowed = 3;
@@ -59,7 +58,6 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private static readonly TimeSpan RestartWindow = TimeSpan.FromMinutes(5);
 
     private readonly List<long> _restarts = [];
-    private static readonly TimeSpan PingLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan QuitLimit = TimeSpan.FromSeconds(2);
 
     /// <summary>How long a service of another build is given to quit before it is ended. Shorter in tests.</summary>
@@ -84,6 +82,70 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
         _daemon = daemon;
         _onUiThread = onUiThread ?? OnAvaloniaUiThread;
     }
+
+    /// <summary>
+    /// How long after the service was found unavailable (not answering, not starting, stopping again and again) the
+    /// app tries by itself again, one wait after the other; the last is kept to. Null (tests) for never.
+    /// </summary>
+    /// <remarks>
+    /// Seen on a real account: a service frozen for a minute missed one ping, was shown as "not answering", and was
+    /// never looked at again, though it went on syncing; killed later, it was not started again, and nothing said so.
+    /// </remarks>
+    internal TimeSpan[]? RetryAfter { get; init; } =
+        [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5)];
+
+    /// <summary>How often the service is asked whether it is still there, and how long it has to answer. Shorter in tests.</summary>
+    internal TimeSpan PingEvery { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <inheritdoc cref="PingEvery"/>
+    internal TimeSpan PingLimit { get; init; } = TimeSpan.FromSeconds(5);
+
+    private int _retries;
+    private int _retrying;
+
+    /// <summary>
+    /// Tries again by itself for as long as the service stays unavailable: connects to it if it is there (a service
+    /// that was only slow is found again), and starts it if it is not. One of these runs at a time.
+    /// </summary>
+    private async Task RetryWhileUnavailableAsync()
+    {
+        if (RetryAfter is not { Length: > 0 } waits || Interlocked.Exchange(ref _retrying, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            while (!_quitting && _client is null && _unavailable)
+            {
+                await Task.Delay(waits[Math.Min(_retries, waits.Length - 1)]).ConfigureAwait(false);
+                if (_quitting || _client is not null)
+                {
+                    break;
+                }
+
+                _retries++;
+                await ConnectCoreAsync(byItself: true).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _retrying, 0);
+        }
+
+        if (_client is not null)
+        {
+            _retries = 0;
+        }
+        else if (!_quitting && _unavailable)
+        {
+            // Became unavailable again between the last look and the end of this run.
+            _ = Task.Run(RetryWhileUnavailableAsync);
+        }
+    }
+
+    /// <summary>Whether the last word on the connection is that the service is unavailable (set where the status is).</summary>
+    private volatile bool _unavailable;
 
     private static void OnAvaloniaUiThread(Action action)
     {
@@ -149,10 +211,16 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     }
 
     /// <summary>Connects to the service, starting it if need be; never on the window's thread (it starts a process).</summary>
-    public Task ConnectAsync() => Task.Run(ConnectCoreAsync);
+    public Task ConnectAsync() => Task.Run(() => ConnectCoreAsync(byItself: false));
 
-    private async Task ConnectCoreAsync()
+    /// <param name="byItself">Not asked for by the user: the count of tries goes on, and so do the waits between them.</param>
+    private async Task ConnectCoreAsync(bool byItself)
     {
+        if (!byItself)
+        {
+            _retries = 0;
+        }
+
         await _connecting.WaitAsync().ConfigureAwait(false);
 
         // Kept only once it has answered: a service that takes the connection but never answers is let go of, so that
@@ -513,6 +581,12 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
     private void SetStatus(ConnectionStatus status, string? problem)
     {
+        _unavailable = status == ConnectionStatus.Unavailable;
+        if (_unavailable && !_quitting)
+        {
+            _ = Task.Run(RetryWhileUnavailableAsync);
+        }
+
         _onUiThread(() =>
         {
             Status = status;
