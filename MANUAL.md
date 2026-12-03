@@ -190,10 +190,15 @@ Drive, and the app says so. Some details:
   downloaded. The comparison reads every such file once, so it takes as long as reading
   them takes; the folder's card says how far it is, and syncing starts when it is done. It
   is made once for a sync folder. Some limits:
-  - In an encrypted folder the Drive has no digest of a file's plain content, and none can be
-    had without downloading it. There a file here and one on the Drive are taken for the
-    same if their sizes and their times of last change (to the second) are equal: copy the
-    files over with their times kept (`cp -a`, `rsync -a`), or they are kept twice.
+  - In an encrypted folder the Drive has no digest of a file's plain content. What it has,
+    signed, is the SHA-1 of the encrypted file, and that file starts with the random salt it
+    was encrypted under. So for each file of the same size on both sides DA Drive fetches the
+    start of the Drive's file, encrypts the file here again under that salt (in memory; the
+    result is kept nowhere and sent nowhere) and compares the SHA-1 with the Drive's. A file
+    is taken for the same only when that matches: never because its size and time happen to.
+    Proton hands a file out in blocks of up to 4 MiB, so the start of a file costs up to that
+    much to fetch (all of a small file): seeding an encrypted folder of many small files
+    saves writing and doubling them, not the download.
   - A Drive file that carries no digest (rare: every Proton app writes one) is not taken for
     the same as anything.
   - Only files found when the folder is first looked at are compared. A file put on both
@@ -872,8 +877,9 @@ to put the files up again under a new code and delete the old copies:
    under a new key that only the new code opens.
 4. On each other computer: paste the new code, then **Add a folder**, its own local copy of
    the folder, **An encrypted Drive folder from another computer**, and pick the new one. The
-   files already there are compared with the Drive's by size and time and taken for the same:
-   they are not fetched again, and nothing is doubled.
+   files already there are compared with the Drive's and, being the same, are left as they
+   are: nothing is written again and nothing is doubled (the comparison fetches the start of
+   each of the Drive's files, up to 4 MiB of it).
 5. On the Drive page, move the old folder to the trash, **Open the trash**, and **Delete for
    good…**. Turn change records on again if you use them (on one computer, then join on the
    rest).

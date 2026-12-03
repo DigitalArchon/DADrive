@@ -26,9 +26,11 @@ public readonly record struct AdoptionProgress(int Compared, int Same);
 /// <para>
 /// What makes a pair the same. In an ordinary folder: equal sizes, and the SHA-1 of the file here equal to the one in
 /// the Drive file's signed attributes (which Proton's own check holds every download to). A Drive file without one is
-/// not taken for the same. In an encrypted folder the Drive has no digest of the plain content, and none can be had
-/// without downloading the file: there, equal sizes and equal times of last change (to the second) make a pair, which
-/// is what tells a changed file from an unchanged one everywhere else in sync.
+/// not taken for the same. In an encrypted folder that SHA-1 is of the encrypted content, which begins with the
+/// upload's own salt: the first bytes of the Drive's file are fetched, the file here is encrypted again under them
+/// (in memory, kept nowhere), and the SHA-1 of that is what must equal the Drive's (<see cref="SealedDigest"/>). Equal
+/// sizes and times alone never make a pair: a file changed with its size and time as they were would have been taken
+/// for the same, and left different on the two sides for good.
 /// </para>
 /// <para>
 /// How the engine is told: each pair is given one content version, handed to the engine with the file on either side
@@ -103,7 +105,7 @@ internal sealed class Adoption
     /// </summary>
     /// <param name="here">The sync folder's own file client: what it lists is what the engine will see.</param>
     /// <param name="onDrive">The Drive as the engine will see it (for an encrypted folder, in plain names and sizes).</param>
-    /// <param name="byTimes">For an encrypted folder: pairs are made by size and time, there being no digest to compare.</param>
+    /// <param name="encrypted">For an encrypted folder: the Drive as Proton has it, and the folder's key, to compare by the encrypted content's digest.</param>
     /// <param name="witness">Told the content of each file here that was read whole and found the same.</param>
     public static async Task<Adoption?> CompareAsync(
         IFileSystemClient<long> here,
@@ -111,7 +113,7 @@ internal sealed class Adoption
         long localRootId,
         IFileSystemClient<string> onDrive,
         string remoteRootId,
-        bool byTimes,
+        EncryptedSide? encrypted,
         string stateDirectory,
         IContentWitness? witness,
         Action<AdoptionProgress>? progress,
@@ -137,6 +139,8 @@ internal sealed class Adoption
                 continue;
             }
 
+            // In an encrypted folder: the same folder as Proton has it, read once when the first pair needs it.
+            Dictionary<string, NodeInfo<string>>? asProtonHasIt = null;
             await foreach (var remote in onDrive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
             {
                 if (remote.IsHeld || remote.Id is not { Length: > 0 } remoteId || !local.TryGetValue(remote.Name, out var mine))
@@ -163,9 +167,23 @@ internal sealed class Adoption
                 }
 
                 compared++;
-                if (byTimes)
+                if (encrypted is not null)
                 {
-                    if (WholeSeconds(remote.LastWriteTimeUtc) == WholeSeconds(mine.LastWriteTimeUtc))
+                    if (asProtonHasIt is null)
+                    {
+                        asProtonHasIt = new Dictionary<string, NodeInfo<string>>(StringComparer.Ordinal);
+                        await foreach (var raw in encrypted.Raw.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
+                        {
+                            if (raw.Id is { Length: > 0 } rawId && !raw.IsHeld)
+                            {
+                                asProtonHasIt[rawId] = raw;
+                            }
+                        }
+                    }
+
+                    if (asProtonHasIt.TryGetValue(remoteId, out var stored)
+                        && string.Equals(stored.RevisionId, revision, StringComparison.Ordinal)
+                        && await encrypted.IsSameAsync(stored, path, mine, cancellationToken).ConfigureAwait(false))
                     {
                         adoption.Add(mine.Id, mine.Size, mine.LastWriteTimeUtc.Ticks, remoteId, revision);
                     }
@@ -192,8 +210,6 @@ internal sealed class Adoption
 
         return adoption.Count == 0 ? null : adoption;
     }
-
-    private static long WholeSeconds(DateTime time) => time.Ticks / TimeSpan.TicksPerSecond;
 
     private void Add(long id, long size, long ticks, string remoteId, string revision)
     {

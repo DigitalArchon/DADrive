@@ -62,7 +62,10 @@ public sealed class EncryptingReadStream : Stream
     {
     }
 
-    /// <summary>With a given salt and nonce prefix: for test vectors only. Every real upload has its own, new and random.</summary>
+    /// <summary>
+    /// With a given salt and nonce prefix: for test vectors, and for <see cref="SealedDigest"/>, whose result never
+    /// leaves the computer. Every real upload has its own, new and random.
+    /// </summary>
     internal EncryptingReadStream(Stream plain, FolderKey key, long plainLength, bool leaveOpen, byte[] header)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(plainLength);

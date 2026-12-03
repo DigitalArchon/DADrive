@@ -440,7 +440,7 @@ public sealed partial class FoldersViewModel : PageViewModel
 
             PreviewText = $"\"{DisplayText.Name(name)}\" is opened with your DA Drive code and synced here in plain: its files are decrypted as they come down, and what you put in the local folder goes up encrypted.\n\n"
                 + $"This folder's check letters are {check}. They are on the folder's card on every computer that syncs it: if a card there shows other letters, this is not that folder as it was made, and it should not be added.\n\n"
-                + "Choose a local folder that is empty: files already in it are not matched with the ones in the folder, and go up as new ones.";
+                + "The local folder can be empty, or hold a copy of the folder's files already. Files that are in both are compared first: those that are the same are left as they are, and of those that differ both are kept (yours beside the Drive's, with \"Name clash\" in its name).";
             CanAdd = true;
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)

@@ -326,7 +326,7 @@ public sealed class FolderSync : IAsyncDisposable
                     _folder.LocalFolderId,
                     guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
                     _folder.RemoteFolderId,
-                    byTimes: Encrypted is not null,
+                    Encrypted is { } folder ? new EncryptedSide(_backend.FileSystemClients.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)), folder.Key) : null,
                     _stateDirectory,
                     _contentWitness,
                     progress =>

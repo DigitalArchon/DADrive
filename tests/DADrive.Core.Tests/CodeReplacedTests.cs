@@ -50,8 +50,9 @@ public sealed class CodeReplacedTests : EncryptedFolderSyncBase
             "the files up again under the new code");
         Assert.Equal(before, Files(aLocal));
 
-        // 3. The new code on the other computer, and its own copies linked to the new folder: they are taken for the
-        // same as what is there (one size, one time), so nothing but the folder's header comes down, and nothing goes up.
+        // 3. The new code on the other computer, and its own copies linked to the new folder: each is compared with
+        // what is there and found the same for sure (the start of the Drive's file is fetched for that; these files are
+        // small, so all of each), nothing is written here, and nothing goes up.
         await b.EnterCodeAsync(newCode, Ct);
         var (upBefore, requestsBefore) = (A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal)), A.Proton.Requests.Count);
         Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private, again", Ct)).Encrypted);
@@ -59,7 +60,8 @@ public sealed class CodeReplacedTests : EncryptedFolderSyncBase
         Assert.Equal(before, Files(bLocal));
         Assert.Equal(before, Files(aLocal));
         Assert.Equal(upBefore, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal)));
-        Assert.Single(A.Proton.Requests.Skip(requestsBefore).Select(r => r.Uri.AbsolutePath).Where(p => p.StartsWith("/storage/blobs", StringComparison.Ordinal)).Distinct());
+        Assert.Equal(3, A.Proton.Requests.Skip(requestsBefore).Select(r => r.Uri.AbsolutePath).Where(p => p.StartsWith("/storage/blobs", StringComparison.Ordinal)).Distinct().Count());
+        Assert.DoesNotContain(Files(bLocal).Keys, k => k.Contains("(#", StringComparison.Ordinal));
 
         // 4. The old folder, with everything locked under the old code, to the trash and deleted for good.
         var everythingOld = A.Proton.Drive.All.Where(n => n.Id == old.RemoteFolderId || Under(n.ParentId, old.RemoteFolderId)).Select(n => n.Id).ToList();
