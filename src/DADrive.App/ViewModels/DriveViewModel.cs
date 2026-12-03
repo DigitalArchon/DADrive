@@ -274,12 +274,27 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool IsConfirmingEmpty => Mode == "empty";
 
     /// <summary>An item in the trash is selected, and nothing is being asked or done.</summary>
-    public bool CanActOnTrashed => InTrash && Selected is not null && !IsPrompting && !IsDeleting;
+    public bool CanActOnTrashed => InTrash && Selected is not null && !IsPrompting && !IsDeleting && !IsReadingToEmpty;
 
-    public bool CanEmptyTrash => InTrash && Items.Count > 0 && !IsLoading && !IsPrompting && !IsDeleting;
+    /// <summary>
+    /// The trash can be emptied whenever there may be something in it: also while it is still being read, or after
+    /// the reading was stopped. Emptying is of the whole trash, and reads it to the end first if that was not done.
+    /// </summary>
+    public bool CanEmptyTrash => InTrash && !(_listedWhole && Items.Count == 0) && !IsPrompting && !IsDeleting && !IsReadingToEmpty;
 
-    /// <summary>The items "Empty trash" is for: the ones shown when it was asked, and no others.</summary>
-    private IReadOnlyList<DriveItemViewModel> _toEmpty = [];
+    /// <summary>Whether the list shown is the whole of the folder or the trash: read to the end, without a problem.</summary>
+    private bool _listedWhole;
+
+    /// <summary>The trash is being read to the end because it is to be emptied.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
+    public partial bool IsReadingToEmpty { get; set; }
+
+    /// <summary>
+    /// The items "Empty the trash" is for, when the whole trash was listed as the question was asked: those, and no
+    /// others. Null when it was not all listed yet: then the whole trash is read first, and all of it is deleted.
+    /// </summary>
+    private IReadOnlyList<DriveItemViewModel>? _toEmpty;
 
     public string DeleteQuestion => Target switch
     {
@@ -289,9 +304,12 @@ public sealed partial class DriveViewModel : PageViewModel
         var item => $"Delete \"{DisplayText.Safe(item.Name)}\" for good? This cannot be undone: it is gone from your Drive, with every earlier version of it, and Proton cannot bring it back.",
     };
 
-    public string EmptyQuestion => _toEmpty.Count == 1
-        ? "Delete the 1 item in the trash for good? This cannot be undone: it is gone from your Drive, and Proton cannot bring it back."
-        : $"Delete all {_toEmpty.Count:N0} items in the trash for good, folders with everything in them? This cannot be undone: they are gone from your Drive, and Proton cannot bring them back.";
+    public string EmptyQuestion => _toEmpty switch
+    {
+        null => $"Delete everything in the trash for good, folders with everything in them? The trash has not been read to the end yet ({Counted(Items.Count, "item")} so far): DA Drive reads all of it first, then deletes all of it, also what is not listed here yet. This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
+        { Count: 1 } => "Delete the 1 item in the trash for good? This cannot be undone: it is gone from your Drive, and Proton cannot bring it back.",
+        var all => $"Delete all {all.Count:N0} items in the trash for good, folders with everything in them? This cannot be undone: they are gone from your Drive, and Proton cannot bring them back.",
+    };
 
     /// <summary>The versions the Drive keeps of <see cref="Target"/>, the newest first.</summary>
     public ObservableCollection<VersionItemViewModel> Versions { get; } = [];
@@ -798,7 +816,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (CanEmptyTrash)
         {
-            _toEmpty = [.. Items];
+            _toEmpty = _listedWhole && !IsLoading ? [.. Items] : null;
             OnPropertyChanged(nameof(EmptyQuestion));
             Mode = "empty";
         }
@@ -807,8 +825,56 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private Task ConfirmDeleteAsync() => Target is { } item && IsConfirmingDelete ? DeleteForGoodAsync([item]) : Task.CompletedTask;
 
+    /// <summary>
+    /// Empties the trash: all of it. If the trash was not listed to the end when the question was asked (it was still
+    /// being read, or the reading was stopped), it is read to the end first, and only then is anything deleted; a
+    /// reading that does not get to the end deletes nothing.
+    /// </summary>
     [RelayCommand]
-    private Task ConfirmEmptyAsync() => IsConfirmingEmpty ? DeleteForGoodAsync(_toEmpty) : Task.CompletedTask;
+    private async Task ConfirmEmptyAsync()
+    {
+        if (!IsConfirmingEmpty)
+        {
+            return;
+        }
+
+        var all = _toEmpty;
+        CancelMode();
+        if (all is null)
+        {
+            IsReadingToEmpty = true;
+            try
+            {
+                await LoadAsync();
+            }
+            finally
+            {
+                IsReadingToEmpty = false;
+            }
+
+            if (!InTrash)
+            {
+                return;
+            }
+
+            if (!_listedWhole)
+            {
+                Report("The trash was not emptied: it was not read to the end, and DA Drive empties it only when it has all of it. Nothing was deleted.");
+
+                return;
+            }
+
+            all = [.. Items];
+            if (all.Count == 0)
+            {
+                Report("The trash is empty.");
+
+                return;
+            }
+        }
+
+        await DeleteForGoodAsync(all);
+    }
 
     /// <summary>Stops deleting; what was deleted so far is gone, the rest stays in the trash.</summary>
     [RelayCommand]
@@ -891,7 +957,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         Mode = string.Empty;
         Target = null;
-        _toEmpty = [];
+        _toEmpty = null;
         EncryptSurvey = null;
         RestoreCandidate = null;
         Versions.Clear();
@@ -964,7 +1030,8 @@ public sealed partial class DriveViewModel : PageViewModel
         var loading = _loading = new CancellationTokenSource();
 
         var inTrash = InTrash;
-        var reading = inTrash ? "Reading the trash…" : "Reading the folder…";
+        var reading = !inTrash ? "Reading the folder…" : IsReadingToEmpty ? "Reading the whole trash before it is emptied…" : "Reading the trash…";
+        _listedWhole = false;
         IsLoading = true;
         IsEmpty = false;
         LoadingText = reading;
@@ -1012,6 +1079,7 @@ public sealed partial class DriveViewModel : PageViewModel
             }
 
             IsEmpty = Items.Count == 0 && problem is null;
+            _listedWhole = problem is null;
             if (problem is not null)
             {
                 Report(problem);

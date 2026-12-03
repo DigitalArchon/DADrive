@@ -253,10 +253,13 @@ come, and the reading can be stopped.
   something of the same name is in that folder by now, or the folder itself is gone (or in the
   trash too: restore that first), the item stays in the trash and DA Drive says which it is.
 - **Delete for good…** deletes the selected item from your Drive, a folder with everything
-  in it, after asking. **Empty the trash…** does the same for everything the trash showed
-  when you asked, a hundred items at a time; it says how far it has got and can be stopped,
-  and what was not yet deleted then stays in the trash. Something that goes to the trash
-  after you were asked is not part of that yes.
+  in it, after asking. **Empty the trash…** does the same for the whole trash, a hundred
+  items at a time; it says how far it has got and can be stopped, and what was not yet
+  deleted then stays in the trash. If the trash had not all been listed when you asked (it
+  was still being read, or you stopped the reading), DA Drive says so in the question, reads
+  all of it first and then deletes all of it; if that reading does not get to the end,
+  nothing is deleted. With the whole trash listed, the yes is for what was listed: something
+  that goes to the trash after you were asked stays, and shows when the list is read again.
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of

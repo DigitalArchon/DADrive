@@ -176,8 +176,19 @@ internal sealed class FakeService : IServiceClient
         return new TrashActionResult(done, failed);
     }
 
+    /// <summary>
+    /// While set: the trash's listing has come this far and no further, as one still being read (a trash of thousands
+    /// takes a minute or two). Null: all of it is there.
+    /// </summary>
+    public int? TrashReadSoFar { get; set; }
+
     private ListingPage Page(ListingPageRequest request)
     {
+        if (_listings[request.ListingId - 1] == TrashListing && TrashReadSoFar is { } soFar)
+        {
+            return new ListingPage([.. Trash.Take(soFar).Skip(request.From)], Done: false, Problem: null);
+        }
+
         var items = _listings[request.ListingId - 1] == TrashListing ? Trash : Drive.GetValueOrDefault(_listings[request.ListingId - 1], []);
 
         return new ListingPage([.. items.Skip(request.From)], Done: true, Problem: null);

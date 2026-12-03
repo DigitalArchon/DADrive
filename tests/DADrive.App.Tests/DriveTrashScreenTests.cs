@@ -208,4 +208,100 @@ public sealed class DriveTrashScreenTests
         drive.StartEmptyCommand.Execute(null);
         Assert.False(drive.IsPrompting);
     });
+
+    /// <summary>
+    /// Waits for something that takes real time (a listing that is asked about again after a pause), with the app's own
+    /// thread kept going meanwhile: a test body runs on it, and nothing else would run what the pause hands back.
+    /// </summary>
+    private static void Until(Func<bool> condition)
+    {
+        for (var waited = 0; !condition(); waited += 20)
+        {
+            Assert.True(waited < 20_000, "waited twenty seconds");
+            Thread.Sleep(20);
+            Headless.Settle();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Emptying_a_trash_that_is_not_all_listed_yet_reads_all_of_it_first_and_then_deletes_all_of_it(bool readingStopped) => Headless.RunAsync(async () =>
+    {
+        // Seen on a real account: "Empty the trash" pressed before the list had all come deleted only what had come.
+        var service = new FakeService { State = FakeService.Busy() };
+        var went = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
+        service.Trash.AddRange(Enumerable.Range(0, 250).Select(i => new DriveItemInfo($"t{i}", "docs", $"scan {i:000}.pdf", false, 1_000, went, TrashedUtc: went.AddMinutes(-i))));
+        service.TrashReadSoFar = 40;
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        var showing = drive.ShowTrashCommand.ExecuteAsync(null);
+        Until(() => drive.Items.Count == 40);
+        Assert.True(drive.IsLoading);
+        if (readingStopped)
+        {
+            drive.StopLoadingCommand.Execute(null);
+            Assert.False(drive.IsLoading);
+        }
+
+        // The trash can be emptied all the same, and the question says what that will mean: all of it, read first.
+        Assert.True(drive.CanEmptyTrash);
+        drive.StartEmptyCommand.Execute(null);
+        Assert.True(drive.IsConfirmingEmpty);
+        Assert.StartsWith("Delete everything in the trash for good, folders with everything in them? The trash has not been read to the end yet (40 items so far): DA Drive reads all of it first, then deletes all of it", drive.EmptyQuestion, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, readingStopped ? "10h-drive-trash-empty-after-stop" : "10h-drive-trash-empty-while-reading");
+        Assert.Empty(Asked(service, Methods.DeleteFromTrash));
+
+        // Yes: nothing is deleted while the trash is still being read; once it is all there, all of it is.
+        var emptying = drive.ConfirmEmptyCommand.ExecuteAsync(null);
+        Until(() => drive.IsReadingToEmpty && drive.Items.Count == 40);
+        Assert.Equal("Reading the whole trash before it is emptied… 40 items so far", drive.LoadingText);
+        Assert.False(drive.CanEmptyTrash || drive.CanActOnTrashed);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        Until(() => waited.ElapsedMilliseconds > 700);
+        Assert.Empty(Asked(service, Methods.DeleteFromTrash));
+        service.TrashReadSoFar = null;
+        Until(() => emptying.IsCompleted && showing.IsCompleted);
+        await emptying;
+        await showing;
+        var asked = Asked(service, Methods.DeleteFromTrash);
+        Assert.Equal([100, 100, 50], asked.Select(ids => ids.Count));
+        Assert.Equal(250, asked.SelectMany(ids => ids).Distinct().Count());
+        Assert.Equal("250 items deleted for good.", model.Message);
+        Assert.Empty(drive.Items);
+        Assert.True(drive.IsEmpty);
+        Assert.False(drive.CanEmptyTrash || drive.IsReadingToEmpty);
+    });
+
+    [Fact]
+    public Task A_trash_that_cannot_be_read_to_the_end_is_not_emptied_in_part() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var went = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
+        service.Trash.AddRange(Enumerable.Range(0, 90).Select(i => new DriveItemInfo($"t{i}", "docs", $"scan {i:000}.pdf", false, 1_000, went, TrashedUtc: went.AddMinutes(-i))));
+        service.TrashReadSoFar = 25;
+        var (_, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        var showing = drive.ShowTrashCommand.ExecuteAsync(null);
+        Until(() => drive.Items.Count == 25);
+        drive.StartEmptyCommand.Execute(null);
+        var emptying = drive.ConfirmEmptyCommand.ExecuteAsync(null);
+        Until(() => drive.IsReadingToEmpty && drive.Items.Count == 25);
+
+        // The reading is stopped before the end: nothing at all is deleted, and it is said why.
+        drive.StopLoadingCommand.Execute(null);
+        Until(() => emptying.IsCompleted && showing.IsCompleted);
+        await emptying;
+        await showing;
+        Assert.Empty(Asked(service, Methods.DeleteFromTrash));
+        Assert.Equal("The trash was not emptied: it was not read to the end, and DA Drive empties it only when it has all of it. Nothing was deleted.", model.Message);
+        Assert.Equal(25, drive.Items.Count);
+        Assert.False(drive.IsReadingToEmpty);
+        Assert.True(drive.CanEmptyTrash);
+    });
 }
