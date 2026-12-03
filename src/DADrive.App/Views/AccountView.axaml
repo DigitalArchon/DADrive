@@ -42,7 +42,7 @@
       <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="DA Drive code" />
         <TextBlock Classes="wrap muted"
-                   Text="One code for all your computers that run DA Drive. It is made here, never chosen and never sent anywhere, so Proton cannot have it or guess it. Change records and encrypted folders are locked with it. Make it on one computer, keep it in a password manager, and paste it on each of the others." />
+                   Text="One code for all your computers that run DA Drive. &quot;Create a code&quot; makes one at random (160 bits), and it is never sent anywhere, so Proton cannot have it or guess it. Change records and encrypted folders are locked with it. Make it on one computer, keep it in a password manager, and paste it on each of the others." />
         <TextBlock Classes="wrap" Text="{Binding CodeStatus}" />
         <TextBlock Classes="wrap small error" Text="{Binding CodeProblem}" IsVisible="{Binding CodeProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanSetUpCode}">
@@ -52,6 +52,7 @@
         <Border Classes="notice" IsVisible="{Binding IsEnteringCode}">
           <StackPanel Spacing="8">
             <TextBlock Classes="wrap" Text="Paste or type the code your other computer shows (Account, DA Drive code, Show the code), or the copy in your password manager." />
+            <TextBlock Classes="wrap small" Text="{Binding OwnCodeWarning}" />
             <TextBox Text="{Binding TypedCode}" Watermark="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" FontFamily="monospace" IsUndoEnabled="False" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelEnteringCodeCommand}" />

@@ -889,6 +889,11 @@ public sealed class ScreenTests
 
         // Pasted from another computer: handed to the service, and not kept in the box.
         account.StartEnteringCodeCommand.Execute(null);
+
+        // Where a code is pasted, it is said that one the user made is taken too, and what it then has to be.
+        Assert.Contains("If you use one you made yourself and not one DA Drive made, it must be as hard to guess", account.OwnCodeWarning, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "12b-account-paste-code");
         account.TypedCode = code;
         await account.EnterCodeCommand.ExecuteAsync(null);
         var (method, parameters) = service.Calls[^1];

@@ -48,6 +48,15 @@ public sealed partial class AccountViewModel
     [NotifyPropertyChangedFor(nameof(CanSetUpCode))]
     public partial bool IsEnteringCode { get; set; }
 
+    /// <summary>
+    /// Said where a code is pasted: DA Drive takes any code of the right form, and does not ask where it came from. One
+    /// the user made up is theirs to use; it has to be as hard to guess as one DA Drive makes, since nothing slows a
+    /// guesser down (the keys come straight from the code).
+    /// </summary>
+    public string OwnCodeWarning =>
+        "DA Drive takes any code of this form: 32 letters and digits. If you use one you made yourself and not one DA Drive made, it must be as hard to guess: all 32 picked at random (by a password manager, say), never a word, a date or a pattern. "
+        + "Everything in your encrypted folders is only as safe as this code, and someone who has your files from Proton can try guesses as fast as their computers allow.";
+
     /// <summary>The code as the user types or pastes it.</summary>
     [ObservableProperty]
     public partial string TypedCode { get; set; } = string.Empty;
