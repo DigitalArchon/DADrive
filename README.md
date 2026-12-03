@@ -247,6 +247,10 @@ closed.
 - Only your own keys are trusted, and only ones that prove themselves.
 - The app talks only to Proton, over HTTPS. No analytics, no crash reports.
 - Secrets live encrypted, with the key in the system keyring, never in a plaintext file.
+  Without a keyring, DA Drive does not sign in.
+
+Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in
+public issues.
 
 ## License
 

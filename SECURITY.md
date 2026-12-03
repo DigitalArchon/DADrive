@@ -1,0 +1,63 @@
+# Security policy
+
+What DA Drive protects and what it cannot (what the server sees, what leaves your computer,
+what is kept on it) is in [MANUAL.md](MANUAL.md): see
+[Assuming a compromised server](MANUAL.md#assuming-a-compromised-server),
+[How far it goes](MANUAL.md#how-far-it-goes),
+[What no client can fix](MANUAL.md#what-no-client-can-fix) and [Privacy](MANUAL.md#privacy).
+
+## Reporting a vulnerability
+
+Please email **jason@digitalarchon.com.au** with the details and, if you can, steps to
+reproduce. Don't open a public issue or pull request for a vulnerability.
+
+You'll get a reply as soon as I can manage. This is a one-person project with no bug bounty,
+but reports are taken seriously and credited in the fix unless you'd rather not be named.
+
+## Supported versions
+
+DA Drive is in early development. Only the latest release (or `main`) gets fixes.
+
+DA Drive is released as an AppImage only. Releases are not signed yet; the build is
+reproducible, so a release can be checked by building the same commit and comparing the
+SHA-256 of the result ([README.md](README.md), "Building and testing").
+
+## What's in scope
+
+Anything that breaks one of DA Drive's promises, for example:
+
+- something the server sends being taken into a sync folder, the Drive page or a download
+  when the manual says it is refused or held: a swapped key, a file or folder not signed by
+  you, blocks reordered, dropped or swapped, a name or version older than one DA Drive has
+  seen, sizes, times or checksums taken from anything but what you signed, a download that
+  does not match its signed SHA-1;
+- a file from the Drive being made executable, or written outside the folder it belongs in
+  (a name with `/` or `..`, a link followed out of a sync folder);
+- local files removed, replaced or overwritten without going to the desktop Trash, or more
+  of them than the limit at once without DA Drive holding them for your answer;
+- with change records on, a change in a sync folder that none of your DA Drives recorded
+  going through without being held;
+- anything in an encrypted folder (content, a name, the folder's key) reaching Proton
+  unencrypted, your DA Drive code leaving your computers, an encrypted folder opened without
+  the code, or a flaw in how the files, names or header are encrypted;
+- the session, your keys, your DA Drive code or an encrypted folder's key readable on disk
+  outside the keyring-protected vault, or written to a log, a crash dump, a command line or a
+  message on screen you did not ask for; DA Drive signing in without the keyring;
+- the normal log naming a file, a folder or your account;
+- anything sent to anyone but Proton, any request over plain http, a certificate left
+  unchecked, telemetry or a crash report of any kind, or more about your computer in a
+  request than the manual says;
+- another user of the computer, or a web page, reaching the sync service, its socket or the
+  files DA Drive keeps;
+- a crafted file, folder name, Drive listing, record file or settings file doing more than
+  it should when it is read, or making DA Drive freeze or use up the disk or memory;
+- the AppImage not building byte for byte from its source, or containing something its
+  source does not.
+
+Not in scope, because no client can fix them (the manual says so): what Proton's servers can
+see of your Drive, the sign-in page Proton serves, a server that withholds or deletes what it
+stores, and someone who already controls your computer or your user account.
+
+Weaknesses in upstream projects (Proton's Drive SDK and sync engine, Proton's servers and
+web apps, .NET, Avalonia, libsecret and so on) should go to those projects, though a heads-up
+is welcome if DA Drive can mitigate them.
