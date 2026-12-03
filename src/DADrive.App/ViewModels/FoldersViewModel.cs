@@ -402,10 +402,10 @@ public sealed partial class FoldersViewModel : PageViewModel
 
             PreviewText = $"The local folder {local}, and \"{DisplayText.Name(Picker.CurrentName)}\" on your Drive {remote}. "
                 + (preview.LocalItems > 0 && preview.RemoteItems > 0
-                    ? "They will be merged: nothing is deleted on either side, and where both have a file of the same name, both versions are kept."
+                    ? "They will be merged: nothing is deleted on either side. A file that is on both sides and the same is left as it is, and not sent again; where the two differ, both are kept."
                     : "Whatever is on one side will be copied to the other.")
                 + (preview.SameNames > 0
-                    ? $"\n\n{preview.SameNames} name{(preview.SameNames == 1 ? " is" : "s are")} on both sides already. A file in both places is taken for two different files even when it is the same one: the copy here is renamed, with \"Name clash\" in its name, and uploaded, and the Drive's is downloaded beside it. To sync files that are already on your Drive, start from an empty folder here (they are downloaded), or from an empty folder on your Drive (they are uploaded)."
+                    ? $"\n\n{preview.SameNames} name{(preview.SameNames == 1 ? " is" : "s are")} on both sides already. Before syncing starts, DA Drive compares the files that are on both sides, which means reading each of them here once. Those that are the same stay as they are. Of those that differ both are kept: the one here is renamed, with \"Name clash\" in its name, and uploaded, and the Drive's is downloaded beside it."
                     : string.Empty);
             CanAdd = true;
         }

@@ -1,0 +1,60 @@
+# Lets DA Drive say that a file found on one side is the same, byte for byte, as the file of that name on the other.
+# The engine knows two files to be the same only once it has synced them: a sync folder set up over files that are
+# already on both sides (added again after it was taken off the list, or "seeded" by copying the files to a second
+# computer by hand) has every file taken for two, renames the one here with "Name clash" in its name, uploads it and
+# downloads the Drive's. Seen on a real account: 1,065 copies, 846 MB, from adding two folders again.
+#
+# The engine compares content by a version number each side gives its files. A file-system client can now hand a
+# number of its own for a file that is new to the engine; DA Drive hands the same one on both sides for a pair it has
+# compared (the local file's SHA-1 against the Drive's signed one, and the sizes). Nothing else changes: a file
+# without the hint, or with different hints, is treated as before.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+@@ -102,6 +102,14 @@
+             incomingNodeModel = incomingNodeModel
+                 .WithStateUpdateFlags(GetStateUpdateFlags(parentNode, nodeInfo));
+ 
++            // DA Drive: a new file that is known to be the same, byte for byte, as its counterpart on the other side is
++            // given the content version its counterpart is given, instead of the next one of this side's own. The
++            // engine then takes the two for one file that is already in sync, and not for two files of one name.
++            if (incomingNodeModel.Type == NodeType.File && nodeInfo.ContentVersionHint != 0)
++            {
++                incomingNodeModel.ContentVersion = nodeInfo.ContentVersionHint;
++            }
++
+             // A new node
+             ValidateAndUpdate(null, incomingNodeModel, parentNode);
+         }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+@@ -23,6 +23,12 @@
+     /// <summary>DA Drive: an item that could not be read (decrypted, or verified). The engine keeps it as it was.</summary>
+     public bool IsHeld { get; private set; }
+ 
++    /// <summary>
++    /// DA Drive: for a file found by listing a folder, the content version to give it if it is new to the engine; 0
++    /// for none. Two files given the same one, one on each side, are taken for the same content.
++    /// </summary>
++    public long ContentVersionHint { get; private set; }
++
+     public bool IsEmpty => Root is null && (Id is null || Id.Equals(default)) && string.IsNullOrEmpty(Path) && string.IsNullOrEmpty(Name);
+ 
+     public static NodeInfo<TId> Empty() => new();
+@@ -41,6 +47,14 @@
+         return this;
+     }
+ 
++    /// <summary>DA Drive: sets <see cref="ContentVersionHint"/>.</summary>
++    public NodeInfo<TId> WithContentVersionHint(long value)
++    {
++        ContentVersionHint = value;
++
++        return this;
++    }
++
+     public NodeInfo<TId> WithId(TId? value)
+     {
+         Id = value;

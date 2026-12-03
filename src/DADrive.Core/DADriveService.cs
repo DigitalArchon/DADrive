@@ -40,7 +40,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private const string DriveFolderGoneText = "The folder on your Drive that this one is synced with is no longer there: it was deleted on the Drive, or moved to the Drive's trash. Nothing is removed from this computer because of that. Restore it from the trash in Proton's web app and syncing goes on by itself, or remove this folder from the list.";
 
-    private const string RecordDamagedText = "DA Drive's own record of what is synced in this folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. To sync it again, take it off the list and add it again: if its files are already on your Drive, add an empty folder here and let them come down, because adding it over the same files keeps both copies of every file.";
+    private const string RecordDamagedText = "DA Drive's own record of what is synced in this folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. To sync it again, take it off the list and add it again: the files that are on both sides are compared first, and those that are the same are not sent again.";
 
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
@@ -127,6 +127,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>The sync folders that are not where they were and are being looked for (<see cref="StartWhenBackAsync"/>).</summary>
     private readonly HashSet<int> _awaitedBack = [];
+
+    /// <summary>The sync folders whose files on both sides are being compared before their first sync, and how far that is.</summary>
+    private readonly Dictionary<int, AdoptionProgress> _comparing = [];
 
     /// <summary>The sync folders whose Drive folder is gone from the Drive and is being asked for (<see cref="StartWhenOnDriveAgainAsync"/>).</summary>
     private readonly HashSet<int> _awaitedOnDrive = [];
@@ -643,7 +646,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.RemoteFolderName,
                     f.Paused,
                     FolderStatusOf(f),
-                    _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
+                    _comparing.TryGetValue(f.Id, out var comparing)
+                        ? $"Comparing the files here with those already on your Drive, so that what is the same is not sent again or kept twice: {comparing.Compared:N0} compared so far, {comparing.Same:N0} of them the same. Syncing starts when this is done."
+                        : _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
                     declined.GetValueOrDefault(f.Id),
                     NotSyncedIn(f.Id),
                     f.Encrypted,
@@ -1759,6 +1764,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (folder.Paused)
         {
             return FolderStatus.Paused;
+        }
+
+        if (_comparing.ContainsKey(folder.Id))
+        {
+            // Not a problem, however long it takes: the folder is on its way to syncing.
+            return FolderStatus.Starting;
         }
 
         if (_folderProblems.TryGetValue(folder.Id, out var problem))
@@ -3053,6 +3064,22 @@ public sealed partial class DADriveService : IAsyncDisposable
                 else if (_folderProblems.TryGetValue(folder.Id, out var shown) && shown.Message.StartsWith(WatchingStoppedPrefix, StringComparison.Ordinal))
                 {
                     _folderProblems.Remove(folder.Id);
+                }
+            }
+
+            OnChanged();
+        };
+        engine.Comparing += (_, progress) =>
+        {
+            lock (_lock)
+            {
+                if (progress is { } at)
+                {
+                    _comparing[folder.Id] = at;
+                }
+                else
+                {
+                    _comparing.Remove(folder.Id);
                 }
             }
 

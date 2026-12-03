@@ -185,6 +185,12 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Raised when what the folder's listings leave out, that the user would expect synced, changes.</summary>
     public event EventHandler? SkippedChanged;
 
+    /// <summary>
+    /// Before a sync folder's first sync, while what is on both sides already is being compared: how far that is, about
+    /// once a second; null when it is over.
+    /// </summary>
+    public event EventHandler<AdoptionProgress?>? Comparing;
+
     /// <summary>Raised when an encrypted folder is found inside this (plain) sync folder: it is not synced through it.</summary>
     public event EventHandler? EncryptedInsideChanged;
 
@@ -242,7 +248,7 @@ public sealed class FolderSync : IAsyncDisposable
         {
             // Whether the engine has synced this folder before is asked now, before it makes its own files here.
             var guardFile = Path.Combine(_stateDirectory, "encrypted-inside.json");
-            var syncedBefore = Directory.EnumerateFileSystemEntries(_stateDirectory).Any(entry => !entry.StartsWith(guardFile, StringComparison.Ordinal));
+            var syncedBefore = Directory.EnumerateFileSystemEntries(_stateDirectory).Any(entry => !entry.StartsWith(guardFile, StringComparison.Ordinal) && !Adoption.IsItsFile(entry));
             _encryptedInside = new EncryptedFolderGuard(guardFile, _logger, _folder.RemoteFolderId, syncedBefore);
             _encryptedInside.Changed += (_, _) => EncryptedInsideChanged?.Invoke(this, EventArgs.Empty);
             driveFiles = _encryptedInside.Wrap(driveFiles);
@@ -256,19 +262,79 @@ public sealed class FolderSync : IAsyncDisposable
         var guardedRemote = new GuardedRemoteFileSystemClientFactory(remoteFiles, _gate, _folder.Id);
 
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
+        var nothing = new NoFileExtras();
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
         _skipped = new SkippedEntries(_folder.LocalPath);
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
+
+        ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(
+            new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath),
+            _gate,
+            _folder.Id,
+            LocalTreeCounter.Count,
+            _uploadRefusal);
+        IRemoteFileSystemClientFactory engineRemote = guardedRemote;
+
+        // Before the engine first looks at the folder: what is on both sides already, and the same, is found out, so
+        // that the engine takes each such pair for one file. Made once for a sync folder; what it found is kept with
+        // the folder's records and used again should the first sync be interrupted.
+        var firstStart = !Directory.EnumerateFiles(_stateDirectory, "*.sqlite").Any();
+        Adoption? adoption;
+        if (firstStart && !Adoption.WasMade(_stateDirectory))
+        {
+            var lastSaid = Stopwatch.GetTimestamp();
+            try
+            {
+                adoption = await Adoption.CompareAsync(
+                    localFiles.CreateClassicClient(),
+                    _folder.LocalPath,
+                    _folder.LocalFolderId,
+                    guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
+                    _folder.RemoteFolderId,
+                    byTimes: Encrypted is not null,
+                    _stateDirectory,
+                    _contentWitness,
+                    progress =>
+                    {
+                        if (Stopwatch.GetElapsedTime(lastSaid) >= TimeSpan.FromSeconds(1))
+                        {
+                            lastSaid = Stopwatch.GetTimestamp();
+                            Comparing?.Invoke(this, progress);
+                        }
+                    },
+                    cancellationToken).ConfigureAwait(false);
+                _logger.LogInformation("Sync folder {FolderId}: {Count} files are on both sides already and the same", _folder.Id, adoption?.Count ?? 0);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Not compared: every file is new to the engine, as it would have been.
+                _logger.LogWarning("What is on both sides of sync folder {FolderId} could not be compared: {ExceptionType}", _folder.Id, ex.GetType().Name);
+                adoption = null;
+            }
+            finally
+            {
+                Comparing?.Invoke(this, null);
+            }
+        }
+        else
+        {
+            adoption = Adoption.Load(_stateDirectory);
+        }
+
+        if (adoption is not null)
+        {
+            localFiles = new AdoptingLocalFactory(localFiles, adoption);
+            engineRemote = new AdoptingRemoteFactory(guardedRemote, adoption);
+        }
 
         var userService = _userService = new BackendUserService(_backend);
         var volumeEvents = new VolumeEvents();
         var rootDeletion = new RootDeletionReporter(_ => DriveFolderGone?.Invoke(this, EventArgs.Empty));
         var none = new NoTelemetry();
-        var nothing = new NoFileExtras();
 
         var factory = new SyncAgentFactory(
             appConfig,
-            new RemoteDecoratedFileSystemClientFactory(guardedRemote, userService, volumeEvents, _loggerFactory),
+            new RemoteDecoratedFileSystemClientFactory(engineRemote, userService, volumeEvents, _loggerFactory),
             new RemoteDecoratedEventLogClientFactory(
                 driveApiConfig,
                 remoteEvents,
@@ -279,12 +345,7 @@ public sealed class FolderSync : IAsyncDisposable
                 _loggerFactory),
             new LocalRootMapForDeletionDetectionFactory(),
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
-            new GuardedLocalFileSystemClientFactory(
-                new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath),
-                _gate,
-                _folder.Id,
-                LocalTreeCounter.Count,
-                _uploadRefusal),
+            localFiles,
             // Unfinished downloads from before this moment were left by an earlier run (one that was killed): removed.
             new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow),
             rootDeletion,
@@ -552,6 +613,20 @@ public sealed class FolderSync : IAsyncDisposable
         {
             return _seenRemoved.Remove((inRemoteFolder, name), out var seenAt) && Stopwatch.GetElapsedTime(seenAt) <= SeenRemovedKept;
         }
+    }
+
+    private sealed class AdoptingLocalFactory(ILocalFileSystemClientFactory inner, Adoption adoption) : ILocalFileSystemClientFactory
+    {
+        public IFileSystemClient<long> CreateClassicClient() => adoption.Over(inner.CreateClassicClient());
+
+        public IFileSystemClient<long> CreateOnDemandHydrationClient() => inner.CreateOnDemandHydrationClient();
+
+        public IPhotoFileSystemClient<long> CreatePhotoClient() => inner.CreatePhotoClient();
+    }
+
+    private sealed class AdoptingRemoteFactory(IRemoteFileSystemClientFactory inner, Adoption adoption) : IRemoteFileSystemClientFactory
+    {
+        public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => adoption.Over(inner.CreateClient(parameters));
     }
 
     /// <summary>

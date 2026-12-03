@@ -170,15 +170,24 @@ are synced to the other. Some details:
   kept, so a restart does not change it. So a tree of hard-linked
   copies (`cp -al`, rsnapshot, a pnpm store) syncs each file once, not each copy: keep such
   trees out of a sync folder if the copies themselves should be on your Drive.
-- **Start a sync folder with one side empty.** Proton's engine knows two files are the same
-  only once it has synced them. Where the folder here and its Drive folder already hold a file
-  of the same name, it keeps both: the one here is renamed (with "Name clash" in its name) and
-  uploaded, and the Drive's is downloaded, even when the two are identical. With an archive
-  already on both sides, that is everything renamed and sent twice. So to sync files that are
-  already on your Drive, add an empty folder here and let them download; to sync files that
-  are already here, choose an empty Drive folder. The preview before adding says how many
-  names are on both sides. This also applies when you add a folder again: after signing out
-  and in, after removing it from the list, or after moving it to another disk.
+- **A folder added over files that are already on both sides** (added again after it was taken
+  off the list, or "seeded" by copying the files to this computer by hand before linking it)
+  is compared before its first sync: for each file that is in the same place on both sides
+  with the same size, DA Drive reads the file here and compares its SHA-1 with the one in the
+  Drive file's signed attributes. Files that are the same are left as they are, and nothing
+  of them is sent either way. Files that differ are both kept, as Proton's engine does it:
+  the one here is renamed (with "Name clash" in its name) and uploaded, and the Drive's is
+  downloaded. The comparison reads every such file once, so it takes as long as reading
+  them takes; the folder's card says how far it is, and syncing starts when it is done. It
+  is made once for a sync folder. Some limits:
+  - In an encrypted folder the Drive has no digest of a file's plain content, and none can be
+    had without downloading it. There a file here and one on the Drive are taken for the
+    same if their sizes and their times of last change (to the second) are equal: copy the
+    files over with their times kept (`cp -a`, `rsync -a`), or they are kept twice.
+  - A Drive file that carries no digest (rare: every Proton app writes one) is not taken for
+    the same as anything.
+  - Only files found when the folder is first looked at are compared. A file put on both
+    sides separately later, while DA Drive runs, is two files of one name, as before.
 - If a sync folder is not where it was (an unplugged disk, a folder renamed or moved away,
   whether DA Drive was running or not), that folder's syncing stops and its card says
   "Missing": put it back, or remove it from the list. It is never taken as "everything in it
