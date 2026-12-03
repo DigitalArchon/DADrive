@@ -249,7 +249,6 @@ public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
     public async Task A_record_file_that_does_not_check_out_stays_reported_whatever_else_reads_right_and_so_does_an_older_one_put_back()
     {
         var (a, aLocal, remote) = await FirstComputerAsync();
-        await using var _ = a;
         var code = DADriveCode.Parse(a.ShowCode())!;
         var aFiles = await RecordFilesAsync(a);
         var nameOfBase = aFiles.Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal)).Name;
@@ -260,6 +259,11 @@ public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
         await using var __ = b;
         await A.WaitUntilAsync(() => b.GetState().Records!.OtherComputers.Count == 1, "A's records read on B");
         using var key = A.Proton.UnlockedAddressKey();
+
+        // A is switched off from here. Left running it sees its own file gone from the Drive and writes it again,
+        // rightly: whether B then reads the altered file first, or A's new one, is a matter of which is quicker (it
+        // failed on a lab machine under load, where A was). What B makes of what the server does is the test.
+        await a.DisposeAsync();
 
         // A's file of all entries is swapped for one with a byte changed, and A's file of changes, untouched, is offered
         // as a new version: one file that does not check out, and then one that does.
