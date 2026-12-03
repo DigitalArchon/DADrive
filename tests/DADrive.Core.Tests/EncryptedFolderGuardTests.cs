@@ -295,6 +295,49 @@ public sealed class EncryptedFolderGuardTests : IDisposable
     }
 
     [Fact]
+    public async Task Folders_made_in_an_encrypted_folder_elsewhere_on_the_Drive_are_asked_about_once_not_each()
+    {
+        // The sync folder is "Documents". An encrypted folder of this computer's is at the top of the Drive, beside it,
+        // and a tree of folders is copied into it: each has a name that opens with a key here, and the feed (which is
+        // the whole Drive's) tells this sync folder of every one of them.
+        _drive.Parents["private"] = "top";
+        _drive.Parents["top"] = null;
+        _drive.Parents["new 0"] = "private";
+        var guard = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance, "docs") { IsOwnName = name => name.StartsWith("enc ", StringComparison.Ordinal) };
+        guard.Wrap(new Factory(_drive)).CreateClient(default);
+        var feed = new Feed();
+        var passed = new List<string?>();
+        guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1)).LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+
+        // The first one: the Drive is asked where it is, folder by folder up to the top. Not in this sync folder.
+        feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "new 0", ParentId = "private", Name = "enc 0", Attributes = FileAttributes.Directory });
+        await guard.ReadyAsync(Ct);
+        Assert.Equal(["new 0", "private", "top"], _drive.AskedAbout);
+        Assert.Empty(guard.Found);
+
+        // The rest of the tree, in the encrypted folder and in folders made in it a moment ago: nothing is asked of the
+        // Drive for any of them, and nothing of this sync folder's is held up meanwhile.
+        for (var i = 1; i <= 300; i++)
+        {
+            feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = $"new {i}", ParentId = i % 3 == 0 ? "private" : $"new {i - 1}", Name = $"enc {i}", Attributes = FileAttributes.Directory });
+            Assert.True(guard.ReadyAsync(Ct).IsCompleted, $"held up by folder {i}");
+        }
+
+        Assert.Equal(3, _drive.AskedAbout.Count);
+        Assert.Empty(guard.Found);
+
+        // What the feed says of this sync folder's own goes through as ever.
+        feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "b", ParentId = "docs", Name = "b.txt" });
+        Assert.Contains("b", passed);
+
+        // And a folder of that kind made inside this sync folder is still found, and held.
+        _drive.Parents["planted"] = "docs";
+        feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "planted", ParentId = "docs", Name = "enc planted", Attributes = FileAttributes.Directory });
+        await guard.ReadyAsync(Ct);
+        Assert.Equal(["planted"], guard.Found);
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task The_feed_says_nothing_of_an_encrypted_folder_or_of_what_is_in_it()
     {
@@ -378,9 +421,16 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         /// <summary>Nothing is answered before this completes: a Drive that takes its time.</summary>
         public Task Before { get; init; } = Task.CompletedTask;
 
+        /// <summary>The folders the Drive was asked about, one by one.</summary>
+        public List<string> AskedAbout { get; } = [];
+
         public override async Task<NodeInfo<string>> GetInfoAsync(NodeInfo<string> info, CancellationToken cancellationToken)
         {
             await Before.WaitAsync(cancellationToken);
+            lock (AskedAbout)
+            {
+                AskedAbout.Add(info.Id!);
+            }
 
             return NodeInfo<string>.Directory().WithId(info.Id).WithParentId(Parents.GetValueOrDefault(info.Id!));
         }

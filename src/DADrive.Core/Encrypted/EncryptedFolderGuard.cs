@@ -426,6 +426,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
     private async Task<bool> IsInThisSyncFolderAsync(IFileSystemClient<string> drive, string folderId)
     {
         var current = folderId;
+        var walked = new List<string>();
         for (var depth = 0; depth < 512; depth++)
         {
             if (current == _rootId || IsGuarded(current) && current != folderId)
@@ -433,9 +434,28 @@ internal sealed class EncryptedFolderGuard : IDisposable
                 return true;
             }
 
+            if (current != folderId && IsElsewhere(current))
+            {
+                // Found before to be in no folder of this sync folder: so is what is in it.
+                return false;
+            }
+
+            walked.Add(current);
             var info = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(current), _stopping.Token).ConfigureAwait(false);
             if (info.ParentId is not { Length: > 0 } parent || parent == current)
             {
+                // Up to the top of the Drive without meeting this sync folder: every folder on the way is elsewhere,
+                // and so is whatever is made in one of them from now on (see the feed: no question is asked for those).
+                lock (_lock)
+                {
+                    if (_elsewhere.Count + walked.Count > ElsewhereKept)
+                    {
+                        _elsewhere.Clear();
+                    }
+
+                    _elsewhere.UnionWith(walked.Skip(1));
+                }
+
                 return false;
             }
 
@@ -443,6 +463,45 @@ internal sealed class EncryptedFolderGuard : IDisposable
         }
 
         return false;
+    }
+
+    /// <summary>The most folders remembered as being elsewhere on the Drive; beyond it they are forgotten and asked about again.</summary>
+    private const int ElsewhereKept = 50_000;
+
+    /// <summary>Whether a folder was found to be in no folder of this sync folder (in this run).</summary>
+    private bool IsElsewhere(string folderId)
+    {
+        lock (_lock)
+        {
+            return _elsewhere.Contains(folderId);
+        }
+    }
+
+    /// <summary>
+    /// A folder the feed tells of, in a folder that is elsewhere on the Drive: elsewhere too, with no question asked of
+    /// the Drive and nothing held up. (Every folder made in an encrypted sync folder has a name that opens with a key
+    /// here, and the feed is the whole Drive's: each one had every plain sync folder stop and ask the Drive where the
+    /// new folder was, with all its engine's calls waiting meanwhile. A tree of ten thousand folders copied into the
+    /// encrypted folder was ten thousand such rounds, for each plain sync folder.)
+    /// </summary>
+    private bool TakeAsElsewhere(string folderId, string parentId)
+    {
+        lock (_lock)
+        {
+            if (!_elsewhere.Contains(parentId) || _encrypted.Contains(folderId) || _inside.Contains(folderId))
+            {
+                return false;
+            }
+
+            if (_elsewhere.Count >= ElsewhereKept)
+            {
+                return false;
+            }
+
+            _elsewhere.Add(folderId);
+
+            return true;
+        }
     }
 
     /// <summary>Writes what is known to disk, whole and flushed, before it is relied on. One writer at a time, each writing the latest.</summary>
@@ -801,8 +860,12 @@ internal sealed class EncryptedFolderGuard : IDisposable
                         }
                         else if (entry.Attributes.HasFlag(FileAttributes.Directory) && entry.Id is { Length: > 0 } own && !_guard.IsGuarded(own) && _guard.HasOwnName(entry.Name))
                         {
-                            // A folder under an encrypted folder's name, made or moved here: one of its folders.
-                            reading |= _guard.Add(own, header: true, fromFeed: true);
+                            // A folder under an encrypted folder's name, made or moved here: one of its folders. Where
+                            // the folder it is in is known to be elsewhere on the Drive, so is this one.
+                            if (!_guard.TakeAsElsewhere(own, parent))
+                            {
+                                reading |= _guard.Add(own, header: true, fromFeed: true);
+                            }
                         }
                         else if (entry.Attributes.HasFlag(FileAttributes.Directory) && entry.Id is { Length: > 0 } folder && _guard.IsGuarded(parent))
                         {
