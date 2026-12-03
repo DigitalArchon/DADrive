@@ -1013,8 +1013,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 // The sync folders are forgotten, so what was held about them is too.
                 Gate.Reset();
-                _safety?.Changed();
             }
+
+            // What was held of the account's Drive items is gone from memory above: said to what saves it, whether the
+            // folders stay or not. (Said only when they went, the saved list kept those items unless something else
+            // happened to have it saved, and they were then shown again at the next start: a test of this failed on
+            // one machine in a dozen runs.)
+            _safety?.Changed();
 
             // Signing out needs the backend (it ends the session at Proton), so it goes before the backend is closed.
             try
