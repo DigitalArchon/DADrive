@@ -767,7 +767,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private static string Describe(IntegrityFinding finding) => (finding.Problem switch
     {
         IntegrityProblem.ContentChanged =>
-            "Its content changed on the disk without the file being edited, which a failing disk can do. The copy on your Drive is not affected.",
+            "Its content changed while its size and time stayed as they were. A failing disk can do that; so can a program that puts a file's old time back after changing it (an encrypted container, by default): then keep this version. The copy on your Drive is not affected.",
         _ => "The disk could not read it, which a failing disk can do. The copy on your Drive is not affected.",
     }) + (finding.SavedOverBy is null ? string.Empty
         : " It has since been saved over, perhaps with the damage in it: Keep uploads it as it is now; Restore puts the Drive's copy back and moves this one to the Trash.");

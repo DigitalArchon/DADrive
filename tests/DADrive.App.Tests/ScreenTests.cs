@@ -314,7 +314,7 @@ public sealed class ScreenTests
         var damaged = new DamagedFileInfo(
             1,
             "/home/jamie/Documents/Thesis.odt",
-            "Its content changed on the disk without the file being edited, which a failing disk can do. The copy on your Drive is not affected.",
+            "Its content changed while its size and time stayed as they were. A failing disk can do that; so can a program that puts a file's old time back after changing it (an encrypted container, by default): then keep this version. The copy on your Drive is not affected.",
             DateTime.UtcNow);
         var service = new FakeService { State = FakeService.Busy() with { Status = OverallStatus.NeedsAttention, DamagedFiles = [damaged] } };
         var (window, model) = Headless.Open(service);
