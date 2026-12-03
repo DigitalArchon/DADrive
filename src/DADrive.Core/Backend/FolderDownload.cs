@@ -86,18 +86,35 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         var where = _where = $"\"{workingName}\", in the folder you chose";
         try
         {
+            // A folder that cannot be made here (its path is longer than this computer takes, most often) takes what
+            // is in it with it, and nothing else: the rest of the download goes on. Each folder comes after the one it is in.
+            var notMade = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var folder in plan.Folders)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Directory.CreateDirectory(Path.Combine(working, folder));
+                if (Path.GetDirectoryName(folder) is { Length: > 0 } parent && notMade.TryGetValue(parent, out var why))
+                {
+                    notMade[folder] = why;
+
+                    continue;
+                }
+
+                try
+                {
+                    Directory.CreateDirectory(Path.Combine(working, folder));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    notMade[folder] = Why(ex);
+                }
             }
 
-            var failed = await FetchAsync(plan, working, progress, cancellationToken).ConfigureAwait(false);
+            var failed = await FetchAsync(plan, working, notMade, progress, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (failed.Files.Count > 0 || failed.GaveUp || plan.LeftOut > 0)
+            if (failed.Files.Count > 0 || failed.GaveUp || plan.LeftOut > 0 || notMade.Count > 0)
             {
-                throw new ServiceException(Incomplete(plan, failed, Volatile.Read(ref _arrived), where));
+                throw new ServiceException(Incomplete(plan, failed, notMade, Volatile.Read(ref _arrived), where));
             }
 
             // All of it is there: its real name, which must still be free.
@@ -288,10 +305,32 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         _ => string.Create(CultureInfo.InvariantCulture, $"{Math.Max(1, bytes >> 10)} KB"),
     };
 
-    private async Task<Failed> FetchAsync(Plan plan, string working, IProgress<double>? progress, CancellationToken cancellationToken)
+    /// <summary>Why a file did not arrive, in words that fit after its name.</summary>
+    private static string Why(Exception exception) =>
+        exception is PathTooLongException ? "Its path is longer than this computer takes." : Failures.Describe(exception, toDrive: false);
+
+    /// <param name="notMade">The folders that could not be made on this computer, each with the reason: what is in them is not asked for.</param>
+    private async Task<Failed> FetchAsync(Plan plan, string working, Dictionary<string, string> notMade, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var meter = new Meter(plan.Files.Sum(f => Math.Max(1, f.Size)), progress);
         var failed = new List<(PlannedFile File, string Why)>();
+        var noPlace = new List<(PlannedFile File, string Why)>();
+        var files = plan.Files;
+        if (notMade.Count > 0)
+        {
+            files = [];
+            foreach (var file in plan.Files)
+            {
+                if (Path.GetDirectoryName(file.Relative) is { Length: > 0 } folder && notMade.TryGetValue(folder, out var why))
+                {
+                    noPlace.Add((file, why));
+                }
+                else
+                {
+                    files.Add(file);
+                }
+            }
+        }
         var next = -1;
         var inARow = 0;
         var gaveUp = false;
@@ -316,7 +355,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 {
                     lock (failed)
                     {
-                        failed.Add((file, Failures.Describe(ex, toDrive: false)));
+                        failed.Add((file, Why(ex)));
                     }
 
                     if (Interlocked.Increment(ref inARow) >= GivenUpAfter)
@@ -335,10 +374,10 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         async Task WorkAsync()
         {
-            while (!Volatile.Read(ref gaveUp) && Interlocked.Increment(ref next) is var index && index < plan.Files.Count)
+            while (!Volatile.Read(ref gaveUp) && Interlocked.Increment(ref next) is var index && index < files.Count)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await FetchOneAsync(plan.Files[index], again: false).ConfigureAwait(false);
+                await FetchOneAsync(files[index], again: false).ConfigureAwait(false);
             }
         }
 
@@ -357,13 +396,20 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             }
         }
 
-        return new Failed([.. failed.Select(f => (f.File.Relative, f.Why))], gaveUp);
+        return new Failed([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
     }
 
     /// <summary>Why the folder keeps its working name: what is missing from it, in words for the user.</summary>
-    private static string Incomplete(Plan plan, Failed failed, int arrived, string where)
+    private static string Incomplete(Plan plan, Failed failed, Dictionary<string, string> notMade, int arrived, string where)
     {
         var said = new List<string>();
+        if (notMade.Count > 0)
+        {
+            // The first that could not be made: the ones inside it follow from it.
+            var first = plan.Folders.First(notMade.ContainsKey);
+            said.Add($"{Counted(notMade.Count, "folder")} in it could not be made on this computer, and what is in {(notMade.Count == 1 ? "it" : "them")} was left out{(notMade.Count == 1 ? string.Empty : "; the first")}: \"{first}\" ({notMade[first].TrimEnd('.')}).");
+        }
+
         if (failed.GaveUp)
         {
             said.Add($"The download was given up after {GivenUpAfter} files in a row could not be fetched (the last: {failed.Files[^1].Why.TrimEnd('.')}). {Counted(arrived, "file")} of {plan.Files.Count:N0} arrived.");
@@ -408,19 +454,17 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>Removes the folders this download made, if nothing was put into them: each only if it is empty.</summary>
     private static void RemoveEmpty(Plan plan, string working)
     {
-        try
+        // Each folder was listed after the one it is in: backwards, the inner ones go first.
+        for (var i = plan.Folders.Count; i >= 0; i--)
         {
-            // Each folder was listed after the one it is in: backwards, the inner ones go first.
-            for (var i = plan.Folders.Count - 1; i >= 0; i--)
+            try
             {
-                Directory.Delete(Path.Combine(working, plan.Folders[i]), recursive: false);
+                Directory.Delete(i == 0 ? working : Path.Combine(working, plan.Folders[i - 1]), recursive: false);
             }
-
-            Directory.Delete(working, recursive: false);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Something is in one of them after all, or it cannot be removed: left as it is.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Never made, or something is in it after all, or it cannot be removed: left as it is.
+            }
         }
     }
 

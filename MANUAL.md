@@ -251,8 +251,9 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
 - An [encrypted folder](#encrypted-folders) comes down decrypted, with your own file names,
   on a computer that has its code. Without the code nothing is fetched. Items in an encrypted
   folder that DA Drive did not make are left out and counted in the transfer's line; so are
-  held items and items whose names a Linux disk cannot hold. A folder with anything left out
-  keeps the name `Name.part`.
+  held items and items whose names a Linux disk cannot hold. A folder inside it whose path
+  would be longer than Linux allows (4,096 bytes) is left out with what is in it. A folder
+  with anything left out keeps the name `Name.part`.
 - If the disk you chose has less room free than the folder's size on the Drive, the download
   is refused before anything is fetched. A folder of more than 500,000 items is refused too:
   sync it instead.

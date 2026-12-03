@@ -285,6 +285,36 @@ public sealed class FolderDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_whose_path_is_too_long_for_this_computer_takes_only_what_is_in_it_with_it()
+    {
+        // Names of 250 bytes, folder in folder: each is a name a disk takes, and seventeen of them are a path none does.
+        var top = _drive.Folder("root", "Long");
+        _drive.File(top, "at the top.txt", "top");
+        var name = new string('d', 250);
+        var (at, levels) = (top, 0);
+        while (levels < 20)
+        {
+            at = _drive.Folder(at, name);
+            levels++;
+            _drive.File(at, $"level {levels:00}.txt", $"level {levels}");
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Long", into, null, Ct));
+
+        // What has a place arrived; what is too deep was not asked for, and is counted.
+        var part = Path.Combine(into, "Long.part");
+        var arrived = Directory.EnumerateFiles(part, "*", SearchOption.AllDirectories).Count();
+        Assert.InRange(arrived, 10, 16);
+        Assert.Equal("top", await File.ReadAllTextAsync(Path.Combine(part, "at the top.txt"), Ct));
+        Assert.Equal(arrived, _drive.Asked.Count);
+        var missing = 21 - arrived;
+        Assert.StartsWith($"{missing} folders in it could not be made on this computer, and what is in them was left out; the first: \"", said.Message, StringComparison.Ordinal);
+        Assert.Contains($"(Its path is longer than this computer takes). {missing} files of 21 could not be downloaded; the first: \"", said.Message, StringComparison.Ordinal);
+        Assert.EndsWith("What did arrive is in \"Long.part\", in the folder you chose: it keeps that name because it is not the whole folder.", said.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_Drive_that_stops_sending_a_folders_items_is_not_waited_for_and_nothing_is_made()
     {
         var top = _drive.Folder("root", "Slow");
