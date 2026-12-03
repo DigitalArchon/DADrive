@@ -134,6 +134,41 @@ public sealed class FileLoggerTests : IDisposable
     }
 
     [Fact]
+    public void A_log_that_cannot_be_written_never_fails_whoever_logs_and_is_taken_up_again_when_it_can_be()
+    {
+        var logger = _log.CreateLogger("Test");
+        logger.LogInformation("the first line");
+
+        // The log's file is taken away and something that is no file is put in its place (as good as a disk that takes
+        // no more, for what the writer can do): turning to a new file fails, and so does every write after it.
+        _log.Dispose();
+        var path = _folder.Combine("daemon.log");
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+        using var broken = new FileLoggerProvider(path, _folder.Combine("daemon-detailed.log"));
+        var lost = broken.CreateLogger("Test");
+
+        // Made with a log that cannot be opened, and logged to: nothing is thrown.
+        lost.LogWarning("a line with nowhere to go");
+        lost.LogError(new IOException("disk full"), "another, with what went wrong");
+
+        // Once it can be written again, it is: the lines in between are gone, the ones from then on are there.
+        Directory.Delete(path);
+        lost.LogInformation("written again");
+        Assert.Contains("written again", File.ReadAllText(path), StringComparison.Ordinal);
+        Assert.DoesNotContain("nowhere to go", File.ReadAllText(path), StringComparison.Ordinal);
+
+        // The same for the detailed log: turned on while it cannot be opened, it is written once it can be.
+        var detailed = _folder.Combine("daemon-detailed.log");
+        Directory.CreateDirectory(detailed);
+        broken.Set(true);
+        lost.LogDebug("a detailed line with nowhere to go");
+        Directory.Delete(detailed);
+        lost.LogDebug("a detailed line, written");
+        Assert.Contains("a detailed line, written", File.ReadAllText(detailed), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_detailed_log_left_from_an_earlier_run_is_deleted_when_the_setting_is_off()
     {
         _log.Set(true);

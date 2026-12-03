@@ -58,13 +58,22 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
         _path = path;
         _detailedPath = detailedPath;
         // Private, as the other folders are: the logs say when the user's files change, if not which.
-        foreach (var folder in new[] { Path.GetDirectoryName(path)!, Path.GetDirectoryName(detailedPath)! }.Distinct())
+        // A log that cannot be written is no reason for the service not to start, or for anything that logs to fail:
+        // see WriteLine.
+        try
         {
-            Directory.CreateDirectory(folder, PrivateFolder);
-            File.SetUnixFileMode(folder, PrivateFolder);
-        }
+            foreach (var folder in new[] { Path.GetDirectoryName(path)!, Path.GetDirectoryName(detailedPath)! }.Distinct())
+            {
+                Directory.CreateDirectory(folder, PrivateFolder);
+                File.SetUnixFileMode(folder, PrivateFolder);
+            }
 
-        _writer = Open(path);
+            _writer = Open(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _writer = StreamWriter.Null;
+        }
     }
 
     public string Location => _detailedPath;
@@ -81,7 +90,16 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
         {
             if (on && _detailed is null)
             {
-                _detailed = Open(_detailedPath);
+                try
+                {
+                    _detailed = Open(_detailedPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Opened when there is something to write, if it can be then.
+                    _detailed = StreamWriter.Null;
+                }
+
                 _detailedOn = true;
                 WriteLine(ref _writer, _path, Line(LogLevel.Information, "Log", $"Detailed logging is on: until it is turned off, the log is written to {Path.GetFileName(_detailedPath)}"));
             }
@@ -91,7 +109,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
                 {
                     _detailedOn = false;
                     _quietUntil = Stopwatch.GetTimestamp() + (long)(SettleTime.TotalSeconds * Stopwatch.Frequency);
-                    _detailed.Dispose();
+                    Close(_detailed);
                     _detailed = null;
                     WriteLine(ref _writer, _path, Line(LogLevel.Information, "Log", "Detailed logging is off, and its log has been deleted"));
                 }
@@ -107,8 +125,24 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
     {
         lock (_lock)
         {
-            _writer.Dispose();
-            _detailed?.Dispose();
+            Close(_writer);
+            _writer = StreamWriter.Null;
+            if (_detailed is not null)
+            {
+                Close(_detailed);
+            }
+        }
+    }
+
+    /// <summary>Closes a log; what it had not written yet and cannot write now (the disk is full) is dropped.</summary>
+    private static void Close(StreamWriter writer)
+    {
+        try
+        {
+            writer.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
         }
     }
 
@@ -151,16 +185,38 @@ public sealed class FileLoggerProvider : ILoggerProvider, ILoggerFactory, IDetai
         return new StreamWriter(stream) { AutoFlush = true };
     }
 
+    /// <summary>
+    /// Writes a line, or drops it. Nothing that logs is to fail because the log cannot be written: on a full disk
+    /// (which a sync client can cause by downloading) a log call threw into whoever made it, in the middle of a catch
+    /// block or of Proton's engine; where what is held for the user's answer is saved, the retry after a failed save
+    /// was skipped by it, and the service could fail to start on its first line. A log that was lost (its folder gone,
+    /// the turn to a new file failed) is opened again at the next line that can be.
+    /// </summary>
     private static void WriteLine(ref StreamWriter writer, string path, string line)
     {
-        if (writer.BaseStream.Length > MaxBytes)
+        try
         {
-            writer.Dispose();
-            File.Move(path, path + ".1", overwrite: true);
-            writer = Open(path);
-        }
+            if (ReferenceEquals(writer, StreamWriter.Null))
+            {
+                writer = Open(path);
+            }
 
-        writer.WriteLine(line);
+            if (writer.BaseStream.Length > MaxBytes)
+            {
+                // Never left holding a writer that is closed: whatever fails next, the following line starts afresh.
+                var full = writer;
+                writer = StreamWriter.Null;
+                Close(full);
+                File.Move(path, path + ".1", overwrite: true);
+                writer = Open(path);
+            }
+
+            writer.WriteLine(line);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or NotSupportedException)
+        {
+            // Dropped.
+        }
     }
 
     private static void Delete(string path)
