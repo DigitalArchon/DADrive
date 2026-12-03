@@ -78,6 +78,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             throw new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, or something else of that name. Move it away or remove it, then download again.");
         }
 
+        // A reading of whole trees that changes nothing on the Drive: not remembered by the Drive page.
+        using var bulk = Encrypted.BulkListing.Begin();
+
         // The whole of it read first: nothing is made on this computer for a folder that cannot be read to the end.
         var plan = await ReadAsync(folderId, cancellationToken).ConfigureAwait(false);
         ThrowIfNoRoom(plan, localFolder);

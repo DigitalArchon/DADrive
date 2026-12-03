@@ -186,6 +186,8 @@ public sealed partial class DADriveService
         // items can take minutes, and that is fine); what it found counts only if it was read to the end.
         async Task ReadFolderAsync((string Id, string Path) folder)
         {
+            // A reading of the whole Drive that changes nothing: not remembered by the Drive page.
+            using var bulk = Encrypted.BulkListing.Begin();
             using var reading = CancellationTokenSource.CreateLinkedTokenSource(check.Token);
             var enumerator = browser.EnumerateAsync(folder.Id, reading.Token).GetAsyncEnumerator(reading.Token);
             var counted = 0;

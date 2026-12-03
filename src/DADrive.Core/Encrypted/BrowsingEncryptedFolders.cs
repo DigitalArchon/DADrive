@@ -166,7 +166,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     /// </summary>
     void IEncryptionWitness.Inside(string rootId, string folderId)
     {
-        if (!_closed && IsRoot(rootId))
+        if (!_closed && IsRoot(rootId) && !BulkListing.IsUnderWay)
         {
             Remember(folderId, rootId);
         }
@@ -180,7 +180,8 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     /// <summary>An item listed inside an encrypted folder, under a name that folder's key encrypted: in it, for the session.</summary>
     void IEncryptionWitness.Passed(string rootId, string id, bool content)
     {
-        if (!_closed && id != rootId && IsRoot(rootId))
+        // Not what a reading of whole trees lists, which changes nothing: see BulkListing.
+        if (!_closed && id != rootId && IsRoot(rootId) && !BulkListing.IsUnderWay)
         {
             Remember(id, rootId);
         }
@@ -380,7 +381,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     }
 
     private static FileSystemClientException<string> Unplaceable() =>
-        new("Where this folder is on the Drive could not be made out for sure, so nothing was changed in it", FileSystemErrorCode.UnauthorizedAccess, null);
+        new("Where this folder is on the Drive could not be made out for sure, so nothing was changed in it. If this goes on, quit DA Drive and start it again", FileSystemErrorCode.UnauthorizedAccess, null);
 
     /// <summary>The encrypted folder this folder is known to be, or to be in, from before.</summary>
     private async ValueTask<EncryptedFolder?> KnownAsync(string folderId, CancellationToken cancellationToken)

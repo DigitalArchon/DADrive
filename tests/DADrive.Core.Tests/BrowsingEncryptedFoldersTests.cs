@@ -93,6 +93,34 @@ public sealed class BrowsingEncryptedFoldersTests
     }
 
     [Fact]
+    public async Task What_a_reading_of_whole_trees_lists_takes_none_of_the_room_and_changes_in_plain_places_go_on()
+    {
+        // "Check my Drive", or the download of a folder: thousands of items listed inside an encrypted folder, none of
+        // them to be changed. One such reading used up the room there is, and every change in a plain place was then
+        // refused until DA Drive was started again.
+        using var browsing = new BrowsingEncryptedFolders(_lying, Top, id => _keptHere.GetValueOrDefault(id), () => _held, clock: _time) { InsideKept = 3 };
+        IEncryptionWitness witness = browsing;
+        Assert.NotNull(await browsing.OfChildrenAsync("private", toChange: true, Ct));
+        using (BulkListing.Begin())
+        {
+            await Task.Yield();
+            foreach (var listed in Enumerable.Range(0, 500).Select(i => $"listed {i}"))
+            {
+                witness.Passed("private", listed, content: false);
+                witness.Inside("private", listed);
+            }
+        }
+
+        Assert.False(BulkListing.IsUnderWay);
+        Assert.Null(await browsing.OfChildrenAsync("sub", toChange: true, Ct));
+        Assert.Null(await browsing.OfItemAsync("plain", Top, toChange: true, Ct));
+
+        // What the user opens afterwards is remembered as before.
+        witness.Passed("private", "report", content: false);
+        Assert.NotNull(await browsing.OfItemAsync("report", "private", toChange: true, Ct));
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task One_set_up_on_this_computer_is_known_by_its_key_whatever_the_Drive_shows()
     {
