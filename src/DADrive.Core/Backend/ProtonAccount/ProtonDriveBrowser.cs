@@ -266,23 +266,8 @@ internal sealed class ProtonDriveBrowser(
         return chain;
     }
 
-    /// <summary>
-    /// Nothing made, named or moved from the Drive page has the name of an encrypted folder's header file. A file of
-    /// that name in a plain folder has every computer that syncs the folder take it for an encrypted one and stop
-    /// syncing it, and the Drive page then finds the folder locked, so the file cannot be taken away from DA Drive
-    /// again. Sync refuses the name where it uploads (the guard); the Drive page did not.
-    /// </summary>
-    private static void ThrowIfHeaderName(string name)
-    {
-        if (string.Equals(name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
-        {
-            throw new DADrive.Ipc.ServiceException($"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder: nothing else can have it on the Drive. Give the item another name.");
-        }
-    }
-
     public async Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken)
     {
-        ThrowIfHeaderName(name);
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var created = await client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(parentId).WithName(name), cancellationToken).ConfigureAwait(false);
 
@@ -291,11 +276,17 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
     {
-        ThrowIfHeaderName(newName);
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
         await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(current.ParentId).WithName(newName), cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string?> NameOfAsync(string id, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return (await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false)).Name;
     }
 
     public async Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken)
@@ -303,8 +294,6 @@ internal sealed class ProtonDriveBrowser(
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
-        // One that has the name already (put there in the web app) is not carried into another folder.
-        ThrowIfHeaderName(current.Name);
         await client.MoveAsync(current, NodeInfo<string>.Empty().WithParentId(newParentId).WithName(current.Name), cancellationToken).ConfigureAwait(false);
     }
 
@@ -322,7 +311,6 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        ThrowIfHeaderName(name);
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
 

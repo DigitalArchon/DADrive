@@ -1596,9 +1596,24 @@ public sealed partial class DADriveService : IAsyncDisposable
             .ToList();
     }
 
+    /// <summary>
+    /// Nothing made, named or moved from the Drive page has the name of an encrypted folder's header file. A file of
+    /// that name in a plain folder has every computer that syncs the folder take it for an encrypted one and stop
+    /// syncing it, and the Drive page then finds the folder locked, so the file cannot be taken away from DA Drive
+    /// again. Sync refuses the name where it uploads (the guard); the Drive page did not.
+    /// </summary>
+    private static void ThrowIfHeaderName(string? name)
+    {
+        if (string.Equals(name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+        {
+            throw new ServiceException($"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder: nothing else can have it on the Drive. Give the item another name.");
+        }
+    }
+
     public Task<string> CreateDriveFolderAsync(string parentId, string name, CancellationToken cancellationToken)
     {
         ThrowIfBadName(name);
+        ThrowIfHeaderName(name);
         ThrowIfClockHeld();
 
         return Changing(b => b.CreateFolderAsync(parentId, name, cancellationToken), cancellationToken);
@@ -1607,6 +1622,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     public Task RenameDriveItemAsync(string id, string newName, CancellationToken cancellationToken)
     {
         ThrowIfBadName(newName);
+        ThrowIfHeaderName(newName);
         ThrowIfClockHeld();
 
         return Changing(async b => { await b.RenameAsync(id, newName, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
@@ -1628,6 +1644,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
         }
 
+        // One that has the header's name already (put there in the web app) is not carried into another folder.
+        ThrowIfHeaderName(await Browse(b => b.NameOfAsync(id, cancellationToken), cancellationToken).ConfigureAwait(false));
         await Changing(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1686,6 +1704,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 throw new ServiceException("Only a file can be uploaded: this is a device, a pipe or another special file.");
             }
+
+            ThrowIfHeaderName(Path.GetFileName(localPath));
 
             return browser.UploadAsync(localPath, parentId, progress, ct);
         });
@@ -4146,11 +4166,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         OnChanged();
 
-        return StartTransfer(Path.GetFileName(path), TransferDirection.Download, async (progress, _) =>
+        return StartTransfer(Path.GetFileName(path), TransferDirection.Download, async (progress, stop) =>
         {
             try
             {
-                await RestoreAsync(backend, folder, path, finding, record, progress).ConfigureAwait(false);
+                await RestoreAsync(backend, folder, path, finding, record, progress, stop).ConfigureAwait(false);
             }
             finally
             {
@@ -4164,10 +4184,15 @@ public sealed partial class DADriveService : IAsyncDisposable
         });
     }
 
-    private async Task RestoreAsync(IDriveBackend backend, SyncFolder folder, string path, IntegrityFinding finding, ContentRecord record, IProgress<double> progress)
+    /// <param name="stop">
+    /// Stop on the transfer's line. Up to the moment the file here is touched it ends the restore, and nothing is
+    /// changed. (It was not looked at: the line said "Stopped", the download went on, and minutes later the damaged
+    /// file went to the Trash and the Drive's copy was written in all the same.)
+    /// </param>
+    private async Task RestoreAsync(IDriveBackend backend, SyncFolder folder, string path, IntegrityFinding finding, ContentRecord record, IProgress<double> progress, CancellationToken stop)
     {
         // Given up when nothing comes for a while, not after a fixed time: a large file takes as long as it takes.
-        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, stop);
         stalled.CancelAfter(RestoreStallLimit);
         var remoteId = await FindOnDriveAsync(backend, folder, path, stalled.Token).ConfigureAwait(false)
             ?? throw new ServiceException("This file is not on your Drive, so there is no good copy to put back. Keep this version, or restore it from a backup.");
@@ -4178,16 +4203,19 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             var downloading = new StallWatch(stalled, RestoreStallLimit, value => progress.Report(value * 0.9));
             await backend.Browser.DownloadAsync(remoteId, download, downloading, stalled.Token).ConfigureAwait(false);
-            if (!await Task.Run(() => HashOf(download, _stopping.Token).AsSpan().SequenceEqual(record.Sha256), _stopping.Token).ConfigureAwait(false))
+            using var wanted = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, stop);
+            if (!await Task.Run(() => HashOf(download, wanted.Token).AsSpan().SequenceEqual(record.Sha256), wanted.Token).ConfigureAwait(false))
             {
                 throw new ServiceException("The copy on your Drive is not the version this file was synced with: it was changed elsewhere since. Keep this version, or download the Drive's from the Drive page.");
             }
 
             // The folder list stays as it is while the file is put right; the engine is stopped, so that it never sees
             // it half done.
-            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            await _changes.WaitAsync(wanted.Token).ConfigureAwait(false);
             try
             {
+                // The last moment at which Stop still means "leave the file as it is".
+                stop.ThrowIfCancellationRequested();
                 lock (_lock)
                 {
                     if (!_damaged.TryGetValue((folder.Id, finding.FileId), out var current) || current.SavedOverBy != finding.SavedOverBy)

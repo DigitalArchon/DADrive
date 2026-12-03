@@ -135,7 +135,7 @@ public sealed class ServiceTests
         Assert.Contains("too much", await Refusal("/", documents.Id));
         Assert.Contains("too much", await Refusal("/etc", documents.Id));
         Assert.Contains("too much", await Refusal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), documents.Id));
-        Assert.Contains("own records", await Refusal(f.Paths.DataDirectory, documents.Id));
+        Assert.Contains("one of DA Drive's own folders", await Refusal(f.Paths.DataDirectory, documents.Id));
         Assert.Contains("file system", await Refusal("/sys/kernel", documents.Id));
 
         var linkTarget = Path.Combine(f.Home, "real");

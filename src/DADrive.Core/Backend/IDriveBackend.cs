@@ -93,6 +93,9 @@ public interface IDriveBrowser
     /// <summary>The item's ID and those of the folders above it, up to "My files": the item first.</summary>
     Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken);
 
+    /// <summary>The item's name as this view of the Drive has it; null where that cannot be asked.</summary>
+    Task<string?> NameOfAsync(string id, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+
     Task RenameAsync(string id, string newName, CancellationToken cancellationToken);
 
     Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken);
