@@ -20,7 +20,15 @@ namespace DADrive.Core.Encrypted;
 /// <remarks>
 /// <para>
 /// A folder is taken for encrypted when it holds the header file (<see cref="FolderHeader.FileName"/>): seen in a
-/// listing of it, or in the change feed. From then on, and for good:
+/// listing of it, or in the change feed. A server that leaves the header out is not believed on that alone where this
+/// computer can tell otherwise: an item whose own name opens with the key of an encrypted folder this computer has
+/// (<see cref="IsOwnName"/>; no other name does) is an item of that folder, wherever it is shown. A folder of that kind
+/// is taken for encrypted like one with a header; a file of that kind is shown to the engine as held, and what the
+/// feed says of it is dropped. (The folder such an item is shown in is not taken for encrypted on that: one item
+/// moved into a plain folder would otherwise switch the whole folder off.) Where the computer has no such key (it
+/// syncs no encrypted folder and has opened none), the header is all there is to go by, and a server that hides it
+/// from the first has the folder synced as plain: encrypted names and content come down as files, and what is put
+/// there goes up unencrypted. For a folder taken for encrypted, from then on and for good:
 /// </para>
 /// <list type="bullet">
 /// <item>everything in it, <b>at any depth</b>, is shown to the engine as held: nothing is downloaded, and nothing is
@@ -86,6 +94,26 @@ internal sealed class EncryptedFolderGuard : IDisposable
     /// <param name="stateFile">Where what was found is kept; null to keep it for this run only.</param>
     /// <param name="rootId">The sync folder's own Drive folder: read again from the top if the record was lost.</param>
     /// <param name="engineHasState">Whether the engine has synced this folder before (and so will not list it all again by itself).</param>
+    /// <summary>
+    /// Says whether a name is one an encrypted folder of this computer's encrypted: it opens with that folder's key.
+    /// Asked of every name listed or announced in the sync folder; null where the computer has no key to try.
+    /// </summary>
+    public Func<string, bool>? IsOwnName { get; init; }
+
+    /// <summary>Whether an item's own name is one an encrypted folder of this computer's encrypted.</summary>
+    private bool HasOwnName(string? name)
+    {
+        try
+        {
+            return name is { Length: > 0 } && name != FolderHeader.FileName && IsOwnName?.Invoke(name) == true;
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            // The key was taken off this computer meanwhile: nothing to tell by.
+            return false;
+        }
+    }
+
     public EncryptedFolderGuard(string? stateFile, ILogger logger, string? rootId = null, bool engineHasState = false)
     {
         _stateFile = stateFile;
@@ -501,6 +529,15 @@ internal sealed class EncryptedFolderGuard : IDisposable
                     guard.Add(id, header: true);
                 }
 
+                // A folder whose own name is an encrypted folder's is one of its folders, header or none.
+                foreach (var child in children)
+                {
+                    if (!child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory) && child.Id is { Length: > 0 } folder && !guard.IsGuarded(folder) && guard.HasOwnName(child.Name))
+                    {
+                        guard.Add(folder, header: true);
+                    }
+                }
+
                 // Folders met in an encrypted folder now are inside it, as those read when it was found.
                 if (guard.IsGuarded(id))
                 {
@@ -520,7 +557,8 @@ internal sealed class EncryptedFolderGuard : IDisposable
             var all = guard.IsGuarded(info.Id);
             foreach (var child in children)
             {
-                yield return child.IsHeld || !(all || guard.IsGuarded(child.Id))
+                // In an encrypted folder, an encrypted folder itself, or a file under an encrypted folder's name: held.
+                yield return child.IsHeld || !(all || guard.IsGuarded(child.Id) || guard.HasOwnName(child.Name))
                     ? child
                     : EncryptedFileSystemClient.Held(child.Id, info.Id, child.Attributes.HasFlag(FileAttributes.Directory));
             }
@@ -750,6 +788,11 @@ internal sealed class EncryptedFolderGuard : IDisposable
                         {
                             reading |= _guard.Add(parent, header: true, fromFeed: true);
                         }
+                        else if (entry.Attributes.HasFlag(FileAttributes.Directory) && entry.Id is { Length: > 0 } own && !_guard.IsGuarded(own) && _guard.HasOwnName(entry.Name))
+                        {
+                            // A folder under an encrypted folder's name, made or moved here: one of its folders.
+                            reading |= _guard.Add(own, header: true, fromFeed: true);
+                        }
                         else if (entry.Attributes.HasFlag(FileAttributes.Directory) && entry.Id is { Length: > 0 } folder && _guard.IsGuarded(parent))
                         {
                             // A folder made in, or moved into, an encrypted folder: what is in it is inside too.
@@ -764,7 +807,8 @@ internal sealed class EncryptedFolderGuard : IDisposable
                     }
 
                     _keptBack.Dequeue();
-                    kept = [.. args.Entries.Where(entry => !_guard.IsGuarded(entry.Id) && !_guard.IsGuarded(entry.ParentId))];
+                    kept = [.. args.Entries.Where(entry => !_guard.IsGuarded(entry.Id) && !_guard.IsGuarded(entry.ParentId)
+                        && !(entry.ChangeType is not (EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom) && _guard.HasOwnName(entry.Name)))];
                 }
 
                 LogEntriesReceived?.Invoke(this, kept.Count == args.Entries.Count

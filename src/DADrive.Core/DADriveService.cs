@@ -3051,6 +3051,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             Encrypted = encrypted,
             EncryptionWitness = encrypted is null ? null : new FolderWitness(this, folder.Id),
+            IsNameOfAnEncryptedFolder = encrypted is null ? OpensWithAKeyHere : null,
         };
 
         engine.EncryptedInsideChanged += (_, _) => OnChanged();

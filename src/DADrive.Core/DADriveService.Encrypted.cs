@@ -1709,6 +1709,9 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Whether the Drive folder is known to be an encrypted folder: one set up here, or one the Drive page has found to be.</summary>
+    /// <summary>How many of a Drive folder's items are looked at for names of an encrypted folder before it is added as a plain one.</summary>
+    private const int NamesLookedAtBeforeAPlainAdd = 300;
+
     private bool IsEncryptedFolderOnDrive(string id)
     {
         lock (_lock)
@@ -1727,6 +1730,7 @@ public sealed partial class DADriveService
         const string isOne = "That Drive folder is an encrypted folder. Add it as \"an encrypted Drive folder from another computer\" instead: as a plain folder, everything put into it here would go up unencrypted.";
         const string insideOne = "That Drive folder is inside an encrypted folder. An encrypted folder is synced whole, as a sync folder of its own: add that one as \"an encrypted Drive folder from another computer\".";
         const string notAsked = "Whether that Drive folder is an encrypted folder, or inside one, could not be asked of the Drive just now, so it was not added. Try again.";
+        const string namesOfOne = "That Drive folder holds items of an encrypted folder of yours (their names open with its key), though the Drive shows no header file in it. It is not added as a plain folder: everything put into it here would go up unencrypted. If its header was removed, put it back from a computer that syncs the folder.";
         if (IsEncryptedFolderOnDrive(remoteFolderId))
         {
             return isOne;
@@ -1763,9 +1767,28 @@ public sealed partial class DADriveService
             }
 
             // The folder itself and every folder above it are looked at for a header.
-            return await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false) is not { } found
-                ? null
-                : found.RootId == remoteFolderId ? isOne : insideOne;
+            if (await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false) is { } found)
+            {
+                return found.RootId == remoteFolderId ? isOne : insideOne;
+            }
+
+            // No header shown. A server that hides it is not believed on that alone where this computer can tell
+            // otherwise: names that open with the key of an encrypted folder it has are that folder's, header or none.
+            var looked = 0;
+            await foreach (var child in RawClient(_backend).EnumerateAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), limit.Token).ConfigureAwait(false))
+            {
+                if (!child.IsHeld && OpensWithAKeyHere(child.Name))
+                {
+                    return namesOfOne;
+                }
+
+                if (++looked >= NamesLookedAtBeforeAPlainAdd)
+                {
+                    break;
+                }
+            }
+
+            return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -1773,6 +1796,36 @@ public sealed partial class DADriveService
 
             return notAsked;
         }
+    }
+
+    /// <summary>
+    /// Whether a name on the Drive is one that an encrypted folder whose key this computer has at hand encrypted: one
+    /// it syncs, or one the Drive page has opened since DA Drive started. Only that folder's key opens such a name.
+    /// </summary>
+    private bool OpensWithAKeyHere(string name)
+    {
+        List<EncryptedFolder> open;
+        lock (_lock)
+        {
+            open = [.. _encrypted.Values.Select(kept => kept.Folder).Concat(_browsing?.Opened ?? []).Where(folder => !folder.Locked)];
+        }
+
+        foreach (var folder in open)
+        {
+            try
+            {
+                if (folder.Names.TryDecrypt(name, out _))
+                {
+                    return true;
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // Taken off this computer meanwhile.
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

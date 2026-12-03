@@ -220,6 +220,13 @@ public sealed class FolderSync : IAsyncDisposable
     public SyncStatus Status => _agent?.Status ?? SyncStatus.Terminated;
 
     /// <summary>
+    /// For a plain sync folder: says whether a name on the Drive is one that an encrypted folder this computer has the
+    /// key of encrypted. An encrypted folder found inside a plain sync folder is then known by its names too, not only
+    /// by a header the server may leave out.
+    /// </summary>
+    public Func<string, bool>? IsNameOfAnEncryptedFolder { get; init; }
+
+    /// <summary>
     /// How many items still have a change to be synced, counted up to <paramref name="most"/>: what the engine has found
     /// changed on either side and not yet carried over (a DA Drive patch lets it be asked). Null if the engine is not
     /// running, or does not answer within the limit; it is then not waited for.
@@ -277,7 +284,7 @@ public sealed class FolderSync : IAsyncDisposable
             // Whether the engine has synced this folder before is asked now, before it makes its own files here.
             var guardFile = Path.Combine(_stateDirectory, "encrypted-inside.json");
             var syncedBefore = Directory.EnumerateFileSystemEntries(_stateDirectory).Any(entry => !entry.StartsWith(guardFile, StringComparison.Ordinal) && !Adoption.IsItsFile(entry));
-            _encryptedInside = new EncryptedFolderGuard(guardFile, _logger, _folder.RemoteFolderId, syncedBefore);
+            _encryptedInside = new EncryptedFolderGuard(guardFile, _logger, _folder.RemoteFolderId, syncedBefore) { IsOwnName = IsNameOfAnEncryptedFolder };
             _encryptedInside.Changed += (_, _) => EncryptedInsideChanged?.Invoke(this, EventArgs.Empty);
             driveFiles = _encryptedInside.Wrap(driveFiles);
             driveEvents = _encryptedInside.Wrap(driveEvents);

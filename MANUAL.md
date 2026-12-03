@@ -582,15 +582,21 @@ at. A file a DA Drive recorded must also download with the content that DA Drive
 that version, or it is refused. Proton's apps ignore the records: nothing changes for them.
 
 **Your DA Drive code comes first.** On the Account page, **DA Drive code**, **Create a code**
-on one computer. DA Drive makes a code of 32 letters and digits (160 random bits; you never
-choose it, so it cannot be guessed from anything the server holds) and shows it, with a
-**Copy** button. Keep it somewhere safe, such as a password manager. On each of your other
+on one computer. DA Drive makes a code of 32 letters and digits (160 random bits, so it
+cannot be guessed from anything the server holds) and shows it, with a **Copy** button. Keep it somewhere safe, such as a password manager. On each of your other
 computers, choose **Paste the code from another computer**. **Show the code** shows it again
 on any computer that has it. The code is kept in the keyring-protected vault and is never
 sent anywhere.
 - The card shows a **check** of four letters and digits. It is the same on every computer
   that has the same code, and says nothing of the code itself: if two computers show
   different checks, one of them has a mistyped code.
+- **A code of your own.** Where a code is pasted, DA Drive takes any 32 letters and digits
+  and does not ask where they came from. If you would rather make the code yourself, it must
+  be as hard to guess as the one DA Drive makes: all 32 characters picked at random (by a
+  password manager, say), never a word, a date or a pattern. The keys come straight from the
+  code, with nothing to slow a guesser down, so someone who has your files from Proton can try
+  guesses as fast as their computers allow. Only letters and digits are taken (no symbols):
+  32 of them at random are already far beyond guessing.
 - **Forget it on this computer** removes the code from that computer only, and is refused
   while change records are on there. Signing out forgets it too.
 - A code that was made by turning change records on, in a version of DA Drive before the
@@ -737,6 +743,15 @@ folder instead: a server that hid the header would otherwise get every new file 
   encrypted folder is not synced through it at all: nothing in it is downloaded, nothing goes
   into it, and it is not removed or moved. That folder's card says so. A file called
   `.dadrive-encrypted` is never uploaded from a plain sync folder.
+  A plain sync folder knows an encrypted folder by its header file. A server that hides the
+  header from the first time the folder is seen has it synced as a plain one there: scrambled
+  names and content come down as files, and what you put into it goes up unencrypted. Where
+  the computer has an encrypted folder's key (it syncs that folder, or has opened it on the
+  Drive page since DA Drive started), that folder's items are also known by their names,
+  which only its key opens: a folder or file under such a name is not synced through a plain
+  sync folder wherever it turns up, and a Drive folder holding such items is not added as a
+  plain one, header or none. A computer with no key of the folder (one that syncs your whole
+  Drive, say) has only the header to go by.
 - **Moved away from the top** (on the web, or by the server), it is not synced until it is
   moved back; nothing on your computer is removed. It is still an encrypted folder where it
   is: what the Drive page puts into it is encrypted.
