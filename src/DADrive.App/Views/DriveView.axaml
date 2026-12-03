@@ -35,7 +35,7 @@
         <Button Margin="0,0,8,6" Click="Upload">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource UploadIcon}" Width="13" Height="13" /><TextBlock Text="Upload…" /></StackPanel>
         </Button>
-        <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding SelectedIsFile}">
+        <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" />

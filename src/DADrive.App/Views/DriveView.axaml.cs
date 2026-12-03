@@ -129,7 +129,7 @@ public sealed partial class DriveView : UserControl
 
     private async void Download(object? sender, RoutedEventArgs e)
     {
-        if (Model is not { } model || !model.SelectedIsFile)
+        if (Model is not { } model || !model.CanDownload)
         {
             return;
         }
@@ -147,13 +147,14 @@ public sealed partial class DriveView : UserControl
             return;
         }
 
-        // Several: a folder to put them in, each under its own name.
+        // A folder, or several items: a folder to put them in, each under its own name.
         if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
         {
             return;
         }
 
-        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose a folder to download into", AllowMultiple = false });
+        var title = chosen is [{ IsFolder: true } one] ? $"Choose where to put the folder \"{one.Name}\"" : "Choose a folder to download into";
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title, AllowMultiple = false });
         if (folders.Count == 1 && folders[0].TryGetLocalPath() is { } folder)
         {
             await model.DownloadManyAsync(chosen, folder);

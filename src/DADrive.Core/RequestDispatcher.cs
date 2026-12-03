@@ -218,6 +218,12 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartDownload(request.Id, request.Name, request.LocalFolder));
             }
 
+            case Methods.DownloadFolder:
+            {
+                var request = Params<DownloadRequest>();
+                return JsonValue.Create(service.StartDownloadFolder(request.Id, request.Name, request.LocalFolder));
+            }
+
             case Methods.SignInAsSetUpAccount:
                 await service.SignInAsSetUpAccountAsync(ct);
                 return null;

@@ -225,13 +225,37 @@ click for a run of them, as in a file manager; the page says how many are select
 and **Move to trash** then act on all of them after one question that says how many, one
 after another, saying how far they have got; they can be stopped part-way, and if some could
 not be done the page says how many, and why the first. **Download…** with several selected
-asks for a folder and saves each file into it under its own name (folders among them are left
-out: a folder is synced, not downloaded). A new name and a file's versions are for one item.
-In the trash, **Restore** and **Delete for good…** work on several the same way.
+asks for a folder and saves each item into it under its own name, files and folders alike. A
+new name and a file's versions are for one item. In the trash, **Restore** and **Delete for
+good…** work on several the same way.
 
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and
 the download fails, saying so, and the file that was there is left as it was.
+
+**Downloading a folder.** With a folder selected, **Download…** asks where to put it and
+fetches it with everything in it, folders inside folders included, as one line in the list of
+transfers. Nothing is synced by this: it is a copy as the folder is now.
+
+- The folder is read on the Drive to the end first, then fetched three files at a time. Each
+  file is checked as any download is.
+- While it is on its way the folder is called `Name.part`. It gets its real name only when
+  all of it has arrived, so a folder under its real name is the whole folder.
+- If some files could not be fetched (each is tried twice), or you press **Cancel**, what did
+  arrive stays in `Name.part`, and the transfer's line says so and names the first file that
+  is missing. To try again, move or remove `Name.part` first: DA Drive does not write into a
+  folder that is there. After ten failures in a row the download gives up instead of asking
+  for every remaining file.
+- Nothing is written over. If something called `Name` or `Name.part` is already in the folder
+  you chose, the download is refused before anything is fetched.
+- An [encrypted folder](#encrypted-folders) comes down decrypted, with your own file names,
+  on a computer that has its code. Without the code nothing is fetched. Items in an encrypted
+  folder that DA Drive did not make are left out and counted in the transfer's line; so are
+  held items and items whose names a Linux disk cannot hold. A folder with anything left out
+  keeps the name `Name.part`.
+- If the disk you chose has less room free than the folder's size on the Drive, the download
+  is refused before anything is fetched. A folder of more than 500,000 items is refused too:
+  sync it instead.
 
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose

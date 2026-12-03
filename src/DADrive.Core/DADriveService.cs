@@ -1603,6 +1603,22 @@ public sealed partial class DADriveService : IAsyncDisposable
         });
     }
 
+    /// <summary>How many files of folder downloads are fetched at once, all folder downloads together.</summary>
+    private readonly SemaphoreSlim _folderFileSlots = new(FolderDownload.FilesAtOnce, FolderDownload.FilesAtOnce);
+
+    /// <summary>
+    /// Starts the download of a folder with everything below it into a local folder, as one transfer (see
+    /// <see cref="FolderDownload"/>): the folder appears there under its name once all of it has arrived, and under
+    /// that name with ".part" behind it until then. Nothing that is there is written over.
+    /// </summary>
+    public int StartDownloadFolder(string id, string name, string localFolder)
+    {
+        ThrowIfBadName(name);
+        var download = new FolderDownload(Browser(), _folderFileSlots, ListingStallLimit);
+
+        return StartTransfer(name, TransferDirection.Download, (progress, ct) => download.RunAsync(id, name, localFolder, progress, ct), () => download.StoppedNote);
+    }
+
     // --- Versions of a file
 
     /// <summary>The versions the Drive keeps of a file, the newest first.</summary>
@@ -2017,7 +2033,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Starts a transfer from the Drive page. A few run at once and the rest wait their turn; each can be stopped
     /// (<see cref="CancelTransfer"/>). A failure stays on the list until it is cleared, so it cannot go unseen.
     /// </summary>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run)
+    /// <param name="stoppedNote">Asked when the transfer was stopped: what to say beside that it was (where what had arrived is), or null.</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null)
     {
         int id;
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
@@ -2070,7 +2087,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
-                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled } : t);
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled, Error = stoppedNote?.Invoke() } : t);
             }
             catch (Exception ex)
             {

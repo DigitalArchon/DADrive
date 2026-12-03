@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.Concurrent;
+using System.Text;
+using DADrive.Core.Backend;
+using DADrive.Ipc;
+using DADrive.Sync.Linux.Tests;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// A folder of the Drive downloaded with everything below it (<see cref="FolderDownload"/>), against a Drive that
+/// says what the test wants it to: what arrives, under which name, and what is never written.
+/// </summary>
+public sealed class FolderDownloadTests : IDisposable
+{
+    private readonly TestFolder _folder = new();
+    private readonly Drive _drive = new();
+    private readonly SemaphoreSlim _slots = new(FolderDownload.FilesAtOnce, FolderDownload.FilesAtOnce);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose()
+    {
+        _folder.Dispose();
+        _slots.Dispose();
+    }
+
+    private FolderDownload Download(TimeSpan? stallLimit = null) => new(_drive, _slots, stallLimit ?? TimeSpan.FromSeconds(30));
+
+    /// <summary>Everything below a place on this computer: files with their text, folders with a slash behind them.</summary>
+    private static SortedDictionary<string, string?> Tree(string root) => new(
+        Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).ToDictionary(
+            p => Path.GetRelativePath(root, p) + (Directory.Exists(p) ? "/" : string.Empty),
+            p => Directory.Exists(p) ? null : File.ReadAllText(p)),
+        StringComparer.Ordinal);
+
+    private sealed class Reported : IProgress<double>
+    {
+        public ConcurrentQueue<double> Values { get; } = [];
+
+        public void Report(double value) => Values.Enqueue(value);
+    }
+
+    [Fact]
+    public async Task A_folder_arrives_whole_under_its_name_with_every_folder_and_file_below_it()
+    {
+        var top = _drive.Folder("root", "Projects 2026");
+        _drive.File(top, "plan.txt", "the plan");
+        _drive.File(top, "empty.bin", string.Empty);
+        var sub = _drive.Folder(top, "Drawings ü");
+        _drive.File(sub, "front.svg", "<svg front>");
+        var deeper = _drive.Folder(sub, "old");
+        _drive.File(deeper, "front.svg", "<svg as it was>");
+        _drive.Folder(top, "Nothing in here yet");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var progress = new Reported();
+
+        var download = Download();
+        await download.RunAsync(top, "Projects 2026", into, progress, Ct);
+
+        // The folder, under its name, with all of it; nothing beside it, and nothing left of the way there.
+        Assert.Equal(["Projects 2026"], Directory.EnumerateFileSystemEntries(into).Select(Path.GetFileName));
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Drawings ü/"] = null,
+                ["Drawings ü/front.svg"] = "<svg front>",
+                ["Drawings ü/old/"] = null,
+                ["Drawings ü/old/front.svg"] = "<svg as it was>",
+                ["Nothing in here yet/"] = null,
+                ["empty.bin"] = string.Empty,
+                ["plan.txt"] = "the plan",
+            },
+            Tree(Path.Combine(into, "Projects 2026")));
+        Assert.Null(download.StoppedNote);
+
+        // Read to the end before anything was fetched; each file asked for once; "all of it" said only at the end.
+        Assert.Equal(4, _drive.Asked.Count);
+        Assert.True(_drive.ListedBeforeTheFirstDownload >= 4);
+        Assert.Equal(1, progress.Values.Last());
+        Assert.All(progress.Values.SkipLast(1), value => Assert.InRange(value, 0, 0.999));
+    }
+
+    [Fact]
+    public async Task Nothing_that_is_on_this_computer_is_written_over()
+    {
+        var top = _drive.Folder("root", "Photos");
+        _drive.File(top, "a.jpg", "from the Drive");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        // Something of the folder's name is there: a folder with the user's own file in it, or a file.
+        Directory.CreateDirectory(Path.Combine(into, "Photos"));
+        await File.WriteAllTextAsync(Path.Combine(into, "Photos", "a.jpg"), "the user's own", Ct);
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Photos", into, null, Ct));
+        Assert.Contains("already something called \"Photos\"", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("the user's own", await File.ReadAllTextAsync(Path.Combine(into, "Photos", "a.jpg"), Ct));
+
+        // Or of the name it has while it is on its way: what an earlier download left, which is the user's to remove.
+        var other = Directory.CreateDirectory(_folder.Combine("Elsewhere")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(other, "Photos.part"), "something", Ct);
+        refused = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Photos", other, null, Ct));
+        Assert.Contains("already something called \"Photos.part\"", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(["Photos.part"], Directory.EnumerateFileSystemEntries(other).Select(Path.GetFileName));
+
+        // Refused before the Drive was asked for anything; and a folder that is not there is said to be.
+        Assert.Empty(_drive.Asked);
+        Assert.Equal(0, _drive.Listed);
+        Assert.Contains("not there", (await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Photos", _folder.Combine("no such folder"), null, Ct))).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Attack", "Names")]
+    public async Task An_item_with_no_place_of_its_own_here_is_left_out_and_the_folder_keeps_its_working_name()
+    {
+        var top = _drive.Folder("root", "Shared");
+        _drive.File(top, "kept.txt", "kept");
+
+        // Names a server could send to write somewhere else, or over another item of this download.
+        _drive.File(top, "../escaped.txt", "outside the folder");
+        _drive.File(top, "..", "the folder above");
+        _drive.File(top, "sub/inside.txt", "into a folder by its path");
+        _drive.Folder(top, "/etc");
+        _drive.File(top, "kept.txt", "a second item of the same name");
+        _drive.File(top, new string('n', 300), "a name no disk here takes");
+
+        // What cannot be read here, and what DA Drive did not make for its encrypted folder.
+        _drive.Add(top, new DriveItem("held-1", top, "Unreadable item", false, null, null, Held: true));
+        _drive.Add(top, new DriveItem("foreign-1", top, "added on the web.txt", false, 5, null, NotEncrypted: true));
+        _drive.Add(top, new DriveItem("foreign-2", top, "swapped.txt", false, 5, null, ContentNotOurs: true));
+        var sub = _drive.Folder(top, "sub");
+        _drive.File(sub, "inside.txt", "the real one");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Shared", into, null, Ct));
+
+        // Only what has a place of its own arrived, each where it belongs, and nothing anywhere else.
+        Assert.Equal(["Downloads"], Directory.EnumerateFileSystemEntries(_folder.Path).Select(Path.GetFileName));
+        Assert.Equal(["Shared.part"], Directory.EnumerateFileSystemEntries(into).Select(Path.GetFileName));
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["kept.txt"] = "kept", ["sub/"] = null, ["sub/inside.txt"] = "the real one" },
+            Tree(Path.Combine(into, "Shared.part")));
+        Assert.Equal(2, _drive.Asked.Count);
+
+        // And it says what is missing, and why the folder has that name.
+        Assert.Equal(
+            "1 item in it cannot be read here and was left out: held, or in an encrypted folder that this computer does not have the code for. "
+            + "2 items in it were not made by DA Drive for its encrypted folder and were left out: the Drive page marks them, and downloads each by itself. "
+            + "6 items in it have a name that cannot be used on this computer, or the name of another item beside it, and were left out. "
+            + "What did arrive is in \"Shared.part\", in the folder you chose: it keeps that name because it is not the whole folder.",
+            said.Message);
+    }
+
+    [Fact]
+    public async Task A_file_that_failed_is_asked_for_once_more_and_one_that_fails_again_is_named()
+    {
+        var top = _drive.Folder("root", "Reports");
+        var once = _drive.File(top, "fails once.txt", "second time lucky");
+        var always = _drive.File(_drive.Folder(top, "2025"), "never.txt", "not to be had");
+        _drive.File(top, "fine.txt", "fine");
+        _drive.FailuresLeft[once] = 1;
+        _drive.FailuresLeft[always] = int.MaxValue;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var download = Download();
+        var said = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Reports", into, null, Ct));
+
+        Assert.Equal(
+            "1 file of 3 could not be downloaded: \"2025/never.txt\" (Proton could not be reached. Try again in a moment). "
+            + "What did arrive is in \"Reports.part\", in the folder you chose: it keeps that name because it is not the whole folder.",
+            said.Message);
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["2025/"] = null, ["fails once.txt"] = "second time lucky", ["fine.txt"] = "fine" },
+            Tree(Path.Combine(into, "Reports.part")));
+        Assert.Equal(2, _drive.Asked.Count(id => id == once));
+        Assert.Equal(2, _drive.Asked.Count(id => id == always));
+
+        // With the one that failed there the second time, all of it arrives: under the folder's name.
+        _drive.FailuresLeft.Clear();
+        var again = Directory.CreateDirectory(_folder.Combine("Again")).FullName;
+        await Download().RunAsync(top, "Reports", again, null, Ct);
+        Assert.Equal(["Reports"], Directory.EnumerateFileSystemEntries(again).Select(Path.GetFileName));
+        Assert.Equal("not to be had", await File.ReadAllTextAsync(Path.Combine(again, "Reports", "2025", "never.txt"), Ct));
+    }
+
+    [Fact]
+    public async Task When_file_after_file_fails_the_rest_are_not_asked_for_and_a_download_that_brought_nothing_leaves_nothing()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var sub = _drive.Folder(top, "2019");
+        for (var i = 0; i < 200; i++)
+        {
+            _drive.FailuresLeft[_drive.File(i % 2 == 0 ? top : sub, $"file {i:000}.txt", "x")] = int.MaxValue;
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Archive", into, null, Ct));
+
+        // The Drive is not answering: it is not asked two hundred times over, and nothing is asked for again.
+        Assert.StartsWith("The download was given up after 10 files in a row could not be fetched (the last: Proton could not be reached. Try again in a moment). 0 files of 200 arrived.", said.Message, StringComparison.Ordinal);
+        Assert.EndsWith("Nothing arrived, and nothing was left on this computer.", said.Message, StringComparison.Ordinal);
+        Assert.InRange(_drive.Asked.Count, FolderDownload.GivenUpAfter, FolderDownload.GivenUpAfter + FolderDownload.FilesAtOnce - 1);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(into));
+    }
+
+    [Fact]
+    public async Task Stopped_part_way_what_had_arrived_stays_under_the_working_name_and_the_download_says_where()
+    {
+        var top = _drive.Folder("root", "Films");
+        for (var i = 0; i < 30; i++)
+        {
+            _drive.File(top, $"film {i:00}.mkv", $"film {i}");
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        // The user presses Stop while the sixth file is on its way.
+        _drive.BeforeDownload = async (_, ct) =>
+        {
+            if (_drive.Asked.Count >= 6)
+            {
+                await stop.CancelAsync();
+                ct.ThrowIfCancellationRequested();
+            }
+        };
+        var download = Download();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.RunAsync(top, "Films", into, null, stop.Token));
+
+        Assert.Equal("What had arrived is in \"Films.part\", in the folder you chose.", download.StoppedNote);
+        Assert.Equal(["Films.part"], Directory.EnumerateFileSystemEntries(into).Select(Path.GetFileName));
+        var arrived = Tree(Path.Combine(into, "Films.part"));
+        Assert.InRange(arrived.Count, 1, 8);
+        Assert.All(arrived, file => Assert.Equal($"film {int.Parse(file.Key.AsSpan(5, 2), System.Globalization.CultureInfo.InvariantCulture)}", file.Value));
+        Assert.InRange(_drive.Asked.Count, 6, 8);
+
+        // Stopped while the folder was still being read: nothing was made here, and there is nothing to say.
+        _drive.Asked.Clear();
+        _drive.BeforeDownload = null;
+        using var early = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        _drive.BeforeList = _ => early.CancelAsync();
+        var second = Download();
+        var elsewhere = Directory.CreateDirectory(_folder.Combine("Elsewhere")).FullName;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.RunAsync(top, "Films", elsewhere, null, early.Token));
+        Assert.Null(second.StoppedNote);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
+        Assert.Empty(_drive.Asked);
+    }
+
+    [Fact]
+    [Trait("Attack", "Names")]
+    public async Task A_folder_that_holds_itself_or_goes_too_deep_is_not_followed_without_end()
+    {
+        // A Drive that says a folder is inside itself, and one whose folders never end.
+        var top = _drive.Folder("root", "Loop");
+        _drive.File(top, "a.txt", "a");
+        _drive.Add(top, new DriveItem(top, top, "Loop again", true, null, null));
+        var inner = _drive.Folder(top, "inner");
+        _drive.Add(inner, new DriveItem(top, inner, "back to the top", true, null, null));
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Loop", into, null, Ct));
+        Assert.Contains("2 folders in it lie more than 100 folders deep, or inside themselves, and were left out.", said.Message, StringComparison.Ordinal);
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a.txt"] = "a", ["inner/"] = null },
+            Tree(Path.Combine(into, "Loop.part")));
+
+        _drive.Asked.Clear();
+        var deep = _drive.Folder("root", "Deep");
+        var at = deep;
+        for (var level = 1; level <= FolderDownload.Deepest + 5; level++)
+        {
+            at = _drive.Folder(at, "d");
+        }
+
+        _drive.File(at, "at the bottom.txt", "bottom");
+        var other = Directory.CreateDirectory(_folder.Combine("Elsewhere")).FullName;
+        said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(deep, "Deep", other, null, Ct));
+        Assert.Contains("1 folder in it lies more than 100 folders deep, or inside itself, and was left out.", said.Message, StringComparison.Ordinal);
+        Assert.Empty(_drive.Asked);
+
+        // Nothing arrived of that one (it holds folders only): the folders made for it are gone again.
+        Assert.Empty(Directory.EnumerateFileSystemEntries(other));
+    }
+
+    [Fact]
+    public async Task A_Drive_that_stops_sending_a_folders_items_is_not_waited_for_and_nothing_is_made()
+    {
+        var top = _drive.Folder("root", "Slow");
+        _drive.File(top, "a.txt", "a");
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeList = _ => never.Task;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download(TimeSpan.FromMilliseconds(200)).RunAsync(top, "Slow", into, null, Ct));
+
+        Assert.Equal("The Drive stopped sending the folder's items, so nothing was downloaded. Try again later.", said.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(into));
+        never.SetResult();
+    }
+
+    [Fact]
+    public void The_working_name_is_a_name_a_disk_takes_however_long_the_folders_own_is()
+    {
+        Assert.Equal("Photos.part", FolderDownload.WorkingName("Photos"));
+
+        // 255 bytes already, in characters of one, three and four bytes: the folder's name gives way, by whole characters.
+        foreach (var name in new[] { new string('a', 255), string.Concat(Enumerable.Repeat("写", 85)), string.Concat(Enumerable.Repeat("😀", 63)) + "abc" })
+        {
+            var working = FolderDownload.WorkingName(name);
+            Assert.EndsWith(".part", working, StringComparison.Ordinal);
+            Assert.InRange(Encoding.UTF8.GetByteCount(working), 248, 255);
+            Assert.StartsWith(working[..^5], name, StringComparison.Ordinal);
+            Assert.Equal(working, new UTF8Encoding(false, true).GetString(new UTF8Encoding(false, true).GetBytes(working)));
+        }
+    }
+
+    /// <summary>A Drive that holds what the test puts on it, and fails where the test says.</summary>
+    private sealed class Drive : IDriveBrowser
+    {
+        private readonly ConcurrentDictionary<string, List<DriveItem>> _folders = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, (string Name, string Content)> _files = new(StringComparer.Ordinal);
+        private int _next;
+        private int _listed;
+
+        /// <summary>The files asked for, in the order they were, one entry for each time.</summary>
+        public ConcurrentQueue<string> Asked { get; } = [];
+
+        /// <summary>How many more times the download of a file fails, as a request does that did not reach Proton.</summary>
+        public ConcurrentDictionary<string, int> FailuresLeft { get; } = new(StringComparer.Ordinal);
+
+        public Func<string, CancellationToken, Task>? BeforeDownload { get; set; }
+
+        public Func<string, Task>? BeforeList { get; set; }
+
+        public int Listed => Volatile.Read(ref _listed);
+
+        public int ListedBeforeTheFirstDownload { get; private set; } = -1;
+
+        public string? NameOf(string id) => _files.TryGetValue(id, out var file) ? file.Name : null;
+
+        public string Folder(string parentId, string name)
+        {
+            var id = $"folder-{Interlocked.Increment(ref _next)}";
+            _folders[id] = [];
+            if (_folders.TryGetValue(parentId, out var siblings))
+            {
+                siblings.Add(new DriveItem(id, parentId, name, true, null, null));
+            }
+
+            return id;
+        }
+
+        public string File(string parentId, string name, string content)
+        {
+            var id = $"file-{Interlocked.Increment(ref _next)}";
+            _files[id] = (name, content);
+            _folders[parentId].Add(new DriveItem(id, parentId, name, false, Encoding.UTF8.GetByteCount(content), new DateTime(2026, 5, 1, 12, 0, 0, DateTimeKind.Utc)));
+
+            return id;
+        }
+
+        public void Add(string parentId, DriveItem item) => _folders[parentId].Add(item);
+
+        public async Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
+        {
+            if (BeforeList is { } before)
+            {
+                await before(folderId).WaitAsync(cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _listed);
+
+            return [.. _folders[folderId]];
+        }
+
+        public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+        {
+            if (ListedBeforeTheFirstDownload < 0)
+            {
+                ListedBeforeTheFirstDownload = Listed;
+            }
+
+            Asked.Enqueue(id);
+            if (BeforeDownload is { } before)
+            {
+                await before(id, cancellationToken);
+            }
+
+            await Task.Yield();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (FailuresLeft.TryGetValue(id, out var left) && left > 0)
+            {
+                FailuresLeft[id] = left == int.MaxValue ? left : left - 1;
+
+                throw new HttpRequestException("no route to host");
+            }
+
+            progress?.Report(0.5);
+
+            // As the real one does: only ever a new file, and all of it or none.
+            using (var file = new FileStream(localFilePath, FileMode.CreateNew, FileAccess.Write))
+            {
+                file.Write(Encoding.UTF8.GetBytes(_files[id].Content));
+            }
+
+            progress?.Report(1);
+        }
+
+        public Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task RenameAsync(string id, string newName, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task TrashAsync(string id, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+}

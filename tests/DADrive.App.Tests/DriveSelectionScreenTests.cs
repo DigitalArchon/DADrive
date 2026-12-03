@@ -101,13 +101,15 @@ public sealed class DriveSelectionScreenTests
         Assert.Equal([new MoveRequest("f1", "docs"), new MoveRequest("f3", "docs")], Sent(service, Methods.MoveDriveItem));
         Assert.Equal("2 items moved.", model.Message);
 
-        // Downloaded: the files among them, each under its own name into the folder chosen; a folder is left out, and said.
+        // Downloaded: each under its own name into the folder chosen, a file as a file and a folder with all that is in it.
         service.Calls.Clear();
+        model.Message = null;
         await drive.DownloadManyAsync([Item("Budget 2026.ods"), Item("Photos"), Item("notes.md")], "/home/jamie/Downloads");
         Assert.Equal(
             [new DownloadRequest("f1", "Budget 2026.ods", "/home/jamie/Downloads"), new DownloadRequest("f3", "notes.md", "/home/jamie/Downloads")],
             Sent(service, Methods.Download));
-        Assert.Equal("2 downloads started. 1 folder among what was selected was left out: a folder is synced, not downloaded.", model.Message);
+        Assert.Equal([new DownloadRequest("photos", "Photos", "/home/jamie/Downloads")], Sent(service, Methods.DownloadFolder));
+        Assert.Null(model.Message);
 
         // One item goes as it always did: its own question, one request, nothing said when it worked.
         service.Calls.Clear();
@@ -116,6 +118,69 @@ public sealed class DriveSelectionScreenTests
         Assert.StartsWith("Move \"Photos\" to your Drive's trash?", drive.TrashQuestion, StringComparison.Ordinal);
         await drive.ConfirmTrashCommand.ExecuteAsync(null);
         Assert.Equal([new RemoteIdRequest("photos")], Sent(service, Methods.TrashDriveItem));
+    });
+
+    [Fact]
+    public Task A_folder_is_downloaded_with_everything_in_it_and_one_that_cannot_be_read_here_is_not_offered() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive["root"].Add(new DriveItemInfo("h1", "root", "Unreadable item", true, null, null, Held: true));
+        service.Drive["root"].Add(new DriveItemInfo("n1", "root", "Put there on the web", true, null, null, NotEncrypted: true));
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        DriveItemViewModel Item(string name) => drive.Items.Single(i => i.Name == name);
+
+        // Nothing selected: nothing to download. A folder selected: "Download…" is there for it, as for a file.
+        Assert.False(drive.CanDownload);
+        drive.Selected = Item("Photos");
+        Assert.True(drive.CanDownload && !drive.SelectedIsFile);
+        Headless.Settle();
+        var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Download…") && b.IsEffectivelyVisible);
+        Assert.True(button.IsEffectivelyEnabled);
+        Headless.Screenshot(window, "10j-drive-folder-selected");
+
+        // Into the folder chosen, under its own name: one request, for the folder.
+        await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads");
+        Assert.Equal((Methods.DownloadFolder, (object?)new DownloadRequest("photos", "Photos", "/home/jamie/Downloads")), service.Calls[^1]);
+        Assert.Null(model.Message);
+
+        // A folder that cannot be read here, or that DA Drive did not make for its encrypted folder: not offered alone...
+        drive.Selected = Item("Unreadable item");
+        Assert.False(drive.CanDownload);
+        Headless.Settle();
+        Assert.False(button.IsEffectivelyEnabled);
+        drive.Selected = Item("Put there on the web");
+        Assert.False(drive.CanDownload);
+
+        // ...and left out, and said to be, when it is among others.
+        service.Calls.Clear();
+        drive.SetSelection([Item("Music"), Item("Unreadable item"), Item("notes.md")]);
+        Assert.True(drive.CanDownload);
+        await drive.DownloadManyAsync([.. drive.Selection], "/mnt/usb stick");
+        Assert.Equal([new DownloadRequest("music", "Music", "/mnt/usb stick")], Sent(service, Methods.DownloadFolder));
+        Assert.Equal([new DownloadRequest("f3", "notes.md", "/mnt/usb stick")], Sent(service, Methods.Download));
+        Assert.Equal("2 downloads started. 1 folder among what was selected was left out: a folder that is held, or that DA Drive did not make for its encrypted folder, is not downloaded whole.", model.Message);
+
+        // In the list of transfers a folder is one line; stopped, it says where what had arrived is.
+        service.Set(service.State with
+        {
+            Transfers =
+            [
+                new TransferInfo(7, "Photos", TransferDirection.Download, ActivityStatus.Cancelled, 0.4, "What had arrived is in \"Photos.part\", in the folder you chose."),
+                new TransferInfo(8, "Music", TransferDirection.Download, ActivityStatus.InProgress, 0.25, null),
+                new TransferInfo(9, "notes.md", TransferDirection.Download, ActivityStatus.Cancelled, 0, null),
+            ],
+        });
+        Headless.Settle();
+        Assert.Equal("Stopped. What had arrived is in \"Photos.part\", in the folder you chose.", drive.Transfers.Single(t => t.Id == 7).What);
+        Assert.Equal("Stopped", drive.Transfers.Single(t => t.Id == 9).What);
+        Headless.Screenshot(window, "10k-drive-folder-download-stopped");
+
+        // Nothing is downloaded out of the trash.
+        await drive.ShowTrashCommand.ExecuteAsync(null);
+        Assert.False(drive.CanDownload);
     });
 
     [Fact]

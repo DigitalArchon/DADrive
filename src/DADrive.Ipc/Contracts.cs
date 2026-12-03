@@ -407,6 +407,13 @@ public static class Methods
     public const string Upload = "upload";
     public const string Download = "download";
 
+    /// <summary>
+    /// Downloads a folder with everything below it into a local folder (<see cref="DownloadRequest"/>), as one
+    /// transfer; answers with the transfer's number. The folder has its name there once all of it has arrived, and
+    /// that name with ".part" behind it until then.
+    /// </summary>
+    public const string DownloadFolder = "downloadFolder";
+
     /// <summary>The folders from "My files" down to a folder (<see cref="RemoteIdRequest"/>): a <see cref="DrivePathInfo"/>.</summary>
     public const string DrivePath = "drivePath";
 

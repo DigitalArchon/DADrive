@@ -60,6 +60,12 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
     /// <summary>Marked with a warning: held, or not as DA Drive made it where everything else is.</summary>
     public bool IsMarked => IsHeld || IsNotOurs;
 
+    /// <summary>
+    /// A file, or a folder that can be downloaded with everything in it: not one that cannot be read here, and not one
+    /// DA Drive did not make for its encrypted folder (whose items are downloaded one by one, as Proton has them).
+    /// </summary>
+    public bool CanBeDownloaded => !IsFolder || !IsMarked;
+
     public bool ShowsFolderIcon => IsFolder && !IsMarked;
 
     public bool ShowsFileIcon => !IsFolder && !IsMarked;
@@ -121,7 +127,7 @@ public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand 
     {
         ActivityStatus.Done => info.Direction == TransferDirection.Upload ? "Uploaded" : "Downloaded",
         ActivityStatus.Failed => "Failed: " + info.Error,
-        ActivityStatus.Cancelled => "Stopped",
+        ActivityStatus.Cancelled => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
         ActivityStatus.Waiting => "Waiting",
         _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
     };
@@ -140,7 +146,7 @@ public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand 
 
 /// <summary>
 /// Browsing the Drive without syncing it: open folders, make one, rename, move, move to the trash, upload and
-/// download single files; and the Drive's trash, where an item is put back or deleted for good.
+/// download files and whole folders; and the Drive's trash, where an item is put back or deleted for good.
 /// </summary>
 public sealed partial class DriveViewModel : PageViewModel
 {
@@ -173,7 +179,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -204,7 +210,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(SelectedCanMove), nameof(CanActOnTrashed)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed)])
         {
             OnPropertyChanged(name);
         }
@@ -454,8 +460,11 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public bool HasSelection => Selection.Count > 0 && !InTrash;
 
-    /// <summary>A file is selected, or among those selected: there is something to download.</summary>
+    /// <summary>A file is selected, or among those selected.</summary>
     public bool SelectedIsFile => !InTrash && Selection.Any(item => !item.IsFolder);
+
+    /// <summary>There is something to download in what is selected: a file, or a folder that can be read here.</summary>
+    public bool CanDownload => !InTrash && Selection.Any(item => item.CanBeDownloaded);
 
     /// <summary>The selected item is in an encrypted folder and was not made by DA Drive for it.</summary>
     public bool SelectedIsNotEncrypted => Selected is { IsNotEncrypted: true };
@@ -570,23 +579,25 @@ public sealed partial class DriveViewModel : PageViewModel
         : Task.CompletedTask;
 
     /// <summary>
-    /// Downloads several files into a folder chosen in the folder dialog, each under its own name. They are the files
-    /// that were selected when the dialog opened; folders among them are left out (a folder is synced, not
-    /// downloaded). Each becomes a transfer of its own: one that cannot be written (a file of that name is there)
-    /// fails by itself, and says so in the list of transfers, where nothing is written over.
+    /// Downloads what was selected when the folder dialog opened into the folder chosen there, each item under its own
+    /// name: a file as a file, a folder with everything in it. Each becomes a transfer of its own: one that cannot be
+    /// written (something of that name is there) fails by itself, and says so in the list of transfers, where nothing
+    /// is written over. A folder that cannot be read here, or that DA Drive did not make for its encrypted folder, is
+    /// left out, and said to be.
     /// </summary>
     public async Task DownloadManyAsync(IReadOnlyList<DriveItemViewModel> items, string localFolder)
     {
-        var files = items.Where(item => !item.IsFolder).ToList();
-        if (files.Count == 0 || string.IsNullOrEmpty(localFolder))
+        var wanted = items.Where(item => item.CanBeDownloaded).ToList();
+        if (wanted.Count == 0 || string.IsNullOrEmpty(localFolder))
         {
             return;
         }
 
         var started = 0;
-        foreach (var file in files)
+        foreach (var item in wanted)
         {
-            if (!await TryAsync(() => Service.CallAsync(file.IsNotOurs ? Methods.DownloadNotEncrypted : Methods.Download, new DownloadRequest(file.Info.Id, file.Name, localFolder))))
+            var method = item.IsFolder ? Methods.DownloadFolder : item.IsNotOurs ? Methods.DownloadNotEncrypted : Methods.Download;
+            if (!await TryAsync(() => Service.CallAsync(method, new DownloadRequest(item.Info.Id, item.Name, localFolder))))
             {
                 // Said already: the service refused, or does not answer. The rest are not asked for.
                 return;
@@ -595,9 +606,10 @@ public sealed partial class DriveViewModel : PageViewModel
             started++;
         }
 
-        if (files.Count < items.Count)
+        if (wanted.Count < items.Count)
         {
-            Report($"{Counted(started, "download")} started. {Counted(items.Count - files.Count, "folder")} among what was selected {(items.Count - files.Count == 1 ? "was" : "were")} left out: a folder is synced, not downloaded.");
+            var left = items.Count - wanted.Count;
+            Report($"{Counted(started, "download")} started. {Counted(left, "folder")} among what was selected {(left == 1 ? "was" : "were")} left out: a folder that is held, or that DA Drive did not make for its encrypted folder, is not downloaded whole.");
         }
     }
 

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// A folder downloaded from the Drive page with everything in it, through the service and Proton's own client code,
+/// on the stand-in Drive: a folder like any other, and an encrypted folder with and without its code.
+/// </summary>
+public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
+{
+    private static SortedDictionary<string, string> Files(string root) =>
+        new(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(p => Path.GetRelativePath(root, p), File.ReadAllText), StringComparer.Ordinal);
+
+    private static async Task<TransferInfo> EndedAsync(ProtonDriveHarness computer, DADriveService service, int transfer)
+    {
+        await computer.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == transfer && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the transfer over");
+
+        return service.GetState().Transfers.Single(t => t.Id == transfer);
+    }
+
+    [Fact]
+    public async Task A_folder_of_the_Drive_is_downloaded_with_everything_in_it_as_one_transfer_and_never_over_what_is_there()
+    {
+        await using var a = await A.StartServiceAsync();
+        var top = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Holiday 2026", Ct);
+        var day = await a.CreateDriveFolderAsync(top, "Day 1", Ct);
+        await a.CreateDriveFolderAsync(top, "Nothing yet", Ct);
+        var sources = Directory.CreateDirectory(A.Folder.Combine("sources")).FullName;
+        var uploads = new List<int>();
+        foreach (var (name, parent, text) in new[] { ("route.gpx", top, "<gpx>the route</gpx>"), ("notes ü.txt", top, "notes"), ("beach.jpg", day, new string('b', 70_000)), ("empty.txt", day, string.Empty) })
+        {
+            await File.WriteAllTextAsync(Path.Combine(sources, name), text, Ct);
+            uploads.Add(a.StartUpload(Path.Combine(sources, name), parent));
+        }
+
+        foreach (var upload in uploads)
+        {
+            Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, upload)).Status);
+        }
+
+        var downloads = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
+        var blobsBefore = A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal));
+        var done = await EndedAsync(A, a, a.StartDownloadFolder(top, "Holiday 2026", downloads));
+
+        // One transfer, named after the folder; the folder under its name, with all of it and nothing else.
+        Assert.Equal((ActivityStatus.Done, "Holiday 2026", TransferDirection.Download, 1d, null), (done.Status, done.Name, done.Direction, done.Progress, done.Error));
+        Assert.Equal(["Holiday 2026"], Directory.EnumerateFileSystemEntries(downloads).Select(Path.GetFileName));
+        var here = Path.Combine(downloads, "Holiday 2026");
+        Assert.Equal(
+            new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                [Path.Combine("Day 1", "beach.jpg")] = new string('b', 70_000),
+                [Path.Combine("Day 1", "empty.txt")] = string.Empty,
+                ["notes ü.txt"] = "notes",
+                ["route.gpx"] = "<gpx>the route</gpx>",
+            },
+            Files(here));
+        Assert.True(Directory.Exists(Path.Combine(here, "Nothing yet")));
+        Assert.Empty(Directory.EnumerateFiles(here, ".~*", SearchOption.AllDirectories));
+
+        // Each file's content fetched once (the empty one has none).
+        Assert.Equal(3, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
+
+        // A second time into the same place: refused, with what is there left as it is.
+        await File.WriteAllTextAsync(Path.Combine(here, "route.gpx"), "edited since", Ct);
+        var again = await EndedAsync(A, a, a.StartDownloadFolder(top, "Holiday 2026", downloads));
+        Assert.Equal(ActivityStatus.Failed, again.Status);
+        Assert.Contains("already something called \"Holiday 2026\"", again.Error, StringComparison.Ordinal);
+        Assert.Equal("edited since", await File.ReadAllTextAsync(Path.Combine(here, "route.gpx"), Ct));
+
+        // Under another name beside it, as a download of one file can be; and a name that is no name is not taken.
+        Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, a.StartDownloadFolder(day, "Day 1, a copy", downloads))).Status);
+        Assert.Equal(["beach.jpg", "empty.txt"], Directory.EnumerateFiles(Path.Combine(downloads, "Day 1, a copy")).Select(Path.GetFileName).Order());
+        Assert.Throws<ServiceException>(() => a.StartDownloadFolder(day, "../outside", downloads));
+
+        // A file is not a folder: nothing is made for it.
+        var file = (await a.ListDriveAsync(top, Ct)).Single(i => i.Name == "route.gpx");
+        Assert.Equal(ActivityStatus.Failed, (await EndedAsync(A, a, a.StartDownloadFolder(file.Id, "route as a folder", downloads))).Status);
+        Assert.Equal(["Day 1, a copy", "Holiday 2026"], Directory.EnumerateFileSystemEntries(downloads).Select(Path.GetFileName).Order());
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task An_encrypted_folder_is_downloaded_in_plain_where_its_code_is_and_not_at_all_where_it_is_not()
+    {
+        var (a, aLocal, folder, _) = await FirstComputerAsync(
+            ("ledger.txt", Secret + "the ledger"),
+            (Path.Combine("Taxes", "2025.txt"), Secret + "the tax return"),
+            (Path.Combine("Taxes", "Receipts", "train.txt"), Secret + "a receipt"));
+        await using var _a = a;
+        var downloads = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
+
+        // Where the code is: the user's own files and names, and nothing of how the folder is kept on the Drive.
+        var done = await EndedAsync(A, a, a.StartDownloadFolder(folder.RemoteFolderId, "Private", downloads));
+        Assert.Equal((ActivityStatus.Done, null), (done.Status, done.Error));
+        Assert.Equal(Files(aLocal), Files(Path.Combine(downloads, "Private")));
+        Assert.Equal(3, Files(aLocal).Count);
+
+        // A folder inside it, by itself.
+        var taxes = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "Taxes");
+        Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, a.StartDownloadFolder(taxes.Id, "Taxes", downloads))).Status);
+        Assert.Equal(Files(Path.Combine(aLocal, "Taxes")), Files(Path.Combine(downloads, "Taxes")));
+
+        // Where the code is not: nothing comes of it, neither in plain nor as the Drive keeps it.
+        await using var b = await B.StartServiceAsync();
+        var elsewhere = Directory.CreateDirectory(B.Folder.Combine("downloads")).FullName;
+        var refused = await EndedAsync(B, b, b.StartDownloadFolder(folder.RemoteFolderId, "Private", elsewhere));
+        Assert.Equal(ActivityStatus.Failed, refused.Status);
+        Assert.Equal(
+            "2 items in it cannot be read here and were left out: held, or in an encrypted folder that this computer does not have the code for. Nothing arrived, and nothing was left on this computer.",
+            refused.Error);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
+        refused = await EndedAsync(B, b, b.StartDownloadFolder(taxes.Id, "Taxes", elsewhere));
+        Assert.Equal(ActivityStatus.Failed, refused.Status);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
+        Assert.Empty(A.Proton.Unexpected);
+    }
+}
