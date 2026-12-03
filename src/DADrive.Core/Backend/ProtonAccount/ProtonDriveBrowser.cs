@@ -372,8 +372,21 @@ internal sealed class ProtonDriveBrowser(
             {
                 created = true;
 
-                // Proton's client checks the content against what the Drive says it should be as it goes.
-                await source.CopyContentToAsync(new ProgressStream(destination, source.Size, progress), cancellationToken).ConfigureAwait(false);
+                // Proton's client checks each block against the list of blocks signed for the version it was sent as
+                // it goes. That says the blocks belong together, not that they are this version's: a server can
+                // answer for the current version with another's list and signature, and an earlier version of the
+                // file then comes out whole under the current name. So what was written is also held against the
+                // SHA-1 in the current version's signed details, as a download by sync is, before the file gets its
+                // name. (In an encrypted folder the layer below does it, on the encrypted content: this one is given
+                // no digest there.)
+                var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
+                using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress));
+                await source.CopyContentToAsync(written, cancellationToken).ConfigureAwait(false);
+                if (!written.Matches(signed.Sha1))
+                {
+                    throw new FileSystemClientException<string>("The content that came is not what was signed for this version of the file", FileSystemErrorCode.IntegrityFailure, current.Id);
+                }
+
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
                 destination.Flush(flushToDisk: true);
             }

@@ -575,7 +575,8 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         public DateTime LastWriteTimeUtc => source.LastWriteTimeUtc;
 
-        // The Drive's SHA-1 is of the encrypted content. The engine is given none; the encryption checks every byte.
+        // The Drive's SHA-1 is of the encrypted content. The engine is given none: the encryption checks every byte,
+        // and the encrypted content is held against that SHA-1 here, as it comes (CopyContentToAsync).
         public Task<FileContentChecksum> GetContentChecksumAsync(CancellationToken cancellationToken) => Task.FromResult(FileContentChecksum.Empty);
 
         public Stream GetContentStream() => new DecryptingReadStream(source.GetContentStream(), folder.Key, source.Size);
@@ -590,8 +591,21 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             {
                 try
                 {
-                    await source.CopyContentToAsync(decrypting, cancellationToken).ConfigureAwait(false);
+                    // That it opens with the folder's key to its end says it is a whole file of this folder's. It
+                    // does not say it is this version of this file: an earlier version opens as well, and a server
+                    // can hand out its blocks for the current one. What came is therefore also held against the SHA-1
+                    // of the encrypted content in the version's signed details, as a plain download is against its own.
+                    var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
+                    using var came = new Backend.Sha1WriteStream(decrypting);
+                    await source.CopyContentToAsync(came, cancellationToken).ConfigureAwait(false);
                     await decrypting.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                    if (!came.Matches(signed.Sha1))
+                    {
+                        ended(false);
+
+                        throw new FileSystemClientException("The content that came is not what was signed for this version of the file", FileSystemErrorCode.IntegrityFailure);
+                    }
+
                     ended(true);
                 }
                 catch (Exception ex) when (decrypting.HasRefused && ex is not OperationCanceledException)
