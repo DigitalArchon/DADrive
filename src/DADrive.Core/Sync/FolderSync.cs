@@ -600,8 +600,14 @@ public sealed class FolderSync : IAsyncDisposable
         }
     }
 
-    /// <summary>How long, and of how many folders, a removal seen before the Drive folder was known is remembered.</summary>
-    private static readonly TimeSpan SeenRemovedKept = TimeSpan.FromMinutes(30);
+    /// <summary>
+    /// How long, and of how many folders, a removal seen before the Drive folder was known is remembered. It is for a
+    /// folder made and removed in quick succession (a git checkout), whose Drive folder turns up a moment later and is
+    /// removed at the engine's next pass, a minute or two on: five minutes cover that on a slow connection. Longer, and
+    /// another folder of the name made in the place and gone unseen would have its removal let through on the strength
+    /// of this one.
+    /// </summary>
+    private static readonly TimeSpan SeenRemovedKept = TimeSpan.FromMinutes(5);
     private const int SeenRemovedMost = 500;
 
     /// <summary>
