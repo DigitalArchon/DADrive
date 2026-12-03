@@ -711,8 +711,21 @@ public sealed class ScreenTests
         await model.Folders.NextCommand.ExecuteAsync(null);
         Assert.True(model.Folders.IsStep2);
         Assert.Equal(["Documents", "Music", "Photos"], model.Folders.Picker.Folders.Select(f => f.Name));
+
+        // A folder clicked in the list is the one chosen, and named as such; with none clicked at the top, what is
+        // chosen is the whole Drive, and said to be.
+        Assert.Equal("My files (your whole Drive)", model.Folders.ChosenLabel);
+        model.Folders.Picker.Selected = model.Folders.Picker.Folders[2];
+        Assert.Equal(("Photos", "photos"), (model.Folders.ChosenLabel, model.Folders.Picker.ChosenId));
+        Assert.Equal("Click a folder to choose it, or double-click to go into it. You can also make a new one here.", model.Folders.PickHint);
+        Headless.Settle();
+        Headless.Screenshot(window, "07-add-folder-step2-clicked");
+
+        // Gone into, a folder is the one chosen until one in it is clicked.
         await model.Folders.Picker.OpenCommand.ExecuteAsync(model.Folders.Picker.Folders[0]);
         Assert.Equal("Documents", model.Folders.Picker.CurrentName);
+        Assert.Null(model.Folders.Picker.Selected);
+        Assert.Equal(("Documents", "docs"), (model.Folders.ChosenLabel, model.Folders.Picker.ChosenId));
         Headless.Screenshot(window, "07-add-folder-step2");
 
         await model.Folders.NextCommand.ExecuteAsync(null);
@@ -1004,7 +1017,16 @@ public sealed class ScreenTests
         folders.IsExistingEncrypted = true;
         await folders.NextCommand.ExecuteAsync(null);
         Assert.Equal("2. Choose the encrypted folder on your Drive", folders.Step2Title);
-        await folders.Picker.OpenCommand.ExecuteAsync(folders.Picker.Folders.First(f => f.Name == "Documents"));
+
+        // With no folder clicked at the top of the Drive there is nothing to open as an encrypted folder: "My files" is
+        // not one. (Seen on a real account: the folder was clicked, "My files" was asked about, and the answer was that
+        // "that folder has no header file".) Clicked, the folder is the one chosen, without being gone into.
+        Assert.Equal("Click the encrypted folder to choose it. It is at the top of your Drive, marked Encrypted in the list.", folders.PickHint);
+        Assert.False(folders.NextCommand.CanExecute(null));
+        folders.Picker.Selected = folders.Picker.Folders.First(f => f.Name == "Documents");
+        Assert.True(folders.NextCommand.CanExecute(null));
+        Assert.Equal(("Documents", "docs"), (folders.ChosenLabel, folders.Picker.ChosenId));
+        Assert.DoesNotContain(service.Calls, c => c.Method == Methods.StartListing && ((RemoteIdRequest)c.Parameters!).Id == "docs");
         // Looked at before it is added: a folder this computer's code does not open, or one with another folder's
         // header, is said then and cannot be added.
         service.EncryptedPreviews["docs"] = new EncryptedFolderPreview(null, "This computer's DA Drive code does not open that folder. Check the code against the one on the computer that made the folder (Account, DA Drive code): the four letters shown there are the same for the same code.");

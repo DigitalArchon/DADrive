@@ -121,7 +121,10 @@ in again first, then sign out).
 ### Sync folders
 
 Add a folder on your computer and choose where it goes on your Drive. Changes on either side
-are synced to the other. Some details:
+are synced to the other. In the list of Drive folders, the folder you click is the one
+chosen, and is named beside "Sync with"; double-click a folder to go into it and choose from
+what is inside. With no folder clicked at the top, what is chosen is "My files", your whole
+Drive, and the app says so. Some details:
 
 - A file being written is left alone until it has not changed for a few seconds, then
   uploaded. The app shows it as waiting.
@@ -713,8 +716,10 @@ local folder goes up encrypted. Nothing is uploaded until the header has been wr
 Drive and read back.
 
 **On your other computers.** Paste the code there (Account, DA Drive code), then Folders,
-**Add a folder**, **An encrypted Drive folder from another computer**, and pick it. You say
-that it is encrypted; DA Drive does not work that out from what the Drive shows. If the folder
+**Add a folder**, **An encrypted Drive folder from another computer**, and click it in the
+list of the folders at the top of your Drive, where it is marked **Encrypted** (the folder
+named beside "Sync with" is the one that is added; with none clicked there is nothing to go
+on with). You say that it is encrypted; DA Drive does not work that out from what the Drive shows. If the folder
 has no header, or your code does not open it, it is not added at all, and never as a plain
 folder instead: a server that hid the header would otherwise get every new file unencrypted.
 

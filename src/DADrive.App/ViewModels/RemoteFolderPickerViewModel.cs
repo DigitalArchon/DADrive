@@ -30,6 +30,22 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
     public bool IsAtTop => Path.Count <= 1;
 
+    /// <summary>
+    /// The folder clicked in the list, if any. It is the one chosen: a folder that is clicked and not gone into is what
+    /// the user means, not the folder the list is of. (Seen on a real account: the encrypted folder was clicked at the
+    /// top of the Drive, and "My files" was what DA Drive then tried to open as one.)
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ChosenId), nameof(ChosenName), nameof(HasChosenInList))]
+    public partial DriveItemInfo? Selected { get; set; }
+
+    /// <summary>The folder chosen: the one clicked in the list, or else the folder the list is of.</summary>
+    public string ChosenId => Selected?.Id ?? CurrentId;
+
+    public string ChosenName => Selected?.Name ?? CurrentName;
+
+    public bool HasChosenInList => Selected is not null;
+
     public async Task StartAsync()
     {
         try
@@ -94,9 +110,12 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
         var loading = _loading = new CancellationTokenSource();
 
         IsLoading = true;
+        Selected = null;
         OnPropertyChanged(nameof(CurrentId));
         OnPropertyChanged(nameof(CurrentName));
         OnPropertyChanged(nameof(IsAtTop));
+        OnPropertyChanged(nameof(ChosenId));
+        OnPropertyChanged(nameof(ChosenName));
         Folders.Clear();
 
         try

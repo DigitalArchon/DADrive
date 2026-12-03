@@ -64,12 +64,13 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <ListBox ItemsSource="{Binding Picker.Folders}" MaxHeight="220" MinHeight="120" DoubleTapped="OpenPickedFolder" x:Name="PickerList">
+          <ListBox ItemsSource="{Binding Picker.Folders}" SelectedItem="{Binding Picker.Selected}" MaxHeight="220" MinHeight="120" DoubleTapped="OpenPickedFolder" x:Name="PickerList">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="ipc:DriveItemInfo">
                 <StackPanel Orientation="Horizontal" Spacing="10">
                   <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" />
                   <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
+                  <TextBlock Classes="small" FontWeight="SemiBold" Text="· Encrypted" IsVisible="{Binding Encrypted}" VerticalAlignment="Center" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -77,10 +78,9 @@
           <StackPanel Orientation="Horizontal" Spacing="6">
             <TextBlock Text="Sync with:" Classes="muted" />
             <PathIcon Data="{StaticResource FolderIcon}" Width="14" Height="14" Foreground="{DynamicResource SystemAccentColor}" />
-            <TextBlock Text="{Binding Picker.CurrentName, Converter={x:Static services:DisplayText.NameConverter}}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding ChosenLabel, Converter={x:Static services:DisplayText.NameConverter}}" FontWeight="SemiBold" />
           </StackPanel>
-          <TextBlock Classes="small muted" Text="Double-click a folder to go into it, or make a new one here." IsVisible="{Binding IsPlain}" />
-          <TextBlock Classes="small muted" Text="Choose the encrypted folder itself, at the top of your Drive." IsVisible="{Binding IsExistingEncrypted}" />
+          <TextBlock Classes="small muted wrap" Text="{Binding PickHint}" />
           <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsPlain}">
             <TextBox Text="{Binding Picker.NewFolderName}" Watermark="New folder here…" />
             <Button Grid.Column="1" Margin="8,0,0,0" Content="Create" Command="{Binding Picker.CreateFolderCommand}" />

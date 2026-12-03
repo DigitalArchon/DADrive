@@ -267,10 +267,9 @@ public sealed partial class DADriveService
             try
             {
                 var drive = RawClient(backend);
-                var folder = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), budget.Token).ConfigureAwait(false);
-                if (folder.ParentId != backend.RootFolderId || !folder.Attributes.HasFlag(FileAttributes.Directory))
+                if (await NotTheEncryptedFolderItselfAsync(drive, backend, remoteFolderId, budget.Token).ConfigureAwait(false) is { } notIt)
                 {
-                    throw new ServiceException(EncryptedAtTopOnly + " This one is not at the top.");
+                    throw new ServiceException(notIt + " Nothing was added.");
                 }
 
                 if (await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false) is not { } found)
@@ -606,6 +605,11 @@ public sealed partial class DADriveService
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(EncryptedAskLimit + EncryptedAskLimit);
             var drive = RawClient(backend);
+            if (await NotTheEncryptedFolderItselfAsync(drive, backend, remoteFolderId, budget.Token).ConfigureAwait(false) is { } notIt)
+            {
+                return new EncryptedFolderPreview(null, notIt);
+            }
+
             if (await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false) is not { } found)
             {
                 return new EncryptedFolderPreview(null, "That folder has no header file, so it cannot be opened as an encrypted folder: it is not one, or its header was removed.");
@@ -1769,6 +1773,42 @@ public sealed partial class DADriveService
 
             return notAsked;
         }
+    }
+
+    /// <summary>
+    /// What to say when what was chosen to be synced as an encrypted folder cannot be one: it is the top of the Drive
+    /// itself (a folder picker left where it starts names that), or a folder inside an encrypted folder, or some other
+    /// folder not at the top. Null for a folder at the top of the Drive. Seen on a real account: the folder was clicked
+    /// in the list, not opened, so "My files" was what was asked about, and the answer was that "that folder has no
+    /// header file".
+    /// </summary>
+    private static async Task<string?> NotTheEncryptedFolderItselfAsync(IFileSystemClient<string> drive, IDriveBackend backend, string remoteFolderId, CancellationToken cancellationToken)
+    {
+        // Deeper than any real Drive; the server could otherwise describe a loop.
+        const int MaxDepth = 256;
+
+        if (remoteFolderId == backend.RootFolderId)
+        {
+            return "That is \"My files\" itself, the top of your Drive, not the encrypted folder. Choose the encrypted folder in the list of folders there.";
+        }
+
+        var folder = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), cancellationToken).ConfigureAwait(false);
+        if (folder.ParentId == backend.RootFolderId && folder.Attributes.HasFlag(FileAttributes.Directory))
+        {
+            return null;
+        }
+
+        // Not at the top. Inside an encrypted folder (the user went into it and chose a folder there): say which.
+        var above = folder;
+        for (var depth = 0; depth < MaxDepth && above.ParentId is { Length: > 0 } parent && parent != backend.RootFolderId; depth++)
+        {
+            above = await drive.GetInfoAsync(NodeInfo<string>.Directory().WithId(parent), cancellationToken).ConfigureAwait(false);
+        }
+
+        return above.ParentId == backend.RootFolderId && above.Id is { Length: > 0 } topId && above.Name.Length > 0
+            && await ReadHeaderAsync(drive, topId, cancellationToken).ConfigureAwait(false) is not null
+            ? $"That folder is inside the encrypted folder \"{above.Name}\". An encrypted folder is synced as a whole: choose \"{above.Name}\" itself, at the top of your Drive."
+            : EncryptedAtTopOnly + " This one is not at the top.";
     }
 
     /// <summary>The header file at the top of a Drive folder, as the Drive has it; null if there is none.</summary>
