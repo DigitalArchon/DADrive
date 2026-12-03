@@ -1734,8 +1734,31 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download again under another name.");
             }
 
-            return browser.DownloadAsync(id, target, progress, ct);
+            return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadAsync(id, target, watched, limited));
         });
+    }
+
+    /// <summary>
+    /// How long a download from the Drive page may bring nothing before it is given up. A block's content had only
+    /// the caller's own limit, which a download has none of: one that stalled showed as "in progress" until the user
+    /// stopped it. Five minutes: Proton hands a file out in blocks of up to 4 MiB, and progress comes block by block.
+    /// </summary>
+    internal TimeSpan DownloadStallLimit { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Runs a download with that limit: given up, with a word of its own, when nothing has come for that long.</summary>
+    private async Task WatchedAsync(IProgress<double> progress, CancellationToken cancellationToken, Func<IProgress<double>, CancellationToken, Task> download)
+    {
+        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var limit = DownloadStallLimit;
+        stalled.CancelAfter(limit);
+        try
+        {
+            await download(new StallWatch(stalled, limit, progress.Report), stalled.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ServiceException("Nothing came from the Drive for some minutes, so the download was given up. Nothing was written. Try again.");
+        }
     }
 
     /// <summary>How many files of folder downloads are fetched at once, all folder downloads together.</summary>
@@ -1749,9 +1772,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     public int StartDownloadFolder(string id, string name, string localFolder)
     {
         ThrowIfBadName(name);
-        var download = new FolderDownload(Browser(), _folderFileSlots, ListingStallLimit);
+        var download = new FolderDownload(Browser(), _folderFileSlots, ListingStallLimit, DownloadStallLimit);
 
-        return StartTransfer(name, TransferDirection.Download, (progress, ct) => download.RunAsync(id, name, localFolder, progress, ct), () => download.StoppedNote);
+        return StartTransfer(name, TransferDirection.Download, (progress, ct) => download.RunAsync(id, name, localFolder, progress, ct), () => download.StoppedNote, download.LetGo);
     }
 
     // --- Versions of a file
@@ -1787,7 +1810,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download again under another name.");
             }
 
-            return browser.DownloadVersionAsync(id, versionId, target, progress, ct);
+            return WatchedAsync(progress, ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, target, watched, limited));
         });
     }
 
@@ -2201,7 +2224,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// (<see cref="CancelTransfer"/>). A failure stays on the list until it is cleared, so it cannot go unseen.
     /// </summary>
     /// <param name="stoppedNote">Asked when the transfer was stopped: what to say beside that it was (where what had arrived is), or null.</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null)
+    /// <param name="letGo">Called when the transfer was stopped and did not end in time: it holds nothing of what others wait for from then on.</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null)
     {
         int id;
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
@@ -2239,6 +2263,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     if (!running.IsCompleted)
                     {
                         _logger.LogWarning("A cancelled transfer did not stop in time and was let go of");
+                        letGo?.Invoke();
                     }
 
                     throw;

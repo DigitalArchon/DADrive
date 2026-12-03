@@ -26,7 +26,7 @@ public sealed class FolderDownloadTests : IDisposable
         _slots.Dispose();
     }
 
-    private FolderDownload Download(TimeSpan? stallLimit = null) => new(_drive, _slots, stallLimit ?? TimeSpan.FromSeconds(30));
+    private FolderDownload Download(TimeSpan? stallLimit = null, TimeSpan? downloadStallLimit = null) => new(_drive, _slots, stallLimit ?? TimeSpan.FromSeconds(30), downloadStallLimit);
 
     /// <summary>Everything below a place on this computer: files with their text, folders with a slash behind them.</summary>
     private static SortedDictionary<string, string?> Tree(string root) => new(
@@ -328,6 +328,69 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal("The Drive stopped sending the folder's items, so nothing was downloaded. Try again later.", said.Message);
         Assert.Empty(Directory.EnumerateFileSystemEntries(into));
         never.SetResult();
+    }
+
+    [Fact]
+    public async Task A_file_of_which_nothing_comes_is_given_up_on_and_the_rest_of_the_folder_arrives()
+    {
+        var top = _drive.Folder("root", "Films");
+        var stuck = _drive.File(top, "never comes.mkv", "not to be had");
+        _drive.File(top, "comes.mkv", "a film");
+
+        // The Drive answers for the file and then sends nothing of it, for good.
+        _drive.BeforeDownload = (id, ct) => id == stuck ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download(downloadStallLimit: TimeSpan.FromMilliseconds(200)).RunAsync(top, "Films", into, null, Ct));
+
+        Assert.StartsWith("1 file of 2 could not be downloaded: \"never comes.mkv\" (The Drive did not answer in time).", said.Message, StringComparison.Ordinal);
+        Assert.Equal("a film", await File.ReadAllTextAsync(Path.Combine(into, "Films.part", "comes.mkv"), Ct));
+        Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
+    }
+
+    [Fact]
+    public async Task A_download_stuck_where_it_writes_gives_its_places_back_when_it_is_let_go_of()
+    {
+        var top = _drive.Folder("root", "Films");
+        for (var i = 0; i < 6; i++)
+        {
+            _drive.File(top, $"film {i}.mkv", $"film {i}");
+        }
+
+        // Every file's write hangs and takes no notice of being stopped: a share that no longer answers.
+        var share = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeDownload = (_, _) => share.Task;
+        var into = Directory.CreateDirectory(_folder.Combine("on a share")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var stuck = Download();
+        var running = stuck.RunAsync(top, "Films", into, null, stop.Token);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (_drive.Asked.Count < FolderDownload.FilesAtOnce)
+        {
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(20), "the downloads did not start");
+            await Task.Delay(10, Ct);
+        }
+
+        Assert.Equal(0, _slots.CurrentCount);
+
+        // Stopped, it does not end; let go of (as the service does after a few seconds), it holds no place any more.
+        await stop.CancelAsync();
+        await Task.Delay(100, Ct);
+        Assert.False(running.IsCompleted);
+        stuck.LetGo();
+        Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
+
+        // Another folder download, to a disk that answers, runs as if the first had never been.
+        _drive.BeforeDownload = null;
+        _drive.Asked.Clear();
+        var elsewhere = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        await Download().RunAsync(top, "Films", elsewhere, null, Ct);
+        Assert.Equal(6, Directory.GetFiles(Path.Combine(elsewhere, "Films")).Length);
+
+        // The share answers after all: what comes back from it is not used, and no place is given back twice.
+        share.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
     }
 
     [Fact]

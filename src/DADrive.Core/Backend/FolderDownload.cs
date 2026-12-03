@@ -17,8 +17,76 @@ namespace DADrive.Core.Backend;
 /// <param name="browser">The Drive page's view of the Drive: what is in an encrypted folder comes out of it in plain, or not at all.</param>
 /// <param name="fileSlots">How many files of folder downloads are fetched at once, all folder downloads together.</param>
 /// <param name="stallLimit">How long the Drive may take to send the next item of a folder before the reading is given up.</param>
-internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSlots, TimeSpan stallLimit)
+/// <param name="downloadStallLimit">How long a file's download may bring nothing before it is given up (and counts as a file that could not be fetched).</param>
+internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSlots, TimeSpan stallLimit, TimeSpan? downloadStallLimit = null)
 {
+    private readonly TimeSpan _downloadStallLimit = downloadStallLimit ?? TimeSpan.FromMinutes(5);
+    private readonly Lock _slotsGate = new();
+    private int _slotsHeld;
+    private bool _letGo;
+
+    /// <summary>
+    /// The download was stopped and has not ended (a write stuck on a share that no longer answers never returns): it
+    /// is let go of, and the places it holds among the files fetched at once are given back now. They were given back
+    /// only when the stuck calls returned, which on a dead mount is never: every later folder download, to anywhere,
+    /// then waited at nothing until the service was started again.
+    /// </summary>
+    public void LetGo()
+    {
+        int held;
+        lock (_slotsGate)
+        {
+            _letGo = true;
+            held = _slotsHeld;
+            _slotsHeld = 0;
+        }
+
+        if (held > 0)
+        {
+            fileSlots.Release(held);
+        }
+    }
+
+    private async Task TakeSlotAsync(CancellationToken cancellationToken)
+    {
+        await fileSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var giveBack = false;
+        lock (_slotsGate)
+        {
+            if (_letGo)
+            {
+                giveBack = true;
+            }
+            else
+            {
+                _slotsHeld++;
+            }
+        }
+
+        if (giveBack)
+        {
+            fileSlots.Release();
+
+            throw new OperationCanceledException();
+        }
+    }
+
+    private void GiveSlotBack()
+    {
+        lock (_slotsGate)
+        {
+            if (_letGo || _slotsHeld == 0)
+            {
+                // Given back already, when the download was let go of.
+                return;
+            }
+
+            _slotsHeld--;
+        }
+
+        fileSlots.Release();
+    }
+
     /// <summary>What the folder's name ends with on this computer until all of it has arrived.</summary>
     internal const string WorkingEnding = ".part";
 
@@ -341,10 +409,22 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         async Task<bool> FetchOneAsync(PlannedFile file, bool again)
         {
             var part = meter.For(file);
-            await fileSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await TakeSlotAsync(cancellationToken).ConfigureAwait(false);
+
+            // Given up when nothing comes for a while, not after a fixed time: a large file takes as long as it takes.
+            using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            stalled.CancelAfter(_downloadStallLimit);
             try
             {
-                await browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), part, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit), stalled.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException("Nothing came of the file for a while");
+                }
+
                 part.Report(1);
                 Interlocked.Increment(ref _arrived);
                 Volatile.Write(ref inARow, 0);
@@ -371,7 +451,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             }
             finally
             {
-                fileSlots.Release();
+                GiveSlotBack();
             }
         }
 
@@ -468,6 +548,24 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 // Never made, or something is in it after all, or it cannot be removed: left as it is.
             }
+        }
+    }
+
+    /// <summary>Passes a file's progress on, and puts off the limit each time some comes.</summary>
+    private sealed class StallWatch(IProgress<double> inner, CancellationTokenSource limit, TimeSpan stallLimit) : IProgress<double>
+    {
+        public void Report(double value)
+        {
+            try
+            {
+                limit.CancelAfter(stallLimit);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Over already.
+            }
+
+            inner.Report(value);
         }
     }
 

@@ -85,7 +85,7 @@ public sealed partial class DADriveService
             }
 
             var foreign = await ForeignAsync(ct).ConfigureAwait(false);
-            await foreign.DownloadAsync(id, target, progress, ct).ConfigureAwait(false);
+            await WatchedAsync(progress, ct, (watched, limited) => foreign.DownloadAsync(id, target, watched, limited)).ConfigureAwait(false);
         });
     }
 
