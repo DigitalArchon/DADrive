@@ -342,6 +342,9 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>How much of the account's storage the server says is used.</summary>
     public long UsedSpace { get; set; } = 1234;
 
+    /// <summary>What it says first, answer by answer, before it says <see cref="UsedSpace"/>: a figure that lags behind what was done.</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<long> UsedSpaceFirst { get; } = new();
+
     private JsonNode User() => new JsonObject
     {
         ["Code"] = 1000,
@@ -351,7 +354,7 @@ internal sealed class FakeProton : HttpMessageHandler
             ["Name"] = "dadrive-test",
             ["Email"] = AnswersAsUser == UserId ? Email : $"{AnswersAsUser}@proton.invalid",
             ["Type"] = 1,
-            ["UsedSpace"] = UsedSpace,
+            ["UsedSpace"] = UsedSpaceFirst.TryDequeue(out var lagging) ? lagging : UsedSpace,
             ["MaxSpace"] = 5_368_709_120L,
             ["Currency"] = "EUR",
             ["Keys"] = new JsonArray(new JsonObject

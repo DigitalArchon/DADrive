@@ -161,19 +161,17 @@ public sealed class DriveTrashTests : IDisposable
         _drive.Proton.Drive.SaidTrashed.Clear();
 
         // Shown, and deleted: gone from the Drive, and from the trash.
+        // Proton counts what was deleted a little after saying it is deleted: asked at once, it says what it said
+        // before. It is asked once more a while later, and the figure shown is then the new one.
         Assert.Equal(1234, service.GetState().Account.UsedBytes);
         service.StorageSettlesAfter = TimeSpan.FromMilliseconds(300);
         var askedBefore = UserRequests();
+        _drive.Proton.UsedSpaceFirst.Enqueue(1234);
+        _drive.Proton.UsedSpace = 1000;
         var deleted = await service.DeleteFromTrashAsync([one.Id], Ct);
         Assert.Equal((1, 0), (deleted.Done, deleted.Failed.Count));
         Assert.Equal([one.Id], _drive.Proton.Drive.DeletedForGood);
         Assert.Empty(await TrashListing.ReadAsync(service, Ct));
-
-        // Proton counts what was deleted a little after saying it is deleted: asked at once, it says what it said
-        // before. It is asked once more a while later, and the figure shown is then the new one.
-        await _drive.WaitUntilAsync(() => UserRequests() > askedBefore, "asked how much is used right after the delete");
-        Assert.Equal(1234, service.GetState().Account.UsedBytes);
-        _drive.Proton.UsedSpace = 1000;
         await _drive.WaitUntilAsync(() => service.GetState().Account.UsedBytes == 1000, "the figure after the delete, once Proton has counted");
         Assert.Equal(askedBefore + 2, UserRequests());
 
