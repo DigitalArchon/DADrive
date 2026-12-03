@@ -134,6 +134,7 @@
                         <TextBlock Classes="small" Text="{Binding RemoteName, Converter={x:Static services:DisplayText.Converter}}" />
                         <TextBlock Classes="small" FontWeight="SemiBold" Text="{Binding EncryptedLabel}" IsVisible="{Binding IsEncrypted}" />
                       </StackPanel>
+                      <TextBlock Classes="small muted" Text="{Binding CheckLettersText}" IsVisible="{Binding HasCheckLetters}" ToolTip.Tip="{Binding CheckLettersHelp}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
                       <PathIcon Data="{Binding StatusIcon, Converter={x:Static app:IconConverter.Instance}}" Width="14" Height="14" />

@@ -684,7 +684,7 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   own header: each computer writes down which encrypted folder a sync folder is when it is
   added.
 - **Each encrypted folder has four check letters of its own**, shown on its card
-  (`Encrypted · check K7QP`) and on the recovery sheet, the same on every computer that
+  (`Check letters: K7QP`) and on the recovery sheet, the same on every computer that
   syncs the folder. A header says nothing of which Drive folder it belongs in, and your code
   opens all of your headers, so a server could put one of your folders' headers into
   another: nothing could be read that way, but a computer adding the folder would take the

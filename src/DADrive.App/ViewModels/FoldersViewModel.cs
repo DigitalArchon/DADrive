@@ -45,8 +45,23 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
-    /// <summary>What is said beside the Drive folder's name: that it is encrypted, with its four check letters once this computer has its key.</summary>
-    public string EncryptedLabel => Info.EncryptionCheck is { } check ? $"· Encrypted · check {check}" : "· Encrypted";
+    /// <summary>What is said beside the Drive folder's name: that it is encrypted.</summary>
+    public string EncryptedLabel => "· Encrypted";
+
+    /// <summary>
+    /// The encrypted folder's four check letters, once this computer has its key, with what they are for: on their own
+    /// ("check 50PE") they told nobody anything.
+    /// </summary>
+    public string? CheckLettersText => Info is { Encrypted: true, EncryptionCheck: { Length: > 0 } check }
+        ? $"Check letters: {check}. Every computer that syncs this folder shows the same four."
+        : null;
+
+    public bool HasCheckLetters => CheckLettersText is not null;
+
+    /// <summary>Said when the pointer rests on the check letters: what to make of letters that differ.</summary>
+    public string CheckLettersHelp =>
+        "The check letters come from this encrypted folder's key. Compare them with this folder's card on your other computers: the same letters mean every computer opened the same folder with the same key. "
+        + "If a computer shows other letters for it, that computer has a different key for the folder: stop syncing the folder there, and see \"Encrypted folders\" in the manual. The letters say nothing of the key or of your code.";
 
     /// <summary>The first of the items in the encrypted folder that DA Drive did not make: what "Show" opens the Drive page at.</summary>
     public NotEncryptedItemInfo? NotEncrypted => Info.NotEncrypted is { Count: > 0 } items ? items[0] : null;
