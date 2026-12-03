@@ -20,13 +20,16 @@ internal static class DecryptCommand
     private const string Usage = """
         Opens a DA Drive encrypted folder downloaded from Proton Drive.
 
-          dadrive decrypt DOWNLOAD OUTPUT [--header TEXT | --header-file FILE]
+          dadrive decrypt DOWNLOAD OUTPUT [--header TEXT | --header-file FILE] [--no-limits]
 
           DOWNLOAD        the zip file Proton's web app gave, or a folder holding the encrypted folder
           OUTPUT          a folder that does not exist yet: the plain files are written there
           --header        the folder's header from your recovery sheet, if the download has
                           no ".dadrive-encrypted" file
           --header-file   a file holding that header (as text, or the ".dadrive-encrypted" file itself)
+          --no-limits     for a download of more than a million items: by default one that lists
+                          more, or that would open to more than its own size, is stopped, since a
+                          download made to fill your disk looks like that
 
         Your DA Drive code is asked for here and not shown. It is never given on the command line.
         """;
@@ -77,6 +80,7 @@ internal static class DecryptCommand
         var places = new List<string>();
         string? headerText = null;
         string? headerFile = null;
+        var limits = new RecoveryLimits();
         for (var i = 0; i < arguments.Length; i++)
         {
             switch (arguments[i])
@@ -92,6 +96,10 @@ internal static class DecryptCommand
 
                 case "--header-file" when i + 1 < arguments.Length:
                     headerFile = arguments[++i];
+                    break;
+
+                case "--no-limits":
+                    limits = RecoveryLimits.None;
                     break;
 
                 case var option when option.StartsWith("--", StringComparison.Ordinal):
@@ -129,9 +137,15 @@ internal static class DecryptCommand
             }
 
             var code = DADriveCode.Parse(typed) ?? throw new FolderRecoveryException("That is not a DA Drive code: it has eight groups of four letters and digits.");
-            var result = await FolderRecovery.OpenAsync(places[0], places[1], code, header, cancellationToken).ConfigureAwait(false);
+            var result = await FolderRecovery.OpenAsync(places[0], places[1], code, header, cancellationToken, limits).ConfigureAwait(false);
 
             await output.WriteLineAsync($"{result.Files} file(s) written to {places[1]}.").ConfigureAwait(false);
+            if (result.Files > 0)
+            {
+                // What "opened" proves, and what it does not: said every time, so that a clean run is not read as more.
+                await output.WriteLineAsync(FolderRecovery.WhatOpenedMeans).ConfigureAwait(false);
+            }
+
             if (result.NotOpened.Count == 0)
             {
                 return 0;

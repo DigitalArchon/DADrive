@@ -6,11 +6,13 @@ Given your DA Drive code and an encrypted folder downloaded from Proton Drive (t
 that zip unpacked), this writes the plain files and folders to a new folder. It needs Python 3.8 or later and the
 `cryptography` package (version 37 or later), which every Linux distribution carries; nothing of DA Drive's.
 
-    python3 dadrive-decrypt.py DOWNLOAD OUTPUT [--header TEXT]
+    python3 dadrive-decrypt.py DOWNLOAD OUTPUT [--header TEXT] [--no-limits]
 
-  DOWNLOAD   the zip file, or a folder, holding the encrypted folder
-  OUTPUT     a folder that does not exist yet: the plain files are written there
-  --header   the folder's header from your recovery sheet, if the download has no ".dadrive-encrypted" file
+  DOWNLOAD     the zip file, or a folder, holding the encrypted folder
+  OUTPUT       a folder that does not exist yet: the plain files are written there
+  --header     the folder's header from your recovery sheet, if the download has no ".dadrive-encrypted" file
+  --no-limits  for a download of more than a million items (by default one that lists more, or would open to more
+               than its own size, is stopped: a download made to fill your disk looks like that)
 
 The code is asked for on the terminal and not shown (or read from standard input when that is not a terminal). It is
 never given on the command line, where other users of the computer could read it.
@@ -41,6 +43,13 @@ SEGMENT = 1 << 20
 TAG = 16
 FILE_HEADER = 40
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+MOST_ITEMS = 1_000_000
+HEADERS_TRIED = 64
+WHAT_OPENED_MEANS = (
+    "Every name and every content written is one DA Drive encrypted for this folder with your code. "
+    "What this cannot tell: whether each content was the one under that name (whoever made the download could have "
+    "swapped two files' contents), whether a file is its newest version, and whether anything is missing. "
+    "Check what matters against what you remember.")
 
 
 class NotOpened(Exception):
@@ -173,8 +182,8 @@ def read_fully(stream):
 class Item:
     """One entry of the download: its path as the download has it, and how to read it."""
 
-    def __init__(self, parts, is_folder, opener=None, problem=None):
-        self.parts, self.is_folder, self.opener, self.problem = parts, is_folder, opener, problem
+    def __init__(self, parts, is_folder, opener=None, problem=None, size=0):
+        self.parts, self.is_folder, self.opener, self.problem, self.size = parts, is_folder, opener, problem, size
 
 
 def zip_items(path):
@@ -191,7 +200,7 @@ def zip_items(path):
                 pass
         parts = [part for part in name.split("/") if part]
         if parts:
-            items.append(Item(parts, name.endswith("/"), lambda info=info: archive.open(info)))
+            items.append(Item(parts, name.endswith("/"), lambda info=info: archive.open(info), size=info.file_size))
     return items
 
 
@@ -214,7 +223,7 @@ def folder_items(path):
             elif stat.S_ISDIR(mode):
                 items.append(Item(parts + [name], True))
             elif stat.S_ISREG(mode):
-                items.append(Item(parts + [name], False, lambda full=full: open(full, "rb")))
+                items.append(Item(parts + [name], False, lambda full=full: open(full, "rb"), size=os.lstat(full).st_size))
             else:
                 items.append(Item(parts + [name], False, problem="not a file"))
     return items
@@ -238,6 +247,9 @@ def main():
     parser.add_argument("download", help="the zip file, or a folder, holding the encrypted folder")
     parser.add_argument("output", help="a folder that does not exist yet, in one that does")
     parser.add_argument("--header", help="the folder's header from your recovery sheet")
+    parser.add_argument("--no-limits", action="store_true",
+                        help="for a download of more than a million items: by default one that lists more, or that "
+                             "would open to more than its own size, is stopped")
     arguments = parser.parse_args()
 
     if os.path.lexists(arguments.output):
@@ -249,38 +261,73 @@ def main():
         except (OSError, zipfile.BadZipFile) as problem:
             raise NotOpened(f"{arguments.download} could not be read: {problem}")
 
+        # A download is what whoever made it says it is. One that lists millions of entries, or says of its files that
+        # they add up to more than the download itself takes (what DA Drive encrypted does not shrink), was made to.
+        if not arguments.no_limits and len(listed) > MOST_ITEMS:
+            raise NotOpened(f"The download lists more than {MOST_ITEMS:,} files and folders, which no folder DA Drive syncs "
+                            "comes near. Nothing was opened. If the download really is yours, run this again with --no-limits.")
+        most_bytes = (float("inf") if arguments.no_limits
+                      else sum(item.size for item in listed) if os.path.isdir(arguments.download)
+                      else os.path.getsize(arguments.download))
+
         typed = getpass.getpass("Your DA Drive code: ") if sys.stdin.isatty() else sys.stdin.readline()
         code = parse_code(typed)
 
-        # The encrypted folder is the one holding the header file (a file, never a link to one); with a header from
-        # the recovery sheet and none in the download, it is the download itself, or the one folder at its top.
-        headers = [item for item in listed if item.parts[-1] == HEADER_NAME and item.opener and not item.is_folder]
-        found = min(headers, key=lambda item: len(item.parts)) if headers else None
+        # The header: the one given (from the recovery sheet), or else a file of the header's name in the download
+        # that this code opens. Each such file is tried, the nearest the top first: one put above the real folder,
+        # or beside it, is passed over and does not stand in the way of the real one.
+        headers = sorted((item for item in listed if item.parts[-1] == HEADER_NAME and item.opener and not item.is_folder),
+                         key=lambda item: len(item.parts))[:HEADERS_TRIED]
+        found, folder, first_problem = None, None, None
         if arguments.header:
-            header = read_header_text(arguments.header)
-        elif found:
-            try:
-                with found.opener() as stream:
-                    header = stream.read(HEADER_SIZE + 1)
-            except (OSError, zipfile.BadZipFile, zlib.error) as problem:
-                raise NotOpened(f"The download's {HEADER_NAME} file could not be read. Give the folder's header from your recovery sheet with --header.")
-        else:
+            folder = Folder(*open_header(code, read_header_text(arguments.header)))
+        elif not headers:
             raise NotOpened(f"There is no {HEADER_NAME} file in the download. Give the folder's header from your recovery sheet with --header.")
-        folder = Folder(*open_header(code, header))
+        else:
+            for candidate in headers:
+                try:
+                    with candidate.opener() as stream:
+                        header = stream.read(HEADER_SIZE + 1)
+                    folder, found = Folder(*open_header(code, header)), candidate
+                    break
+                except NotOpened as problem:
+                    first_problem = first_problem or str(problem)
+                except (OSError, zipfile.BadZipFile, zlib.error):
+                    first_problem = first_problem or (f"The download's {HEADER_NAME} file could not be read. "
+                                                      "Give the folder's header from your recovery sheet with --header.")
+            if folder is None:
+                raise NotOpened(first_problem if len(headers) == 1 else
+                                f"The download holds {len(headers)} files called {HEADER_NAME}, and this code opens none of them. "
+                                f"Of the first: {first_problem}")
     except NotOpened as problem:
         sys.exit(str(problem))
 
-    if found:
+    # The encrypted folder's top is where the names are its own: the folder whose items' names this key opens, by
+    # most items (the nearest the top if two tie). Not where a header file happens to lie: a header put somewhere else
+    # in the download would otherwise move the top, and nothing would open. Where no name opens at all, it is the folder
+    # the header was in, or with a header from the recovery sheet the download itself, or the one folder at its top.
+    ours, places = {}, {}
+    for item in listed:
+        for i, part in enumerate(item.parts[:256]):
+            if len(part) > 255:
+                break
+            if part not in ours:
+                try:
+                    folder.name(part)
+                    ours[part] = True
+                except NotOpened:
+                    ours[part] = False
+            if ours[part]:
+                place = tuple(item.parts[:i])
+                places[place] = places.get(place, 0) + 1
+                break
+    if places:
+        top = list(min(places, key=lambda place: (-places[place], len(place))))
+    elif found:
         top = found.parts[:-1]
     else:
         tops = {item.parts[0] for item in listed}
-        top = []
-        if len(tops) == 1 and all(len(item.parts) > 1 or item.is_folder for item in listed):
-            # One folder at the top: the encrypted folder itself, unless its name is one of the folder's own names.
-            try:
-                folder.name(next(iter(tops)))
-            except NotOpened:
-                top = [tops.pop()]
+        top = [tops.pop()] if len(tops) == 1 and all(len(item.parts) > 1 or item.is_folder for item in listed) else []
 
     # Private to the user, and only if nothing is there: what is written here is what the encryption was for.
     try:
@@ -289,7 +336,7 @@ def main():
         sys.exit(f"{arguments.output} cannot be made: {problem.strerror}.")
 
     # Each encrypted name met, once, by the folder it is in: (folder's number, name) to (its own number, plain name).
-    names, opened, skipped = {}, 0, []
+    names, opened, skipped, taken = {}, 0, [], 0
 
     def plain_parts(parts):
         """The plain names of a path's parts, up to (not including) the first that is not a name of this folder's."""
@@ -316,7 +363,8 @@ def main():
                 skipped.append((printable("/".join(parts)), "it is outside the encrypted folder that was opened (the one holding the header file)"))
             continue
         inside = parts[len(top):]
-        if not inside or item is found:
+        if not inside or (inside == [HEADER_NAME] and not item.is_folder and item.opener):
+            # The folder itself, and the header file at its top.
             continue
         plain = plain_parts(inside) if len(inside) <= 255 else []
         shown = printable("/".join(plain + inside[len(plain):]))
@@ -335,6 +383,10 @@ def main():
             os.makedirs(os.path.dirname(target), exist_ok=True)
             if os.path.lexists(target):
                 raise NotOpened("another item of the download has the same name")
+            if item.size > most_bytes - taken:
+                skipped.append((shown, "it and everything after it were left out: the download says it holds more than it can "
+                                       "(more than its own size). If the download really is yours, run this again with --no-limits"))
+                break
 
             # Written under another name until it has opened to its end and is on the disk: a file cut short is never
             # left as if whole. (A short name of its own: the file's may already be as long as a name can be.)
@@ -349,6 +401,7 @@ def main():
                 os.rename(partial, target)
                 made = False
                 opened += 1
+                taken += item.size
             finally:
                 if made:
                     os.remove(partial)
@@ -358,6 +411,8 @@ def main():
             skipped.append((shown, f"could not be read or written ({type(problem).__name__})"))
 
     print(f"{opened} file(s) written to {arguments.output}.")
+    if opened:
+        print(WHAT_OPENED_MEANS)
     if skipped:
         print(f"{len(skipped)} item(s) were not opened:", file=sys.stderr)
         for name, problem in skipped:

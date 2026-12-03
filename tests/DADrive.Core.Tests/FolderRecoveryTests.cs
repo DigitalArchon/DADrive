@@ -417,6 +417,149 @@ public sealed class FolderRecoveryTests : IDisposable
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task A_header_file_put_elsewhere_in_the_download_does_not_stand_in_the_way_of_the_real_folder()
+    {
+        // Review finding F10: the header-named file nearest the top was taken for the folder's, and where it lay for
+        // the folder's top, so one file of that name put above the real folder made every item fail to open. The user is
+        // told not to unpack the zip, so could not take it out.
+        Assert.SkipUnless(ReferenceScriptTests.HasPython, "Needs python3 with the cryptography package");
+        var script = _folder.Combine("dadrive-decrypt.py");
+        await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
+        var tree = Tree();
+        var sheet = FolderHeader.FromText(FolderHeader.ToText(tree.Header));
+        var other = new EncryptedTree(DADriveCode.New());
+
+        async Task<string> WithAsync(string name, params (string Path, byte[] Content)[] added)
+        {
+            var zip = _folder.Combine(name + ".zip");
+            await tree.WriteZipAsync(zip, top: "Backup/Private");
+            await using var file = new FileStream(zip, FileMode.Open, FileAccess.ReadWrite);
+            using var archive = new ZipArchive(file, ZipArchiveMode.Update);
+            foreach (var (path, content) in added)
+            {
+                await AddAsync(archive, path, content);
+            }
+
+            return zip;
+        }
+
+        var decoys = new (string Name, (string Path, byte[] Content)[] Added)[]
+        {
+            // Above the folder: garbage of a header's size, a header of another code, and a copy of the real one.
+            ("garbage above", [(FolderHeader.FileName, new byte[FolderHeader.Size])]),
+            ("another code's above", [("Backup/" + FolderHeader.FileName, other.Header)]),
+            ("a copy of the real one above", [(FolderHeader.FileName, tree.Header)]),
+            ("several", [(FolderHeader.FileName, new byte[3]), ("Backup/" + FolderHeader.FileName, other.Header), ("Elsewhere/" + FolderHeader.FileName, tree.Header)]),
+        };
+        foreach (var (name, added) in decoys)
+        {
+            var zip = await WithAsync(name, added);
+
+            // With the download's own header, and with the one from the recovery sheet: the folder opens whole. The
+            // files put in the way are said to be outside it.
+            foreach (var (how, header) in new (string, byte[]?)[] { ("own", null), ("sheet", sheet) })
+            {
+                var output = _folder.Combine($"{name}, {how}");
+                var result = await FolderRecovery.OpenAsync(zip, output, _code, header, Ct);
+                Assert.Equal(tree.Items.Values.Count(content => content is not null), result.Files);
+                ReferenceScriptTests.AssertSame(tree, output);
+                Assert.Equal(added.Select(a => a.Path).Order(StringComparer.Ordinal), result.NotOpened.Select(i => i.Name).Order(StringComparer.Ordinal));
+                Assert.All(result.NotOpened, item => Assert.Contains("outside the encrypted folder", item.Why, StringComparison.Ordinal));
+            }
+
+            // And the script makes the same of it.
+            var theirs = _folder.Combine($"{name}, script");
+            Assert.Equal(2, ReferenceScriptTests.Run("python3", ["-I", script, zip, theirs], _code.ToString(), out var said, out var problems));
+            ReferenceScriptTests.AssertSame(tree, theirs);
+            Assert.Contains($"{added.Length} item(s) were not opened", problems, StringComparison.Ordinal);
+            Assert.Contains(FolderRecovery.WhatOpenedMeans, said, StringComparison.Ordinal);
+        }
+
+        // No header in the download that this code opens: said, with nothing written, by both.
+        var none = _folder.Combine("none.zip");
+        tree.WithHeader = false;
+        await tree.WriteZipAsync(none);
+        await using (var file = new FileStream(none, FileMode.Open, FileAccess.ReadWrite))
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Update);
+            await AddAsync(archive, FolderHeader.FileName, other.Header);
+            await AddAsync(archive, "Private/" + FolderHeader.FileName, new byte[FolderHeader.Size]);
+        }
+
+        var refused = await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(none, _folder.Combine("no"), _code, null, Ct));
+        Assert.StartsWith($"The download holds 2 files called {FolderHeader.FileName}, and this code opens none of them.", refused.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_folder.Combine("no")));
+        Assert.NotEqual(0, ReferenceScriptTests.Run("python3", ["-I", script, none, _folder.Combine("no either")], _code.ToString(), out _, out var why));
+        Assert.Contains($"The download holds 2 files called {FolderHeader.FileName}, and this code opens none of them.", why, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_folder.Combine("no either")));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task A_download_made_to_cost_more_than_it_is_worth_is_stopped_unless_the_limits_are_lifted()
+    {
+        Assert.SkipUnless(ReferenceScriptTests.HasPython, "Needs python3 with the cryptography package");
+        var script = _folder.Combine("dadrive-decrypt.py");
+        await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
+
+        // Forty genuine files of 100,000 bytes each, to try the limits on.
+        var tree = new EncryptedTree(_code);
+        for (var i = 0; i < 40; i++)
+        {
+            tree.Items[$"copy {i:00}.bin"] = EncryptionVectors.Pattern(100_000);
+        }
+
+        var zip = _folder.Combine("many.zip");
+        await tree.WriteZipAsync(zip);
+
+        // More items than the download is let list: nothing is opened.
+        var tooMany = await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(zip, _folder.Combine("too many"), _code, null, Ct, new RecoveryLimits(MostItems: 10)));
+        Assert.Contains("lists more than 10 files and folders", tooMany.Message, StringComparison.Ordinal);
+        Assert.Contains("--no-limits", tooMany.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_folder.Combine("too many")));
+
+        // More bytes than it is let write: what fits is written whole, the first that does not is said with the way
+        // out, and nothing after it is written.
+        var capped = await FolderRecovery.OpenAsync(zip, _folder.Combine("capped"), _code, null, Ct, new RecoveryLimits(MostBytes: 1_000_000));
+        Assert.Equal(9, capped.Files);
+        Assert.Equal(9, Directory.GetFiles(_folder.Combine("capped")).Length);
+        Assert.Contains("--no-limits", Assert.Single(capped.NotOpened).Why, StringComparison.Ordinal);
+
+        // As it is, the download is no larger than itself: all of it opens under the usual limits, and with none.
+        Assert.Equal(40, (await FolderRecovery.OpenAsync(zip, _folder.Combine("usual"), _code, null, Ct)).Files);
+        Assert.Equal(40, (await FolderRecovery.OpenAsync(zip, _folder.Combine("none"), _code, null, Ct, RecoveryLimits.None)).Files);
+
+        // A zip that says its files add up to more than it takes itself (entries that deflate: no content of DA
+        // Drive's does): stopped by the command and by the script alike, and opened in full by neither.
+        var bomb = _folder.Combine("bomb.zip");
+        await using (var file = File.Create(bomb))
+        {
+            using var archive = new ZipArchive(file, ZipArchiveMode.Create);
+            await using (var header = archive.CreateEntry("Private/" + FolderHeader.FileName, CompressionLevel.NoCompression).Open())
+            {
+                await header.WriteAsync(tree.Header, Ct);
+            }
+
+            for (var i = 0; i < 30; i++)
+            {
+                await using var entry = archive.CreateEntry("Private/" + tree.Encrypt($"big {i:00}.bin"), CompressionLevel.SmallestSize).Open();
+                await entry.WriteAsync(new byte[8 * 1024 * 1024], Ct);
+            }
+        }
+
+        Assert.True(new FileInfo(bomb).Length < 1_000_000);
+        var stopped = await FolderRecovery.OpenAsync(bomb, _folder.Combine("bomb"), _code, null, Ct);
+        Assert.Equal(0, stopped.Files);
+        Assert.Contains("says it holds more than it can", Assert.Single(stopped.NotOpened).Why, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(_folder.Combine("bomb")));
+        Assert.Equal(2, ReferenceScriptTests.Run("python3", ["-I", script, bomb, _folder.Combine("bomb by the script")], _code.ToString(), out _, out var problems));
+        Assert.Contains("1 item(s) were not opened", problems, StringComparison.Ordinal);
+        Assert.Contains("says it holds more than it can", problems, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(_folder.Combine("bomb by the script")));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task The_script_and_the_command_make_the_same_of_a_download_benign_or_not()
     {
         Assert.SkipUnless(ReferenceScriptTests.HasPython, "Needs python3 with the cryptography package");

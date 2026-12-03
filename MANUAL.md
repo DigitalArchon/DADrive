@@ -873,6 +873,18 @@ files to a new folder. It needs no sign-in and no network. Leave the zip as it i
 in it are longer than a file system holds. If the download has no `.dadrive-encrypted` file,
 add `--header` with the folder's header from your recovery sheet. Whatever in the download was
 not made by DA Drive for the folder, or was changed, is left out and listed.
+- **What "opened" means.** Every name and every content written is one DA Drive encrypted
+  for the folder. The tool says after each run what it cannot tell: whether each content was
+  the one under that name (the format does not tie the two, so whoever made the download
+  could have swapped two files' contents), whether a file is its newest version, and whether
+  anything is missing.
+- **A file called `.dadrive-encrypted` put somewhere else in the download** does not stand in
+  the way: every such file is tried with your code, and the folder's top is where its names
+  open, not where a header file lies. The ones that are not the folder's are listed.
+- **A download made to fill your disk** is stopped: one that lists more than a million items
+  is not opened at all, and one whose files say they add up to more than the download itself
+  takes (what DA Drive encrypted does not shrink when zipped) is written only as far as
+  that. `--no-limits` is for a download that really is yours and that large.
 [`tools/dadrive-decrypt.py`](tools/dadrive-decrypt.py) does the same with Python and its
 `cryptography` package alone, for a day when DA Drive is not at hand, and
 [the format](docs/encrypted-folders-format.md) is written down in full.
