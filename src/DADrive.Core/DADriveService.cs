@@ -4262,7 +4262,17 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
 
-            _vault?.DeleteAll("content-");
+            // What each file held when it was last synced goes with its folder, and stays with a folder that stays: a
+            // damaged file found before signing out is restored against it, and without it whatever has rotted since
+            // would be recorded afresh as good. (All of it was deleted here from when signing out forgot the folders.)
+            if (engineRecordsToo)
+            {
+                _vault?.DeleteAll("content-");
+            }
+            else
+            {
+                _vault?.DeleteAllBut("content-", [.. _folders.Folders.Select(f => ContentRecords.ItemName(f.Id))]);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -209,6 +209,32 @@ public sealed class IntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task A_damaged_file_found_before_signing_out_is_restored_after_signing_in_again()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, _) = await SyncedFolderAsync(("Thesis.odt", 300_000));
+        await using var _s = service;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        await DamageAsync(service, thesis);
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+
+        // Signed out and in again, the folder kept: the file is still held as damaged, and what it held when it was
+        // last synced is still known, so the Drive's copy can be checked against it and put back.
+        await service.SignOutAsync(Ct);
+        Assert.Single(service.GetState().Folders);
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+        _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn && service.GetState().Folders.Single().Status is FolderStatus.UpToDate or FolderStatus.Syncing, "signed in again, the folder syncing");
+        Assert.Single(service.GetState().DamagedFiles ?? []);
+
+        var restored = await RestoreAsync(service, folderId, thesis);
+        Assert.Equal((ActivityStatus.Done, null), (restored.Status, restored.Error));
+        Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+    }
+
+    [Fact]
     public async Task Keep_uploads_the_file_as_it_is_now_and_a_held_edit_waits_for_the_choice()
     {
         _drive.Integrity = Quick();
