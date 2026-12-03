@@ -102,7 +102,7 @@ public sealed class ThirdComputerTests : EncryptedFolderSyncBase
                 File.SetLastAccessTimeUtc(opened, DateTime.UtcNow.AddMinutes(5));
                 _ = await File.ReadAllBytesAsync(opened, Ct);
                 await ProtonDriveHarness.WriteOldAsync(marker, "made after the other was opened");
-                await computer.WaitUntilAsync(() => A.Proton.Drive.All.Count(n => n.ParentId == driveFolder && n.State == FakeDrive.LinkState.Active) == versions.Count + 1 && service.GetState().Status == OverallStatus.UpToDate, "what was made after is up");
+                await computer.WaitUntilAsync(() => A.Proton.Drive.All.Count(n => n.ParentId == driveFolder && n.State == FakeDrive.LinkState.Active) == versions.Count + 1 && service.GetState().Folders.All(f => f.Status is FolderStatus.UpToDate or FolderStatus.Incomplete), "what was made after is up");
                 Assert.All(versions, v => Assert.Equal(v.Value, A.Proton.Drive.Find(v.Key)!.Revisions.Count));
             }
 

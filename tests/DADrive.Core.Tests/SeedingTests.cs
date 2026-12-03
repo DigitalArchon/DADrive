@@ -149,7 +149,7 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
         var (upBefore, requestsBefore) = (Transfers(B, "/storage/blocks"), B.Proton.Requests.Count);
         Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct)).Encrypted);
         await B.WaitUntilAsync(
-            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(bLocal).Keys.Count(k => k.Contains("Name clash", StringComparison.Ordinal)) == 1,
+            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(bLocal) is { Count: 5 } now && now.Keys.Count(k => k.Contains("Name clash", StringComparison.Ordinal)) == 1,
             "the second computer in sync");
         var here = Snapshot(bLocal);
         Assert.Equal(["Papers", Path.Combine("Papers", "tax.txt"), "edited since.txt", "will.txt"], here.Keys.Where(k => !k.Contains("Name clash", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
