@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Microsoft.Extensions.Logging;
 using DADrive.Core.Configuration;
 using DADrive.Core.Sync;
 using DADrive.Ipc;
@@ -53,7 +54,17 @@ public sealed partial class DADriveService
                 var answers = new Dictionary<int, int?>();
                 foreach (var (id, engine) in asked)
                 {
-                    answers[id] = await engine.CountLeftAsync(FolderInfo.MostItemsCounted, ProgressAskLimit).ConfigureAwait(false);
+                    try
+                    {
+                        answers[id] = await engine.CountLeftAsync(FolderInfo.MostItemsCounted, ProgressAskLimit).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+                    {
+                        // An engine that cannot say (it is stopping, or failed): nothing is said for it this time. Not
+                        // caught, anything thrown here ended the saying of progress for every folder, for good.
+                        _logger.LogInformation("A sync folder could not say how much it has left ({ExceptionType})", ex.GetType().Name);
+                        answers[id] = null;
+                    }
                 }
 
                 var changed = false;

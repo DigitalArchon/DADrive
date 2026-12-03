@@ -79,5 +79,10 @@ public sealed class FolderPlaceTests : IDisposable
         var added = await service.AddFolderAsync(Path.Combine(home, "disk", "Photos"), other, "Other", Ct);
         Assert.EndsWith(Path.Combine("disk", "Photos"), added.LocalPath, StringComparison.Ordinal);
         Assert.Equal(2, service.GetState().Folders.Count);
+
+        // Removing a folder that is none (a number that is no folder's) changes nothing: the list is as it was.
+        Assert.Contains("No such sync folder", (await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(999, Ct))).Message, StringComparison.Ordinal);
+        Assert.Equal(2, service.GetState().Folders.Count);
+        Assert.Equal(2, Configuration.JsonFile.Read<Configuration.SyncFolderList>(_drive.Paths.FoldersFile)!.Folders!.Count);
     }
 }

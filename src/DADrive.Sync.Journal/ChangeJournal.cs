@@ -417,6 +417,11 @@ public sealed class ChangeJournal : IAsyncDisposable
             }
         }
 
+        // Whatever goes wrong from here on, what is in the file is no longer known: forgotten, so that the next write
+        // reads the file again and goes on from what is really there. With the number from before the failure kept,
+        // the next records were sealed under numbers already used by what had got into the file, the reader stopped
+        // at the first of them, and the next start cut the file off there.
+        _nextIndex.Remove(name);
         using (var stream = new FileStream(path, new FileStreamOptions
         {
             Mode = FileMode.Append,

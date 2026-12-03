@@ -1321,6 +1321,14 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Takes a folder off the list and forgets what was kept for it. Called holding <see cref="_changes"/>.</summary>
     private async Task RemoveFolderHeldAsync(int folderId)
     {
+        // Asked for before the list of sync folders was read (the service takes requests a moment before that), or
+        // for a number that is no folder's: nothing is done. It wrote the list as it was just then, which was empty:
+        // the start then took the empty list for the whole of it, and every encrypted folder's key went from the vault.
+        if (!_startEnded || !_folders.Folders.Any(f => f.Id == folderId))
+        {
+            throw new ServiceException(_startEnded ? "No such sync folder" : "DA Drive is still starting. Try again in a moment.");
+        }
+
         {
             var stopped = await StopEngineAsync(folderId).ConfigureAwait(false);
             lock (_lock)
@@ -3127,6 +3135,12 @@ public sealed partial class DADriveService : IAsyncDisposable
             var storage = await backend.GetStorageUseAsync(CancellationToken.None).WaitAsync(BrowserCallLimit).ConfigureAwait(false);
             lock (_lock)
             {
+                if (_backend != backend)
+                {
+                    // An answer for an account that is no longer the one in use: not shown as this one's.
+                    return;
+                }
+
                 _storage = storage;
             }
 
