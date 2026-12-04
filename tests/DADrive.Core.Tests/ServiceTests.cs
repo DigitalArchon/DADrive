@@ -108,8 +108,10 @@ public sealed class ServiceTests
         var held = await f.WaitForStateAsync(s => s.Activity.Any(a => a.Name == "just written.txt" && a.Status == ActivityStatus.Waiting), "the file held back");
         Assert.Null(held.Activity.Single(a => a.Name == "just written.txt").Error);
 
-        // Still so once the engine has nothing else to do: the file has not gone up yet.
-        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        // Still so once the engine has nothing else to do: the file has not gone up yet. (Waited for by the engine's own
+        // word, where a fixed eight seconds stood for it.)
+        var folderId = (await f.GetStateAsync()).Folders.Single().Id;
+        await f.WaitUntilAsync(() => f.Service.EngineOf(folderId) is { Status: Proton.Drive.Sdk.Sync.Shared.SyncActivity.SyncStatus.Idle }, "the engine idle");
         var state = await f.GetStateAsync();
         Assert.Equal(FolderStatus.Syncing, state.Folders.Single().Status);
         Assert.Equal(OverallStatus.Syncing, state.Status);

@@ -13,6 +13,17 @@ namespace DADrive.Core.Tests;
 /// </summary>
 public abstract class ChangeRecordsSyncBase : IDisposable
 {
+    /// <summary>
+    /// Waits until the change feed has been read twice more: past a hold, the engines have had their chance to act on
+    /// what came after it. (A fixed five seconds stood for that.)
+    /// </summary>
+    private protected Task FeedWentOnAsync()
+    {
+        var read = A.Proton.FeedRequests.Count;
+
+        return A.WaitUntilAsync(() => A.Proton.FeedRequests.Count >= read + 2, "the change feed read twice more");
+    }
+
     private protected static readonly Sync.RecordsTimings Quick = new()
     {
         WriteDelay = TimeSpan.FromMilliseconds(200),
@@ -372,7 +383,7 @@ public sealed class ChangeRecordsAnswersSyncTests : ChangeRecordsSyncBase
                 return a.GetState().Records!.HeldChanges.Any(h => h.Id == before.Id);
             },
             "the change held");
-        await Task.Delay(TimeSpan.FromSeconds(5), Ct);
+        await FeedWentOnAsync();
         Assert.False(File.Exists(movedTo), "moved to where the server showed it");
         Assert.Equal("from before", await File.ReadAllTextAsync(Path.Combine(local, "before.txt"), Ct));
         Assert.Equal(before.Id, Assert.Single(a.GetState().Records!.HeldChanges).Id);
@@ -398,7 +409,7 @@ public sealed class ChangeRecordsAnswersSyncTests : ChangeRecordsSyncBase
         await A.WaitUntilAsync(() => a.GetState().Records!.HeldChanges.Any(h => h.Id == papers.Id), "the removal held");
         var held = a.GetState().Records!.HeldChanges.Single(h => h.Id == papers.Id);
         Assert.Equal(("removed", "Papers"), (held.Change, held.Name));
-        await Task.Delay(TimeSpan.FromSeconds(5), Ct);
+        await FeedWentOnAsync();
         Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(local, "Papers", "will.txt"), Ct));
         Assert.Empty(Directory.Exists(Path.Combine(A.TrashPath, "files")) ? Directory.GetFileSystemEntries(Path.Combine(A.TrashPath, "files")) : []);
     }
