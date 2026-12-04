@@ -345,9 +345,50 @@ public sealed class FolderDownloadTests : IDisposable
         // every other test at once. (At a fifth of a second it was once counted as stuck too, on a lab machine.)
         var said = await Assert.ThrowsAsync<ServiceException>(() => Download(downloadStallLimit: TimeSpan.FromSeconds(2)).RunAsync(top, "Films", into, null, Ct));
 
-        Assert.StartsWith("1 file of 2 could not be downloaded: \"never comes.mkv\" (The Drive did not answer in time).", said.Message, StringComparison.Ordinal);
+        Assert.StartsWith("1 file of 2 could not be downloaded: \"never comes.mkv\" (" + FolderDownload.NoProgressText.TrimEnd('.') + ").", said.Message, StringComparison.Ordinal);
         Assert.Equal("a film", await File.ReadAllTextAsync(Path.Combine(into, "Films.part", "comes.mkv"), Ct));
         Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
+    }
+
+    [Fact]
+    public async Task A_file_whose_write_never_returns_is_given_up_at_the_limit_by_itself_and_the_rest_arrives()
+    {
+        var top = _drive.Folder("root", "Films");
+        var stuck = _drive.File(top, "to a dead share.mkv", "never written");
+        _drive.File(top, "comes.mkv", "a film");
+
+        // The one file's write hangs and takes no notice of being stopped: nobody presses Stop here.
+        var share = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeDownload = (id, _) => id == stuck ? share.Task : Task.CompletedTask;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        // It ends, by itself: the stuck file failed (asked for twice, as a file that failed is), the other is there,
+        // and every place is free for the next download. (It waited for the write for good, with the folder
+        // downloads' three places taken until DA Drive was restarted.)
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download(downloadStallLimit: TimeSpan.FromSeconds(1)).RunAsync(top, "Films", into, null, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.StartsWith("1 file of 2 could not be downloaded: \"to a dead share.mkv\" (" + FolderDownload.NoProgressText.TrimEnd('.') + ").", said.Message, StringComparison.Ordinal);
+        Assert.Equal("a film", await File.ReadAllTextAsync(Path.Combine(into, "Films.part", "comes.mkv"), Ct));
+        Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
+
+        // The share answers after all: what comes back from it is not kept.
+        share.SetResult();
+        await Task.Delay(300, Ct);
+        Assert.False(File.Exists(Path.Combine(into, "Films.part", "to a dead share.mkv")));
+        Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
+    }
+
+    [Fact]
+    public async Task A_file_that_has_all_come_is_given_longer_to_reach_the_disk_than_the_Drive_is_given_to_send()
+    {
+        var top = _drive.Folder("root", "Films");
+        _drive.File(top, "large.mkv", "a large film");
+
+        // All of it has come, and the disk takes its time over the last of it: longer than the stall limit.
+        _drive.AfterContent = (_, _) => Task.Delay(TimeSpan.FromMilliseconds(900), Ct);
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        await Download(downloadStallLimit: TimeSpan.FromMilliseconds(300)).RunAsync(top, "Films", into, null, Ct);
+        Assert.Equal("a large film", await File.ReadAllTextAsync(Path.Combine(into, "Films", "large.mkv"), Ct));
     }
 
     [Fact]
@@ -375,10 +416,12 @@ public sealed class FolderDownloadTests : IDisposable
 
         Assert.Equal(0, _slots.CurrentCount);
 
-        // Stopped, it does not end; let go of (as the service does after a few seconds), it holds no place any more.
+        // Stopped, it ends at once, though the writes never return: they are no longer waited for, and hold no place
+        // any more. (Letting go of it, as the service does after a few seconds for a download that does not end, then
+        // has nothing left to do.)
         await stop.CancelAsync();
-        await Task.Delay(100, Ct);
-        Assert.False(running.IsCompleted);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
         stuck.LetGo();
         Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
 
@@ -391,7 +434,8 @@ public sealed class FolderDownloadTests : IDisposable
 
         // The share answers after all: what comes back from it is not used, and no place is given back twice.
         share.SetResult();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        await Task.Delay(200, Ct);
+        Assert.Empty(Directory.EnumerateFiles(into, "*", SearchOption.AllDirectories));
         Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
     }
 
@@ -426,6 +470,9 @@ public sealed class FolderDownloadTests : IDisposable
         public ConcurrentDictionary<string, int> FailuresLeft { get; } = new(StringComparer.Ordinal);
 
         public Func<string, CancellationToken, Task>? BeforeDownload { get; set; }
+
+        /// <summary>Runs once all of a file's content has come and been said to have, before the download ends: the disk taking its time.</summary>
+        public Func<string, CancellationToken, Task>? AfterContent { get; set; }
 
         public Func<string, Task>? BeforeList { get; set; }
 
@@ -502,6 +549,11 @@ public sealed class FolderDownloadTests : IDisposable
             }
 
             progress?.Report(1);
+            if (AfterContent is { } after)
+            {
+                await after(id, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
 
         public Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken) => throw new NotSupportedException();

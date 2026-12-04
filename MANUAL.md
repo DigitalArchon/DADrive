@@ -261,7 +261,12 @@ you clicked is never mistaken for the one above it.
 
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and
-the download fails, saying so, and the file that was there is left as it was.
+the download fails, saying so, and the file that was there is left as it was. A download
+that makes no progress for five minutes is given up: nothing came from the Drive, or the
+folder it was being written to stopped answering (a network share that has gone). Once all
+of a file has come, the disk has an hour to take the last of it, as a large file can need on
+a slow disk. Either way the transfer's line says which, nothing is kept, and Cancel ends a
+download at once even where its last write never returns.
 
 **Downloading a folder.** With a folder selected, **Download…** asks where to put it and
 fetches it with everything in it, folders inside folders included, as one line in the list of

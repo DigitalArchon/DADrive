@@ -1275,18 +1275,30 @@ public sealed class ScreenTests
         Assert.Equal(sent, service.Calls.Count);
         model.Account.AskAcceptAllCommand.Execute(null);
         Assert.True(model.Account.IsConfirmingAcceptAll);
-        Assert.StartsWith("Accept all 2 changes listed here?", model.Account.AcceptAllQuestion, StringComparison.Ordinal);
+        Assert.StartsWith("Accept the 2 changes that were listed here when you asked?", model.Account.AcceptAllQuestion, StringComparison.Ordinal);
         Headless.Settle();
         Headless.Screenshot(window, "13d-account-accept-all-question");
         model.Account.CancelAcceptAllCommand.Execute(null);
         Assert.Equal(sent, service.Calls.Count);
         model.Account.AskAcceptAllCommand.Execute(null);
+
+        // While the question is open a third change is held (the reading of the records found it): it is listed, the
+        // question says that it is not among those asked about, and the yes accepts the two that were, not the third
+        // nobody has looked at. Then the list is as the service has it again.
+        var asked = service.State;
+        var third = new HeldChangeInfo("link-9", 1, "/home/jamie/Documents", "Planted.exe", "new", DateTime.UtcNow, "as-shown-9");
+        service.Set(asked with { Records = asked.Records! with { HeldChanges = [.. asked.Records.HeldChanges, third], HeldChangeCount = 3 } });
+        Assert.Equal(3, model.Account.HeldChanges.Count);
+        Assert.True(model.Account.IsConfirmingAcceptAll);
+        Assert.StartsWith("Accept the 2 changes that were listed here when you asked?", model.Account.AcceptAllQuestion, StringComparison.Ordinal);
+        Assert.EndsWith("Changes held since then are not among them, and stay held.", model.Account.AcceptAllQuestion, StringComparison.Ordinal);
         await model.Account.AcceptAllChangesCommand.ExecuteAsync(null);
         Assert.Equal(Methods.AcceptHeldChanges, service.Calls[^1].Method);
         Assert.Equal(
             [new HeldChangeRequest("link-7", "as-shown-7"), new HeldChangeRequest("link-8", "as-shown-8")],
             ((HeldChangesRequest)service.Calls[^1].Parameters!).Changes);
         Assert.False(model.Account.IsConfirmingAcceptAll);
+        service.Set(asked);
 
         // The first change was accepted and its row goes: the row below moves up, to where the pointer is. The row
         // itself is the one it was (not made anew), and a click that lands on it just then is not taken as an answer

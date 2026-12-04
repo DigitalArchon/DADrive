@@ -1787,19 +1787,35 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     internal TimeSpan DownloadStallLimit { get; set; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// How long a download whose content has all come is given to reach the disk and get its name. The stall limit is
+    /// for the Drive, and does not fit here: several gigabytes take longer than five minutes to reach a USB stick,
+    /// with nothing to show for it meanwhile, and a whole, checked download was thrown away for it. An hour, so that
+    /// a folder that has stopped answering is not waited for without end either.
+    /// </summary>
+    internal TimeSpan DownloadFinishLimit { get; set; } = TimeSpan.FromHours(1);
+
     /// <summary>Runs a download with that limit: given up, with a word of its own, when nothing has come for that long.</summary>
     private async Task WatchedAsync(IProgress<double> progress, CancellationToken cancellationToken, Func<IProgress<double>, CancellationToken, Task> download)
     {
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = DownloadStallLimit;
         stalled.CancelAfter(limit);
+        var watch = new StallWatch(stalled, limit, DownloadFinishLimit, progress.Report);
         try
         {
-            await download(new StallWatch(stalled, limit, progress.Report), stalled.Token).ConfigureAwait(false);
+            // Not waited for beyond the limit: a write to a share that has gone never returns, and takes no notice of
+            // being told to stop. The download is then let go of: it checks the same token before it gives the file
+            // its name, so whatever it does later comes to nothing.
+            var running = download(watch, stalled.Token);
+            _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            await running.WaitAsync(stalled.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ServiceException("Nothing came from the Drive for some minutes, so the download was given up. Nothing was written. Try again.");
+            throw new ServiceException(watch.AllCame
+                ? "All of it came from the Drive, but the folder you chose did not take it in time (a share that stopped answering, or a very slow or full disk), so the download was given up. Nothing was kept. Try again, or download to another folder."
+                : "The download made no progress for some minutes (nothing came from the Drive, or the folder it was being written to stopped answering), so it was given up. Nothing was kept. Try again.");
         }
     }
 
@@ -4275,7 +4291,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         Directory.CreateDirectory(_paths.RestoreDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         try
         {
-            var downloading = new StallWatch(stalled, RestoreStallLimit, value => progress.Report(value * 0.9));
+            var downloading = new StallWatch(stalled, RestoreStallLimit, DownloadFinishLimit, value => progress.Report(value * 0.9));
             await backend.Browser.DownloadAsync(remoteId, download, downloading, stalled.Token).ConfigureAwait(false);
             using var wanted = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, stop);
             if (!await Task.Run(() => HashOf(download, wanted.Token).AsSpan().SequenceEqual(record.Sha256), wanted.Token).ConfigureAwait(false))
@@ -4367,13 +4383,17 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Passes progress on, and puts off the limit each time some comes.</summary>
-    private sealed class StallWatch(CancellationTokenSource limit, TimeSpan stallLimit, Action<double> report) : IProgress<double>
+    private sealed class StallWatch(CancellationTokenSource limit, TimeSpan stallLimit, TimeSpan finishLimit, Action<double> report) : IProgress<double>
     {
+        /// <summary>All of the content has come: what is left is the disk's part (see <see cref="DownloadFinishLimit"/>).</summary>
+        public bool AllCame { get; private set; }
+
         public void Report(double value)
         {
             try
             {
-                limit.CancelAfter(stallLimit);
+                AllCame |= value >= 1;
+                limit.CancelAfter(AllCame ? finishLimit : stallLimit);
             }
             catch (ObjectDisposedException)
             {

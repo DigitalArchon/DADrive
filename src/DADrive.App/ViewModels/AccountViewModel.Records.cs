@@ -175,17 +175,30 @@ public sealed partial class AccountViewModel
     [ObservableProperty]
     public partial bool IsConfirmingAcceptAll { get; set; }
 
-    public string AcceptAllQuestion => HeldChanges.Count == 1
-        ? "Accept the one change listed here? It is synced to this computer, and your other computers then take it without asking."
-        : $"Accept all {HeldChanges.Count:N0} changes listed here? Each is synced to this computer, and your other computers then take it without asking. None of your computers made them: look at them first.";
+    /// <summary>
+    /// The changes the question is about: those listed when it was asked, each as it was then. A change held while
+    /// the question is open is listed below it and is not among them: it was accepted unseen with the rest.
+    /// </summary>
+    private IReadOnlyList<HeldChangeRequest> _askedAbout = [];
+
+    public string AcceptAllQuestion => (_askedAbout.Count == 1
+        ? "Accept the one change that was listed here when you asked? It is synced to this computer, and your other computers then take it without asking."
+        : $"Accept the {_askedAbout.Count:N0} changes that were listed here when you asked? Each is synced to this computer, and your other computers then take it without asking. None of your computers made them: look at them first.")
+        + (HeldChanges.Count > _askedAbout.Count ? " Changes held since then are not among them, and stay held." : string.Empty);
 
     [RelayCommand]
-    private void AskAcceptAll() => IsConfirmingAcceptAll = HasHeldChanges;
+    private void AskAcceptAll()
+    {
+        _askedAbout = [.. HeldChanges.Select(c => new HeldChangeRequest(c.Id, c.Token))];
+        IsConfirmingAcceptAll = _askedAbout.Count > 0;
+        OnPropertyChanged(nameof(AcceptAllQuestion));
+    }
 
     [RelayCommand]
     private void CancelAcceptAll() => IsConfirmingAcceptAll = false;
 
-    // Exactly the changes listed here, each as it is listed: one that has changed since, or is not listed, stays held.
+    // Exactly the changes that were listed when the question was asked, each as it was listed then: one that has
+    // changed since, or was held since, stays held (the service checks each against its token).
     [RelayCommand]
     private Task AcceptAllChangesAsync()
     {
@@ -195,10 +208,10 @@ public sealed partial class AccountViewModel
         }
 
         IsConfirmingAcceptAll = false;
+        var asked = _askedAbout;
+        _askedAbout = [];
 
-        return TryAsync(() => Service.CallAsync(
-            Methods.AcceptHeldChanges,
-            new HeldChangesRequest([.. HeldChanges.Select(c => new HeldChangeRequest(c.Id, c.Token))])));
+        return TryAsync(() => Service.CallAsync(Methods.AcceptHeldChanges, new HeldChangesRequest([.. asked])));
     }
 
     [RelayCommand]

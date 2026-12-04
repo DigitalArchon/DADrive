@@ -21,6 +21,9 @@ namespace DADrive.Core.Backend;
 internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSlots, TimeSpan stallLimit, TimeSpan? downloadStallLimit = null)
 {
     private readonly TimeSpan _downloadStallLimit = downloadStallLimit ?? TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a file whose content has all come is given to reach the disk: twelve times the stall limit (an hour).</summary>
+    private TimeSpan FinishLimit => _downloadStallLimit * 12;
     private readonly Lock _slotsGate = new();
     private int _slotsHeld;
     private bool _letGo;
@@ -388,6 +391,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     };
 
     /// <summary>Why a file did not arrive, in words that fit after its name.</summary>
+    internal const string NoProgressText = "It made no progress for some minutes: nothing came from the Drive, or the folder it was being written to stopped answering.";
+
     private static string Why(Exception exception) =>
         exception is PathTooLongException ? "Its path is longer than this computer takes." : Failures.Describe(exception, toDrive: false);
 
@@ -437,12 +442,17 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     }
                     else
                     {
-                        await browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit), stalled.Token).ConfigureAwait(false);
+                        // Not waited for beyond the limit: a write to a share that has gone never returns. The file then
+                        // counts as failed and its place is given back; the download checks the same token before it
+                        // gives the file its name, so whatever it does later comes to nothing.
+                        var running = browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit, FinishLimit), stalled.Token);
+                        _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                        await running.WaitAsync(stalled.Token).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    throw new TimeoutException("Nothing came of the file for a while");
+                    throw new ServiceException(NoProgressText);
                 }
 
                 part.Report(1);
@@ -572,13 +582,18 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <summary>Passes a file's progress on, and puts off the limit each time some comes.</summary>
-    private sealed class StallWatch(IProgress<double> inner, CancellationTokenSource limit, TimeSpan stallLimit) : IProgress<double>
+    private sealed class StallWatch(IProgress<double> inner, CancellationTokenSource limit, TimeSpan stallLimit, TimeSpan finishLimit) : IProgress<double>
     {
+        private bool _allCame;
+
         public void Report(double value)
         {
             try
             {
-                limit.CancelAfter(stallLimit);
+                // Once all of the content has come, what is left is the disk's part, which gets longer: a large file
+                // takes minutes to reach a slow disk with nothing to show meanwhile.
+                _allCame |= value >= 1;
+                limit.CancelAfter(_allCame ? finishLimit : stallLimit);
             }
             catch (ObjectDisposedException)
             {
