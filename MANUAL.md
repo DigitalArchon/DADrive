@@ -476,9 +476,22 @@ which turning it off removes, and DA Drive's icon for its menu (see
 is turned on have it: Nemo reads its extensions when it starts, so close Nemo's windows first.
 With the AppImage, keep the file where it is: the menu runs it from there.
 
+In **Dolphin** (KDE's file manager), Settings, **A DA Drive menu in Dolphin**, adds **DA
+Drive** to the right-click menu: **Show in DA Drive** as in Nemo, and **Is it synced?**, which
+says in a notification what DA Drive knows of the item and why. Dolphin has no way to show
+the entries only in sync folders, so they are on every file and folder on this computer; on
+one outside your sync folders, DA Drive says it has nothing to say about it. Marks on
+Dolphin's own icons are not built yet. The switch writes one file
+(`~/.local/share/kio/servicemenus/dadrive.desktop`), which turning it off removes.
+
+The same answer is there on the command line: `dadrive state <path>` prints what DA Drive
+knows of a file or folder, and why (with `--notify`, in a notification too). It asks the
+running DA Drive and gives up after a few seconds.
+
 ### Settings
 
-- **Marks and a DA Drive menu in Nemo**: see [marks in your file manager](#marks-in-your-file-manager).
+- **Marks and a DA Drive menu in Nemo**, **A DA Drive menu in Dolphin**: see
+  [marks in your file manager](#marks-in-your-file-manager).
 - **Many removals at once**: how many files may be removed or replaced in one sync folder, and
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
   100 files within 10 minutes). Ten times that number within a day is asked about too, however
@@ -1187,8 +1200,8 @@ Drive's early days that were never signed (names before 2021, folder hash keys b
 account shows none, and neither did either of the accounts DA Drive was tested on, once DA
 Drive accepted folders signed the way Proton's older apps signed them.
 
-Other things not built yet: thumbnails, sharing, marks and menus in file managers other than
-Nemo (Dolphin is next), a drive with files on demand (these three are planned in
+Other things not built yet: thumbnails, sharing, marks on Dolphin's icons and marks and menus
+in other file managers, a drive with files on demand (these three are planned in
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
 
@@ -1284,7 +1297,8 @@ Only the requests the work needs, to Proton, over HTTPS:
   your user account. It is not encrypted, as the synced files themselves are not.
 - **The change journal**, if you turn it on: encrypted, on this computer only.
 - **DA Drive's icon** (`~/.local/share/dadrive/dadrive.png`), written when you turn on starting
-  at login, opening Proton Docs and Sheets, or the Nemo menu, which all show it by this file.
+  at login, opening Proton Docs and Sheets, or the Nemo or Dolphin menu, which all show it by
+  this file.
 - **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files is
   damaged, it is set aside under a new name (never written over), and the app says so; if the
   disk will not give it, it is left as it is until a restart reads it.

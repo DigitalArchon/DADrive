@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using DADrive.Ipc;
 
 namespace DADrive.App.Tests;
 
 /// <summary>
 /// "Show in DA Drive" from a file manager: <c>dadrive show &lt;path&gt;</c> opens the window on the Drive page, at the
-/// item. Settings offers the Nemo extension only where Nemo can run it.
+/// item. Settings offers Nemo's extension only where Nemo can run it, and Dolphin's menu only where Dolphin is.
 /// </summary>
 public sealed class ShowInDADriveTests
 {
@@ -77,6 +79,46 @@ public sealed class ShowInDADriveTests
             await settings.NemoSettled;
             Headless.Settle();
             Assert.False(settings.Nemo.IsOn);
+        }
+        finally
+        {
+            if (Directory.Exists(dataHome))
+            {
+                Directory.Delete(dataHome, recursive: true);
+            }
+        }
+    });
+
+    [Fact]
+    public Task Settings_offers_a_Dolphin_menu_only_where_Dolphin_is_and_writes_it_when_turned_on() => Headless.RunAsync(async () =>
+    {
+        var dataHome = Path.Combine(Path.GetTempPath(), "dad-dolphin-settings-" + Guid.NewGuid().ToString("N")[..10]);
+        try
+        {
+            var (window, model) = Headless.Open(new FakeService { State = FakeService.Busy() });
+            var settings = model.Settings;
+            settings.Dolphin = new Services.DolphinMenu(dataHome);
+            settings.DolphinAvailable = true;
+            model.SelectedPage = settings;
+            Headless.Settle();
+            Assert.False(settings.DolphinMenuOn);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "A DA Drive menu in Dolphin");
+            Headless.Screenshot(window, "11d-settings-dolphin");
+
+            settings.DolphinMenuOn = true;
+            await settings.DolphinSettled;
+            Headless.Settle();
+            Assert.True(settings.Dolphin.IsOn);
+            Assert.Null(model.Message);
+            settings.DolphinMenuOn = false;
+            await settings.DolphinSettled;
+            Headless.Settle();
+            Assert.False(settings.Dolphin.IsOn);
+
+            // Where there is no Dolphin, nothing is offered for it.
+            settings.DolphinAvailable = false;
+            Headless.Settle();
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "A DA Drive menu in Dolphin");
         }
         finally
         {

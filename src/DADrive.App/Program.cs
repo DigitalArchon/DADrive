@@ -20,6 +20,12 @@ if (args is [OpenCommand.Name, ..])
     return OpenCommand.Run(args[1..]);
 }
 
+// "dadrive state <path>": what DA Drive knows of an item, and why, without the window (a file manager's "Why is it marked so?").
+if (args is [StateCommand.Name, ..])
+{
+    return StateCommand.Run(args[1..]);
+}
+
 // "dadrive show <path>": the window, on the Drive page at an item of a sync folder (a file manager's "Show in DA Drive").
 if (args is [ShowCommand.Name, ..])
 {

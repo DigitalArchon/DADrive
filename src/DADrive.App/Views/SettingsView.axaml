@@ -49,6 +49,16 @@
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
+            <Border Classes="divider" IsVisible="{Binding DolphinAvailable}" />
+            <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding DolphinAvailable}">
+              <StackPanel Spacing="3">
+                <TextBlock Classes="h3" Text="A DA Drive menu in Dolphin" />
+                <TextBlock Classes="desc"
+                           Text="Dolphin, KDE's file manager, gets a DA Drive part in its right-click menu: to show an item in DA Drive, or to say whether it is synced and why. Dolphin shows it on every file and folder, not only in your sync folders. It adds one small file to your own data folder; turning it off removes it." />
+              </StackPanel>
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding DolphinMenuOn}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+            </Grid>
+
             <Border Classes="divider" />
             <TextBlock Classes="small muted wrap" Text="With the AppImage, keep the file where it is: what these turn on points at it." />
           </StackPanel>

@@ -187,6 +187,10 @@ file types; the command line and "Settings, Desktop" below are to grow from thos
 5. **Dolphin, second, menus and status icons both** (the owner, 2026-12-04).
    - The menu is a service-menu file. Its entries show on every file, not only in sync
      folders: Dolphin offers no way to limit them. They sit in one "DA Drive" submenu.
+     *Built (2026-12-04):* "Show in DA Drive", and "Is it synced?", which runs the new
+     `dadrive state --notify <path>` and says the item's state and reason in a notification
+     (outside the sync folders, that DA Drive has nothing to say). Seen working in Dolphin 26.08
+     on Plasma 6.8 (Wayland), the window brought forward at the item.
    - The status icons are a compiled plugin against KDE's libraries (Plasma 6; CachyOS has
      KIO 6.31). It is the first C++ in the build: KDE's headers join the pinned tools, and the
      plugin has to come out byte for byte the same like the rest of the AppImage. For a

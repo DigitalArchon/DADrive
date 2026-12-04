@@ -216,6 +216,79 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         }
     });
 
+    private bool _settingDolphin;
+
+    /// <summary>What writes Dolphin's menu; a test gives one that writes somewhere of its own.</summary>
+    internal DolphinMenu Dolphin
+    {
+        get;
+        set
+        {
+            field = value;
+            _settingDolphin = true;
+            DolphinMenuOn = value.IsOn;
+            _settingDolphin = false;
+        }
+    } = new(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable));
+
+    /// <summary>Whether Dolphin is here: the switch shows only then.</summary>
+    [ObservableProperty]
+    public partial bool DolphinAvailable { get; set; } = DolphinMenu.IsAvailable();
+
+    /// <summary>A DA Drive menu in Dolphin. The app's own setting, applied at once: a file in the user's data folder.</summary>
+    [ObservableProperty]
+    public partial bool DolphinMenuOn { get; set; } = new DolphinMenu(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable)).IsOn;
+
+    partial void OnDolphinMenuOnChanged(bool value)
+    {
+        if (_settingDolphin)
+        {
+            return;
+        }
+
+        var dolphin = Dolphin;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        var asked = ++_dolphinAsked;
+
+        // One at a time, in the order asked for: two switches in quick succession write the same file.
+        DolphinSettled = DolphinSettled.ContinueWith(_ => dolphin.Set(program, value), TaskScheduler.Default).ContinueWith(
+            done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (asked != _dolphinAsked || !done.IsFaulted)
+                {
+                    return;
+                }
+
+                _settingDolphin = true;
+                DolphinMenuOn = dolphin.IsOn;
+                _settingDolphin = false;
+                Report("That could not be changed: DA Drive could not write to your data folder (" + dolphin.MenuFile + ").");
+            }),
+            TaskScheduler.Default);
+    }
+
+    private int _dolphinAsked;
+
+    /// <summary>The last change of <see cref="DolphinMenuOn"/> under way: a test waits for it.</summary>
+    internal Task DolphinSettled { get; private set; } = Task.CompletedTask;
+
+    /// <summary>At start, as <see cref="KeepNemoCurrentAsync"/> does for Nemo: the menu is written again if it runs another program.</summary>
+    public Task KeepDolphinCurrentAsync() => Task.Run(() =>
+    {
+        try
+        {
+            var dolphin = Dolphin;
+            var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+            if (program is not null && dolphin.IsOn && !dolphin.PointsAt(program))
+            {
+                dolphin.Set(program, on: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    });
+
     public override string Icon => "SettingsIcon";
 
     [ObservableProperty]
