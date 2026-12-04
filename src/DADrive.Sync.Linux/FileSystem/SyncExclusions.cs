@@ -68,6 +68,12 @@ internal static class SyncExclusions
             return false;
         }
 
+        // A document's placeholder whose time alone changed is seen with the time it was given, everywhere.
+        if (stat.Kind == NodeKind.File && stat.Size == DocumentPlaceholders.NoteBytes.Length)
+        {
+            _ = DocumentPlaceholders.PutBackTime(dirFd, name, ref stat);
+        }
+
         return true;
     }
 }

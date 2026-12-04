@@ -60,8 +60,10 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         Action<Progress>? progressCallback,
         ILogger logger,
         DesktopTrash trash,
-        IContentWitness? contentWitness = null)
+        IContentWitness? contentWitness = null,
+        bool replacesPlaceholder = false)
     {
+        _replacesPlaceholder = replacesPlaceholder;
         _contentWitness = contentWitness;
         _trash = trash;
         _parent = parent;
@@ -165,7 +167,13 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             new FdStream(_file, writable: true, FileInfo.Id).Write(System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note));
 
             hashes = LinuxFileRevision.ComputeHashes(_file, FileInfo.Id, cancellationToken);
-            Check(Libc.FChmod(_file.Value, PlaceholderMode), "chmod");
+
+            // The time it has (the document's, where the Drive gives one), to be put back should that alone change (see
+            // DocumentPlaceholders.PutBackTime). Before the mode: a user attribute is set only on a file that may be written.
+            SetLastWriteTime();
+            DocumentPlaceholders.MarkTime(_file, Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id).LastWriteTimeUtc);
+
+            Check(Libc.FChmod(_file.Value, DocumentPlaceholders.Mode), "chmod");
             _isPlaceholder = true;
         }
 
@@ -228,11 +236,11 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         Check(Libc.FUtimeNs(_file.Value, times), "futimens");
     }
 
-    /// <summary>A placeholder's mode: read-only, for everyone who could read it.</summary>
-    private const uint PlaceholderMode = 0x124;
-
     /// <summary>Whether what is being finished is a document's placeholder.</summary>
     private bool _isPlaceholder;
+
+    /// <summary>Whether the file this one replaces is a document's placeholder.</summary>
+    private readonly bool _replacesPlaceholder;
 
     /// <summary>Gives the finished temporary file its real name.</summary>
     private void Promote()
@@ -250,8 +258,17 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
 
         // The new version gets the permissions the file had (a new file's are narrowed by the user's umask): a file
         // shared with the group, or made executable, stays so. A document's placeholder stays read-only, whatever the
-        // one it replaces was (one made before placeholders were, or made writable by hand).
-        Check(Libc.FChmod(_file.Value, _isPlaceholder ? PlaceholderMode : original.Mode & 0x1FF), "chmod");
+        // one it replaces was (one made before placeholders were, or made writable by hand). A file with content that
+        // takes a placeholder's place (an ordinary file named like one, which had arrived empty) keeps the mode it was
+        // made with, as a new file: the placeholder's read-only mode was never the user's (fifth review, D10).
+        if (_isPlaceholder)
+        {
+            Check(Libc.FChmod(_file.Value, DocumentPlaceholders.Mode), "chmod");
+        }
+        else if (!_replacesPlaceholder)
+        {
+            Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
+        }
 
         if (!BackupInfo.IsEmpty)
         {

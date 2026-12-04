@@ -287,8 +287,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
             var finalInfo = info.Copy().WithSize(size).WithLastWriteTimeUtc(lastWriteTime);
 
-            // The new version keeps the permissions of the file it replaces.
-            return Task.FromResult(CreateProcess(parent, parentStat, tempName, name, initialInfo: info, finalInfo, original.Mode & 0xFFF, progressCallback));
+            // The new version keeps the permissions of the file it replaces; one that replaces a document's placeholder
+            // is made as a new file (0666 less the user's umask), and is made a placeholder again if it is one.
+            var replacesPlaceholder = DocumentPlaceholders.HasEnding(name) && IsPlaceholder(parent, name, original);
+
+            return Task.FromResult(CreateProcess(parent, parentStat, tempName, name, initialInfo: info, finalInfo, replacesPlaceholder ? 0x1B6 : original.Mode & 0xFFF, progressCallback, replacesPlaceholder));
         }
         catch
         {
@@ -673,6 +676,20 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         return stat;
     }
 
+    /// <summary>Whether the file found at a name (and still there as found) is a document's placeholder.</summary>
+    private static bool IsPlaceholder(SafeFd parent, string name, NodeStat found)
+    {
+        var fd = Libc.OpenAt(parent.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY | Libc.O_CLOEXEC, 0);
+        if (fd < 0)
+        {
+            return false;
+        }
+
+        using var file = new SafeFd(fd);
+
+        return LinuxFs.TryGetId(file.Value, out var id, out _) && id == found.Id && DocumentPlaceholders.IsOne(file, LinuxFs.Describe(file));
+    }
+
     private NodeStat CheckBeforeRemoval(SafeFd parent, NodeStat parentStat, string name, NodeInfo<long> info)
     {
         var stat = DescribeEntry(parent, parentStat, name, info.Id);
@@ -692,7 +709,8 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         NodeInfo<long>? initialInfo,
         NodeInfo<long> finalInfo,
         uint mode,
-        Action<Progress>? progressCallback)
+        Action<Progress>? progressCallback,
+        bool replacesPlaceholder = false)
     {
         var file = Errors.Mapped(
             () => LinuxFs.Open(parent.Value, tempName, Libc.O_RDWR | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "create", mode),
@@ -720,7 +738,8 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
                 progressCallback,
                 _loggerFactory.CreateLogger<LinuxRevisionCreationProcess>(),
                 _trash,
-                _contentWitness);
+                _contentWitness,
+                replacesPlaceholder);
         }
         catch
         {

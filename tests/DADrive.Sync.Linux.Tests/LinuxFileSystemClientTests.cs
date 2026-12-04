@@ -875,6 +875,38 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     /// <summary>
+    /// Fifth review, D10: a document's placeholder whose time alone changed is seen with the time it was given, and has
+    /// it again; one that holds anything else, or was never a placeholder, is left as it is.
+    /// </summary>
+    [Fact]
+    public async Task A_placeholder_whose_time_alone_changed_has_its_time_put_back()
+    {
+        var info = FileAt(In("Plan.protondoc")).WithName("Plan.protondoc").WithLastWriteTimeUtc(SomeTime).WithSize(0);
+        await using (var revision = await _client.CreateFileAsync(info, ".~p.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream(), FileContentChecksum.Empty, Ct);
+            await revision.FinishAsync(FileContentChecksum.Empty, Ct);
+        }
+
+        Assert.Equal(DocumentPlaceholders.Note, File.ReadAllText(In("Plan.protondoc")));
+        Assert.Equal(SomeTime, File.GetLastWriteTimeUtc(In("Plan.protondoc")));
+
+        File.SetLastWriteTimeUtc(In("Plan.protondoc"), SomeTime.AddDays(3));
+        Assert.Equal(SomeTime, (await _client.GetInfoAsync(FileAt(In("Plan.protondoc")), Ct)).LastWriteTimeUtc);
+        Assert.Equal(SomeTime, File.GetLastWriteTimeUtc(In("Plan.protondoc")));
+
+        // A copy of it, which carries no mark, and the file itself once it holds something else: left as they are.
+        File.Copy(In("Plan.protondoc"), In("Copy.protondoc"));
+        File.SetLastWriteTimeUtc(In("Copy.protondoc"), SomeTime.AddDays(4));
+        Assert.Equal(SomeTime.AddDays(4), (await _client.GetInfoAsync(FileAt(In("Copy.protondoc")), Ct)).LastWriteTimeUtc);
+
+        File.SetUnixFileMode(In("Plan.protondoc"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.WriteAllText(In("Plan.protondoc"), DocumentPlaceholders.Note.ToUpperInvariant());
+        var edited = File.GetLastWriteTimeUtc(In("Plan.protondoc"));
+        Assert.Equal(edited, (await _client.GetInfoAsync(FileAt(In("Plan.protondoc")), Ct)).LastWriteTimeUtc);
+    }
+
+    /// <summary>
     /// Third review, S42: while changes here are not noticed (watching failed), or a new file is still held back, what
     /// the engine was never told of would go to the Trash with a folder removed on the Drive. Such a removal waits; a
     /// file's does not (its own size and time are checked).

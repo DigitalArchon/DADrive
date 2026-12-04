@@ -167,6 +167,78 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Contains("not a Proton Doc or Sheet", refused.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Fifth review, D10: a placeholder whose time alone changed (<c>touch</c>, a backup tool putting files back) was
+    /// taken for an edit, refused at every try, and "not synced" for good, though it held exactly its line. Its time is
+    /// put back, while DA Drive runs and when it reads the folder at its next start.
+    /// </summary>
+    [Fact]
+    public async Task A_placeholder_whose_time_alone_changed_is_not_taken_for_an_edit()
+    {
+        var (service, remote, doc, sheet) = await DriveWithDocumentsAsync();
+        await using var closing = new Closing(() => service.DisposeAsync());
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var placeholder = Path.Combine(local, "Meeting notes.protondoc");
+        var sheetPlaceholder = Path.Combine(local, "Budget.protonsheet");
+        await Drive.WaitUntilAsync(() => File.Exists(placeholder) && File.Exists(sheetPlaceholder) && service.GetState().Status == OverallStatus.UpToDate, "the placeholders");
+
+        var given = File.GetLastWriteTimeUtc(placeholder);
+        File.SetLastWriteTimeUtc(placeholder, DateTime.UtcNow);
+        await Drive.WaitUntilAsync(() => File.GetLastWriteTimeUtc(placeholder) == given, "the time put back");
+
+        // The engine had its chance: a file written after it goes up, and nothing of the placeholder was tried.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "beside.txt"), "an ordinary file");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "beside.txt") && service.GetState().Status == OverallStatus.UpToDate, "the file beside it uploaded");
+        Assert.DoesNotContain(service.GetState().Activity, a => DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.HasEnding(a.Name) && a.Direction == TransferDirection.Upload);
+        Assert.Null(service.GetState().Folders.Single().NotSynced);
+        Assert.Single(doc.Revisions);
+
+        // Changed while DA Drive was not running: put back when the folder is read at the next start.
+        await service.DisposeAsync();
+        var sheetGiven = File.GetLastWriteTimeUtc(sheetPlaceholder);
+        File.SetLastWriteTimeUtc(sheetPlaceholder, DateTime.UtcNow.AddMinutes(-1));
+        service = await Drive.StartServiceAsync(signIn: false);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after a restart.txt"), "an ordinary file");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "after a restart.txt") && service.GetState().Status == OverallStatus.UpToDate, "a file uploaded after the restart");
+        Assert.Equal(sheetGiven, File.GetLastWriteTimeUtc(sheetPlaceholder));
+        Assert.DoesNotContain(service.GetState().Activity, a => DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.HasEnding(a.Name) && a.Direction == TransferDirection.Upload);
+        Assert.Null(service.GetState().Folders.Single().NotSynced);
+        Assert.Single(sheet.Revisions);
+    }
+
+    /// <summary>
+    /// Fifth review, D10: an ordinary empty file named like a placeholder arrives as one (by its name: see D2), with
+    /// the line and read-only. Content given to it later on another computer came down read-only too, the
+    /// placeholder's mode taken for the user's. It now comes down as any new file would be made.
+    /// </summary>
+    [Fact]
+    public async Task A_file_named_like_a_placeholder_that_gets_content_later_is_not_left_read_only()
+    {
+        using var web = new ProtonDriveHarness(Drive.Proton);
+        var other = await web.SignInAsync();
+        await using var service = await Drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var empty = Drive.Folder.Combine("list.protondoc");
+        await File.WriteAllBytesAsync(empty, [], Ct);
+        await other.Browser.UploadAsync(empty, remote, null, Ct);
+
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var here = Path.Combine(local, "list.protondoc");
+        await Drive.WaitUntilAsync(() => File.Exists(here) && service.GetState().Status == OverallStatus.UpToDate, "the empty file here");
+        Assert.Equal(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note, await File.ReadAllTextAsync(here, Ct));
+        Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(here) & UnixFileMode.UserWrite);
+
+        var written = Drive.Folder.Combine("with content.txt");
+        await File.WriteAllTextAsync(written, "milk, bread", Ct);
+        var id = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "list.protondoc").Id;
+        await other.Browser.UploadNewVersionAsync(id, written, null, Ct);
+
+        await Drive.WaitUntilAsync(async () => File.Exists(here) && await File.ReadAllTextAsync(here, Ct) == "milk, bread", "the content here");
+        Assert.Equal(UnixFileMode.UserWrite, File.GetUnixFileMode(here) & UnixFileMode.UserWrite);
+    }
+
     [Fact]
     [Trait("Attack", "D2")]
     public async Task A_file_with_content_that_the_server_then_calls_a_document_keeps_its_name_and_content_here()

@@ -387,7 +387,9 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   is refused, Activity says why, and the folder's card says that the file is not synced. To
   have the placeholder back: copy the file somewhere else first if it holds something you
   want, move it to the Trash on your computer, then put the document back from the trash on
-  the Drive page.
+  the Drive page. A placeholder whose time alone changes (`touch`, a backup tool that puts
+  files back) is not taken for an edit: while it holds exactly its line, DA Drive gives it
+  back the time it had.
 - **Placeholders made by builds before 4 December 2026** are empty and writable. Such a file
   gets the line and is made read-only when its document next changes, and a sync folder
   added again over it takes it for the document, as it does a placeholder with the line.
@@ -396,8 +398,9 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   item is), and what you write into it is uploaded as into any file. An empty file of your own
   whose name ends in `.protondoc` arrives on your other computers as a placeholder would: with
   the line, read-only, since the sync engine is not told which files are documents, only what
-  they are called. If it is changed there (even only its time), the line goes up as its
-  content.
+  they are called. If something is written into it there, that goes up as its content; and
+  once it has content on the Drive, it comes down to your computers as an ordinary file that
+  can be written to.
 - **What the Drive calls a document is the server's word.** A file of yours on this computer
   is never renamed into a placeholder's name because the Drive now calls it a Doc or Sheet,
   even an empty one (`__init__.py`, `.gitkeep`): it keeps its name and its content here, and
