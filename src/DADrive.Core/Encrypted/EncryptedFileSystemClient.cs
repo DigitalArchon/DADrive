@@ -601,8 +601,9 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
                     await decrypting.CompleteAsync(cancellationToken).ConfigureAwait(false);
                     if (!came.Matches(signed.Sha1))
                     {
-                        ended(false);
-
+                        // It opened with the folder's key, so DA Drive made it: another version of the file, handed out
+                        // for this one. Refused as a plain download's is, and not called content DA Drive did not make,
+                        // which offered "move to the trash": that removes a genuine file on every computer.
                         throw new FileSystemClientException("The content that came is not what was signed for this version of the file", FileSystemErrorCode.IntegrityFailure);
                     }
 

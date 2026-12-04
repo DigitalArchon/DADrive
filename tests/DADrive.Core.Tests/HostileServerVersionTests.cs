@@ -167,5 +167,9 @@ public sealed class HostileServerEncryptedVersionTests : EncryptedFolderSyncBase
             "the download refused on the second computer");
         Assert.False(File.Exists(Path.Combine(bLocal, "ledger.txt")));
         Assert.DoesNotContain(FolderContent.Of(bLocal).Values, text => text.Contains("a year ago", StringComparison.Ordinal));
+
+        // It opened with the folder's key: DA Drive made it, and it is not called content DA Drive did not make, which
+        // offered "move to the trash", and that would have removed the genuine file on every computer.
+        Assert.DoesNotContain("not made by DA Drive", b.GetState().Folders.Single().EncryptionNote ?? string.Empty, StringComparison.Ordinal);
     }
 }
