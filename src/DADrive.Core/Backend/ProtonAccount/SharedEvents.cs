@@ -204,8 +204,13 @@ internal sealed class SharedPollingEventLogClientFactory(IRemoteEventLogClientFa
 /// one request to Proton.
 /// </summary>
 /// <param name="shareWindow">How long an answer is shared for (<see cref="DefaultShareWindow"/> if not given).</param>
-internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpan? shareWindow = null) : IVolumeEventClient
+/// <param name="requestLimit">The longest one request to Proton is let run, its body included (<see cref="DefaultRequestLimit"/> if not given).</param>
+internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpan? shareWindow = null, TimeSpan? requestLimit = null) : IVolumeEventClient
 {
+    internal static readonly TimeSpan DefaultRequestLimit = TimeSpan.FromMinutes(2);
+
+    private readonly TimeSpan _requestLimit = requestLimit ?? DefaultRequestLimit;
+
     /// <summary>
     /// How long after a request was made others asking the same are given its answer. The engines of a volume ask
     /// within moments of each other; an answer is never more than this old for anyone. Sized for Proton's 90 seconds
@@ -272,9 +277,14 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             // A failed request is not handed on: whoever asks next asks Proton again.
             if (!_answers.TryGetValue(key, out var shared) || shared.Answer.IsFaulted || shared.Answer.IsCanceled)
             {
-                // Not tied to any one asker's cancellation, since others may be waiting for it. Proton's HTTP layer
-                // limits how long it can take; each asker stops waiting when it is cancelled.
-                shared = (WithRechecksAsync(volumeId, proton.GetEventsAsync(volumeId, resumeToken, CancellationToken.None)), now);
+                // Not tied to any one asker's cancellation, since others may be waiting for it; each asker stops
+                // waiting when it is cancelled. Ended at a limit of its own: Proton's HTTP layer limits the wait for the
+                // answer's start, not for its body, and a body that stalled left the request, and its connection, open
+                // for good, one more at each poll.
+                var limit = new CancellationTokenSource(_requestLimit);
+                var request = proton.GetEventsAsync(volumeId, resumeToken, limit.Token);
+                _ = request.ContinueWith(_ => limit.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                shared = (WithRechecksAsync(volumeId, request), now);
                 _answers[key] = shared;
             }
 

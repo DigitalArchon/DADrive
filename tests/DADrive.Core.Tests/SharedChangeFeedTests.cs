@@ -144,6 +144,20 @@ public sealed class SharedChangeFeedTests : IDisposable
         Assert.Equal(["event-1", "event-0", "event-0"], proton.Asked);
     }
 
+    [Fact]
+    public async Task A_request_whose_answer_never_ends_is_ended_and_the_next_asker_asks_again()
+    {
+        // Proton's HTTP layer limits the wait for an answer's start, not for its body: one that stalled was never
+        // ended, and kept its connection, one more at each poll. (This client's own limit; the real one is two minutes.)
+        var proton = new HeldFeed();
+        var shared = new SharedVolumeEventClient(proton, TimeSpan.FromSeconds(10), requestLimit: TimeSpan.FromMilliseconds(200));
+
+        var stalled = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stalled.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        _ = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        Assert.Equal(["event-1", "event-1"], proton.Asked);
+    }
+
     private static DriveEventResumeToken At(string anchor) => new() { AnchorId = anchor };
 
     private static async Task WaitUntilAsync(Func<bool> condition)
@@ -223,7 +237,8 @@ public sealed class SharedChangeFeedTests : IDisposable
             var answer = new TaskCompletionSource<DriveEvents>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pending[anchor] = answer;
 
-            return answer.Task;
+            // As Proton's client does: a request ends when its token is cancelled.
+            return answer.Task.WaitAsync(cancellationToken);
         }
 
         public void Answer(string anchor, string next) => _pending[anchor].SetResult(new DriveEvents(At(next)));

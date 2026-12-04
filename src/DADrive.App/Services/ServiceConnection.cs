@@ -609,11 +609,13 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
         SetStatus(ConnectionStatus.Connecting, "The connection to the sync service was lost; reconnecting…");
 
-        // The service went away: start it again, as on startup.
+        // The service went away: start it again, as on startup. As a try of its own, not as the user's "Try again":
+        // that starts the waits between tries over, and they then started over at every reconnect, not only after a
+        // connection that lasted.
         _ = Task.Run(async () =>
         {
             await Task.Delay(1000).ConfigureAwait(false);
-            await ConnectAsync().ConfigureAwait(false);
+            await ConnectCoreAsync(byItself: true).ConfigureAwait(false);
         });
     }
 

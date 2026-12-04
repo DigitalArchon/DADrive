@@ -115,10 +115,23 @@ public sealed partial class AccountViewModel
         _ => "This computer has no code yet.",
     };
 
+    /// <summary>
+    /// How many times the page was put away (<see cref="PutCodeAway"/>): an answer asked for before the last time is not
+    /// shown. It was: the code, or the recovery sheet, was on the screen again when the window came back.
+    /// </summary>
+    private int _putAway;
+
     [RelayCommand]
     private Task CreateCodeAsync() => TryAsync(async () =>
     {
+        var asked = _putAway;
         var answer = await Service.CallAsync<CodeAnswer>(Methods.CreateCode);
+        if (asked != _putAway)
+        {
+            // Made, and kept here: "Show" shows it when the page is in front again.
+            return;
+        }
+
         ShownCode = answer?.Code ?? string.Empty;
         IsShowingCode = ShownCode.Length > 0;
         IsCodeNew = IsShowingCode;
@@ -152,7 +165,13 @@ public sealed partial class AccountViewModel
     [RelayCommand]
     private Task ShowCodeAsync() => TryAsync(async () =>
     {
+        var asked = _putAway;
         var answer = await Service.CallAsync<CodeAnswer>(Methods.ShowCode);
+        if (asked != _putAway)
+        {
+            return;
+        }
+
         ShownCode = answer?.Code ?? string.Empty;
         IsShowingCode = ShownCode.Length > 0;
         IsCodeNew = false;
@@ -193,6 +212,7 @@ public sealed partial class AccountViewModel
     /// </summary>
     public void PutCodeAway()
     {
+        _putAway++;
         HideSheet();
         HideCode();
         TypedCode = string.Empty;
@@ -202,7 +222,13 @@ public sealed partial class AccountViewModel
     [RelayCommand]
     private Task ShowSheetAsync() => TryAsync(async () =>
     {
+        var asked = _putAway;
         var sheet = await Service.CallAsync<RecoverySheet>(Methods.ShowRecoverySheet);
+        if (asked != _putAway)
+        {
+            return;
+        }
+
         RecoverySheet = sheet is null ? string.Empty : SheetText(sheet);
         IsShowingSheet = RecoverySheet.Length > 0;
     });

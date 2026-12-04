@@ -82,6 +82,22 @@ public sealed class DriveSelectionScreenTests
         Assert.Equal("3 items moved to the trash.", model.Message);
         Assert.False(drive.IsPrompting || drive.IsDeleting);
 
+        // A yes for several while others are still being done: said, and nothing done. It was dropped with nothing said.
+        var held = new TaskCompletionSource();
+        service.Held[Methods.TrashDriveItem] = held;
+        drive.SetSelection([Item("Budget 2026.ods"), Item("notes.md")]);
+        drive.StartTrashCommand.Execute(null);
+        var first = drive.ConfirmTrashCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.True(drive.IsDeleting);
+        drive.SetSelection([Item("Photos"), Item("Music")]);
+        drive.StartTrashCommand.Execute(null);
+        await drive.ConfirmTrashCommand.ExecuteAsync(null);
+        Assert.Equal(DriveViewModel.OneAtATimeText, model.Message);
+        service.Held.Remove(Methods.TrashDriveItem);
+        held.SetResult();
+        await first;
+
         // One of several that the service refuses: the others are done all the same, and it is said which was not, and why.
         service.Calls.Clear();
         service.Refusals[(Methods.TrashDriveItem, "docs")] = "That Drive folder is synced with /home/jamie/Documents on this computer. To throw it away, take the folder off the list of sync folders first (Folders page).";

@@ -1057,6 +1057,9 @@ public sealed partial class DriveViewModel : PageViewModel
 
     private CancellationTokenSource? _deleting;
 
+    /// <summary>Said when several items are to be dealt with while others still are.</summary>
+    internal const string OneAtATimeText = "Another is under way: wait for it to finish, or stop it, then try again. Nothing was done.";
+
     /// <summary>How many items one request deletes: each is answered well within its time, and the next can be held back.</summary>
     private const int DeletedAtOnce = 100;
 
@@ -1064,8 +1067,15 @@ public sealed partial class DriveViewModel : PageViewModel
     private async Task DeleteForGoodAsync(IReadOnlyList<DriveItemViewModel> items)
     {
         CancelMode();
-        if (items.Count == 0 || IsDeleting)
+        if (items.Count == 0)
         {
+            return;
+        }
+
+        if (IsDeleting)
+        {
+            Report(OneAtATimeText);
+
             return;
         }
 
@@ -1247,6 +1257,9 @@ public sealed partial class DriveViewModel : PageViewModel
         CancelMode();
         if (IsDeleting)
         {
+            // It was dropped with nothing said: the question closed, and nothing happened.
+            Report(OneAtATimeText);
+
             return;
         }
 
@@ -1400,6 +1413,13 @@ public sealed partial class DriveViewModel : PageViewModel
             foreach (var item in sorted)
             {
                 Items.Add(item);
+            }
+
+            // The list was made anew, and shows nothing selected: nor is anything here. What was picked during the
+            // reading stayed selected with nothing highlighted, and "Delete for good…" stayed live for it.
+            if (Selection.Count > 0)
+            {
+                SetSelection([]);
             }
 
             IsEmpty = Items.Count == 0 && problem is null;

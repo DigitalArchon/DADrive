@@ -1073,6 +1073,18 @@ public sealed class ScreenTests
         model.WindowPutAway();
         Assert.Equal((string.Empty, false, string.Empty, false), (account.ShownCode, account.IsShowingCode, account.TypedCode, account.IsEnteringCode));
 
+        // Nor does an answer that comes after the window was put away: the code was on the screen when it came back.
+        model.SelectedPage = account;
+        var late = new TaskCompletionSource();
+        service.Held[Methods.ShowCode] = late;
+        var showing = account.ShowCodeCommand.ExecuteAsync(null);
+        model.WindowPutAway();
+        late.SetResult();
+        await showing;
+        Headless.Settle();
+        Assert.Equal((string.Empty, false), (account.ShownCode, account.IsShowingCode));
+        service.Held.Remove(Methods.ShowCode);
+
         // A code kept here that cannot be read: there is nothing to show, but it can be forgotten (which is the way out).
         service.Set(FakeService.Busy() with { Records = off, Code = new CodeInfo(true, false, null, "The DA Drive code kept on this computer could not be read. Paste it again (from another of your computers, or from where you keep it).") });
         Assert.False(account.HasCode);
