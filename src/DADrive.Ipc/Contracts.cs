@@ -342,6 +342,18 @@ public static class Methods
     /// <summary>Makes an older version of a file its newest again (<see cref="VersionRestoreRequest"/>); answers with the transfer's number.</summary>
     public const string RestoreVersion = "restoreVersion";
 
+    /// <summary>
+    /// The address that opens a Proton Doc or Sheet in the browser, for an item of the Drive (<see cref="RemoteIdRequest"/>);
+    /// refused for anything the Drive does not call a document.
+    /// </summary>
+    public const string DocumentAddress = "documentAddress";
+
+    /// <summary>
+    /// The same for a file in a sync folder (<see cref="LocalPathRequest"/>): which document it stands for is asked of
+    /// the sync engine and the Drive; nothing is read from the file.
+    /// </summary>
+    public const string DocumentAddressOfPath = "documentAddressOfPath";
+
     /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
     public const string RetryKeyring = "retryKeyring";
 
@@ -505,6 +517,9 @@ public sealed record DamagedFileRequest(int FolderId, string Path);
 public sealed record FolderPausedRequest(int FolderId, bool Paused);
 
 public sealed record RemoteIdRequest(string Id);
+
+/// <summary>A file or folder on this computer, by its full path.</summary>
+public sealed record LocalPathRequest(string Path);
 
 /// <summary>Some items on the Drive, by ID: at most a hundred in one request.</summary>
 public sealed record RemoteIdsRequest(IReadOnlyList<string> Ids);

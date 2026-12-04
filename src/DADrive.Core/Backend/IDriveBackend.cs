@@ -96,6 +96,13 @@ public interface IDriveBrowser
     /// <summary>The item's name as this view of the Drive has it; null where that cannot be asked.</summary>
     Task<string?> NameOfAsync(string id, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 
+    /// <summary>
+    /// Whether the item is a Proton Doc ("doc") or Sheet ("sheet"), by the type the Drive gives it; null for anything
+    /// else, and where that cannot be asked. The type is the server's word, not signed: it decides only whether
+    /// Proton's own Docs page is opened for the item.
+    /// </summary>
+    Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+
     Task RenameAsync(string id, string newName, CancellationToken cancellationToken);
 
     Task MoveAsync(string id, string newParentId, CancellationToken cancellationToken);

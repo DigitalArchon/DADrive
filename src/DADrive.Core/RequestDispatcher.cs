@@ -268,6 +268,12 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.TrashNotEncryptedAsync(Params<RemoteIdRequest>().Id, ct);
                 return null;
 
+            case Methods.DocumentAddress:
+                return JsonValue.Create(await service.DocumentAddressAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.DocumentAddressOfPath:
+                return JsonValue.Create(await service.DocumentAddressOfPathAsync(Params<LocalPathRequest>().Path, ct));
+
             case Methods.ListVersions:
                 return Protocol.ToNode(await service.ListDriveVersionsAsync(Params<RemoteIdRequest>().Id, ct));
 

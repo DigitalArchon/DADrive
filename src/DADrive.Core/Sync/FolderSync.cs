@@ -481,6 +481,40 @@ public sealed class FolderSync : IAsyncDisposable
     /// </summary>
     public void LookNow() => _agent?.Synchronize();
 
+    /// <summary>
+    /// The Drive item that a file or folder inside this sync folder is synced with, as the engine has it. Null when
+    /// it has none for it (not synced yet, not in the folder, or the engine is not running), or when the path cannot
+    /// be looked at. Off the caller's thread: the folder may be on a disk that is slow to answer.
+    /// </summary>
+    public Task<string?> RemoteIdOfPathAsync(string path, CancellationToken cancellationToken) => Task.Run(
+        async () =>
+        {
+            if (_agent is not { } agent)
+            {
+                return null;
+            }
+
+            long id;
+            try
+            {
+                using var item = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path);
+                var stat = LinuxFs.Describe(item);
+                if (stat.Kind == NodeKind.Other)
+                {
+                    return null;
+                }
+
+                id = stat.Id;
+            }
+            catch (LinuxIoException)
+            {
+                return null;
+            }
+
+            return (await agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, id), cancellationToken).ConfigureAwait(false))?.ItemId;
+        },
+        cancellationToken);
+
     /// <summary>The least time between two readings of the Drive's change feed, as this engine is set up.</summary>
     public TimeSpan EventsThrottle => _options.EventsThrottleInterval ?? ProtonEventsThrottle;
 

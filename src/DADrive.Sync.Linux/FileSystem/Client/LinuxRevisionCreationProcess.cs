@@ -157,6 +157,14 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
 
         SetLastWriteTime();
 
+        // A new, empty file under a name the engine gives a Proton Doc or Sheet is its placeholder: made read-only, so
+        // that a program about to write into it is told by the file. (What it wrote would go nowhere: nothing is
+        // uploaded onto a document.)
+        if (_initialInfo is null && DocumentPlaceholders.HasEnding(_finalName) && (_fileStream?.Position ?? 0) == 0)
+        {
+            Check(Libc.FChmod(_file.Value, 0x124), "chmod");
+        }
+
         // Content and times reach the disk before the file gets its real name.
         Check(Libc.FSync(_file.Value), "fsync");
         cancellationToken.ThrowIfCancellationRequested();

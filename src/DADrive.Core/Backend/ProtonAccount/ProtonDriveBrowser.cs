@@ -20,8 +20,12 @@ internal sealed class ProtonDriveBrowser(
     Func<CancellationToken, Task<IFileSystemClient<string>>> clientAsync,
     Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null,
     IDriveVersions? versions = null,
-    IDriveTrash? trash = null) : IDriveBrowser
+    IDriveTrash? trash = null,
+    Func<string, CancellationToken, Task<string?>>? documentKindAsync = null) : IDriveBrowser
 {
+    public Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) =>
+        documentKindAsync is null ? Task.FromResult<string?>(null) : documentKindAsync(id, cancellationToken);
+
     /// <summary>Deeper than any real Drive; the server could otherwise describe a loop.</summary>
     private const int MaxDepth = 256;
 

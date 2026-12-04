@@ -118,6 +118,8 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? "it is larger than an encrypted folder can hold"
         : message.Contains(Encrypted.EncryptedFileSystemClient.LockedText, StringComparison.Ordinal)
             ? "it is in an encrypted folder that this computer cannot open"
+        : message.Contains(ProtonDocuments.TakesNoContentText, StringComparison.Ordinal)
+            ? "it is a Proton Doc or Sheet, which is changed in the browser: what was written into its file here is not uploaded. Empty the file again and this goes away"
         : null;
 
     /// <summary>Why, for a failure that does not pass by itself; null for one that does, or that is told of elsewhere.</summary>

@@ -69,7 +69,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         FileSystemClients = api.Services.GetRequiredService<IRemoteFileSystemClientFactory>();
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
-        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId));
+        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync);
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
         ProtonClock.Shared.SkewChanged += OnClockChanged;
@@ -130,6 +130,23 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         var free = await client.GetAvailableNameAsync(uid, name, Proton.Drive.Sdk.Nodes.AvailableNameTarget.File, cancellationToken).ConfigureAwait(false);
 
         return !string.Equals(free, name, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether the Drive calls the item a Proton Doc or Sheet: one request for the item's own details (none when
+    /// Proton's client has them already).
+    /// </summary>
+    private async Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken)
+    {
+        if (!Proton.Drive.Sdk.Nodes.NodeUid.TryParse($"{_account.VolumeId}~{id}", out var parsed) || parsed is not { } uid)
+        {
+            return null;
+        }
+
+        var client = _api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.Sdk.ISdkClientFactory>().GetOrCreateClient();
+        var node = await client.GetNodeAsync(uid, cancellationToken).ConfigureAwait(false);
+
+        return node is Proton.Drive.Sdk.Nodes.FileNode file ? ProtonDocuments.KindOf(file.MediaType) : null;
     }
 
     public string? ConnectionProblem { get; private set; }

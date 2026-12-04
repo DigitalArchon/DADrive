@@ -1,0 +1,63 @@
+# Uploads nothing onto a Proton Doc or Sheet, and lets a rename leave it a document.
+#
+# On the Drive a Proton Doc or Sheet is a file with no content and a type of its own; the document itself lives with
+# Proton's Docs service. In a sync folder it shows as an empty file named ".protondoc" or ".protonsheet".
+#
+# A program that wrote into that file had its content uploaded onto the document as a new version (seen against the
+# stand-in server: 19 bytes typed into the placeholder became version 2 of the document, which then no longer counted
+# as one). Now a new version for such an item is refused before anything is sent, as a file that cannot be changed
+# here.
+#
+# Renaming the placeholder sent the Drive a new type with the new name, worked out from the name as for any file. No
+# name ends in something that gives a document's type, so the request said "unknown type", and where the server takes
+# that, the document is a plain empty file from then on. Now a document's rename sends the type it has. Moving and
+# removing it go through as for any file.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+index 55c3d66..8785e0c 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+@@ -411,7 +411,10 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+ 
+         if (isRenameOnly || destinationName != info.Name)
+         {
+-            var mediaType = GetMediaType(destinationInfo);
++            // DA Drive: a Proton Doc or Sheet keeps its type whatever it is renamed to. The type is what makes it a
++            // document; taken from the new name, as for other files, it became "unknown" and the document a plain
++            // empty file.
++            var mediaType = nodeToMove is RemoteFile { IsProtonDocument: true } document ? document.MediaType : GetMediaType(destinationInfo);
+ 
+             if (destinationInfo.ParentId == info.ParentId || mediaType != GetNodeMediaType(nodeToMove))
+             {
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs
+index a067748..e760da7 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteFile.cs
+@@ -39,6 +39,9 @@ internal sealed record RemoteFile(
+ 
+     /// <summary>DA Drive: the media type as it may affect the local name (see <see cref="DocumentMediaType"/>).</summary>
+     public string? MediaTypeForLocalName => DocumentMediaType(Link, ExtendedAttributes);
++
++    /// <summary>DA Drive: a Proton Doc or Sheet, which has no content on the Drive and opens in the browser.</summary>
++    public bool IsProtonDocument => MediaTypeForLocalName is { } mediaType && MediaTypeToLocalExtensionMap.ContainsKey(mediaType);
+     public ReadOnlyMemory<byte> ContentKeyPacket => Link.FileProperties!.ContentKeyPacket;
+     public RevisionHeader? ActiveRevision => Link.FileProperties!.ActiveRevision;
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs
+index 492e684..7efa4f7 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs
+@@ -207,6 +207,13 @@ internal sealed class SdkFileSystemClient : RemoteFileSystemClientBase, IFileSys
+         CheckMetadata(remoteFile, info);
+         CheckLink(remoteFile, info);
+ 
++        // DA Drive: nothing is uploaded onto a Proton Doc or Sheet. Its placeholder here is an empty file, and what a
++        // program writes into that is not the document.
++        if (remoteFile.IsProtonDocument)
++        {
++            throw new FileSystemClientException<string>("A Proton document takes no content from a file", FileSystemErrorCode.ReadOnlyFile, info.Id);
++        }
++
+         if (!RevisionUid.TryParse($"{_volumeId}~{info.Id}~{info.RevisionId}", out var activeRevisionUid))
+         {
+             throw new FileSystemClientException("Invalid active revision UID", FileSystemErrorCode.Unknown);
