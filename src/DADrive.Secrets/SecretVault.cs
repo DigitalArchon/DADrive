@@ -143,7 +143,15 @@ public sealed class SecretVault
     {
         foreach (var file in Directory.EnumerateFiles(directory))
         {
-            using var readable = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            try
+            {
+                using var readable = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            }
+            catch (IOException)
+            {
+                // In use by a write under way (its temporary), or gone since it was listed: neither is what is looked
+                // for here. (Not being allowed is an UnauthorizedAccessException, which goes on to the caller.)
+            }
         }
     }
 
