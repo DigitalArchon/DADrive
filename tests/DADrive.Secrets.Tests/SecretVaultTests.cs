@@ -23,6 +23,15 @@ public sealed class SecretVaultTests : IDisposable
         }
     }
 
+    /// <summary>Third review, S45: a folder is written through to the disk after a rename into it; one not there says so.</summary>
+    [Fact]
+    public void A_folder_is_written_through_to_the_disk()
+    {
+        Directory.CreateDirectory(_directory);
+        Assert.True(DurableDirectory.Sync(_directory));
+        Assert.False(DurableDirectory.Sync(Path.Combine(_directory, "not there")));
+    }
+
     [Fact]
     public async Task What_is_written_reads_back_and_the_file_does_not_contain_it()
     {

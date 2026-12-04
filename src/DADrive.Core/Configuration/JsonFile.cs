@@ -36,5 +36,6 @@ internal static class JsonFile
         }
 
         File.Move(temporary, path, overwrite: true);
+        DADrive.Secrets.DurableDirectory.Sync(Path.GetDirectoryName(Path.GetFullPath(path))!);
     }
 }

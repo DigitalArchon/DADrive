@@ -286,6 +286,7 @@ public sealed class SecretVault
 
         File.SetUnixFileMode(temporary, PrivateFile);
         File.Move(temporary, path, overwrite: true);
+        DurableDirectory.Sync(Path.GetDirectoryName(path)!);
     }
 
     public void WriteString(string name, string plaintext) => Write(name, Encoding.UTF8.GetBytes(plaintext));
