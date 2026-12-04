@@ -875,6 +875,32 @@ public sealed class ScreenTests
         model.SelectedPage = model.Account;
         model.Account.AskToSignOutCommand.Execute(null);
         Headless.Screenshot(window, "13-account-sign-out");
+
+        // No encrypted folders: nothing more is asked.
+        Assert.False(model.Account.AsksKeptCodeOnSignOut);
+        Assert.True(model.Account.SignOutCommand.CanExecute(null));
+        model.Account.CancelSignOutCommand.Execute(null);
+
+        // With an encrypted folder set up, signing out takes the code and its key off this computer: the question
+        // asks whether the code or the sheet is kept elsewhere, and "Sign out" cannot be pressed before the answer.
+        var withVault = FakeService.Busy();
+        service.Set(withVault with { Folders = [.. withVault.Folders, new FolderInfo(7, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true)] });
+        model.Account.AskToSignOutCommand.Execute(null);
+        Headless.Settle();
+        Button SignOut() => window.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && Equals(button.Content, "Sign out"));
+        Assert.True(model.Account.AsksKeptCodeOnSignOut);
+        Assert.False(SignOut().IsEffectivelyEnabled);
+        Assert.False(model.Account.SignOutCommand.CanExecute(null));
+        Headless.Screenshot(window, "13b-account-sign-out-kept-code");
+        model.Account.KeptCodeBeforeSignOut = true;
+        Headless.Settle();
+        Assert.True(SignOut().IsEffectivelyEnabled);
+
+        // Cancelled and asked again: the tick is not kept from the last time.
+        model.Account.CancelSignOutCommand.Execute(null);
+        model.Account.AskToSignOutCommand.Execute(null);
+        Assert.False(model.Account.SignOutCommand.CanExecute(null));
+        model.Account.KeptCodeBeforeSignOut = true;
         await model.Account.SignOutCommand.ExecuteAsync(null);
         Assert.Equal(Methods.SignOut, service.Calls[^1].Method);
 
@@ -1065,9 +1091,42 @@ public sealed class ScreenTests
         Assert.Contains("with a key Proton never has", folders.PreviewText, StringComparison.Ordinal);
         Assert.Contains("Proton still sees the folder's own name", folders.PreviewText, StringComparison.Ordinal);
         Assert.True(folders.CanAdd);
+
+        // It is the first encrypted folder: the code becomes the only way in, so the wizard asks whether it is kept
+        // somewhere else, and "Start syncing" cannot be pressed before the answer.
+        Button Start() => window.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && Equals(button.Content, "Start syncing"));
+        Headless.Settle();
+        Assert.True(folders.AsksKeptCode);
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "Have you kept your DA Drive code?");
+        Assert.False(Start().IsEffectivelyEnabled);
+        Assert.False(folders.AddCommand.CanExecute(null));
         Headless.Screenshot(window, "07f-folders-add-new-encrypted-confirm");
+        folders.KeptCode = true;
+        Headless.Settle();
+        Assert.True(Start().IsEffectivelyEnabled);
+
+        // Going back and coming again asks again: the tick is not kept.
+        folders.BackCommand.Execute(null);
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.False(folders.KeptCode);
+        Assert.False(folders.AddCommand.CanExecute(null));
+        folders.KeptCode = true;
         await folders.AddCommand.ExecuteAsync(null);
         Assert.Equal((Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest("/home/jamie/Private", "Vault")), (service.Calls[^1].Method, (NewEncryptedFolderRequest)service.Calls[^1].Parameters!));
+
+        // With an encrypted folder set up already, a second one is not asked about: the user has been through it.
+        var withOne = FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null) };
+        service.Set(withOne with { Folders = [.. withOne.Folders, new FolderInfo(7, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true)] });
+        folders.StartAddingCommand.Execute(null);
+        folders.LocalPath = "/home/jamie/More";
+        folders.IsNewEncrypted = true;
+        await folders.NextCommand.ExecuteAsync(null);
+        folders.NewFolderName = "More";
+        await folders.NextCommand.ExecuteAsync(null);
+        Assert.False(folders.AsksKeptCode);
+        Assert.True(folders.AddCommand.CanExecute(null));
+        folders.CancelAddingCommand.Execute(null);
+        service.Set(FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null) });
         Assert.False(folders.IsAdding);
 
         // One another computer made: picked on the Drive, and said to be encrypted by the user, not worked out.

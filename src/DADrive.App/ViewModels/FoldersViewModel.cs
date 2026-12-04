@@ -208,6 +208,22 @@ public sealed partial class FoldersViewModel : PageViewModel
     [NotifyCanExecuteChangedFor(nameof(AddCommand))]
     public partial bool CanAdd { get; set; }
 
+    /// <summary>
+    /// The first encrypted folder is about to be made: from then on the DA Drive code is the only way in to what goes
+    /// to the Drive, so the user is asked whether it is kept somewhere other than this computer, and the folder is
+    /// not made before they say so.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddCommand))]
+    public partial bool AsksKeptCode { get; set; }
+
+    /// <summary>The user's word that the code is kept elsewhere (<see cref="AsksKeptCode"/>).</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddCommand))]
+    public partial bool KeptCode { get; set; }
+
+    private bool CanAddNow() => CanAdd && (!AsksKeptCode || KeptCode);
+
     [ObservableProperty]
     public partial bool IsBusy { get; set; }
 
@@ -325,6 +341,8 @@ public sealed partial class FoldersViewModel : PageViewModel
         PreviewText = null;
         PreviewProblem = null;
         CanAdd = false;
+        AsksKeptCode = false;
+        KeptCode = false;
         NewFolderName = string.Empty;
         Kind = FolderKind.Plain;
         Step = 1;
@@ -374,6 +392,8 @@ public sealed partial class FoldersViewModel : PageViewModel
         else if (Step == 2)
         {
             Step = 3;
+            KeptCode = false;
+            AsksKeptCode = Kind == FolderKind.NewEncrypted && !Folders.Any(folder => folder.IsEncrypted);
             OnPropertyChanged(nameof(RemoteSummary));
             if (Kind == FolderKind.Plain)
             {
@@ -405,7 +425,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         _ => true,
     };
 
-    [RelayCommand(CanExecute = nameof(CanAdd))]
+    [RelayCommand(CanExecute = nameof(CanAddNow))]
     private async Task AddAsync()
     {
         IsBusy = true;

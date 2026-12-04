@@ -785,6 +785,10 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
 - **If you lose the code and every computer that had it, the files in your encrypted folders
   are gone.** Proton cannot help. The same goes for losing the header together with every
   computer and every recovery sheet that had it.
+- That is why DA Drive asks **Have you kept your DA Drive code?** before your first encrypted
+  folder is made, and again each time you sign out while encrypted folders are set up. It
+  goes on only once you tick that the code (or the recovery sheet) is kept somewhere other
+  than this computer. DA Drive cannot check that; it is your word.
 
 **Making one.** Folders, **Add a folder**, choose the folder on this computer, then **A new
 encrypted Drive folder** and give it a name. It is made at the top of your Drive; its own name is
@@ -893,7 +897,8 @@ header (one small request each, which does not read the folder). If DA Drive can
 for sure where a folder is on the Drive, it changes nothing in it and says so.
 
 **Signing out, and another account.** Signing out forgets the code and the folders' keys on
-that computer; the code and each folder's header on the Drive open them again. A computer is
+that computer; the code and each folder's header on the Drive open them again, so the
+sign-out question asks first whether you have kept the code. A computer is
 set up for one Proton account. If a session ends and the next sign-in turns out to be for
 another account (your browser was signed in to another account of yours, most often), DA
 Drive asks before anything else: **Which account is this computer for?** Until you answer,

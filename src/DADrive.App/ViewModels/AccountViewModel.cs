@@ -35,6 +35,21 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [ObservableProperty]
     public partial bool ForgetFoldersOnSignOut { get; set; }
 
+    /// <summary>
+    /// Encrypted folders are set up: signing out takes the code and their keys off this computer, so the question
+    /// asks whether the code or the recovery sheet is kept elsewhere, and there is no signing out before the answer.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SignOutCommand))]
+    public partial bool AsksKeptCodeOnSignOut { get; set; }
+
+    /// <summary>The user's word that the code or the recovery sheet is kept elsewhere (<see cref="AsksKeptCodeOnSignOut"/>).</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SignOutCommand))]
+    public partial bool KeptCodeBeforeSignOut { get; set; }
+
+    private bool CanSignOut() => !AsksKeptCodeOnSignOut || KeptCodeBeforeSignOut;
+
     /// <summary>Whether a check of the Drive is under way.</summary>
     [ObservableProperty]
     public partial bool IsChecking { get; set; }
@@ -61,6 +76,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     {
         Name = state.Account.Name ?? string.Empty;
         IsTestDrive = state.Account.BackendKind == "test";
+        AsksKeptCodeOnSignOut = state.Folders.Any(folder => folder.Encrypted);
         if (state.Account is { UsedBytes: { } used, TotalBytes: { } total } && total > 0)
         {
             StoragePercent = Math.Clamp(100.0 * used / total, 0, 100);
@@ -145,13 +161,14 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     private void AskToSignOut()
     {
         ForgetFoldersOnSignOut = false;
+        KeptCodeBeforeSignOut = false;
         IsConfirmingSignOut = true;
     }
 
     [RelayCommand]
     private void CancelSignOut() => IsConfirmingSignOut = false;
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSignOut))]
     private async Task SignOutAsync()
     {
         if (await TryAsync(() => Service.CallAsync(Methods.SignOut, new SignOutRequest(ForgetFoldersOnSignOut), timeout: TimeSpan.FromSeconds(60))))
