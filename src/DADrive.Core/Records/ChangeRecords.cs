@@ -128,6 +128,9 @@ internal sealed class ChangeRecords
     private const int MaxDepth = 256;
 
     private readonly Lock _lock = new();
+
+    /// <summary>The version of each record file read for these records (<see cref="WasRead"/>).</summary>
+    private readonly Dictionary<string, string> _filesRead = new(StringComparer.Ordinal);
     private readonly Dictionary<UInt128, RecordEntry> _own = [];
     private readonly HashSet<UInt128> _ownSinceBase = [];
     private readonly Dictionary<Guid, OtherComputer> _others = [];
@@ -470,6 +473,46 @@ internal sealed class ChangeRecords
     }
 
     /// <summary>Whether a DA Drive knows of this item at all (recorded it, or found it at the start).</summary>
+    /// <summary>
+    /// Whether the record file of that name was read for these records at that version. Kept here, not by the service:
+    /// a reading for records since turned off marked files as read for those turned on after it, which then skipped
+    /// them (a computer's file of all entries among them, and with it every change that computer made).
+    /// </summary>
+    public bool WasRead(string fileName, string version)
+    {
+        lock (_lock)
+        {
+            return _filesRead.TryGetValue(fileName, out var read) && read == version;
+        }
+    }
+
+    /// <summary>The record file was read for these records at that version: not read again until it changes.</summary>
+    public void MarkRead(string fileName, string version)
+    {
+        lock (_lock)
+        {
+            _filesRead[fileName] = version;
+        }
+    }
+
+    /// <summary>The record file is to be read again at the next reading, changed or not.</summary>
+    public void MarkUnread(string fileName)
+    {
+        lock (_lock)
+        {
+            _filesRead.Remove(fileName);
+        }
+    }
+
+    /// <summary>Every record file is to be read again (the folder of them was made anew).</summary>
+    public void ForgetRead()
+    {
+        lock (_lock)
+        {
+            _filesRead.Clear();
+        }
+    }
+
     public bool Knows(UInt128 item)
     {
         lock (_lock)

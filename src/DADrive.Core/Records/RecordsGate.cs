@@ -282,12 +282,20 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         {
             case EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom:
             {
+                var gone = ObservedItem.Gone(item, IsFolder(entry.Attributes));
                 if (!target.IsRecordedInside(item, _root))
                 {
+                    // Recorded as removed already (a removal accepted here, say): the engine is shown what the records
+                    // hold, and that is noted. It was not, and an accepted removal stayed on the list to pass on: sent
+                    // to every engine for an hour, and held as "removed" if the item came back meanwhile.
+                    if (target.Knows(item) && target.Vouches(gone))
+                    {
+                        target.Passed(gone);
+                    }
+
                     return true;
                 }
 
-                var gone = ObservedItem.Gone(item, IsFolder(entry.Attributes));
                 if (target.Vouches(gone))
                 {
                     target.Passed(gone);

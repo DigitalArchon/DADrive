@@ -66,7 +66,6 @@ public sealed partial class DADriveService
     private readonly HashSet<int> _recordsLearning = [];
 
     private readonly SemaphoreSlim _recordsTransfer = new(1, 1);
-    private readonly Dictionary<string, string> _recordsRead = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _recordsProblems = new(StringComparer.Ordinal);
 
     /// <summary>Other computers' record files that did not check out, and those put back older, by name, until each reads right again.</summary>
@@ -311,7 +310,6 @@ public sealed partial class DADriveService
         _recordsNewer.Clear();
         _releaseAttempts.Clear();
         _recordsProgress = null;
-        _recordsRead.Clear();
         _recordsWriteFailures = 0;
     }
 
@@ -1124,7 +1122,7 @@ public sealed partial class DADriveService
             records.WriteAllAgain();
             lock (_lock)
             {
-                _recordsRead.Clear();
+                records.ForgetRead();
                 _recordsProblems["folder"] = $"The \"{RecordsFolderName}\" folder on the Drive was removed, not by DA Drive. DA Drive has made it again and writes this computer's records to it; your other computers do the same.";
             }
 
@@ -1185,7 +1183,7 @@ public sealed partial class DADriveService
         {
             var (computer, kind) = ParseFileName(file.Name)!.Value;
             var version = file.RevisionId ?? string.Empty;
-            if (_recordsRead.TryGetValue(file.Name, out var read) && read == version)
+            if (records.WasRead(file.Name, version))
             {
                 ours++;
                 continue;
@@ -1228,7 +1226,7 @@ public sealed partial class DADriveService
                     lock (_lock)
                     {
                         _recordsAltered.Add(file.Name);
-                        _recordsRead[file.Name] = version;
+                        records.MarkRead(file.Name, version);
                     }
 
                     continue;
@@ -1255,11 +1253,11 @@ public sealed partial class DADriveService
                     // changes stayed held with nothing said.)
                     if (result == ReceivedFile.Waiting)
                     {
-                        _recordsRead.Remove(file.Name);
+                        records.MarkUnread(file.Name);
                     }
                     else
                     {
-                        _recordsRead[file.Name] = version;
+                        records.MarkRead(file.Name, version);
                     }
 
                     _recordsAltered.Remove(file.Name);
@@ -1290,7 +1288,7 @@ public sealed partial class DADriveService
                     // A file reported as altered stays so: only that file reading right takes the warning away, and a
                     // format number is not something a server cannot set.
                     _recordsNewer.Add(file.Name);
-                    _recordsRead[file.Name] = version;
+                    records.MarkRead(file.Name, version);
                 }
             }
             catch (RecordsFileException ex)
@@ -1302,7 +1300,7 @@ public sealed partial class DADriveService
                 lock (_lock)
                 {
                     _recordsAltered.Add(file.Name);
-                    _recordsRead[file.Name] = version;
+                    records.MarkRead(file.Name, version);
                 }
             }
         }

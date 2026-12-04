@@ -188,6 +188,10 @@ public sealed class ChangeRecordsHeldSyncTests : ChangeRecordsSyncBase
         await A.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "keep.txt")), "the accepted removal made here");
         Assert.Contains(Directory.GetFiles(Path.Combine(A.TrashPath, "files")), f => File.ReadAllText(f) == "keep me");
         await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 0, "nothing held");
+
+        // Both seen to pass, the removal too: nothing is left to pass on. (The removal stayed on that list, and went to
+        // every engine again for an hour.)
+        await A.WaitUntilAsync(() => a.PendingReleaseCount == 0, () => $"nothing left to pass on; {a.PendingReleaseCount} still are");
     }
 }
 
