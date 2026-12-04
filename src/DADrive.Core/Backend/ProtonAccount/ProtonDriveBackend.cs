@@ -74,6 +74,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _authentication.SessionEndedImplicitly += OnSessionEnded;
         ProtonClock.Shared.SkewChanged += OnClockChanged;
         api.Reach.Changed += OnReachChanged;
+        api.Changes.Changed += OnClockChanged;
     }
 
     /// <summary>What is said while a started session gets no answer from Proton.</summary>
@@ -223,6 +224,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public TimeSpan? ClockSkew => ProtonClock.Shared.IsSkewed ? ProtonClock.Shared.Skew : null;
 
+    public ProtonChangeSignal? ProtonChange => _api.Changes.Seen;
+
     internal ProtonApi Api => _api;
 
     /// <summary>Marks the session as started (just signed in).</summary>
@@ -258,13 +261,17 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         }
     }
 
-    /// <summary>The clocks came to differ too much, or agree again: as much a change in the connection as any.</summary>
+    /// <summary>
+    /// The clocks came to differ too much, or agree again; or Proton changed something this build cannot follow: as much a
+    /// change in the connection as any.
+    /// </summary>
     private void OnClockChanged(object? sender, EventArgs e) => ConnectionChanged?.Invoke(this, EventArgs.Empty);
 
     public async ValueTask DisposeAsync()
     {
         ProtonClock.Shared.SkewChanged -= OnClockChanged;
         _api.Reach.Changed -= OnReachChanged;
+        _api.Changes.Changed -= OnClockChanged;
         _authentication.SessionEndedImplicitly -= OnSessionEnded;
         await _stopping.CancelAsync().ConfigureAwait(false);
         _ready.TrySetCanceled();

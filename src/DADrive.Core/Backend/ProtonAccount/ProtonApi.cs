@@ -84,9 +84,10 @@ internal sealed class ProtonApi : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly SignatureTimes _signatureTimes;
 
-    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits, ReachWatch reach)
+    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits, ReachWatch reach, ProtonChangeWatch changes)
     {
         _services = services;
+        Changes = changes;
         HeldItems = heldItems;
         _signatureTimes = signatureTimes;
         Commits = commits;
@@ -98,6 +99,9 @@ internal sealed class ProtonApi : IAsyncDisposable
 
     /// <summary>Whether Proton answers at all, from what becomes of the requests made.</summary>
     internal ReachWatch Reach { get; }
+
+    /// <summary>Signs that Proton changed something this build cannot follow.</summary>
+    internal ProtonChangeWatch Changes { get; }
 
 
     public IServiceProvider Services => _services;
@@ -179,6 +183,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>(), settings.EventsShareWindow));
         var commits = new CommitGate();
         var reach = new ReachWatch();
+        var changes = new ProtonChangeWatch();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
@@ -195,6 +200,10 @@ internal sealed class ProtonApi : IAsyncDisposable
             // Innermost, below Proton's own handlers (which try again, and may put an error of their own in a failure's
             // place): what becomes of each request as it is sent, for saying that Proton cannot be reached.
             builder.AdditionalHandlers.Add(new ReachHandler(reach));
+
+            // Below Proton's own handlers too, so that every answer is seen as it came: signs that Proton changed
+            // something this build cannot follow (its encryption model, above all).
+            builder.AdditionalHandlers.Add(new ProtonChangeHandler(changes));
 
             if (settings.TestNetwork is { } network)
             {
@@ -226,7 +235,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach);
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes);
     }
 
     public async ValueTask DisposeAsync()

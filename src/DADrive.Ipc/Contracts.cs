@@ -185,7 +185,8 @@ public sealed record ServiceState(
     int HeldFolderRemovalCount = 0,
     RecordsInfo? Records = null,
     CodeInfo? Code = null,
-    string? Reminder = null)
+    string? Reminder = null,
+    ProtonChangeInfo? ProtonChange = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -193,6 +194,14 @@ public sealed record ServiceState(
     /// </summary>
     public const int ListedAtMost = 100;
 }
+
+/// <summary>
+/// Proton changed something this build of DA Drive cannot follow (its encryption model, above all): syncing waits for
+/// DA Drive to be updated, unless the user chose to sync on (<see cref="Methods.SyncDespiteProtonChange"/>).
+/// </summary>
+/// <param name="Kind">NewEncryption, UpdateRequired or NewRequirement.</param>
+/// <param name="What">What was seen, in DA Drive's words.</param>
+public sealed record ProtonChangeInfo(string Kind, string What, DateTime SeenUtc, bool SyncAnyway);
 
 /// <summary>
 /// The DA Drive code: made on one of the user's computers and pasted on the others, never sent anywhere. What needs a
@@ -379,6 +388,12 @@ public static class Methods
 
     /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
     public const string RetryKeyring = "retryKeyring";
+
+    /// <summary>
+    /// Syncs on with this build although Proton changed something it cannot follow (<see cref="ServiceState.ProtonChange"/>),
+    /// until DA Drive is updated. Only on the user's word.
+    /// </summary>
+    public const string SyncDespiteProtonChange = "syncDespiteProtonChange";
 
     /// <summary>
     /// When the keyring has no key for what DA Drive keeps on this computer (<see cref="AccountInfo.StoredSecretsLocked"/>):

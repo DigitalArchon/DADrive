@@ -512,6 +512,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         Gate.SetBrakeOptions(BrakeOptions(_settings));
         TakeUpSafetyRecord();
+        TakeUpProtonChange();
         _ = PruneJournalDailyAsync();
         _ = KeepRemindersFreshAsync();
         _ = WatchProgressAsync();
@@ -774,7 +775,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Folders set up but no account: the session ended (signed out elsewhere, say). Nothing syncs until
             // the user signs in again, and the reason is the problem to show.
             var signedOutWithFolders = _backend is null && folders.Count > 0;
-            string?[] problems = [_foldersNotice, _settingsNotice, _journalNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem(), reminder];
+            string?[] problems = [ProtonChangeProblem(), _foldersNotice, _settingsNotice, _journalNotice, _problem, _accountNotice, connectionProblem, signedOutWithFolders ? _signInError : null, ClockProblem(), reminder];
             var problem = problems.Any(p => p is not null) ? string.Join(" ", problems.OfType<string>()) : null;
 
             // The first few only, with how many there are: the state's size must not depend on what a server can cause.
@@ -789,7 +790,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var records = DescribeRecords();
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount > 0, connectionProblem is not null, signedOutWithFolders, reminder is not null),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -825,7 +826,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 allHeldFolders.Count,
                 records,
                 DescribeCode(),
-                reminder);
+                reminder,
+                DescribeProtonChange());
         }
     }
 
@@ -1487,7 +1489,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task RecheckHeldItemsAsync(CancellationToken cancellationToken)
     {
         var backend = _backend;
-        if (backend is null || !_backendReady || _clockHeld || backend.HeldItems.Count == 0)
+        if (backend is null || !_backendReady || SyncWaits || backend.HeldItems.Count == 0)
         {
             return;
         }
@@ -2049,7 +2051,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (!_engines.TryGetValue(folder.Id, out var engine))
         {
-            return _backend is null ? FolderStatus.Stopped : _clockHeld ? FolderStatus.Paused : FolderStatus.Starting;
+            return _backend is null ? FolderStatus.Stopped : SyncWaits ? FolderStatus.Paused : FolderStatus.Starting;
         }
 
         return engine.Status switch
@@ -2914,6 +2916,18 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         _clockHeld = false;
+
+        // A sign seen before the backend was taken up (at sign-in) is taken up here.
+        if (_protonChange is null && backend.ProtonChange is { } signal)
+        {
+            await TakeUpProtonChangeAsync(signal).ConfigureAwait(false);
+        }
+
+        if (_protonChange is { SyncAnyway: false })
+        {
+            return;
+        }
+
         foreach (var folder in _folders.Folders.Where(f => !f.Paused))
         {
             await StartEngineAsync(folder, cancellationToken).ConfigureAwait(false);
@@ -2925,6 +2939,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (sender is IDriveBackend backend)
         {
             _ = FollowClockAsync(backend);
+            _ = FollowProtonChangeAsync(backend);
             if (backend.ConnectionProblem is not null && _backendReady)
             {
                 _ = LookWhileUnreachableAsync(backend);
@@ -3281,9 +3296,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task StartEngineAsync(SyncFolder folder, CancellationToken cancellationToken)
     {
         var backend = _backend;
-        if (backend is null || !_backendReady || _clockHeld)
+        if (backend is null || !_backendReady || SyncWaits)
         {
-            // Started once the backend is ready, and the clocks agree.
+            // Started once the backend is ready, the clocks agree, and Proton has changed nothing this build cannot follow.
             return;
         }
 
@@ -4034,7 +4049,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
             try
             {
-                var wanted = _backend == backend && _backendReady && !_clockHeld
+                var wanted = _backend == backend && _backendReady && !SyncWaits
                     && _folders.Folders.Any(f => f.Id == folderId && !f.Paused)
                     && !_engines.ContainsKey(folderId);
                 if (wanted && prepared is not null && !ended)

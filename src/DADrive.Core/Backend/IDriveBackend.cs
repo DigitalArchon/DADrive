@@ -241,6 +241,12 @@ public interface IDriveBackend : IAsyncDisposable
     /// </summary>
     TimeSpan? ClockSkew => null;
 
+    /// <summary>
+    /// The first sign that Proton changed something this build cannot follow (its encryption model, above all), or null.
+    /// <see cref="ConnectionChanged"/> is raised when it is first seen.
+    /// </summary>
+    ProtonAccount.ProtonChangeSignal? ProtonChange => null;
+
     /// <summary>Has the held items read again, with every check, in case what held them has passed.</summary>
     Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 

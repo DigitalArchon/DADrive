@@ -56,6 +56,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.RetryKeyringAsync();
                 return null;
 
+            case Methods.SyncDespiteProtonChange:
+                await service.SyncDespiteProtonChangeAsync(ct);
+                return null;
+
             case Methods.SignOut:
                 await service.SignOutAsync(parameters is null ? false : Params<SignOutRequest>().ForgetFolders, ct);
                 return null;
