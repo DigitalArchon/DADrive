@@ -1354,6 +1354,32 @@ public sealed class ScreenTests
         Assert.True(exited);
     });
 
+    /// <summary>
+    /// A service of another build than the app (the app was updated while the old service ran, and putting the new one
+    /// in its place did not help): said once connected, where the window shows it, not on the connection screen alone,
+    /// which is hidden once connected.
+    /// </summary>
+    [Fact]
+    public Task A_service_of_another_build_is_said_in_the_window_once_connected() => Headless.RunAsync(() =>
+    {
+        const string Mismatch = "The sync service running is of another build (0.0.1) than this app (0.1.0). Quit DA Drive and start it again.";
+        var service = new FakeService { Status = ConnectionStatus.Connected, Problem = Mismatch, State = FakeService.Busy() };
+        var model = new MainWindowViewModel(service, () => { });
+        var window = new Views.MainWindow { DataContext = model };
+        window.Show();
+        Headless.Settle();
+
+        Assert.False(model.ShowConnection);
+        Assert.Equal(Mismatch, model.Problem);
+
+        // With a word of the service's own, both are said, this first.
+        service.Set(FakeService.Busy() with { Problem = "A folder needs your attention." });
+        Assert.Equal(Mismatch + "\nA folder needs your attention.", model.Problem);
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), block => block.IsEffectivelyVisible && block.Text?.Contains("another build", StringComparison.Ordinal) == true);
+
+        return Task.CompletedTask;
+    });
+
     [Fact]
     public Task Quitting_works_from_the_connection_screen_too() => Headless.RunAsync(async () =>
     {

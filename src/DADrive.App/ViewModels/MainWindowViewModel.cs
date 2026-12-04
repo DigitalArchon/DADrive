@@ -430,7 +430,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         IsTestDrive = state.Account.BackendKind == "test";
-        Problem = state.Problem;
+
+        // What the connection has to say while connected (a service of another build than this app) goes first: the
+        // connection screen that said it is hidden once connected, and the word was never seen.
+        Problem = _service.Status == ConnectionStatus.Connected && _service.Problem is { } connection
+            ? state.Problem is { } service ? connection + "\n" + service : connection
+            : state.Problem;
         StatusText = Describe(state.Status);
         StatusTone = StatusTones.Of(state.Status);
 
