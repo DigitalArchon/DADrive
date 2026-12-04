@@ -173,6 +173,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     internal static Func<string, int?>? FailAfterScan { get; set; }
 
     /// <summary>
+    /// For tests, by root path: run on the watcher's thread once its first look over the tree is done, before the engine
+    /// is told of it: the moment until which the engine's records are those of its last run can be held open.
+    /// </summary>
+    internal static System.Collections.Concurrent.ConcurrentDictionary<string, Action> HoldAfterScan { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Starts watching. Returns as soon as the root folder is being watched; the rest of the tree is
     /// read in the background, and <see cref="WatcherChange.Skipped"/> is reported once all of it is covered.
     /// </summary>
@@ -302,10 +308,15 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         try
         {
             ScanWholeTree();
-            _furtherNames.ScanFinished();
+            if (HoldAfterScan.TryGetValue(_rootPath, out var hold))
+            {
+                hold();
+            }
 
             if (_stopping)
             {
+                _furtherNames.ScanFinished();
+
                 return;
             }
 
@@ -316,6 +327,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
             Emit(new WatcherEvent(WatcherChange.Skipped));
             Flush();
+
+            // Only once the engine has been told to read the folder again: whoever waits for the scan (an item's
+            // state, for one) finds the engine's records known to be of an earlier run from then on, never in between.
+            _furtherNames.ScanFinished();
             _ready.TrySetResult();
 
             Loop();
@@ -1296,8 +1311,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         _directories[_root.Id] = _root;
 
         ScanWholeTree();
-        _furtherNames.ScanFinished();
         Emit(new WatcherEvent(WatcherChange.Skipped));
+        Flush();
+
+        // As at the start: finished only once the engine has been told to read the folder again.
+        _furtherNames.ScanFinished();
     }
 
     /// <summary>

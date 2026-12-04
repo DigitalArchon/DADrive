@@ -2027,7 +2027,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Idle, with changes left: between two of the engine's tries at an item (never "up to date" while one is left).
             SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing
                 : IsIncomplete(folder.Id) ? FolderStatus.Incomplete
-                : engine.LeftWhenIdle ? FolderStatus.Syncing
+                : engine.LeftWhenIdle || engine.IsScanning ? FolderStatus.Syncing
                 : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,
             SyncStatus.Paused => FolderStatus.Paused,
@@ -4552,6 +4552,15 @@ public sealed partial class DADriveService : IAsyncDisposable
         lock (_lock)
         {
             return _content.GetValueOrDefault(folderId);
+        }
+    }
+
+    /// <summary>The folder's engine, while it runs (for tests).</summary>
+    internal Sync.FolderSync? EngineOf(int folderId)
+    {
+        lock (_lock)
+        {
+            return _engines.GetValueOrDefault(folderId);
         }
     }
 

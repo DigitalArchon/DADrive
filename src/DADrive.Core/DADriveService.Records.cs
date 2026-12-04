@@ -728,6 +728,10 @@ public sealed partial class DADriveService
         if (sender is ChangeRecords { Held.Count: > 0 } records && records == _records)
         {
             ScheduleRecordsReadAfterHold();
+
+            // Shown once held for a while (most are recorded by the other computer moments later): the app's list and
+            // the file managers' marks are brought up to date then, not at whatever changes next.
+            _ = Task.Delay(HeldChangeGrace + TimeSpan.FromSeconds(1), _stopping.Token).ContinueWith(_ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         }
 
         OnChanged();

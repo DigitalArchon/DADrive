@@ -306,3 +306,34 @@ public sealed class ChangeRecordsTurnedOffTests : ChangeRecordsSyncBase
         await A.WaitUntilAsync(() => Directory.EnumerateFiles(local, "web *").Count() == 3 && a.PassOnAfterRecordsCount == 0, "all three on this computer");
     }
 }
+
+/// <summary>
+/// A file manager's mark on a sync folder that holds a change for the user's answer: "waiting for your answer", never
+/// "synced" (M1 of the fifth review: the marks took in damaged files only, and ticked the folder).
+/// </summary>
+public sealed class ChangeRecordsMarksTests : ChangeRecordsSyncBase
+{
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_sync_folder_that_holds_a_change_for_the_users_answer_is_marked_held_not_synced()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        var above = Path.GetDirectoryName(local)!;
+        var name = Path.GetFileName(local);
+        await A.WaitUntilAsync(async () => (await a.ItemStatesAsync(above, Ct)).Items.GetValueOrDefault(name)?.State == ItemState.Synced, "the sync folder marked synced");
+
+        // A file made in the web app: recorded by no DA Drive, held.
+        using var key = A.Proton.UnlockedAddressKey();
+        ServerCrypto.PlantFile(Server, remote, "from the web.txt", Encoding.UTF8.GetBytes("made on the web"), key, FakeProton.Email);
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "held");
+        await A.WaitUntilAsync(async () => (await a.ItemStatesAsync(above, Ct)).Items.GetValueOrDefault(name)?.State == ItemState.Held, "the sync folder marked as waiting for an answer");
+        Assert.Contains(await a.SyncRootsAsync(Ct), r => r.LocalPath == local && r.State == ItemState.Held);
+
+        // Accepted: it arrives, and the folder is synced again.
+        await a.AcceptHeldChangeAsync(a.GetState().Records!.HeldChanges.Single().Id, a.GetState().Records!.HeldChanges.Single().Token, Ct);
+        await A.WaitUntilAsync(
+            async () => File.Exists(Path.Combine(local, "from the web.txt")) && (await a.ItemStatesAsync(above, Ct)).Items.GetValueOrDefault(name)?.State == ItemState.Synced,
+            "synced again once accepted");
+    }
+}

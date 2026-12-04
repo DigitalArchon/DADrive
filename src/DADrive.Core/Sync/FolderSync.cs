@@ -249,7 +249,8 @@ public sealed class FolderSync : IAsyncDisposable
 
     /// <summary>
     /// How many items still have a change to be synced, counted up to <paramref name="most"/>: what the engine has found
-    /// changed on either side and not yet carried over (a DA Drive patch lets it be asked). Null if the engine is not
+    /// changed on either side and not yet carried over (a DA Drive patch lets it be asked); at least one while either
+    /// side still has something to read, as after every start, since more may then come. Null if the engine is not
     /// running, or does not answer within the limit; it is then not waited for.
     /// </summary>
     public async Task<int?> CountLeftAsync(int most, TimeSpan limit)
@@ -261,7 +262,9 @@ public sealed class FolderSync : IAsyncDisposable
 
         try
         {
-            return await agent.CountChangesToSyncAsync(most, CancellationToken.None).WaitAsync(limit).ConfigureAwait(false);
+            var (found, toRead) = await LeftOfAsync(agent, most).WaitAsync(limit).ConfigureAwait(false);
+
+            return toRead ? Math.Max(found, 1) : found;
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
         {
@@ -377,6 +380,12 @@ public sealed class FolderSync : IAsyncDisposable
 
         // From here on the folder is watched: which of a file's several names is the synced one is waited for.
         furtherNames.ExpectScan();
+        _furtherNames = furtherNames;
+
+        // Until the watcher has looked through the whole folder (at every start: Linux keeps no journal of what changed
+        // meanwhile), nothing the engine has from its last run is certain: the folder is not up to date, and file
+        // managers get no marks in it. Told once it has, and what is left asked again.
+        _ = furtherNames.Scanned.ContinueWith(_ => OnScanned(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         if (adoption is not null)
         {
             localFiles = new AdoptingLocalFactory(localFiles, adoption);
@@ -580,6 +589,14 @@ public sealed class FolderSync : IAsyncDisposable
 
     private volatile bool _leftWhenIdle;
 
+    private FurtherNames? _furtherNames;
+
+    /// <summary>
+    /// Whether the folder's watcher is looking through the whole folder (at the start, or again after the kernel lost
+    /// track): until it has, the engine's records are of its last run, and an item's state from them may not hold.
+    /// </summary>
+    public bool IsScanning => _furtherNames is { } names && !names.Scanned.IsCompleted;
+
     /// <summary>How many times the engine has been idle: an answer about an earlier time is not taken for the latest.</summary>
     private int _idleSeen;
 
@@ -594,15 +611,55 @@ public sealed class FolderSync : IAsyncDisposable
     public event EventHandler? LeftWhenIdleChanged;
 
     /// <summary>
+    /// What the engine has left: the changes it has found and not carried over, counted up to <paramref name="most"/>,
+    /// and whether either side still has something to read (a folder, or a change reported and not taken in yet).
+    /// </summary>
+    private static async Task<(int Found, bool ToRead)> LeftOfAsync(SyncAgent agent, int most)
+    {
+        var found = await agent.CountChangesToSyncAsync(most, CancellationToken.None).ConfigureAwait(false);
+
+        return (found, await agent.HasChangesToReadAsync(CancellationToken.None).ConfigureAwait(false));
+    }
+
+    /// <summary>The watcher has looked through the whole folder: the engine's last count of what is left may be from before.</summary>
+    private void OnScanned()
+    {
+        if (Volatile.Read(ref _agent) is { Status: SyncStatus.Idle } agent)
+        {
+            var idle = Interlocked.Increment(ref _idleSeen);
+            _leftWhenIdle = true;
+            _ = NoteIdleAsync(agent, idle);
+        }
+
+        try
+        {
+            LeftWhenIdleChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Telling of sync folder {FolderId}'s scan failed", _folder.Id);
+        }
+    }
+
+    /// <summary>
     /// The engine is idle (for the <paramref name="idle"/>th time): whether it has anything left to sync is asked; if
     /// not, that is marked, once, for the starts to come. Marked only on the engine's own answer of nothing left.
     /// </summary>
-    private async Task NoteIdleAsync(SyncAgent agent, int idle)
+    /// <param name="looked">
+    /// How many times this idle has been looked at already. The engine can take in what it was still to read without
+    /// working (a change to an item it leaves out, say), and is then idle throughout with no word of it: while it has
+    /// anything to read, it is looked at again, soon at first and less often the longer it lasts, until it has not or
+    /// is no longer idle (its next idle is looked at on its own).
+    /// </param>
+    private async Task NoteIdleAsync(SyncAgent agent, int idle, int looked = 0)
     {
         int? left;
+        var toRead = false;
         try
         {
-            left = await agent.CountChangesToSyncAsync(1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            int found;
+            (found, toRead) = await LeftOfAsync(agent, 1).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            left = found;
         }
         catch (Exception ex)
         {
@@ -616,9 +673,10 @@ public sealed class FolderSync : IAsyncDisposable
         }
 
         // Only the answer about the engine's latest idle: one about an earlier time may come after it.
-        if (idle == Volatile.Read(ref _idleSeen) && agent.Status == SyncStatus.Idle)
+        var latest = idle == Volatile.Read(ref _idleSeen) && agent.Status == SyncStatus.Idle;
+        if (latest)
         {
-            _leftWhenIdle = left is > 0;
+            _leftWhenIdle = left is > 0 || toRead;
             try
             {
                 LeftWhenIdleChanged?.Invoke(this, EventArgs.Empty);
@@ -632,7 +690,12 @@ public sealed class FolderSync : IAsyncDisposable
         // Only the folder's current engine: one being stopped (a pause, a quit, a sign-out) is idle on its way out, in
         // the middle of a pass, with nothing counted yet. That is not having had nothing left, and marking it would
         // leave the comparison out at the next start, and every file on both sides doubled.
-        if (_hasBeenInSync || left != 0 || !ReferenceEquals(Volatile.Read(ref _agent), agent))
+        if (toRead && latest && ReferenceEquals(Volatile.Read(ref _agent), agent))
+        {
+            _ = LookAgainAsync();
+        }
+
+        if (_hasBeenInSync || left != 0 || toRead || !ReferenceEquals(Volatile.Read(ref _agent), agent))
         {
             return;
         }
@@ -646,6 +709,15 @@ public sealed class FolderSync : IAsyncDisposable
         {
             // Not marked: asked again the next time the engine is idle, or after the next start.
             _hasBeenInSync = false;
+        }
+
+        async Task LookAgainAsync()
+        {
+            await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(looked, 5)))).ConfigureAwait(false);
+            if (idle == Volatile.Read(ref _idleSeen) && agent.Status == SyncStatus.Idle && ReferenceEquals(Volatile.Read(ref _agent), agent))
+            {
+                await NoteIdleAsync(agent, idle, looked + 1).ConfigureAwait(false);
+            }
         }
     }
 

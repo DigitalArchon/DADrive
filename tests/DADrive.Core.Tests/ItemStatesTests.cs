@@ -94,6 +94,83 @@ public sealed class ItemStatesTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    /// <summary>An upload's last request: the one that makes the new content the file's on the Drive.</summary>
+    private static bool IsLastOfAnUpload(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal) && request.RequestUri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal);
+
+    [Fact]
+    public async Task A_file_changed_while_the_service_was_stopped_is_never_marked_synced_at_the_next_start_before_it_is()
+    {
+        // At a start the engine's records are of its last run until it has read the folder again: the marks were read
+        // off them, and a file edited while DA Drive was not running had a tick, and its folder was "up to date", while
+        // the watcher looked over the folder and until the engine had read each folder again. Minutes on a large tree;
+        // here the watcher's look is held open.
+        var (first, local) = await SyncedFolderAsync();
+        await _drive.WaitUntilAsync(async () => (await StatesAsync(first, local)).GetValueOrDefault("notes.txt") == ItemState.Synced, "the file marked synced");
+        var folderId = first.GetState().Folders.Single().Id;
+        await first.DisposeAsync();
+
+        await File.WriteAllTextAsync(Path.Combine(local, "notes.txt"), "notes, edited while DA Drive was not running", Ct);
+        _drive.Proton.AnswerWith = request => IsLastOfAnUpload(request) ? Refusal() : null;
+
+        using var scanned = new ManualResetEventSlim();
+        using var released = new ManualResetEventSlim();
+        DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.HoldAfterScan[local] = () =>
+        {
+            scanned.Set();
+            released.Wait(TimeSpan.FromSeconds(60));
+        };
+        try
+        {
+            // Looked at from the moment the service is there, while the edit cannot reach the Drive.
+            var seen = new ConcurrentQueue<(ItemState? File, ItemState? Root, FolderStatus? Status)>();
+            using var stopLooking = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            var looking = Task.CompletedTask;
+            await using var second = await _drive.StartServiceAsync(signIn: false, before: service => looking = Task.Run(async () =>
+            {
+                while (!stopLooking.IsCancellationRequested)
+                {
+                    var file = (await service.ItemStatesAsync(local, Ct)).Items.GetValueOrDefault("notes.txt")?.State;
+                    var root = (await service.ItemStatesAsync(Path.GetDirectoryName(local)!, Ct)).Items.GetValueOrDefault("Sync here")?.State;
+                    seen.Enqueue((file, root, service.GetState().Folders.SingleOrDefault()?.Status));
+                    await Task.Delay(20, Ct);
+                }
+            }));
+
+            // The engine idle, with nothing found left, while the watcher has not finished: the moment the old records showed.
+            await _drive.WaitUntilAsync(
+                () => scanned.IsSet && second.EngineOf(folderId) is { Status: Proton.Drive.Sdk.Sync.Shared.SyncActivity.SyncStatus.Idle, LeftWhenIdle: false },
+                "the engine idle, with nothing it has found left, during the watcher's look");
+            var during = (
+                File: (await second.ItemStatesAsync(local, Ct)).Items.GetValueOrDefault("notes.txt")?.State,
+                Root: (await second.ItemStatesAsync(Path.GetDirectoryName(local)!, Ct)).Items.GetValueOrDefault("Sync here")?.State,
+                Status: second.GetState().Folders.Single().Status);
+            Assert.Equal((null, ItemState.Syncing, FolderStatus.Syncing), during);
+
+            // Let go: from then until the engine has the edit as a change to send, never synced either.
+            released.Set();
+            await _drive.WaitUntilAsync(
+                () => seen.Any(s => s.File is ItemState.Syncing or ItemState.Problem),
+                () => "the edited file marked as not synced yet; seen: " + string.Join(", ", seen.Distinct()));
+            await stopLooking.CancelAsync();
+            await looking.ContinueWith(_ => { }, TaskScheduler.Default);
+            Assert.DoesNotContain(seen, s => s.File == ItemState.Synced || s.Root == ItemState.Synced || s.Status == FolderStatus.UpToDate);
+
+            // Taken by the Drive: synced.
+            _drive.Proton.AnswerWith = null;
+            await _drive.WaitUntilAsync(
+                async () => (await StatesAsync(second, local)).GetValueOrDefault("notes.txt") == ItemState.Synced
+                    && (await StatesAsync(second, Path.GetDirectoryName(local)!)).GetValueOrDefault("Sync here") == ItemState.Synced,
+                "synced again");
+            Assert.Empty(_drive.Proton.Unexpected);
+        }
+        finally
+        {
+            released.Set();
+            DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.HoldAfterScan.TryRemove(local, out _);
+        }
+    }
+
     [Fact]
     public async Task A_sync_folder_taken_off_the_list_is_told_so_that_the_file_managers_let_go_of_its_marks()
     {

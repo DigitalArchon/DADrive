@@ -9,6 +9,19 @@
 # counts them). The query reads the first on the local adapter's scheduler and the others on the engine's, each
 # between two of their steps, as the agent's own lookup of a Drive ID from a local one does, and changes nothing: no
 # timing, no request and no decision of the engine's is touched.
+#
+# An item counts as synced by the engine's own rule for a branch it is not sure of (IsBranchDirty), not by its own
+# flags alone: nothing in a folder is synced while the folder is a placeholder not read yet, while its children are
+# still to be read, or while it or a folder above it has descendants to read again. After every start the watcher
+# says it may have missed changes, and the engine flags the sync folder so; the items' own flags are then of its last
+# run (found in the fifth review, M2: a file edited while DA Drive was not running was marked synced). Nor while a
+# change reported in the folder or below it waits to be taken into the tree: the reports wait in the adapter's queue,
+# or in a batch put off while the engine syncs, and the tree says nothing of them until then; a report that changes
+# may have been missed is about every folder. The query looks through them (up to a thousand) without taking any.
+#
+# For the same reason the agent can be asked whether either side still has something to read (a folder, a report not
+# taken in, a change read and not handed on): what patch 0018 counts is only what the engine has found, and while
+# this is so more may come. DA Drive does not call a folder up to date meanwhile.
 
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/AdapterItemState.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/AdapterItemState.cs
 new file mode 100644
@@ -25,10 +38,41 @@ index 0000000..add619e
 +/// <param name="Synced">Whether it is as the engine last synced it, with no change found on it or below it still to be read.</param>
 +public sealed record AdapterItemState<TId>(TId Id, string Name, bool IsDirectory, bool Synced);
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
-index ca27cbf..8313b35 100644
+index ca27cbf..586268b 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
-@@ -553,6 +553,32 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+@@ -37,6 +37,12 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+     where TId : struct, IEquatable<TId>, IComparable<TId>
+     where TAltId : IEquatable<TAltId>
+ {
++    /// <summary>DA Drive: the most changes not taken in that are looked through for one item query; past it, any may be in the folder.</summary>
++    private const int MostChangesLookedAt = 1000;
++
++    /// <summary>DA Drive: the deepest a tree is walked up: deeper than any real one, so a damaged tree cannot loop.</summary>
++    private const int MostDepth = 4096;
++
+     private readonly ILooseCompoundAltIdentifiableTreeNodeRepository<AdapterTreeNodeModel<TId, TAltId>, TId, TAltId> _adapterTreeRepository;
+     private readonly ITreeChangeRepository<TId> _detectedUpdateRepository;
+     private readonly IIdentitySource<TId> _idSource;
+@@ -57,6 +63,9 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+     private readonly HydrationDemandHandler<TId, TAltId> _fileHydrationDemandHandler;
+     private readonly PseudoUpdateTrigger<TId, TAltId> _manualUpdateTrigger;
+ 
++    /// <summary>DA Drive: kept to ask, for an item's state, which reported changes are not taken in yet.</summary>
++    private readonly LogBasedUpdateDetection<TId, TAltId> _logBasedUpdateDetection;
++
+     private readonly ConcurrentExecutionStatistics _stateBasedUpdateDetectionExecutionStatistics = new();
+     private readonly FileSystemAccessRateLimiter<TId> _accessRateLimiter;
+ 
+@@ -332,6 +341,7 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+             exclusionFilter,
+             updateDetectionSequencer,
+             twoPassUpdateDetectionSwitch);
++        _logBasedUpdateDetection = logBasedUpdateDetection;
+ 
+         var updateDetection = new UpdateDetection<TId, TAltId>(
+             stateBasedUpdateDetection,
+@@ -553,6 +563,128 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
          return SyncScheduler.Schedule(() => _adapterTreeRepository.NodeByAltId(altId)?.Id, cancellationToken);
      }
  
@@ -37,6 +81,13 @@ index ca27cbf..8313b35 100644
 +    /// null if it does not know the folder. Each item says whether it is as the engine last synced it, with no change
 +    /// found on it, or below it, that is still to be read. Nothing is changed by it.
 +    /// </summary>
++    /// <remarks>
++    /// By the engine's own rule for a branch it is not sure of (<c>IsBranchDirty</c>): nothing in a folder is synced
++    /// while the folder is a placeholder not read yet, while its own children are still to be read, or while it or any
++    /// folder above it still has descendants to read again (as after every start, when the watcher reports that it may
++    /// have missed changes): the flags each item has are then of the engine's last run. Nor while a change reported in
++    /// the folder or below it waits to be taken into the tree (see <see cref="HasChangeNotTakenInAtOrBelow"/>).
++    /// </remarks>
 +    public Task<IReadOnlyList<AdapterItemState<TId>>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<TAltId> folderAltId, CancellationToken cancellationToken)
 +    {
 +        return SyncScheduler.Schedule<IReadOnlyList<AdapterItemState<TId>>?>(
@@ -47,20 +98,144 @@ index ca27cbf..8313b35 100644
 +                    return null;
 +                }
 +
++                var uncertain = folder.IsDirtyPlaceholder()
++                    || folder.HasDirtyChildrenFlag()
++                    || IsAtOrBelowAFolderToReadAgain(folder)
++                    || HasChangeNotTakenInAtOrBelow(folder);
++
 +                return _adapterTreeRepository.Children(folder)
 +                    .Select(item => new AdapterItemState<TId>(
 +                        item.Id,
 +                        item.Name,
 +                        item.Type == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory,
-+                        item.Status.HasFlag(AdapterNodeStatus.Synced) && (item.Status & AdapterNodeStatus.DirtyMask) == AdapterNodeStatus.None))
++                        !uncertain && item.Status.HasFlag(AdapterNodeStatus.Synced) && (item.Status & AdapterNodeStatus.DirtyMask) == AdapterNodeStatus.None))
 +                    .ToList();
 +            },
 +            cancellationToken);
 +    }
 +
++    /// <summary>
++    /// DA Drive: whether anything on this side is still to be read before its tree holds all that is known of it: a
++    /// folder still to be read, a change reported and not taken in yet, or one read and not yet handed to the engine.
++    /// On the adapter's scheduler between two of its steps; nothing is changed by it.
++    /// </summary>
++    public Task<bool> HasChangesToReadAsync(CancellationToken cancellationToken)
++    {
++        return SyncScheduler.Schedule(
++            () => !_dirtyNodes.IsEmpty || HasUpdatesToSynchronize || _logBasedUpdateDetection.EntriesNotTakenIn().Any(),
++            cancellationToken);
++    }
++
++    /// <summary>DA Drive: whether the folder, or any folder above it, still has descendants to read again. On the adapter's scheduler.</summary>
++    private bool IsAtOrBelowAFolderToReadAgain(AdapterTreeNodeModel<TId, TAltId> folder)
++    {
++        var above = folder;
++        for (var depth = 0; above is not null && depth < MostDepth; depth++)
++        {
++            if (above.HasDirtyDescendantsFlag())
++            {
++                return true;
++            }
++
++            above = ParentOf(above);
++        }
++
++        return false;
++    }
++
++    /// <summary>
++    /// DA Drive: whether a change reported to this side, and not taken into its tree yet, may be in the folder or below
++    /// it. A report that changes may have been missed (as after every start) or that they could not be watched is
++    /// about every folder; any other, about the folder its item is in by the tree and the one the report puts it in,
++    /// and every folder above them. Past <see cref="MostChangesLookedAt"/>, taken to be. On the adapter's scheduler.
++    /// </summary>
++    private bool HasChangeNotTakenInAtOrBelow(AdapterTreeNodeModel<TId, TAltId> folder)
++    {
++        // Folders found not to be the one asked about, nor below it: walks up from many changes in one place stop there.
++        var notBelow = new HashSet<TId>();
++        var looked = 0;
++        foreach (var (volumeId, entry) in _logBasedUpdateDetection.EntriesNotTakenIn())
++        {
++            if (++looked > MostChangesLookedAt || entry.ChangeType is EventLogChangeType.Skipped or EventLogChangeType.Error)
++            {
++                return true;
++            }
++
++            if (IsAtOrBelow(entry.GetCompoundId(volumeId)) || IsAtOrBelow(entry.GetCompoundParentId(volumeId)))
++            {
++                return true;
++            }
++        }
++
++        return false;
++
++        bool IsAtOrBelow(LooseCompoundAltIdentity<TAltId> altId)
++        {
++            var node = altId.IsDefault() ? null : _adapterTreeRepository.NodeByAltId(altId);
++            var walked = new List<TId>();
++            for (var depth = 0; node is not null && depth < MostDepth; depth++)
++            {
++                if (node.Id.Equals(folder.Id))
++                {
++                    return true;
++                }
++
++                if (notBelow.Contains(node.Id))
++                {
++                    break;
++                }
++
++                walked.Add(node.Id);
++                node = ParentOf(node);
++            }
++
++            notBelow.UnionWith(walked);
++
++            return false;
++        }
++    }
++
++    private AdapterTreeNodeModel<TId, TAltId>? ParentOf(AdapterTreeNodeModel<TId, TAltId> node) =>
++        node.ParentId.Equals(node.Id) ? null : _adapterTreeRepository.NodeById(node.ParentId);
++
      private async Task SaveStateAsync()
      {
          try
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
+index 67f6e40..27d298d 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/LogBasedUpdateDetection.cs
+@@ -78,6 +78,30 @@ internal class LogBasedUpdateDetection<TId, TAltId> : IExecutionStatisticsProvid
+ 
+     public IExecutionStatistics ExecutionStatistics => _executionStatistics;
+ 
++    /// <summary>
++    /// DA Drive: the changes reported to this side and not yet taken into its tree, each with its volume: those waiting
++    /// their turn, and those of a batch put off (as while the engine syncs) or cut short. To be read on the adapter's
++    /// scheduler between two of its steps, where nothing takes them in meanwhile. Nothing is changed by it.
++    /// </summary>
++    internal IEnumerable<(int VolumeId, EventLogEntry<TAltId> Entry)> EntriesNotTakenIn()
++    {
++        if (_logEntries is { } current)
++        {
++            foreach (var entry in current.Entries)
++            {
++                yield return (current.VolumeId, entry);
++            }
++        }
++
++        foreach (var waiting in _eventLogQueue)
++        {
++            foreach (var entry in waiting.Entries)
++            {
++                yield return (waiting.VolumeId, entry);
++            }
++        }
++    }
++
+     public void Start()
+     {
+         _logger.LogInformation("Starting {Replica} event log-based update detection", _replica);
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/ItemSyncState.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/ItemSyncState.cs
 new file mode 100644
 index 0000000..7f8d472
@@ -78,10 +253,10 @@ index 0000000..7f8d472
 +/// </param>
 +public sealed record ItemSyncState(string Name, bool IsDirectory, bool Synced);
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
-index 204c976..04df27e 100644
+index 204c976..b6797c1 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
-@@ -313,6 +313,24 @@ internal class SyncAgent : IDisposable
+@@ -313,6 +313,36 @@ internal class SyncAgent : IDisposable
          }
      }
  
@@ -101,6 +276,18 @@ index 204c976..04df27e 100644
 +        var states = await _syncEngine.GetSyncStatesAsync(Replica.Local, [.. items.Select(item => item.Id)], cancellationToken).ConfigureAwait(false);
 +
 +        return [.. items.Select((item, i) => new ItemSyncState(item.Name, item.IsDirectory, item.Synced && states[i].Synced && !states[i].Pending))];
++    }
++
++    /// <summary>
++    /// DA Drive: whether either side still has something to read before the engine knows all that changed: a folder to
++    /// read, a change reported and not taken in, or one read and not handed on yet. What the engine counts as left to
++    /// sync (<see cref="CountChangesToSyncAsync"/>) is only what it has found; while this is so, more may come. Read on
++    /// each adapter's scheduler between two of its steps; nothing is changed by it.
++    /// </summary>
++    public async Task<bool> HasChangesToReadAsync(CancellationToken cancellationToken)
++    {
++        return await _localAdapter.HasChangesToReadAsync(cancellationToken).ConfigureAwait(false)
++            || await _remoteAdapter.HasChangesToReadAsync(cancellationToken).ConfigureAwait(false);
 +    }
 +
      /// <summary>DA Drive: how many items still have a change to be synced, counted up to <paramref name="most"/> (see the engine's own method).</summary>

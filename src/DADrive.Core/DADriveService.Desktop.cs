@@ -80,10 +80,15 @@ public sealed partial class DADriveService
             {
                 rootsIn = null;
 
-                // Only while the engine syncs it: paused, starting or still compared, nothing in it is certain.
+                // Only while the engine syncs it: paused, starting or still compared, nothing in it is certain; nor while
+                // its watcher looks through the whole folder (at every start), with the engine's records of its last run.
                 engine = FolderStatusOf(folder) is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete
                     ? _engines.GetValueOrDefault(folder.Id)
                     : null;
+                if (engine is { IsScanning: true })
+                {
+                    engine = null;
+                }
             }
         }
 
@@ -136,10 +141,11 @@ public sealed partial class DADriveService
         relative = relative == "." ? string.Empty : relative;
         lock (_lock)
         {
+            var heldNames = HeldChangeNamesIn(folder.Id);
             foreach (var entry in entries)
             {
                 var path = relative.Length == 0 ? entry.Name : relative + "/" + entry.Name;
-                if (StateOf(folder.Id, syncRoot, path, entry, synced) is { } state)
+                if (StateOf(folder.Id, syncRoot, path, entry, synced, heldNames) is { } state)
                 {
                     items[entry.Name] = state;
                 }
@@ -229,7 +235,7 @@ public sealed partial class DADriveService
     /// then as the engine has it. A folder is held or failing when something in it is. Null for an item the engine
     /// does not know (not seen yet). Called under the lock.
     /// </summary>
-    private ItemStateInfo? StateOf(int folderId, string syncRoot, string path, FolderEntries.Entry entry, Dictionary<string, bool> synced)
+    private ItemStateInfo? StateOf(int folderId, string syncRoot, string path, FolderEntries.Entry entry, Dictionary<string, bool> synced, HashSet<string> heldNames)
     {
         if (entry.LeftOut is not FolderEntries.LeftOut.None)
         {
@@ -250,6 +256,14 @@ public sealed partial class DADriveService
             return new ItemStateInfo(ItemState.Held, entry.IsDirectory
                 ? "Something in this folder may be damaged: DA Drive waits for your answer."
                 : "This file may be damaged: DA Drive waits for your answer.");
+        }
+
+        // A change to it on the Drive that the change records hold for an answer: the engine keeps the item as it was,
+        // and calls it synced. Known by its name only (the records know the Drive's folder, not this one's path): an
+        // item of that name elsewhere in the sync folder is marked too, which is the side to err on.
+        if (!entry.IsDirectory && heldNames.Contains(entry.Name))
+        {
+            return new ItemStateInfo(ItemState.Held, "A change to it on your Drive waits for your answer: see the held changes in DA Drive.");
         }
 
         if (_failing.WhyFailing(folderId, path, entry.IsDirectory) is { } why)
@@ -305,12 +319,49 @@ public sealed partial class DADriveService
     /// <summary>A sync folder as a whole, as its status has it; null where nothing certain can be said. Called under the lock.</summary>
     private ItemState? RootStateOf(SyncFolder folder) => FolderStatusOf(folder) switch
     {
-        FolderStatus.UpToDate => _damaged.Keys.Any(k => k.FolderId == folder.Id) ? ItemState.Held : ItemState.Synced,
+        FolderStatus.UpToDate or FolderStatus.Syncing when HoldsAnythingIn(folder) => ItemState.Held,
+        FolderStatus.UpToDate => ItemState.Synced,
         FolderStatus.Syncing => ItemState.Syncing,
         FolderStatus.Incomplete => ItemState.Problem,
         FolderStatus.Failed or FolderStatus.Missing => ItemState.Problem,
         _ => null,
     };
+
+    /// <summary>
+    /// Whether anything in a sync folder waits for the user's answer, by every hold the app shows (the overall status
+    /// counts them all): a damaged file, a change the records hold, a removal held back, an item of the Drive's held
+    /// because it failed a check. One that cannot be placed in a sync folder counts for each: never "synced" for a folder
+    /// that may hold it. Called under the lock.
+    /// </summary>
+    private bool HoldsAnythingIn(SyncFolder folder)
+    {
+        if (_damaged.Keys.Any(k => k.FolderId == folder.Id) || HeldChangeNamesIn(folder.Id).Count > 0)
+        {
+            return true;
+        }
+
+        if (Gate.HeldMassRemovals.Any(h => h.FolderId == folder.Id) || Gate.HeldFolderRemovals.Any(h => h.FolderId == folder.Id || h.FolderId == 0))
+        {
+            return true;
+        }
+
+        // Placed by the Drive folder it is in, where that is a sync folder's own; elsewhere it may be in any of them.
+        var heldItems = _backend?.HeldItems ?? _heldItems?.Items ?? [];
+        return heldItems.Any(item => item.ParentId == folder.RemoteFolderId || !_folders.Folders.Any(f => f.RemoteFolderId == item.ParentId));
+    }
+
+    /// <summary>
+    /// The names of the items whose change the records hold in a sync folder, once held long enough to be shown (as the
+    /// app shows them: before that, most are recorded by the other computer moments later). Called under the lock.
+    /// </summary>
+    private HashSet<string> HeldChangeNamesIn(int folderId)
+    {
+        var shownBefore = DateTime.UtcNow - HeldChangeGrace;
+
+        return _records is { } records
+            ? [.. records.Held.Where(h => h.FolderId == folderId && h.SinceUtc <= shownBefore).Select(h => h.Name)]
+            : [];
+    }
 
     /// <summary>
     /// The engine said something of an item: its folder, and every folder above it up to the one the sync folder is
@@ -379,11 +430,12 @@ public sealed partial class DADriveService
 
         if (lookAtFolders)
         {
-            // A sync folder whose state, or what is held or failing in it, has changed: anything in it may be marked otherwise.
+            // A sync folder whose state, or what is held or failing in it, has changed: anything in it may be marked
+            // otherwise. Its watcher's look over it too: nothing in it is marked until that is done.
             List<(int Id, string Root, string Seen)> now;
             lock (_lock)
             {
-                now = [.. _folders.Folders.Select(f => (f.Id, f.LocalPath, Seen: $"{FolderStatusOf(f)}|{NotSyncedIn(f.Id)}|{_damaged.Keys.Count(k => k.FolderId == f.Id)}|{_heldBack.Keys.Count(k => k.FolderId == f.Id)}"))];
+                now = [.. _folders.Folders.Select(f => (f.Id, f.LocalPath, Seen: $"{FolderStatusOf(f)}|{_engines.GetValueOrDefault(f.Id)?.IsScanning}|{NotSyncedIn(f.Id)}|{_damaged.Keys.Count(k => k.FolderId == f.Id)}|{_heldBack.Keys.Count(k => k.FolderId == f.Id)}|{HoldsAnythingIn(f)}|{string.Join("/", HeldChangeNamesIn(f.Id).Order(StringComparer.Ordinal))}"))];
             }
 
             lock (_itemsChangedLock)
