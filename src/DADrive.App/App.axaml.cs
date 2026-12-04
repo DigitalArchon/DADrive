@@ -150,7 +150,8 @@ public sealed class App : Application
 
         async Task SetUpTrayAsync()
         {
-            var hasTray = ServiceOverride is null && await SessionDesktop.HasTrayHostAsync();
+            var hasTray = ServiceOverride is null
+                && await SessionDesktop.WaitForTrayHostAsync(inTray, SessionDesktop.TrayHostLookFor, TimeSpan.FromSeconds(2));
             if (hasTray)
             {
                 Dispatcher.UIThread.Post(() => _tray = new Tray(model, Open, () =>

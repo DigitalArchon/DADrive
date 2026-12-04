@@ -36,6 +36,32 @@ public sealed class DesktopSessionTests
         Assert.Equal(escaped, SessionDesktop.EscapeMarkup(text));
     }
 
+    /// <summary>
+    /// At login the app can start before the panel that shows tray icons. Started for the tray, it looks again for a
+    /// while before it decides there is none (asked once, it said "There is no system tray here" and left); started for
+    /// its window, it asks once.
+    /// </summary>
+    [Fact]
+    public async Task Started_for_the_tray_the_app_waits_a_while_for_a_tray_to_come()
+    {
+        var asked = 0;
+        Task<bool> ComesThirdTime() => Task.FromResult(Interlocked.Increment(ref asked) >= 3);
+        var limit = TimeSpan.FromSeconds(30);
+        var every = TimeSpan.FromMilliseconds(10);
+
+        Assert.True(await SessionDesktop.WaitForTrayHostAsync(startedForTray: true, limit, every, ComesThirdTime));
+        Assert.Equal(3, asked);
+
+        asked = 0;
+        Assert.False(await SessionDesktop.WaitForTrayHostAsync(startedForTray: false, limit, every, ComesThirdTime));
+        Assert.Equal(1, asked);
+
+        // None comes: it gives up at its limit.
+        asked = 0;
+        Assert.False(await SessionDesktop.WaitForTrayHostAsync(startedForTray: true, TimeSpan.FromMilliseconds(200), every, () => Task.FromResult(Interlocked.Increment(ref asked) < 0)));
+        Assert.True(asked > 1);
+    }
+
     [Fact]
     public void Outside_an_AppImage_the_entry_starts_the_apps_own_program()
     {

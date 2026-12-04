@@ -86,8 +86,9 @@ a tray, closing the window ends the app as before; syncing carries on either way
 second time, DA Drive shows the window of the one already running.
 
 **Starting at login** (Settings) puts an entry in `~/.config/autostart`, which starts DA
-Drive in the tray at login, and with it syncing. Where there is no tray, it starts the sync
-service, says so in a notification, and leaves. With the AppImage, the entry points at the
+Drive in the tray at login, and with it syncing. A panel that comes up after it is waited
+for, up to a minute. Where there is no tray, it starts the sync service, says so in a
+notification, and leaves. With the AppImage, the entry points at the
 `.AppImage` file: keep it where it is (where an AppImage manager such as Gear Lever keeps
 it), and turn the setting off and on again if you move it. A session reads
 `~/.config/autostart` on GNOME, KDE Plasma, Cinnamon, Xfce, MATE, LXQt and Budgie, and on

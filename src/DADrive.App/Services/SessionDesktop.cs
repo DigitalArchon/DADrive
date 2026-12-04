@@ -30,6 +30,34 @@ public static class SessionDesktop
         }
     }
 
+    /// <summary>How long the app started for the tray (at login) looks for a tray host before it decides there is none.</summary>
+    public static readonly TimeSpan TrayHostLookFor = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Whether there is a tray host. At login the app is started with <c>--tray</c>, and the panel that shows tray icons
+    /// can come up after it: asked once, the app said "There is no system tray here" and left. Started for the tray, it
+    /// asks again every couple of seconds for up to <paramref name="lookFor"/>; started for its window, once.
+    /// </summary>
+    public static async Task<bool> WaitForTrayHostAsync(bool startedForTray, TimeSpan lookFor, TimeSpan lookEvery, Func<Task<bool>>? hasTrayHost = null)
+    {
+        hasTrayHost ??= HasTrayHostAsync;
+        var looking = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            if (await hasTrayHost().ConfigureAwait(false))
+            {
+                return true;
+            }
+
+            if (!startedForTray || looking.Elapsed >= lookFor)
+            {
+                return false;
+            }
+
+            await Task.Delay(lookEvery).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     /// Shows a passing notification; nothing happens if the desktop has no notifications. The body is shown as the text
     /// it is: where the desktop reads it as markup (most do), it is escaped, as it may hold what came from the Drive's
