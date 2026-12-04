@@ -1,6 +1,6 @@
 # Plan: desktop integration, Docs and Sheets, sharing, and a drive with files on demand
 
-Written 2026-12-04. Status: **agreed** (the owner answered its decisions on 2026-12-05; they
+Written 2026-12-04. Status: **agreed** (the owner answered its decisions the same day; they
 are under "Decisions" below, and worked into the parts). Nothing of it is built yet. It
 follows the owner's decision that these four are the main things DA Drive still needs, and
 that the other Linux client's code may be read and its good parts replicated.
@@ -49,8 +49,10 @@ with people.
 
 ## Part 1: Proton Docs and Sheets
 
-**Status: built on 2026-12-05, against the stand-in server; not yet tried with a real
-document.** What the trial of step 1 showed, on the stand-in server with DA Drive as it was:
+**Status: built on 2026-12-04, and tried the same day with a real Doc and Sheet on the test
+account** (the manual says what that covered). Real documents differ from the stand-in's in
+one way that mattered: they have no signed details, so their size is "not known", not zero.
+What the trial of step 1 showed, on the stand-in server with DA Drive as it was:
 
 - Text written into a placeholder **was uploaded onto the document** as a new version.
 - **Renaming a placeholder sent the Drive "unknown type"** with the new name (the type is
@@ -68,10 +70,9 @@ document.** What the trial of step 1 showed, on the stand-in server with DA Driv
 
 The first two are closed by patch 20 to Proton's code. Built besides: the read-only placeholder, the
 Drive page's "Open in browser", `dadrive open <file>`, and the switch in Settings that
-registers the two file types. Left for a real account (the owner makes a Doc and a Sheet in
-the web app on the test account): that the address opens the right document, what Proton's
-server says to the rename, and what the desktop does with the placeholder on each lab
-machine once the build is on them.
+registers the two file types. Still to be seen by a person: that the browser shows the right
+document for the address, and the switch in Settings followed by a double-click in Nemo and
+in Dolphin.
 
 ### What happens today
 
@@ -167,7 +168,7 @@ line, no file types.
 4. **Nemo** first (Mint is the first target, and its extension support is on a stock
    install): emblems, and a "DA Drive" menu: show in DA Drive, versions, why it is not
    synced, later Share and Copy link.
-5. **Dolphin, second, menus and status icons both** (the owner, 2026-12-05).
+5. **Dolphin, second, menus and status icons both** (the owner, 2026-12-04).
    - The menu is a service-menu file. Its entries show on every file, not only in sync
      folders: Dolphin offers no way to limit them. They sit in one "DA Drive" submenu.
    - The status icons are a compiled plugin against KDE's libraries (Plasma 6; CachyOS has
@@ -335,7 +336,7 @@ and the helper stays small enough to read in one sitting.
   checked whole (the signed digest, the blocks, the size limits, as for any download today);
   only then does it take the placeholder's place, and the open returns. A file that fails is
   held as today and the reader gets an error.
-- **Video is the one exception** (the owner, 2026-12-05): a video in a format that can be
+- **Video is the one exception** (the owner, 2026-12-04): a video in a format that can be
   played while it is incomplete is handed to the reader as it arrives, so it starts playing
   at once.
   - *Which files:* told from the start of the file, not from its name or the type the server
@@ -403,7 +404,7 @@ document.
 
 ## Decisions
 
-Answered by the owner on 2026-12-05, unless marked as assumed.
+Answered by the owner on 2026-12-04, unless marked as assumed.
 
 1. **Files on demand is an added way to use a folder; real files stay the default.** Agreed.
 2. **Build it on Proton's engine (A), not as a second engine (B),** if the trial bears it
@@ -425,7 +426,7 @@ Answered by the owner on 2026-12-05, unless marked as assumed.
 11. **Taking code from the other client** where it saves work, with its MIT notice kept.
     Allowed by the owner on 2026-12-04.
 12. **"Have you kept your DA Drive code?"** before the first encrypted folder and at
-    sign-out: yes. Built on 2026-12-05.
+    sign-out: yes. Built on 2026-12-04.
 
 ## Out of scope
 

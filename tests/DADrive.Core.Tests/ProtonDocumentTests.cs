@@ -75,6 +75,23 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal(DocType, doc.MediaType);
         Assert.Equal("typed into the placeholder", await File.ReadAllTextAsync(placeholder, Ct));
 
+        // Why is said with the failure, and the folder says that something in it is not synced, and the way back.
+        var failure = service.GetState().Activity.First(a => a.Name == "Meeting notes.protondoc" && a.Status == ActivityStatus.Failed);
+        Assert.Equal("A Proton Doc or Sheet is changed in the browser: what is written into its file here is not uploaded.", failure.Error);
+        await Drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced is not null, "the folder saying it");
+        Assert.Contains("Meeting notes.protondoc (it is a Proton Doc or Sheet", service.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+        Assert.Contains("put the document back from the trash on the Drive page", service.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+
+        // That way back: the file to the Trash here takes the document to the Drive's trash; put back from there, it
+        // is a document as before, and its placeholder is here again.
+        File.Delete(placeholder);
+        await Drive.WaitUntilAsync(() => Server.Find(doc.Id)!.TrashTime is not null, "the document in the Drive's trash");
+        Assert.Contains(await TrashListing.ReadAsync(service, Ct), item => item.Id == doc.Id);
+        Assert.Empty((await service.RestoreFromTrashAsync([doc.Id], Ct)).Failed);
+        await Drive.WaitUntilAsync(() => File.Exists(placeholder) && service.GetState() is { Status: OverallStatus.UpToDate } now && now.Folders.Single().NotSynced is null, "the placeholder back");
+        Assert.Equal(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note, await File.ReadAllTextAsync(placeholder, Ct));
+        Assert.Equal(DocType, doc.MediaType);
+
         Assert.Single(doc.Revisions);
 
         // Renamed here: the document has the new name on the Drive, and is a document still. (The type went up with
@@ -124,6 +141,14 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Null(ProtonDocuments.Address("doc", "v", "l#frag"));
         Assert.Null(ProtonDocuments.Address("doc", "v", string.Empty));
         Assert.Null(ProtonDocuments.Address("doc", "v", "l@evil.example"));
+
+        // On the Drive page a document is marked by its look: the ending, and a size of nothing or not known (a real
+        // document has no signed details, so its size is not known; seen on a real account).
+        Assert.Equal("doc", ProtonDocuments.LooksLike("Notes.protondoc", null, isFolder: false));
+        Assert.Equal("sheet", ProtonDocuments.LooksLike("Budget.protonsheet", 0, isFolder: false));
+        Assert.Null(ProtonDocuments.LooksLike("Notes.protondoc", 173, isFolder: false));
+        Assert.Null(ProtonDocuments.LooksLike("Notes.protondoc", null, isFolder: true));
+        Assert.Null(ProtonDocuments.LooksLike("Notes.txt", null, isFolder: false));
 
         Assert.Equal("doc", ProtonDocuments.KindOf("application/vnd.proton.doc"));
         Assert.Equal("sheet", ProtonDocuments.KindOf("Application/vnd.Proton.sheet"));

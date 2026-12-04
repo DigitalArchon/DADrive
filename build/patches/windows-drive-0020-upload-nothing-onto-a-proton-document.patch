@@ -44,10 +44,10 @@ index a067748..e760da7 100644
      public RevisionHeader? ActiveRevision => Link.FileProperties!.ActiveRevision;
  
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs
-index 492e684..7efa4f7 100644
+index 492e684..5f712ce 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/SdkFileSystemClient.cs
-@@ -207,6 +207,13 @@ internal sealed class SdkFileSystemClient : RemoteFileSystemClientBase, IFileSys
+@@ -207,6 +207,19 @@ internal sealed class SdkFileSystemClient : RemoteFileSystemClientBase, IFileSys
          CheckMetadata(remoteFile, info);
          CheckLink(remoteFile, info);
  
@@ -55,7 +55,13 @@ index 492e684..7efa4f7 100644
 +        // program writes into that is not the document.
 +        if (remoteFile.IsProtonDocument)
 +        {
-+            throw new FileSystemClientException<string>("A Proton document takes no content from a file", FileSystemErrorCode.ReadOnlyFile, info.Id);
++            // Marked as saying why with authority: the engine otherwise tells of a failure by its kind only.
++            const string why = "A Proton Doc or Sheet is changed in the browser: what is written into its file here is not uploaded";
++
++            throw new FileSystemClientException<string>(why, FileSystemErrorCode.ReadOnlyFile, info.Id, new InvalidOperationException(why))
++            {
++                IsInnerExceptionMessageAuthoritative = true,
++            };
 +        }
 +
          if (!RevisionUid.TryParse($"{_volumeId}~{info.Id}~{info.RevisionId}", out var activeRevisionUid))

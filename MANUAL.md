@@ -354,9 +354,10 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   document**. (The line is there because GNOME and Cinnamon take every empty file for "an
   empty file", whatever its name, and would open it in a text editor.) Renaming or moving the
   placeholder renames or moves the document, and removing it moves the document to Proton's
-  trash, as for any file. If a program writes into it all the same, the upload is refused and
-  stays listed under Activity. To have the placeholder back, move the file to the Trash on
-  your computer, then put the document back from the trash on the Drive page.
+  trash, as for any file. If a program writes into it all the same, the upload is refused,
+  Activity says why, and the folder's card says that the file is not synced. To have the
+  placeholder back, move the file to the Trash on your computer, then put the document back
+  from the trash on the Drive page.
 - **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
   browser**, registers the two file types for your user (two small files in
   `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs
@@ -374,11 +375,14 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   for the folder: it is shown on the Drive page and not synced, like anything else put there
   on the web.
 
-**Not yet tried with a real document.** All of this has run against the stand-in for Proton's
-servers only, where a document is an empty item with the type. Whether Proton's servers would
-have taken content, or a new type, for a document is not known; DA Drive no longer sends
-either. That the browser opens the right document from the address above is still to be
-seen on a real account.
+**Tried with real documents** on 4 December 2026, on one account, from one computer: a Doc
+and a Sheet made in Proton's web app arrived as placeholders; each gave the address above
+with its own ID, asked by the Drive item and by the file; a rename here reached the Drive and
+left the Doc a document; text forced into the Sheet's placeholder was refused, with the Sheet
+still at its one version; and the way back (the file to the Trash, the Sheet put back from
+the Drive's trash) brought the placeholder back. Not seen from here: the page the browser
+shows for the address. The servers were never sent content or a new type for a document, so
+what they would have done with either is not known.
 
 ### Checking your Drive
 

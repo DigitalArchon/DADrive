@@ -25,6 +25,7 @@ internal static class Failures
         "The folder is missing locally but was not seen being removed; it stays on the Drive until the user confirms",
         "Could not tell how much the removal would take away; it is tried again later",
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
+        ProtonDocuments.TakesNoContentText,
 
         // Encrypted folders (the layer and the guard): what the user can do something about.
         Encrypted.EncryptedFileSystemClient.LockedText,

@@ -12,19 +12,20 @@ namespace DADrive.Core;
 internal static partial class ProtonDocuments
 {
     /// <summary>What patch 20 says when it refuses to upload a new version onto a document.</summary>
-    public const string TakesNoContentText = "A Proton document takes no content from a file";
+    public const string TakesNoContentText = "A Proton Doc or Sheet is changed in the browser: what is written into its file here is not uploaded";
 
     public const string Doc = "doc";
     public const string Sheet = "sheet";
 
     /// <summary>
     /// "doc" or "sheet" for an item of the Drive that looks like a document as the engine's client lists it: a file
-    /// with no content whose name has one of the two endings. For show only (the Drive page); what is opened is
+    /// whose name has one of the two endings and whose size is nothing, or not known. (A real document has no signed
+    /// details, so its size is not known here; the stand-in server's has them, and says 0.) For show only (the Drive page); what is opened is
     /// decided by <see cref="KindOf"/> on the Drive's own word. An empty file the user named so looks the same here,
     /// and is told apart when it is opened.
     /// </summary>
     public static string? LooksLike(string name, long? size, bool isFolder) =>
-        isFolder || size is not 0 ? null
+        isFolder || size is not (null or 0) ? null
         : name.EndsWith(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.DocEnding, StringComparison.OrdinalIgnoreCase) ? Doc
         : name.EndsWith(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.SheetEnding, StringComparison.OrdinalIgnoreCase) ? Sheet
         : null;

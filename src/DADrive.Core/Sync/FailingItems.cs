@@ -119,7 +119,7 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         : message.Contains(Encrypted.EncryptedFileSystemClient.LockedText, StringComparison.Ordinal)
             ? "it is in an encrypted folder that this computer cannot open"
         : message.Contains(ProtonDocuments.TakesNoContentText, StringComparison.Ordinal)
-            ? "it is a Proton Doc or Sheet, which is changed in the browser: what was written into its file here is not uploaded. To have its placeholder back, move the file to the Trash here, then put the document back from the trash on the Drive page"
+            ? "it is a Proton Doc or Sheet, which is changed in the browser, and what was written into its file here is not uploaded; to have its placeholder back, move the file to the Trash here, then put the document back from the trash on the Drive page"
         : null;
 
     /// <summary>Why, for a failure that does not pass by itself; null for one that does, or that is told of elsewhere.</summary>
