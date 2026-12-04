@@ -220,7 +220,9 @@ public sealed class IntegrityTests : IDisposable
         await service.BeginSignInAsync();
         await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
         _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
-        await _drive.WaitUntilAsync(() => service.GetState().Account.SignedIn && service.GetState().Folders.Single().Status is FolderStatus.UpToDate or FolderStatus.Syncing, "signed in again, the folder syncing");
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Account.SignedIn && service.GetState().Folders.Single().Status is FolderStatus.UpToDate or FolderStatus.Syncing,
+            () => service.GetState() is var state ? $"signed in again, the folder syncing; signed in {state.Account.SignedIn}, the folder {state.Folders.Single().Status} ({state.Folders.Single().Problem})" : string.Empty);
         Assert.Single(service.GetState().DamagedFiles ?? []);
 
         var restored = await RestoreAsync(service, folderId, thesis);
