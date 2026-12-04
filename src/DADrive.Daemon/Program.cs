@@ -98,6 +98,14 @@ using var onInterrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, conte
     shutdown.TrySetResult();
 });
 
+// Run by hand in a terminal, the service is sent SIGHUP when the terminal closes, which ended it on the spot, with
+// nothing saved. Started by the app (in a session of its own) it gets none. A clean stop, as for SIGTERM.
+using var onHangUp = PosixSignalRegistration.Create(PosixSignal.SIGHUP, context =>
+{
+    context.Cancel = true;
+    shutdown.TrySetResult();
+});
+
 // Quit and SIGTERM are acted on at once, even while starting: opening the keyring alone can wait minutes for the user.
 using var starting = new CancellationTokenSource();
 var started = Task.Run(async () =>

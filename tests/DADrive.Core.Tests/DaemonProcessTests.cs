@@ -61,9 +61,12 @@ public sealed class DaemonProcessTests : IDisposable
         Assert.Equal(0, second.ExitCode);
         Assert.False(daemon.HasExited);
 
-        // It says which process it is, so that the app can end it even before it answers.
-        var idFile = Path.Combine(Path.GetDirectoryName(SocketPath)!, "daemon.pid");
-        Assert.Equal(daemon.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), File.ReadAllText(idFile));
+        // It says which process it is, with its start time and program, so that the app can end it even before it
+        // answers, and never a process given its ID later.
+        var idFile = Path.Combine(Path.GetDirectoryName(SocketPath)!, ServiceProcessFile.Name);
+        var written = ServiceProcessFile.Read(idFile);
+        Assert.Equal(daemon.Id, written?.Pid);
+        Assert.Equal("dadrive-daemon", Path.GetFileName(written!.Program));
 
         try
         {
@@ -102,6 +105,49 @@ public sealed class DaemonProcessTests : IDisposable
 
         using var kill = Process.Start("kill", ["-TERM", daemon.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
         Assert.True(daemon.WaitForExit(20_000), "the service did not quit within 20 seconds of SIGTERM");
+    }
+
+    /// <summary>
+    /// Run by hand in a terminal, the service is sent SIGHUP when the terminal closes: it ended on the spot, with
+    /// nothing saved and its ID file left behind. It stops cleanly now, as for SIGTERM.
+    /// </summary>
+    [Fact]
+    public async Task The_service_stops_cleanly_when_its_terminal_hangs_up()
+    {
+        var daemon = Start();
+        await using var client = await ConnectAsync();
+        await StartedAsync(client);
+        var idFile = Path.Combine(Path.GetDirectoryName(SocketPath)!, ServiceProcessFile.Name);
+        Assert.True(File.Exists(idFile));
+
+        using var hangUp = Process.Start("kill", ["-HUP", daemon.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        Assert.True(daemon.WaitForExit(20_000), "the service did not stop within 20 seconds of SIGHUP");
+        Assert.Equal(0, daemon.ExitCode);
+        Assert.False(File.Exists(idFile));
+    }
+
+    /// <summary>
+    /// The app quit while the service it had started had not said where it is yet, and left it word to stop: the service
+    /// reads it right after it has written its ID, and stops before it does anything else.
+    /// </summary>
+    [Fact]
+    public async Task A_service_left_word_to_stop_as_it_starts_stops_at_once()
+    {
+        var run = Path.GetDirectoryName(SocketPath)!;
+        Directory.CreateDirectory(run);
+        ServiceProcessFile.AskStartingToQuit(run);
+
+        var daemon = Start();
+        Assert.True(daemon.WaitForExit(20_000), "the service did not stop");
+        Assert.Equal(0, daemon.ExitCode);
+        Assert.False(File.Exists(SocketPath));
+        Assert.False(File.Exists(Path.Combine(run, ServiceProcessFile.Name)));
+        Assert.False(File.Exists(Path.Combine(run, ServiceProcessFile.QuitWhileStartingName)));
+
+        // The word was taken as it was read: the next start goes ahead, and answers.
+        var next = Start();
+        await using var client = await ConnectAsync();
+        Assert.False(next.HasExited);
     }
 
     [Fact]
