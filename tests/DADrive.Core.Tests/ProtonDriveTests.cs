@@ -152,6 +152,21 @@ public sealed class ProtonDriveTests : IDisposable
         // Nothing plain is left of the restore in DA Drive's own folder.
         Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory) && Directory.EnumerateFileSystemEntries(_drive.Paths.RestoreDirectory).Any());
 
+        // A version whose content stops coming is given up at the stall limit, said as a restore, and nothing changes
+        // on the Drive. (Its download had no limit: the row said "Uploading" until Stop.)
+        var never = new TaskCompletionSource();
+        _drive.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) ? never.Task : null;
+        service.DownloadStallLimit = TimeSpan.FromSeconds(2);
+        var stalled = service.StartRestoreVersion(fileId!, oldest.Id, "report.txt");
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == stalled && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the stalled restore given up");
+        var gaveUp = service.GetState().Transfers.Single(t => t.Id == stalled);
+        Assert.Equal(ActivityStatus.Failed, gaveUp.Status);
+        Assert.Contains("putting it back was given up", gaveUp.Error, StringComparison.Ordinal);
+        Assert.Equal(4, (await service.ListDriveVersionsAsync(fileId!, Ct)).Count);
+        _drive.Proton.HoldAnswer = null;
+        never.SetResult();
+        service.DownloadStallLimit = TimeSpan.FromMinutes(5);
+
         // A folder has no versions, and that is said in words (on the real account it was "It did not work").
         var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.ListDriveVersionsAsync(remote, Ct));
         Assert.Equal("A folder has no versions: the Drive keeps them of files.", refusal.Message);

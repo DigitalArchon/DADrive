@@ -86,6 +86,9 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
         return [.. listed.OrderByDescending(v => v.Current).ThenByDescending(v => v.CreatedUtc ?? DateTime.MinValue)];
     }
 
+    /// <summary>The most a version's download is said to be done before its content has ended.</summary>
+    private const double AllButDone = 0.999;
+
     public async Task DownloadAsync(string fileId, string versionId, Stream destination, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         if (!RevisionUid.TryParse($"{volumeId}~{fileId}~{versionId}", out var parsed) || parsed is not { } version)
@@ -95,7 +98,9 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
 
         var client = api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
         using var downloader = await client.GetFileDownloaderAsync(version, cancellationToken).ConfigureAwait(false);
-        var controller = downloader.DownloadToStream(destination, (done, total) => progress?.Report(total is > 0 ? Math.Clamp((double)done / total.Value, 0, 1) : 0), cancellationToken);
+        // Never all of it on the size it is said to have (the server's word: it may say less than comes, or nothing),
+        // only once the content has ended: all of it having come gives the disk its own, longer, limit.
+        var controller = downloader.DownloadToStream(destination, (done, total) => progress?.Report(total is > 0 ? Math.Clamp((double)done / total.Value, 0, AllButDone) : 0), cancellationToken);
         await using (controller.ConfigureAwait(false))
         {
             // Fails if the blocks are not the ones signed for this version.
@@ -105,5 +110,7 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
                 throw new InvalidDataException("The version came whole, but did not check out against what was signed for it");
             }
         }
+
+        progress?.Report(1);
     }
 }

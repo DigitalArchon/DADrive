@@ -98,6 +98,12 @@ public sealed class Sha1WriteStreamTests
 
         // A disk that cannot be asked: the size it is said to have is the only limit.
         Sha1WriteStream.ThrowIfNoRoomFor(long.MaxValue / 4, new DiskRoom(() => null));
+
+        // Nor can one that gives its size as nought (a FUSE file system without the call, a desktop mount): not a full one.
+        Assert.Null(new DiskRoom(() => (0, 0)).Spare());
+        Sha1WriteStream.ThrowIfNoRoomFor(100 * MiB, new DiskRoom(() => (0, 0)));
+        using var toNoSize = new Sha1WriteStream(new MemoryStream(), atMost: null, new DiskRoom(() => (0, 0)));
+        toNoSize.Write(block);
     }
 
     [Fact]

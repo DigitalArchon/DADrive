@@ -53,8 +53,12 @@ internal sealed class DiskRoom(Func<(long Free, long Whole)?> look)
         });
     }
 
-    /// <summary>What may still be written there now; null where the disk cannot be asked. Below zero when less is free than is left free.</summary>
-    public long? Spare() => look() is var (free, whole) ? free - LeftFree(whole) : null;
+    /// <summary>
+    /// What may still be written there now; null where the disk cannot be asked. Below zero when less is free than is
+    /// left free. A disk that gives its whole size as nought has not said (a FUSE file system without the call, a
+    /// desktop mount whose backend gives none): taken as full, it refused every download.
+    /// </summary>
+    public long? Spare() => look() is var (free, whole) && whole > 0 ? free - LeftFree(whole) : null;
 
     /// <summary>What a download leaves free on a disk of this size.</summary>
     public static long LeftFree(long whole) => Math.Min(LeftFreeAtMost, Math.Max(0, whole) / 20);

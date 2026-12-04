@@ -1801,7 +1801,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     internal TimeSpan DownloadFinishLimit { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>Runs a download with that limit: given up, with a word of its own, when nothing has come for that long.</summary>
-    private async Task WatchedAsync(IProgress<double> progress, CancellationToken cancellationToken, Func<IProgress<double>, CancellationToken, Task> download)
+    /// <param name="restoring">A version downloaded to be put back (into DA Drive's own folder): said as that.</param>
+    private async Task WatchedAsync(IProgress<double> progress, CancellationToken cancellationToken, Func<IProgress<double>, CancellationToken, Task> download, bool restoring = false)
     {
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = DownloadStallLimit;
@@ -1818,7 +1819,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ServiceException(watch.AllCame
+            throw new ServiceException(restoring
+                ? "The version made no progress for some minutes (nothing came from the Drive, or the disk DA Drive keeps it on until it goes up again did not take it), so putting it back was given up. Nothing was changed on the Drive. Try again."
+                : watch.AllCame
                 ? "All of it came from the Drive, but the folder you chose did not take it in time (a share that stopped answering, or a very slow or full disk), so the download was given up. Nothing was kept. Try again, or download to another folder."
                 : "The download made no progress for some minutes (nothing came from the Drive, or the folder it was being written to stopped answering), so it was given up. Nothing was kept. Try again.");
         }
@@ -1900,7 +1903,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             var fetched = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
             try
             {
-                await browser.DownloadVersionAsync(id, versionId, fetched, new Progress<double>(p => progress.Report(p / 2)), ct).ConfigureAwait(false);
+                // Watched as any download is: a block that stalls gave up nothing, and the row said "Uploading" until Stop.
+                await WatchedAsync(new Progress<double>(p => progress.Report(p / 2)), ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, fetched, watched, limited), restoring: true).ConfigureAwait(false);
                 await browser.UploadNewVersionAsync(id, fetched, new Progress<double>(p => progress.Report(0.5 + (p / 2))), ct).ConfigureAwait(false);
             }
             finally

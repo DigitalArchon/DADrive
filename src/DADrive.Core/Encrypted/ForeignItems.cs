@@ -408,14 +408,53 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
         return ours;
     }
 
+    /// <summary>How long a file being taken in may bring nothing before it is given up, as for a download from the Drive page.</summary>
+    private static readonly TimeSpan TakeStallLimit = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long its content, all come, is given to reach the disk (as for a download from the Drive page).</summary>
+    private static readonly TimeSpan TakeFinishLimit = TimeSpan.FromHours(1);
+
+    /// <summary>Puts off the limit each time some of the content comes; once all of it has, the disk's longer limit.</summary>
+    private sealed class StallRearm(CancellationTokenSource limit) : IProgress<double>
+    {
+        public void Report(double value)
+        {
+            try
+            {
+                limit.CancelAfter(value >= 1 ? TakeFinishLimit : TakeStallLimit);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Over already.
+            }
+        }
+    }
+
     private async Task TakeFileAsync(IDriveBrowser browser, NodeInfo<string> onDrive, string name, string intoId, string workDirectory, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(workDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var plain = Path.Combine(workDirectory, Guid.NewGuid().ToString("N"));
         try
         {
-            // Read whole and checked (as any download is) before anything of it goes up.
-            await ProtonDriveBrowser.DownloadToAsync(drive, onDrive, plain, progress: null, cancellationToken).ConfigureAwait(false);
+            // Read whole and checked (as any download is) before anything of it goes up. Given up when nothing comes
+            // for a while, as the Drive page's downloads are: it had no limit, and a block that stalled held the row
+            // until Stop. Not waited for past that: whatever it does later comes to nothing (it checks the token
+            // before the file gets its name).
+            using (var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                stalled.CancelAfter(TakeStallLimit);
+                var running = ProtonDriveBrowser.DownloadToAsync(drive, onDrive, plain, new StallRearm(stalled), stalled.Token);
+                _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                try
+                {
+                    await running.WaitAsync(stalled.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new ServiceException($"\"{name}\" made no progress for some minutes (nothing came from the Drive, or this computer's disk did not take it), so taking it in was given up. Nothing was changed: try again.");
+                }
+            }
+
             await browser.UploadAsAsync(plain, name, intoId, progress, cancellationToken).ConfigureAwait(false);
         }
         finally

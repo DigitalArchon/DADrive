@@ -432,6 +432,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             return;
         }
 
+        if (whole <= 0)
+        {
+            // The disk gives no size (a FUSE file system without the call, a desktop mount): nothing to go by.
+            return;
+        }
+
         // The same room each file's download is held to as it is written (a download never fills a disk): passed
         // here and refused there, every file failed one after another.
         if (plan.Bytes > free - DiskRoom.LeftFree(whole))
