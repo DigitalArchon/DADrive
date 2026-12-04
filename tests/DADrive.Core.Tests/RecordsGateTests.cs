@@ -187,11 +187,18 @@ public sealed class RecordsGateTests
         Assert.Equal([1], saves);
         Assert.Equal(0, acknowledged);
 
+        // Nor is it told of the batches after it, from which nothing is held, while the save keeps failing: each would
+        // store a place past the hold, and a stop then lost it. The save is tried again at each.
+        feed.Raise(() => acknowledged++, batch[1]);
+        given!.ConsiderEventsProcessed();
+        Assert.Equal([1, 1], saves);
+        Assert.Equal(0, acknowledged);
+
         // The batch comes again; the save works; now the feed is told.
         saved = true;
         feed.Raise(() => acknowledged++, batch);
         given!.ConsiderEventsProcessed();
-        Assert.Equal([1, 1], saves);
+        Assert.Equal([1, 1, 1], saves);
         Assert.Equal(1, acknowledged);
 
         // A batch from which nothing is held is dealt with as before, with nothing saved for it: also one that only
@@ -203,7 +210,7 @@ public sealed class RecordsGateTests
         feed.Raise(() => acknowledged++, new EventLogEntry<string>(EventLogChangeType.Created) { Id = "records", ParentId = DriveTop, Name = DADriveService.RecordsFolderName, Attributes = FileAttributes.Directory }, batch[1]);
         given!.ConsiderEventsProcessed();
         Assert.Equal(3, acknowledged);
-        Assert.Equal(2, saves.Count);
+        Assert.Equal(3, saves.Count);
     }
 
     private static NodeInfo<string> File(string id, string parent, string name, string revision) =>

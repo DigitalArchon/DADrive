@@ -592,27 +592,31 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
 
                 return !_gate.IsOfRecordsFolder(entry);
             }).ToList();
-            if (kept.Count == args.Entries.Count)
-            {
-                LogEntriesReceived?.Invoke(this, args);
-
-                return;
-            }
-
             // The engine's acknowledgement reaches the source, so the feed's position moves on past what was held: only
-            // once the hold is saved. If it cannot be saved, the batch is not acknowledged, and comes again.
-            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(kept, () =>
+            // once the hold is saved. If it cannot be saved, the batch is not acknowledged, and comes again at the next
+            // start. Nor is any batch after it, until a save goes through (tried again at each): Proton's client keeps
+            // its own place in memory, and each acknowledgement stores the place of its batch, so the next batch's
+            // stored a place past the hold that was not saved, and a stop then lost it.
+            LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(kept.Count == args.Entries.Count ? args.Entries : kept, () =>
             {
                 // (A batch that only lost entries of the records' own folder, or record files, has nothing to save.)
-                if (!heldSomething || _gate._saveHolds?.Invoke() != false)
+                if ((heldSomething || _unsaved) && _gate._saveHolds?.Invoke() == false)
                 {
-                    args.ConsiderEventsProcessed();
+                    _unsaved = true;
+
+                    return;
                 }
+
+                _unsaved = false;
+                args.ConsiderEventsProcessed();
             })
             {
                 VolumeId = args.VolumeId,
                 Scope = args.Scope,
             });
         }
+
+        /// <summary>A hold from this feed could not be saved: no batch of it is acknowledged until one is.</summary>
+        private volatile bool _unsaved;
     }
 }
