@@ -208,6 +208,13 @@ file types; the command line and "Settings, Desktop" below are to grow from thos
      session from a script in `~/.config/plasma-workspace/env/`, which needs a fresh login.
      The interface is small (`getOverlays(url)` answered at once from what is remembered, then
      `overlaysChanged` when the service has said), the same shape as Nemo's extension.
+     *Built (2026-12-04):* `src/DADrive.Dolphin`, built by `build/build-dolphin-plugin.sh` in a
+     podman container (Debian 13 by digest, packages by version from snapshot.debian.org, HTTPS
+     only, compiled without network), the same file every time, and tested there before it goes
+     into the AppImage. Settings writes it into `~/.local/lib/qt6/plugins`, with
+     `~/.config/plasma-workspace/env/dadrive-qt-plugins.sh` for `QT_PLUGIN_PATH`. Seen on the
+     CachyOS machine after a reboot: Plasma ran the script at login, and a Dolphin started from the
+     session showed the marks, following changes without being touched.
 6. **Files (GNOME), later**, sharing the Python core with Nemo. It needs the distribution's
    `nautilus-python` package, which neither Fedora nor Ubuntu installs by default. DA Drive
    says so and names the package.

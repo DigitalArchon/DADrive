@@ -476,13 +476,26 @@ which turning it off removes, and DA Drive's icon for its menu (see
 is turned on have it: Nemo reads its extensions when it starts, so close Nemo's windows first.
 With the AppImage, keep the file where it is: the menu runs it from there.
 
-In **Dolphin** (KDE's file manager), Settings, **A DA Drive menu in Dolphin**, adds **DA
-Drive** to the right-click menu: **Show in DA Drive** as in Nemo, and **Is it synced?**, which
-says in a notification what DA Drive knows of the item and why. Dolphin has no way to show
-the entries only in sync folders, so they are on every file and folder on this computer; on
-one outside your sync folders, DA Drive says it has nothing to say about it. Marks on
-Dolphin's own icons are not built yet. The switch writes one file
-(`~/.local/share/kio/servicemenus/dadrive.desktop`), which turning it off removes.
+In **Dolphin** (KDE's file manager), Settings, **Marks and a DA Drive menu in Dolphin**, puts
+the same marks on the items of your sync folders, and adds **DA Drive** to the right-click
+menu: **Show in DA Drive** as in Nemo, and **Is it synced?**, which says in a notification
+what DA Drive knows of the item and why. Dolphin has no way to show the menu only in sync
+folders, so it is on every file and folder on this computer; on one outside your sync
+folders, DA Drive says it has nothing to say about it.
+
+Dolphin's marks come from a small compiled plugin, which never makes Dolphin wait either. It
+needs KDE Plasma 6 with Qt 6.8 or later; elsewhere the switch adds the menu only, and says
+why. The plugin goes in your own Qt plugin folder, and Plasma has to be told of that folder
+when you log in, so **the marks show from your next login**. The switch writes:
+
+- the menu: `~/.local/share/kio/servicemenus/dadrive.desktop`;
+- the plugin: `~/.local/lib/qt6/plugins/kf6/overlayicon/dadrive_overlay.so`;
+- a script Plasma runs at login, which adds that folder to `QT_PLUGIN_PATH` for your session:
+  `~/.config/plasma-workspace/env/dadrive-qt-plugins.sh`;
+- the marks' five icons, beside DA Drive's own data (`~/.local/share/dadrive/emblems`).
+
+Turning it off removes the first three; the session keeps the plugin folder on its path until
+you log out.
 
 The same answer is there on the command line: `dadrive state <path>` prints what DA Drive
 knows of a file or folder, and why (with `--notify`, in a notification too). It asks the
@@ -490,7 +503,7 @@ running DA Drive and gives up after a few seconds.
 
 ### Settings
 
-- **Marks and a DA Drive menu in Nemo**, **A DA Drive menu in Dolphin**: see
+- **Marks and a DA Drive menu in Nemo**, and **in Dolphin**: see
   [marks in your file manager](#marks-in-your-file-manager).
 - **Many removals at once**: how many files may be removed or replaced in one sync folder, and
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
@@ -1200,8 +1213,8 @@ Drive's early days that were never signed (names before 2021, folder hash keys b
 account shows none, and neither did either of the accounts DA Drive was tested on, once DA
 Drive accepted folders signed the way Proton's older apps signed them.
 
-Other things not built yet: thumbnails, sharing, marks on Dolphin's icons and marks and menus
-in other file managers, a drive with files on demand (these three are planned in
+Other things not built yet: thumbnails, sharing, marks and menus in file managers other than
+Nemo and Dolphin, a drive with files on demand (these three are planned in
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
 
@@ -1359,7 +1372,14 @@ to anyone.
   times) its native code already gives.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
-  the trusted-key provider and the network rule.
+  the trusted-key provider and the network rule; and the file managers' parts: Nemo's
+  extension (Python) and Dolphin's plugin (C++, the one compiled part outside .NET and Rust).
+- **Dolphin's plugin** is built in a container (podman) of Debian 13, its image pinned by
+  digest and its packages by version and by a date of Debian's snapshot archive, fetched over
+  HTTPS only, then compiled without network. It is built against Qt 6.8 and KDE Frameworks
+  6.13, so that it loads in any Plasma 6 with Qt 6.8 or later, and its tests (a small host
+  that loads it as Dolphin does, against a stand-in service) run before it goes into the
+  AppImage.
 - **Tests:** the file layer, the engine on top of it, the vault, the service with the stand-in
   Drive and its attack tests, and the app's screens. Every change has to pass all of them on
   ext4 and on btrfs before it is merged.
