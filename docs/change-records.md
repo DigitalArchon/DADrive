@@ -125,12 +125,19 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   held items are rechecked), and the engine takes it up through every check. It stays on a
   saved list until the gate has seen the item pass (or held it again), and is passed on again
   every five minutes and at start until then. It is given up only after it was put before
-  the engine twelve times and an hour has passed since the first: a go in which the Drive
-  could not be asked about the item is not counted, so an hour offline, a fetch that fails,
-  or a stop before the next poll does not lose it. One go at passing on has two minutes and
-  asks the Drive about each item in turn; a list too long for that is passed on over several
-  goes, each beginning with the items not yet tried and following the one before at once, and
-  only one go runs at a time, however many were asked for. A change made on this computer's own Drive
+  the engine twelve times (or the Drive answered for it twelve times with something that could
+  not be used) and an hour has passed since the first: a go in which the Drive could not be
+  asked about the item is not counted, so an hour offline, a fetch that fails, or a stop
+  before the next poll does not lose it. An item the Drive says is not there any more is
+  taken off the list, and is not passed on as removed: whether it was removed is for the
+  change feed to say, where that removal is held like any other. One go at passing on has two
+  minutes and asks the Drive about each item in turn, those asked about longest ago first; a
+  list too long for that is passed on over several goes, the next following at once only when
+  a go's time ran out after the Drive had answered for something (never because an item is
+  still waiting: an item that could not be fetched, beside one not yet taken up, started go
+  after go without a pause). Only one go runs at a time, however many were asked for. A go is
+  the service's own: an Accept waits up to five seconds for it and answers, and the go goes on
+  when the app stops waiting. A change made on this computer's own Drive
   page that the change feed told of before it was recorded (and that was held for that
   moment) is put on the same list when it is recorded.
 - **A newly held change** has the other computers' records read again some seconds later (twice

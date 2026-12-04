@@ -71,6 +71,13 @@ public sealed class HeaderNameOnDrivePageTests : EncryptedFolderSyncBase
         Assert.Contains(Marks, (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(inBelow.Id, other, Ct))).Message, StringComparison.Ordinal);
         Assert.Empty(await a.ListDriveAsync(other, Ct));
 
+        // Nor is a folder made there in the web app with such a file at its top: moved out, the folder would be one
+        // that looks encrypted, inside a plain one.
+        var webFolder = ServerCrypto.PlantFolder(A.Proton.Drive, below, "From the web", key, FakeProton.Email, out _);
+        ServerCrypto.PlantFile(A.Proton.Drive, webFolder.Id, FolderHeader.FileName, Encoding.UTF8.GetBytes("not a header"), key, FakeProton.Email);
+        Assert.Contains("This folder holds a file called", (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(webFolder.Id, other, Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(await a.ListDriveAsync(other, Ct));
+
         // And one in the Drive's trash that was in a plain folder is not put back there. (The real header of an
         // encrypted folder, trashed in the web app, is: that is how the folder is put right.)
         planted.State = FakeDrive.LinkState.Trashed;

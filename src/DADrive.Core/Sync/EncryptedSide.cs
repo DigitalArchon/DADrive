@@ -12,15 +12,17 @@ namespace DADrive.Core.Sync;
 /// </summary>
 /// <param name="Raw">Proton's client as it is, below DA Drive's encryption.</param>
 /// <param name="SilenceLimit">How long the Drive may send nothing at all before a file's start is no longer waited for; a minute if not given.</param>
-/// <param name="SinceContentArrived">How long ago file content last arrived from the Drive, for any file; null where that cannot be told.</param>
-internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Key, TimeSpan? SilenceLimit = null, Func<TimeSpan?>? SinceContentArrived = null)
+internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Key, TimeSpan? SilenceLimit = null)
 {
+    /// <summary>When content last arrived for this comparison's own requests: for no other work of the account's.</summary>
+    internal Backend.ArrivalWatch Arrivals { get; } = new();
+
     /// <summary>How many files are compared with the Drive's at once.</summary>
     public const int ComparedAtOnce = 4;
 
     /// <summary>
     /// How long the start of a file has been waited for in vain: since it was asked for, or since content last
-    /// arrived from the Drive for any file, whichever is the shorter. Not the time since it was asked for alone.
+    /// arrived from the Drive for any file of this comparison, whichever is the shorter. Not the time since it was asked for alone.
     /// Proton hands out nothing of a file before a whole block of it has come (up to 4 MiB), and several files are
     /// asked for at once: on a slow line a file's start takes minutes while its block arrives byte by byte, and one
     /// behind others has not even been sent for. Measured by a deadline, every large file of an encrypted folder was
@@ -31,7 +33,33 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
     {
         var asked = System.Diagnostics.Stopwatch.GetElapsedTime(askedAt);
 
-        return SinceContentArrived?.Invoke() is { } silent && silent < asked ? silent : asked;
+        var silent = Arrivals.Since;
+
+        return silent < asked ? silent : asked;
+    }
+
+    /// <summary>
+    /// Whether the two can be compared at all, which needs the Drive to be asked: whether the Drive's file has a SHA-1
+    /// and the plain size of the file here. Where not, they are not the same, and nothing is asked.
+    /// </summary>
+    internal static bool Comparable(NodeInfo<string> stored, NodeInfo<long> mine) => Digest(stored, mine) is not null;
+
+    private static byte[]? Digest(NodeInfo<string> stored, NodeInfo<long> mine)
+    {
+        if (stored.Sha1Digest is not { Length: 40 } digest
+            || !ContentFormat.TryPlainSize(stored.Size, out var plainSize) || plainSize != mine.Size)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Convert.FromHexString(digest);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -47,18 +75,7 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
     /// <param name="mine">The file here as the sync folder's listing has it.</param>
     public async Task<bool?> IsSameAsync(NodeInfo<string> stored, string path, NodeInfo<long> mine, CancellationToken cancellationToken)
     {
-        if (stored.Sha1Digest is not { Length: 40 } digest
-            || !ContentFormat.TryPlainSize(stored.Size, out var plainSize) || plainSize != mine.Size)
-        {
-            return false;
-        }
-
-        byte[] expected;
-        try
-        {
-            expected = Convert.FromHexString(digest);
-        }
-        catch (FormatException)
+        if (Digest(stored, mine) is not { } expected)
         {
             return false;
         }
@@ -111,6 +128,8 @@ internal sealed record EncryptedSide(IFileSystemClient<string> Raw, FolderKey Ke
         var silence = WatchForSilenceAsync();
         try
         {
+            // What comes for this request is noted in this comparison's watch.
+            using var watching = Arrivals.Watching();
             var source = await Raw.OpenFileForReadingAsync(stored, enough.Token).ConfigureAwait(false);
             await using (source.ConfigureAwait(false))
             {

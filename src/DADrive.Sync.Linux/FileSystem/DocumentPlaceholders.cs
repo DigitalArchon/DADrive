@@ -26,9 +26,6 @@ public static class DocumentPlaceholders
     /// </summary>
     public const string HoldsContentRefusal = "The Drive now calls this file a Proton Doc or Sheet, but it holds content here: it keeps its name on this computer and is left as it is";
 
-    /// <summary>Whether a file of this size can be a placeholder: empty, or holding the line and nothing else.</summary>
-    public static bool HasPlaceholderSize(long size) => size == 0 || size == System.Text.Encoding.UTF8.GetByteCount(Note);
-
     /// <summary>Whether a file name is one the engine gives a document's placeholder.</summary>
     public static bool HasEnding(string name) =>
         name.EndsWith(DocEnding, StringComparison.OrdinalIgnoreCase) || name.EndsWith(SheetEnding, StringComparison.OrdinalIgnoreCase);

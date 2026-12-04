@@ -269,14 +269,14 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How every report of a folder no longer being watched begins.</summary>
     private const string WatchingStoppedPrefix = "Changes in this folder are not being noticed";
 
-    /// <summary>How long after the start the change journal's old history is first dropped. Shorter in tests.</summary>
-    internal static TimeSpan JournalPruneDelay { get; set; } = TimeSpan.FromMinutes(5);
+    /// <summary>How long after the start the change journal's old history is first dropped. Shorter in tests (set before the start).</summary>
+    internal TimeSpan JournalPruneDelay { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>How many times one of the service's own files is read before a read error is taken as lasting.</summary>
     private const int ReadAttempts = 3;
 
-    /// <summary>How long between those reads.</summary>
-    internal static TimeSpan ReadRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+    /// <summary>How long between those reads. Set before the start.</summary>
+    internal TimeSpan ReadRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>How often held Drive items are read again, while there are any.</summary>
     internal static TimeSpan RecheckInterval { get; set; } = TimeSpan.FromHours(1);
@@ -2148,43 +2148,46 @@ public sealed partial class DADriveService : IAsyncDisposable
         // comparison of texts.
         static bool Overlap(string one, string other) =>
             IsSameOrInside(one, other) || IsSameOrInside(other, one) || IsInsideByIdentity(one, other) || IsInsideByIdentity(other, one);
+    }
 
-        // Whether a folder is the other, or lies in it, going up from it folder by folder and asking each what it is.
-        // Up means the folder each one is really in ("..", which the kernel resolves from where the folder is), not
-        // the path's text shortened by a name: for a link that leads into another sync folder ("~/Docs" to
-        // "/data/Sync/Docs"), the text's parents are the link's, and none of them is the folder the target lies in.
-        static bool IsInsideByIdentity(string inner, string outer)
+    /// <summary>
+    /// Whether a folder is the other, or lies in it, going up from it folder by folder and asking each what it is.
+    /// Up means the folder each one is really in ("..", which the kernel resolves from where the folder is), not the
+    /// path's text shortened by a name: for a link that leads into another sync folder ("~/Docs" to
+    /// "/data/Sync/Docs"), the text's parents are the link's, and none of them is the folder the target lies in.
+    /// Touches the disk: not under the lock, and not without a limit where a folder may be on a share.
+    /// </summary>
+    private static bool IsInsideByIdentity(string inner, string outer)
+    {
+        if (!LinuxRootInspector.TryIdentify(outer, out var target))
         {
-            if (!LinuxRootInspector.TryIdentify(outer, out var target))
+            return false;
+        }
+
+        var at = Path.TrimEndingDirectorySeparator(inner);
+        (long Folder, ulong FileSystem)? below = null;
+        for (var depth = 0; depth < 200; depth++, at += "/..")
+        {
+            if (!LinuxRootInspector.TryIdentify(at, out var here))
             {
                 return false;
             }
 
-            var at = Path.TrimEndingDirectorySeparator(inner);
-            (long Folder, ulong FileSystem)? below = null;
-            for (var depth = 0; depth < 200; depth++, at += "/..")
+            if (here.FolderId == target.FolderId && here.FileSystemId == target.FileSystemId)
             {
-                if (!LinuxRootInspector.TryIdentify(at, out var here))
-                {
-                    return false;
-                }
-
-                if (here.FolderId == target.FolderId && here.FileSystemId == target.FileSystemId)
-                {
-                    return true;
-                }
-
-                // The top: the folder above it is itself.
-                if (below == (here.FolderId, here.FileSystemId))
-                {
-                    return false;
-                }
-
-                below = (here.FolderId, here.FileSystemId);
+                return true;
             }
 
-            return false;
+            // The top: the folder above it is itself.
+            if (below == (here.FolderId, here.FileSystemId))
+            {
+                return false;
+            }
+
+            below = (here.FolderId, here.FileSystemId);
         }
+
+        return false;
     }
 
     private IDriveBrowser Browser()

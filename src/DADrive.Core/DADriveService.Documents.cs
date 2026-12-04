@@ -40,24 +40,35 @@ public sealed partial class DADriveService
         }
 
         var full = Path.GetFullPath(path);
-        FolderSync? engine = null;
-        var inFolder = false;
+        List<(int Id, string LocalPath)> folders;
         lock (_lock)
         {
-            foreach (var folder in _folders.Folders)
-            {
-                var root = Path.TrimEndingDirectorySeparator(folder.LocalPath) + Path.DirectorySeparatorChar;
-                if (full.StartsWith(root, StringComparison.Ordinal))
-                {
-                    inFolder = true;
-                    engine = _engines.GetValueOrDefault(folder.Id);
-
-                    break;
-                }
-            }
+            folders = [.. _folders.Folders.Select(folder => (folder.Id, folder.LocalPath))];
         }
 
-        if (!inFolder)
+        // Which sync folder the file lies in, by what its folders are, going up from the one it is in: not by how its
+        // path is written. A path through a link, or a sync folder added under another spelling of its path, is told
+        // right; a folder of another file system mounted in a sync folder is in none.
+        int? inFolder;
+        try
+        {
+            inFolder = await Task.Run(
+                    () => Path.GetDirectoryName(full) is { } directory ? folders.FirstOrDefault(folder => IsInsideByIdentity(directory, folder.LocalPath)) is { LocalPath: not null } found ? found.Id : (int?)null : null,
+                    CancellationToken.None)
+                .WaitAsync(PathLookupLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new ServiceException("DA Drive could not find out in time which sync folder that file is in. Try again in a moment.");
+        }
+
+        FolderSync? engine;
+        lock (_lock)
+        {
+            engine = inFolder is { } id ? _engines.GetValueOrDefault(id) : null;
+        }
+
+        if (inFolder is null)
         {
             throw new ServiceException("That file is not in one of DA Drive's sync folders, so DA Drive does not know which document it stands for. Open the document from the Drive page, or in Proton's web app.");
         }

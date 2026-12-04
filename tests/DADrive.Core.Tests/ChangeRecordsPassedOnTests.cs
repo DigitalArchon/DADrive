@@ -121,3 +121,87 @@ public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
         Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
     }
 }
+
+/// <summary>
+/// Goes at passing accepted changes on: the go is the service's, and goes on when the app stops waiting for its
+/// request; and an item that is no longer on the Drive is let go of, not asked about at every go.
+/// </summary>
+public sealed class ChangeRecordsReleaseGoTests : ChangeRecordsSyncBase
+{
+    // A go has a second, and an Accept waits a fifth of one for it. No regular go meanwhile (that is every five minutes).
+    private protected override Sync.RecordsTimings Timings => Quick with { ReleaseLimit = TimeSpan.FromSeconds(1), AcceptWait = TimeSpan.FromMilliseconds(200) };
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task An_accept_the_app_stops_waiting_for_goes_on_until_the_whole_list_is_passed_on()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        using var key = A.Proton.UnlockedAddressKey();
+        var planted = Enumerable.Range(0, 12)
+            .Select(i => ServerCrypto.PlantFile(Server, remote, $"scan {i:00}.pdf", Encoding.UTF8.GetBytes($"scan {i}"), key, FakeProton.Email))
+            .ToList();
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 12, "all twelve held");
+        var links = planted.Select(p => "/links/" + p.Id).ToList();
+        A.Proton.DelayFor = path => links.Any(link => path.EndsWith(link, StringComparison.Ordinal)) ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
+
+        // The app gives up on its request (here at once). The go ran on the request's own token: it ended there,
+        // counted nothing, and no go followed it; the rest waited for the regular go, five minutes on.
+        using var gaveUp = new CancellationTokenSource();
+        var accepting = a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], gaveUp.Token);
+        await gaveUp.CancelAsync();
+        try
+        {
+            await accepting;
+        }
+        catch (OperationCanceledException)
+        {
+            // What the app sees: it stopped waiting. The changes were accepted all the same.
+        }
+
+        await A.WaitUntilAsync(
+            () => Directory.EnumerateFiles(local, "scan *").Count() == 12,
+            () => "all twelve on this computer; there are: " + string.Join(", ", Directory.EnumerateFiles(local, "scan *").Select(Path.GetFileName).Order()));
+        Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task An_accepted_item_no_longer_on_the_Drive_is_let_go_of_and_not_asked_about_at_every_go()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        using var key = A.Proton.UnlockedAddressKey();
+        var gone = ServerCrypto.PlantFile(Server, remote, "gone.pdf", Encoding.UTF8.GetBytes("gone"), key, FakeProton.Email);
+        ServerCrypto.PlantFile(Server, remote, "kept.pdf", Encoding.UTF8.GetBytes("kept"), key, FakeProton.Email);
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 2, "both held");
+
+        // Deleted for good in the web app after it was held: Proton answers "not found" for it, with an error status.
+        var asked = 0;
+        A.Proton.DelayFor = path =>
+        {
+            if (path.EndsWith("/links/" + gone.Id, StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref asked);
+            }
+
+            return TimeSpan.Zero;
+        };
+        Server.SaidGone.Add(gone.Id);
+
+        // Both accepted. Such an item was never passed on and never counted, and every go that passed anything else on
+        // was followed by another at once, each asking about every item.
+        Assert.Equal(2, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "kept.pdf")), "the other one on this computer");
+
+        // Another change accepted later is another go: the gone item is not in it.
+        ServerCrypto.PlantFile(Server, remote, "later.pdf", Encoding.UTF8.GetBytes("later"), key, FakeProton.Email);
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "the later one held");
+        Assert.Equal(1, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "later.pdf")), "the later one on this computer");
+
+        Assert.Equal(1, Volatile.Read(ref asked));
+        Assert.False(File.Exists(Path.Combine(local, "gone.pdf")));
+        Assert.Empty(A.Proton.Unexpected);
+    }
+}

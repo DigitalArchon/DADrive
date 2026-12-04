@@ -42,7 +42,12 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
 
         // The folder taken off the list and added again over the same files: the placeholder and its document are
         // one item still. No second file for the placeholder appears on either side.
+        // One of them as builds before the line made it (empty, and writable): the same item too.
         await service.RemoveFolderAsync(folder.Id, Ct);
+        var sheetWritten = File.GetLastWriteTimeUtc(sheetPlaceholder);
+        File.SetUnixFileMode(sheetPlaceholder, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        await File.WriteAllBytesAsync(sheetPlaceholder, [], Ct);
+        File.SetLastWriteTimeUtc(sheetPlaceholder, sheetWritten);
         await service.AddFolderAsync(local, remote, "Sync", Ct);
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after adding again.txt"), "an ordinary file");
         await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "after adding again.txt"), "a file uploaded after the folder was added again");
@@ -109,6 +114,12 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         var address = await service.DocumentAddressOfPathAsync(renamed, Ct);
         Assert.Matches("^https://docs\\.proton\\.me/doc\\?type=doc&mode=open&volumeId=[A-Za-z0-9_=-]+&linkId=" + System.Text.RegularExpressions.Regex.Escape(doc.Id) + "$", address);
         Assert.Equal(address, await service.DocumentAddressAsync(doc.Id, Ct));
+
+        // Through a link to the sync folder, it is the same file, and the same document: which sync folder a file is
+        // in is told by what its folders are, not by how its path is written.
+        var link = Drive.Folder.Combine("Link to the sync folder");
+        Directory.CreateSymbolicLink(link, local);
+        Assert.Equal(address, await service.DocumentAddressOfPathAsync(Path.Combine(link, "Plan.protondoc"), Ct));
         Assert.Contains("type=sheet&", await service.DocumentAddressOfPathAsync(sheetPlaceholder, Ct), StringComparison.Ordinal);
 
         // The Drive page lists a folder in pages, and that listing marks each document as what it is: the mark is
@@ -193,6 +204,34 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
     }
 
     [Fact]
+    public async Task A_folder_download_fetches_the_content_of_a_file_that_only_looks_like_a_document()
+    {
+        // A file of the user's named like a placeholder, made where this computer has never seen its signed details
+        // (an old upload), and listed as empty: by its look, a document. The Drive does not call it one.
+        string remote;
+        byte[] content;
+        using (var web = new ProtonDriveHarness(Drive.Proton))
+        {
+            await using var maker = await web.StartServiceAsync();
+            remote = await maker.CreateDriveFolderAsync(maker.DriveRoot()!, "Notes", Ct);
+            (var id, content) = await UploadAsync(maker, remote, "Looks like one.protondoc", blocks: 1);
+            var file = Server.Find(id)!;
+            file.Active!.XAttr = null;
+            file.Active.EncryptedSize = 0;
+            Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        }
+
+        await using var service = await Drive.StartServiceAsync();
+        var downloads = Directory.CreateDirectory(Drive.Folder.Combine("Downloads")).FullName;
+        var download = service.StartDownloadFolder(remote, "Notes", downloads);
+        await Drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == download).Status is ActivityStatus.Done or ActivityStatus.Failed, "the folder download");
+        Assert.Equal((ActivityStatus.Done, (string?)null), (service.GetState().Transfers.Single(t => t.Id == download).Status, service.GetState().Transfers.Single(t => t.Id == download).Error));
+
+        // Its content, not a placeholder's line in its place.
+        Assert.Equal(content, await File.ReadAllBytesAsync(Path.Combine(downloads, "Notes", "Looks like one.protondoc"), Ct));
+    }
+
+    [Fact]
     public void An_address_is_made_only_from_the_two_kinds_and_from_ids_that_are_ids()
     {
         Assert.Equal("https://docs.proton.me/doc?type=doc&mode=open&volumeId=vol-1_A==&linkId=lnk9", ProtonDocuments.Address("doc", "vol-1_A==", "lnk9"));
@@ -203,6 +242,8 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Null(ProtonDocuments.Address("doc", "v", "l#frag"));
         Assert.Null(ProtonDocuments.Address("doc", "v", string.Empty));
         Assert.Null(ProtonDocuments.Address("doc", "v", "l@evil.example"));
+        Assert.Null(ProtonDocuments.Address("doc", "v", "l\n"));
+        Assert.Null(ProtonDocuments.Address("doc", "v\n", "l"));
 
         // On the Drive page a document is marked by its look: the ending, and a size of nothing or not known (a real
         // document has no signed details, so its size is not known; seen on a real account).

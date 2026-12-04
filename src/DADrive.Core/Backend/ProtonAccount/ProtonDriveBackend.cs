@@ -149,7 +149,6 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         return node is Proton.Drive.Sdk.Nodes.FileNode file ? ProtonDocuments.KindOf(file.MediaType) : null;
     }
 
-    public TimeSpan? SinceContentArrived => _api.Arrivals.Since;
 
     public string? ConnectionProblem { get; private set; }
 
@@ -184,10 +183,20 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         {
             try
             {
-                var response = await links.GetLinkAsync(ShareId, item.Id, cancellationToken).ConfigureAwait(false);
-                if (response.Link is null || response.Code == ResponseCode.DoesNotExist)
+                // Read for its code: Proton says "not found" with an error status, which the client otherwise throws as
+                // an exception of its own, and an item gone from the Drive stayed on the list for good.
+                var response = await links.GetLinkAsync(ShareId, item.Id, cancellationToken).Safe().ConfigureAwait(false);
+                if (response.Code == ResponseCode.DoesNotExist)
                 {
                     _api.HeldItems.Passed(item.Id);
+
+                    continue;
+                }
+
+                if (response.Link is not { } link || !string.Equals(link.Id, item.Id, StringComparison.Ordinal))
+                {
+                    // Tried again at the next round.
+                    _logger.LogInformation("A held item was answered for with code {Code} and no item of its own", (int)response.Code);
 
                     continue;
                 }
@@ -197,7 +206,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                     Id = "dadrive-recheck-" + item.Id,
                     Type = EventType.UpdateMetadata,
                     CreateTime = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    Link = response.Link,
+                    Link = link,
                     ContextShareId = ShareId,
                 });
             }
@@ -281,40 +290,71 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// Puts each item, as it is now (or as gone), in the change feed's next answer, as the held items' recheck does: the
     /// engines then take it up like any change, through every check.
     /// </summary>
-    public async Task<IReadOnlyList<string>> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
+    public async Task<ReleaseResult> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
     {
         if (items.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
         {
-            return [];
+            return ReleaseResult.Nothing;
         }
 
         var links = _api.Services.GetRequiredService<ILinkApiClient>();
         var now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var events = new List<EventListItem>();
+        List<string> asked = [], tried = [], gone = [];
+        var cutShort = false;
         foreach (var (id, removed) in items)
         {
+            asked.Add(id);
             Link? link = null;
             if (!removed)
             {
+                LinkResponse response;
                 try
                 {
-                    var response = await links.GetLinkAsync(ShareId, id, cancellationToken).ConfigureAwait(false);
-                    link = response.Code == ResponseCode.DoesNotExist ? null : response.Link;
+                    // Read for its code: Proton says "not found" with an error status, which the client otherwise
+                    // throws as an exception of its own, and such an item was tried again for ever.
+                    response = await links.GetLinkAsync(ShareId, id, cancellationToken).Safe().ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
                     // The time for this go is up (or the service is stopping): what was fetched so far is passed on
                     // all the same, and the rest waits for the next go. Thrown away whole, a list too long for one
                     // go was fetched from its start again every time and never reached an engine.
+                    cutShort = true;
+
                     break;
                 }
                 catch (Exception ex)
                 {
-                    // Taken up when the item next changes, or at the next listing of its folder.
+                    // Proton could not be reached: not a try. Taken up at the next go.
                     _logger.LogInformation("An item could not be fetched to be passed on: {ExceptionType}", ex.GetType().Name);
 
                     continue;
                 }
+
+                if (response.Code == ResponseCode.DoesNotExist)
+                {
+                    // Not passed on as removed: that would remove it here on the server's word alone, past the hold
+                    // that removals the other computers did not record are under. If it is removed, the change feed
+                    // says so, and that is held like any removal.
+                    gone.Add(id);
+
+                    continue;
+                }
+
+                tried.Add(id);
+                if (response.Link is not { } answered || !string.Equals(answered.Id, id, StringComparison.Ordinal))
+                {
+                    _logger.LogInformation("An item to be passed on was answered for with code {Code} and no item of its own", (int)response.Code);
+
+                    continue;
+                }
+
+                link = answered;
+            }
+            else
+            {
+                tried.Add(id);
             }
 
             events.Add(new EventListItem
@@ -329,7 +369,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
         feed.Recheck(VolumeId, events);
 
-        return [.. events.Select(e => e.Link!.Id)];
+        return new ReleaseResult(asked, tried, gone, cutShort);
     }
 
     private async Task<IFileSystemClient<string>> BrowserClientAsync(CancellationToken cancellationToken)

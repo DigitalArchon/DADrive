@@ -360,7 +360,7 @@ internal sealed class Adoption
 
                         Task<bool?> AskAsync(NodeInfo<string> stored)
                         {
-                            asked = true;
+                            asked = EncryptedSide.Comparable(stored, pair.Mine);
 
                             return encrypted.IsSameAsync(stored, pair.Path, pair.Mine, stop);
                         }
@@ -503,13 +503,21 @@ internal sealed class Adoption
         public string[][]? OnDrive { get; set; }
     }
 
-    /// <summary>Whether a local file is a document's placeholder as DA Drive made it: the ending, and exactly the line it is given.</summary>
+    /// <summary>
+    /// Whether a local file is a document's placeholder as DA Drive made it: the ending, and exactly the line it is
+    /// given; or empty, as builds before the line made it (and as nothing of a file's content is, to be lost).
+    /// </summary>
     private static bool IsDocumentPlaceholder(string path, NodeInfo<long> file)
     {
         var note = System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note);
-        if (!DocumentPlaceholders.HasEnding(file.Name) || file.Size != note.Length)
+        if (!DocumentPlaceholders.HasEnding(file.Name) || (file.Size != note.Length && file.Size != 0))
         {
             return false;
+        }
+
+        if (file.Size == 0)
+        {
+            return true;
         }
 
         try

@@ -78,7 +78,7 @@ public sealed partial class DADriveService
 
     /// <summary>Other computers' record files in a format newer than this version reads. Under the lock.</summary>
     private readonly HashSet<string> _recordsNewer = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (int Answered, long Since)> _releaseAttempts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Answered, long Since, long LastAsked)> _releaseAttempts = new(StringComparer.Ordinal);
     private readonly Lock _recordsSaveOrder = new();
     private long _recordsSaveAsked;
     private long _recordsSaveDone;
@@ -214,7 +214,7 @@ public sealed partial class DADriveService
             throw new ServiceException("That change is no longer held as it was shown. Look at the list again.");
         }
 
-        await ReleasePendingAsync(records, cancellationToken).ConfigureAwait(false);
+        await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         OnChanged();
     }
 
@@ -224,7 +224,7 @@ public sealed partial class DADriveService
     {
         var records = _records ?? throw new ServiceException("Change records are off");
         var accepted = shown.Count(change => records.Accept(IdKey.Of(change.Id), change.Token) is not null);
-        await ReleasePendingAsync(records, cancellationToken).ConfigureAwait(false);
+        await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         OnChanged();
 
         return accepted;
@@ -979,7 +979,7 @@ public sealed partial class DADriveService
 
         if (records.TakeVouched().Count > 0)
         {
-            await ReleasePendingAsync(records, cancellationToken).ConfigureAwait(false);
+            await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         }
 
         OnChanged();
@@ -1226,7 +1226,12 @@ public sealed partial class DADriveService
     /// Each stays waiting until an engine has been shown the item again; one that cannot be passed on for long is given
     /// up (its next change, or the next listing of its folder, takes it up).
     /// </summary>
-    private async Task ReleasePendingAsync(ChangeRecords records, CancellationToken cancellationToken)
+    /// <param name="waitAtMost">
+    /// How long the caller waits for the first go; null for as long as it takes. The go is the service's, not the
+    /// caller's: run on the caller's token, a request the app gave up on ended it part-way, uncounted and with no go
+    /// after it, while the user was told the service had not answered.
+    /// </param>
+    private async Task ReleasePendingAsync(ChangeRecords records, CancellationToken cancellationToken, TimeSpan? waitAtMost = null)
     {
         // One go at a time. A go asked for while one is under way is made right after it, once, however often it was
         // asked for: each item recorded after a move of many asked for its own go over the whole list, all at once.
@@ -1242,58 +1247,61 @@ public sealed partial class DADriveService
             _releasing = true;
         }
 
-        // The caller waits for this one go. What follows (a list too long for one go, a go asked for meanwhile) goes
-        // on without it: a request of the user's is not kept waiting for go after go.
-        bool again;
-        try
-        {
-            again = await ReleaseOnceAsync(records, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            EndReleasing();
-            throw;
-        }
-
-        if (!GoesOn(again))
-        {
-            return;
-        }
-
+        // The caller waits for the first go at most. What follows (a list too long for one go, a go asked for
+        // meanwhile) goes on without it: a request of the user's is not kept waiting for go after go.
+        var firstGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = Task.Run(async () =>
         {
             try
             {
-                while (GoesOn(await ReleaseOnceAsync(records, _stopping.Token).ConfigureAwait(false)))
+                var moreToTry = await ReleaseOnceAsync(records, _stopping.Token).ConfigureAwait(false);
+                firstGo.TrySetResult();
+                for (var next = NextGo(moreToTry); next is not null; next = NextGo(moreToTry))
                 {
+                    moreToTry = await ReleaseOnceAsync(next, _stopping.Token).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
             {
-                // Stopping, or the Drive could not be asked: what is left is passed on at the next regular go.
+                // Stopping, or something no go could have foreseen: what is left is passed on at the next regular go.
                 EndReleasing();
                 if (ex is not OperationCanceledException)
                 {
                     _logger.LogInformation("Held changes could not all be passed on: {ExceptionType}", ex.GetType().Name);
                 }
             }
+            finally
+            {
+                firstGo.TrySetResult();
+            }
         });
 
-        bool GoesOn(bool moreToTry)
+        try
+        {
+            await (waitAtMost is { } most ? firstGo.Task.WaitAsync(most, cancellationToken) : firstGo.Task.WaitAsync(cancellationToken)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Goes on by itself; the state says what is still waiting.
+        }
+
+        // The next go: of the change records in use now (they may have been turned off and on meanwhile), where this
+        // one ended part-way or one was asked for while it ran. Null when there is none: the gate is open again.
+        ChangeRecords? NextGo(bool moreToTry)
         {
             lock (_releaseGate)
             {
-                if ((moreToTry || _releaseWantedAgain) && records == _records)
+                if ((moreToTry || _releaseWantedAgain) && _records is { } now)
                 {
                     _releaseWantedAgain = false;
 
-                    return true;
+                    return now;
                 }
 
                 _releasing = false;
                 _releaseWantedAgain = false;
 
-                return false;
+                return null;
             }
         }
 
@@ -1302,7 +1310,6 @@ public sealed partial class DADriveService
             lock (_releaseGate)
             {
                 _releasing = false;
-                _releaseWantedAgain = false;
             }
         }
     }
@@ -1311,17 +1318,24 @@ public sealed partial class DADriveService
     private bool _releasing;
     private bool _releaseWantedAgain;
 
-    /// <returns>Whether this go passed something on and its time ended before it had got to every item: the next go follows at once.</returns>
+    /// <returns>
+    /// Whether the next go is to follow at once: only where this one's time ran out part-way after the Drive had
+    /// answered for something, a list too long for one go. Not because some item is still to be passed on: one the
+    /// Drive cannot be asked about, beside one already passed on and not yet taken up, started go after go without a
+    /// pause, each asking the Drive about every item.
+    /// </returns>
     private async Task<bool> ReleaseOnceAsync(ChangeRecords records, CancellationToken cancellationToken)
     {
-        // Those tried least first: where a go ends before the end of a long list, the next begins with what it left.
+        // Those asked about longest ago first, and those never asked about before them: where a go ends before the end
+        // of a long list, the next begins with what it left, and an item the Drive keeps silent about cannot take
+        // every go's time from the rest.
         IReadOnlyList<(string Id, bool Removed)> pending;
         lock (_lock)
         {
-            pending = [.. records.PendingReleases.OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.Answered : 0)];
+            pending = [.. records.PendingReleases.OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.LastAsked : 0)];
         }
 
-        var passedOn = await ReleaseAsync(pending, cancellationToken).ConfigureAwait(false);
+        var result = await ReleaseAsync(pending, cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
             foreach (var gone in _releaseAttempts.Keys.Except(pending.Select(p => p.Id)).ToList())
@@ -1329,45 +1343,63 @@ public sealed partial class DADriveService
                 _releaseAttempts.Remove(gone);
             }
 
-            // Only what was put before the engines counts as tried: an item the Drive could not be asked about was not.
-            foreach (var id in passedOn)
+            var now = Stopwatch.GetTimestamp();
+            foreach (var id in result.Asked)
             {
-                var (attempts, since) = _releaseAttempts.TryGetValue(id, out var tried) ? tried : (0, Stopwatch.GetTimestamp());
-                _releaseAttempts[id] = (++attempts, since);
-                if (attempts > ReleaseAttemptsAtMost && Stopwatch.GetElapsedTime(since) > ReleaseTriedFor)
+                var (answered, since, _) = _releaseAttempts.TryGetValue(id, out var tried) ? tried : (0, 0L, 0L);
+                _releaseAttempts[id] = (answered, since, now);
+            }
+
+            // Not on the Drive any more: nothing to pass on.
+            foreach (var id in result.Gone)
+            {
+                records.ForgetRelease(id);
+                _releaseAttempts.Remove(id);
+            }
+
+            // Only what the Drive answered for counts as tried: an item the Drive could not be asked about was not.
+            foreach (var id in result.Tried)
+            {
+                var (answered, since, lastAsked) = _releaseAttempts.TryGetValue(id, out var tried) ? tried : (0, 0L, now);
+                if (answered++ == 0)
+                {
+                    since = now;
+                }
+
+                _releaseAttempts[id] = (answered, since, lastAsked);
+                if (answered > ReleaseAttemptsAtMost && Stopwatch.GetElapsedTime(since) > ReleaseTriedFor)
                 {
                     records.ForgetRelease(id);
                     _releaseAttempts.Remove(id);
                 }
             }
 
-            return passedOn.Count > 0 && pending.Any(item => !_releaseAttempts.ContainsKey(item.Id));
+            return result.CutShort && result.Tried.Count > 0;
         }
     }
 
-    /// <returns>The items that were put before the engines again; none where the Drive could not be reached.</returns>
-    private async Task<IReadOnlyList<string>> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
+    private async Task<ReleaseResult> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
     {
         if (items.Count == 0 || _backend is not { } backend)
         {
-            return [];
+            return ReleaseResult.Nothing;
         }
 
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(RecordsTiming.ReleaseLimit);
-            var passedOn = await backend.ReleaseAsync(items, limit.Token).ConfigureAwait(false);
+            var result = await backend.ReleaseAsync(items, limit.Token).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             SyncNow();
 
-            return passedOn;
+            return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Held changes could not be passed on: {ExceptionType}", ex.GetType().Name);
 
-            return [];
+            return ReleaseResult.Nothing;
         }
     }
 

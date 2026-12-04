@@ -162,12 +162,6 @@ public interface IDriveBackend : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// How long ago file content last arrived from the Drive, to whoever asked for it; null where that is not known.
-    /// It tells a slow line (content keeps arriving) from a Drive that sends nothing.
-    /// </summary>
-    TimeSpan? SinceContentArrived => null;
-
     /// <summary>"proton", or "test" for the stand-in.</summary>
     string Kind { get; }
 
@@ -240,7 +234,16 @@ public interface IDriveBackend : IAsyncDisposable
     /// Has the sync engines take these items up again, each as it is on the Drive now (or as gone, for one removed): for
     /// changes that were held and have since been recorded by a DA Drive, or accepted by the user.
     /// </summary>
-    /// <returns>The items that were put before the engines again; one the Drive could not be asked about is not among them.</returns>
-    Task<IReadOnlyList<string>> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<string>>([.. items.Select(item => item.Id)]);
+    Task<ReleaseResult> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken) =>
+        Task.FromResult(new ReleaseResult([.. items.Select(item => item.Id)], [.. items.Select(item => item.Id)], [], CutShort: false));
+}
+
+/// <summary>What came of one go at passing held items on to the engines.</summary>
+/// <param name="Asked">The items the Drive was asked about in this go (a removed one needs no asking, and is among them).</param>
+/// <param name="Tried">The items the Drive answered for: put before the engines, or answered with something that could not be used.</param>
+/// <param name="Gone">Items that are not on the Drive any more: nothing to pass on. (Not passed on as removed: whether they are removed is for the change feed to say, where removals are held like any other.)</param>
+/// <param name="CutShort">The go's time ran out before every item was asked about.</param>
+public sealed record ReleaseResult(IReadOnlyList<string> Asked, IReadOnlyList<string> Tried, IReadOnlyList<string> Gone, bool CutShort)
+{
+    public static readonly ReleaseResult Nothing = new([], [], [], CutShort: false);
 }

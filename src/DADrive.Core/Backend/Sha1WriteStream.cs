@@ -15,42 +15,29 @@ namespace DADrive.Core.Backend;
 /// what was signed for it at its end; until then a server could send block after block (a real block of the file's,
 /// under rising numbers) and fill the disk through the temporary file. Null for no limit.
 /// </param>
-internal sealed class Sha1WriteStream(Stream inner, long? atMost = null) : Stream
+/// <param name="room">
+/// The room on the disk it is written to, looked at again as the download goes (other downloads, and everything else
+/// on the computer, use the disk too): a download that would leave less free than <see cref="DiskRoom"/> leaves stops,
+/// and says there is no room. Null where it is written to no disk.
+/// </param>
+internal sealed class Sha1WriteStream(Stream inner, long? atMost = null, DiskRoom? room = null) : Stream
 {
     /// <summary>What a download may bring beyond the size its file is said to have: sizes on the Drive are those of the encrypted blocks.</summary>
     public const long Allowance = 16 * 1024 * 1024;
 
-    /// <summary>What a download leaves free on the disk it is written to, whatever its file is said to hold.</summary>
-    public const long LeftFree = 512L * 1024 * 1024;
+    /// <summary>How much is written at most between two looks at the room on the disk.</summary>
+    public const long RoomLookedAtEvery = 16 * 1024 * 1024;
 
     /// <summary>The most a file said to be of this size may bring; no limit from the size where none is said.</summary>
     public static long? AtMostFor(long saidSize) => saidSize < 0 ? null : saidSize + (saidSize / 16) + Allowance;
 
-    /// <summary>
-    /// The most a download written to a place on this computer may bring: what its file is said to hold, and never
-    /// more than the disk has room for with something left over. The said size is the server's word where the file
-    /// has no signed details: left out, or made huge, it put no limit on what was written, and a download of a file
-    /// only just listed could fill the disk. Where the disk cannot be asked, the said size alone.
-    /// </summary>
-    public static long? AtMostFor(long saidSize, string writtenTo)
+    /// <summary>Refuses a download, before it starts, of a file said to be larger than the room on its disk.</summary>
+    public static void ThrowIfNoRoomFor(long saidSize, DiskRoom room)
     {
-        long? room = null;
-        try
+        if (saidSize > 0 && room.Spare() is { } spare && saidSize > spare)
         {
-            if (Path.GetDirectoryName(Path.GetFullPath(writtenTo)) is { Length: > 0 } folder)
-            {
-                room = Math.Max(0, new DriveInfo(folder).AvailableFreeSpace - LeftFree);
-            }
+            throw DiskRoom.NoRoom();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-        }
-
-        return (AtMostFor(saidSize), room) switch
-        {
-            ({ } said, { } free) => Math.Min(said, free),
-            var (said, free) => said ?? free,
-        };
     }
 
     private void ThrowIfTooMuch(int more)
@@ -59,7 +46,26 @@ internal sealed class Sha1WriteStream(Stream inner, long? atMost = null) : Strea
         {
             throw new Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException("More content came than the file is said to hold", Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemErrorCode.IntegrityFailure);
         }
+
+        if (room is not null && _written + more > _roomSeenUpTo)
+        {
+            if (room.Spare() is not { } spare)
+            {
+                // The disk cannot be asked: the size it is said to have is the only limit.
+                _roomSeenUpTo = long.MaxValue;
+            }
+            else if (more > spare)
+            {
+                throw DiskRoom.NoRoom();
+            }
+            else
+            {
+                _roomSeenUpTo = _written + Math.Min(spare, RoomLookedAtEvery);
+            }
+        }
     }
+
+    private long _roomSeenUpTo = -1;
 
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
     private long _written;

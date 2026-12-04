@@ -75,7 +75,51 @@ public sealed class DocumentFileTypesTests : IDisposable
 
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(45));
         Assert.True(types.IsOn);
-        Assert.All(missing, tool => Assert.Contains(tool, new[] { "update-mime-database", "update-desktop-database" }));
+
+        // A tool this computer does not have is said to be missing (one it has may still fail on a desktop of its own).
+        foreach (var tool in new[] { "update-mime-database", "update-desktop-database" })
+        {
+            var there = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(':', StringSplitOptions.RemoveEmptyEntries).Any(folder => File.Exists(Path.Combine(folder, tool)));
+            if (!there)
+            {
+                Assert.Contains(tool, missing);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_tool_that_does_not_end_is_ended_at_its_limit_and_not_waited_for()
+    {
+        Directory.CreateDirectory(_dataHome);
+        var tool = Path.Combine(_dataHome, "stuck-tool");
+        var pidFile = Path.Combine(_dataHome, "stuck-tool.pid");
+        await File.WriteAllTextAsync(tool, $"#!/bin/sh\necho $$ > '{pidFile}'\nexec sleep 600\n", TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(DocumentFileTypes.Run(tool, _dataHome, TimeSpan.FromMilliseconds(300)));
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), $"took {started.Elapsed}");
+
+        // It was ended, not left running.
+        var pid = int.Parse((await File.ReadAllTextAsync(pidFile, TestContext.Current.CancellationToken)).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        while (Running(pid))
+        {
+            Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "the tool is still running");
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        // Gone, or ended and not yet reaped.
+        static bool Running(int pid)
+        {
+            try
+            {
+                return !File.ReadAllText($"/proc/{pid}/stat").Contains(") Z ", StringComparison.Ordinal);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
     }
 
     [Fact]

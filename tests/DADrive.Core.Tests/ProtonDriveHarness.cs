@@ -76,9 +76,11 @@ internal sealed class ProtonDriveHarness : IDisposable
     }
 
     /// <summary>The whole service, signed in (or, when restarted, resuming the session it kept).</summary>
-    public async Task<DADriveService> StartServiceAsync(bool signIn = true)
+    /// <param name="before">Settings of the service's own (its timings), made before it starts.</param>
+    public async Task<DADriveService> StartServiceAsync(bool signIn = true, Action<DADriveService>? before = null)
     {
         var service = CreateService();
+        before?.Invoke(service);
 
         await service.StartAsync(Ct);
         if (!signIn)

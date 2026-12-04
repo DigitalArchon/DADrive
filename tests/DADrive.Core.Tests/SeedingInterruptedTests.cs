@@ -293,21 +293,75 @@ public sealed class SeedingInterruptedTests : EncryptedFolderSyncBase
     }
 
     [Fact]
-    public void A_wait_for_a_file_is_in_vain_only_for_as_long_as_no_content_has_arrived_for_any()
+    public void A_wait_for_a_file_is_in_vain_only_for_as_long_as_no_content_has_arrived_for_the_comparison()
     {
-        var sinceArrival = TimeSpan.FromSeconds(2);
-        var side = new Sync.EncryptedSide(null!, null!, null, () => sinceArrival);
+        var side = new Sync.EncryptedSide(null!, null!);
         var askedFiveMinutesAgo = System.Diagnostics.Stopwatch.GetTimestamp() - (5 * 60 * System.Diagnostics.Stopwatch.Frequency);
 
-        // Asked for five minutes ago, and content arrived two seconds ago: not waited for in vain for five minutes.
-        Assert.Equal(sinceArrival, side.WaitedInVain(askedFiveMinutesAgo));
+        // Asked for five minutes ago, and content came for the comparison just now: not waited for in vain for five minutes.
+        side.Arrivals.Note();
+        Assert.InRange(side.WaitedInVain(askedFiveMinutesAgo), TimeSpan.Zero, TimeSpan.FromSeconds(5));
 
-        // Content last arrived long before this file was asked for: in vain since it was asked for, no longer.
-        sinceArrival = TimeSpan.FromHours(1);
+        // Asked for just now: in vain since then, whenever content last came.
         Assert.InRange(side.WaitedInVain(System.Diagnostics.Stopwatch.GetTimestamp()), TimeSpan.Zero, TimeSpan.FromSeconds(5));
+    }
 
-        // Where arrivals cannot be told, the time since it was asked for.
-        Assert.InRange(new Sync.EncryptedSide(null!, null!).WaitedInVain(askedFiveMinutesAgo), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(6));
+    [Fact]
+    public void A_pair_with_nothing_to_compare_by_is_decided_without_asking_the_Drive()
+    {
+        // (Each made afresh: Proton's NodeInfo is changed in place by its "With".)
+        static Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<long> Mine(long size) => Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<long>.File().WithSize(size);
+        static Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<string> Stored(string? digest) =>
+            Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<string>.File().WithSize(DADrive.Encryption.ContentFormat.EncryptedSize(100)).WithSha1Digest(digest);
+
+        // So it does not count as the Drive answering: such pairs made every go count as one in which the Drive
+        // answered, while it sent nothing, and a silent file was taken for different sooner.
+        Assert.True(Sync.EncryptedSide.Comparable(Stored(new string('a', 40)), Mine(100)));
+        Assert.False(Sync.EncryptedSide.Comparable(Stored(null), Mine(100)));
+        Assert.False(Sync.EncryptedSide.Comparable(Stored(new string('z', 40)), Mine(100)));
+        Assert.False(Sync.EncryptedSide.Comparable(Stored(new string('a', 40)), Mine(101)));
+    }
+
+    [Fact]
+    public async Task Content_is_noted_for_the_work_that_watches_for_it_and_for_no_other()
+    {
+        using var client = new HttpMessageInvoker(new Backend.ArrivalHandler { InnerHandler = new Blocks() });
+        var watch = new Backend.ArrivalWatch();
+        var quiet = TimeSpan.FromMilliseconds(50);
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (watch.Since < quiet)
+        {
+            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(10));
+            await Task.Delay(10, Ct);
+        }
+
+        // A block that came for other work (another folder's engine, say) is not this work's.
+        await ReadAsync();
+        Assert.True(watch.Since >= quiet);
+
+        using (watch.Watching())
+        {
+            await ReadAsync();
+        }
+
+        Assert.True(watch.Since < quiet);
+
+        async Task ReadAsync()
+        {
+            using var answer = await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, "https://fra-storage.proton.me/storage/blocks/b"), Ct);
+            Assert.Equal(1024, (await answer.Content.ReadAsByteArrayAsync(Ct)).Length);
+        }
+    }
+
+    private sealed class Blocks : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var content = new ByteArrayContent(new byte[1024]);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+        }
     }
 
     [Fact]

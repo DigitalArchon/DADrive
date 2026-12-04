@@ -60,22 +60,54 @@ public sealed class Sha1WriteStreamTests
     }
 
     [Fact]
-    public void A_download_to_a_disk_is_capped_by_the_room_on_it_when_no_size_is_said_or_a_huge_one()
+    public void A_download_is_held_to_the_room_on_its_disk_as_it_goes_and_says_so_when_there_is_none()
     {
-        var here = Path.Combine(Path.GetTempPath(), "dad-cap-file.tmp");
-        var room = new DriveInfo(Path.GetTempPath()).AvailableFreeSpace;
+        const long MiB = 1024 * 1024;
+        var whole = 100L * 1024 * MiB;
+        var free = DiskRoom.LeftFreeAtMost + (40 * MiB);
+        var room = new DiskRoom(() => (free, whole));
+        var kept = new MemoryStream();
+        using var written = new Sha1WriteStream(kept, atMost: null, room);
+        var block = new byte[4 * MiB];
 
-        // No size said (a file with no signed details): there was no limit at all.
-        var unsaid = Sha1WriteStream.AtMostFor(-1, here);
-        Assert.NotNull(unsaid);
-        Assert.InRange(unsaid.Value, 0, room);
+        // No size said (a file with no signed details): the room is the limit, looked at again as the download goes.
+        for (var i = 0; i < 5; i++)
+        {
+            written.Write(block);
+            free -= block.Length;
+        }
 
-        // A size larger than the disk: the disk's room, with something left over.
-        var huge = Sha1WriteStream.AtMostFor(long.MaxValue / 4, here);
-        Assert.NotNull(huge);
-        Assert.InRange(huge.Value, 0, room);
+        // Something else on the computer took most of what was left meanwhile: seen at the next look, at the latest
+        // after another 16 MiB, and the download stops before it eats into what is left free.
+        free = DiskRoom.LeftFreeAtMost + (2 * MiB);
+        var refused = Assert.Throws<FileSystemClientException>(() =>
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                written.Write(block);
+                free -= block.Length;
+            }
+        });
+        Assert.Equal(FileSystemErrorCode.FreeSpaceExceeded, refused.ErrorCode);
+        Assert.Equal(DiskRoom.NoRoomText + ".", Failures.Describe(refused));
+        Assert.True(kept.Length <= (20 * MiB) + Sha1WriteStream.RoomLookedAtEvery);
 
-        // An ordinary file: its size and the allowance, as before.
-        Assert.Equal(Sha1WriteStream.AtMostFor(1000), Sha1WriteStream.AtMostFor(1000, here));
+        // A file said to be larger than the room is refused before anything comes; one that fits is not.
+        Assert.Throws<FileSystemClientException>(() => Sha1WriteStream.ThrowIfNoRoomFor(long.MaxValue / 4, new DiskRoom(() => (10 * MiB * 1024, whole))));
+        Sha1WriteStream.ThrowIfNoRoomFor(100 * MiB, new DiskRoom(() => (10 * MiB * 1024, whole)));
+
+        // A disk that cannot be asked: the size it is said to have is the only limit.
+        Sha1WriteStream.ThrowIfNoRoomFor(long.MaxValue / 4, new DiskRoom(() => null));
+    }
+
+    [Fact]
+    public void What_a_download_leaves_free_is_a_twentieth_of_a_small_disk()
+    {
+        const long MiB = 1024 * 1024;
+
+        // A 256 MB stick: 12.8 MB left free, not 512 MB (which is more than the stick holds).
+        Assert.Equal(256 * MiB / 20, DiskRoom.LeftFree(256 * MiB));
+        Assert.Equal(DiskRoom.LeftFreeAtMost, DiskRoom.LeftFree(1024L * 1024 * MiB));
+        Assert.Equal(200 * MiB - (256 * MiB / 20), new DiskRoom(() => (200 * MiB, 256 * MiB)).Spare());
     }
 }

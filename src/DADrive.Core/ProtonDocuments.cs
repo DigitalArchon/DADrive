@@ -49,7 +49,10 @@ internal static partial class ProtonDocuments
             ? $"https://docs.proton.me/doc?type={kind}&mode=open&volumeId={volumeId}&linkId={linkId}"
             : null;
 
-    /// <summary>Proton's IDs: base64 in its URL-safe form, with padding. Nothing that needs escaping in an address.</summary>
-    [GeneratedRegex("^[A-Za-z0-9_=-]{1,200}$")]
+    /// <summary>
+    /// Proton's IDs: base64 in its URL-safe form, with padding. Nothing that needs escaping in an address. Ended by
+    /// \z, not $: in .NET, $ also matches before a last line break, and an ID ending in one passed.
+    /// </summary>
+    [GeneratedRegex(@"^[A-Za-z0-9_=-]{1,200}\z")]
     private static partial Regex Id();
 }

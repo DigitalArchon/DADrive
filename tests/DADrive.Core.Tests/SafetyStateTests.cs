@@ -282,10 +282,9 @@ public sealed class SafetyStateTests : IDisposable
 
         var kept = await File.ReadAllTextAsync(_drive.Paths.FoldersFile, Ct);
         File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.None);
-        DADriveService.ReadRetryDelay = TimeSpan.FromMilliseconds(10);
         try
         {
-            await using var service = await _drive.StartServiceAsync(signIn: false);
+            await using var service = await _drive.StartServiceAsync(signIn: false, before: s => s.ReadRetryDelay = TimeSpan.FromMilliseconds(10));
             Assert.Empty(service.GetState().Folders);
             Assert.Contains("could not be read from the disk", service.GetState().Problem, StringComparison.Ordinal);
             Assert.Empty(Directory.GetFiles(_drive.Paths.ConfigDirectory, "folders.json.damaged-*"));
@@ -299,7 +298,6 @@ public sealed class SafetyStateTests : IDisposable
         finally
         {
             File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            DADriveService.ReadRetryDelay = TimeSpan.FromSeconds(1);
         }
     }
 
@@ -369,27 +367,18 @@ public sealed class SafetyStateTests : IDisposable
     [Fact]
     public async Task The_journals_history_older_than_its_retention_is_dropped_while_the_service_runs()
     {
-        var delay = DADriveService.JournalPruneDelay;
-        DADriveService.JournalPruneDelay = TimeSpan.FromMilliseconds(500);
-        try
+        await using (var service = await _drive.StartServiceAsync())
         {
-            await using (var service = await _drive.StartServiceAsync())
-            {
-                await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
-            }
-
-            // A day long past the 90 days kept.
-            var old = Path.Combine(_drive.Paths.JournalDirectory, DateTime.UtcNow.AddDays(-200).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ".seg");
-            await File.WriteAllBytesAsync(old, [], Ct);
-
-            await using (var service = await _drive.StartServiceAsync(signIn: false))
-            {
-                await _drive.WaitUntilAsync(() => !File.Exists(old), "the old day dropped");
-            }
+            await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
         }
-        finally
+
+        // A day long past the 90 days kept.
+        var old = Path.Combine(_drive.Paths.JournalDirectory, DateTime.UtcNow.AddDays(-200).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ".seg");
+        await File.WriteAllBytesAsync(old, [], Ct);
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false, before: s => s.JournalPruneDelay = TimeSpan.FromMilliseconds(500)))
         {
-            DADriveService.JournalPruneDelay = delay;
+            await _drive.WaitUntilAsync(() => !File.Exists(old), "the old day dropped");
         }
     }
 

@@ -218,8 +218,10 @@ off the list again), and nothing is synced. Some details:
   Syncing without it would keep every file twice. In an encrypted folder the start of each
   Drive file has to come first, and Proton hands out nothing of a file before a whole block
   of it (up to 4 MiB) has arrived. That is waited for as long as content keeps arriving from
-  the Drive, for this file or any other: a slow line takes its time, and doubles nothing. A
-  file is given up on, for one go, only when the Drive has sent nothing at all for a minute.
+  the Drive for the comparison, for this file or another of the folder's: a slow line takes
+  its time, and doubles nothing. A file is given up on, for one go, only when the Drive has
+  sent nothing of the comparison's files for a minute (what other folders download does not
+  count, or one request stuck on a dead connection would be waited for as long as they ran).
   A single file the Drive stays silent about, while it sends the others, is left to the sync
   after five such goes and kept twice like
   a file that differs. Some limits:
@@ -298,9 +300,15 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
   held items and items whose names a Linux disk cannot hold. A folder inside it whose path
   would be longer than Linux allows (4,096 bytes) is left out with what is in it. A folder
   with anything left out keeps the name `Name.part`.
-- If the disk you chose has less room free than the folder's size on the Drive, the download
-  is refused before anything is fetched. A folder of more than 500,000 items is refused too:
-  sync it instead.
+- If the disk you chose has less room free than the folder's size on the Drive and what a
+  download always leaves free (below), the download is refused before anything is fetched. A
+  folder of more than 500,000 items is refused too: sync it instead.
+- No download from the Drive page fills a disk: each leaves 512 MB free on the disk it is
+  written to (on a disk smaller than 10 GB, a twentieth of it), looked at again as it goes,
+  since other downloads and programs use the disk too. One that would leave less stops, and
+  says there is not enough room. A file whose size is not known to DA Drive (one with no
+  signed details) can otherwise be as large as the server likes. Downloads by sync are not
+  held to this yet.
 
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose
@@ -383,6 +391,14 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   have the placeholder back: copy the file somewhere else first if it holds something you
   want, move it to the Trash on your computer, then put the document back from the trash on
   the Drive page.
+- **Placeholders made by builds before 4 December 2026** are empty and writable. Such a file
+  gets the line and is made read-only when its document next changes, and a sync folder
+  added again over it takes it for the document, as it does a placeholder with the line.
+- **An empty file of your own whose name ends in `.protondoc`** (a copy of a placeholder,
+  say) arrives on your other computers as a placeholder would: with the line, read-only. The
+  sync engine is not told which files are documents, only what they are called. Such a file
+  opens nothing: what opens a document is decided by what the Drive says the item is. If it is
+  changed there (even only its time), the line goes up as its content.
 - **What the Drive calls a document is the server's word.** A file of yours that holds
   content on this computer is never renamed into a placeholder's name because the Drive now
   calls it a Doc or Sheet: it keeps its name and its content here, and the folder's card
@@ -925,6 +941,8 @@ not synced**, and can be dealt with:
   one of the two first.
 - **Download…** saves it as Proton has it, wherever you choose.
 - **Move…** moves it, as it is, out of the encrypted folder to a folder that is not encrypted.
+  Not a file called `.dadrive-encrypted`, nor a folder with one at its top: in a plain folder
+  either would make a folder look like an encrypted one.
 - **Move to trash** moves it to your Drive's trash. It was never synced, so nothing changes on
   your computers.
 

@@ -141,15 +141,18 @@ internal sealed class ProtonDriveBrowser(
             }))
             {
                 created = true;
+
+                // Never more than the disk has room for, as for the file itself: a version has no size said here.
+                using var guarded = new Sha1WriteStream(destination, atMost: null, DiskRoom.For(temporary));
                 if (key is null)
                 {
-                    await versions.DownloadAsync(fileId, versionId, destination, progress, cancellationToken).ConfigureAwait(false);
+                    await versions.DownloadAsync(fileId, versionId, guarded, progress, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
                     try
                     {
-                        using var decrypting = new DADrive.Encryption.DecryptingWriteStream(destination, key);
+                        using var decrypting = new DADrive.Encryption.DecryptingWriteStream(guarded, key);
                         await versions.DownloadAsync(fileId, versionId, decrypting, progress, cancellationToken).ConfigureAwait(false);
 
                         // Only now is it whole: what came before the end is this file's content, but perhaps not all of it.
@@ -391,8 +394,14 @@ internal sealed class ProtonDriveBrowser(
                 // name. (In an encrypted folder the layer below does it, on the encrypted content: this one is given
                 // no digest there.)
                 var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
-                using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size, temporary));
+                var room = DiskRoom.For(temporary);
+                Sha1WriteStream.ThrowIfNoRoomFor(source.Size, room);
+                using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size), room);
                 await source.CopyContentToAsync(written, cancellationToken).ConfigureAwait(false);
+
+                // All of it has come (said only now: the size it was said to have is the server's word where the file
+                // has no signed details, and may be more or less than what comes): what is left is the disk's part.
+                progress?.Report(1);
                 if (!written.Matches(signed.Sha1))
                 {
                     throw new FileSystemClientException<string>("The content that came is not what was signed for this version of the file", FileSystemErrorCode.IntegrityFailure, current.Id);
@@ -485,6 +494,9 @@ internal sealed class ProtonDriveBrowser(
     /// <summary>Reports how much of a known total has been written through it.</summary>
     private sealed class ProgressStream(Stream inner, long total, IProgress<double>? progress) : Stream
     {
+        /// <summary>The most a download is said to be done before its content has ended.</summary>
+        private const double AllButDone = 0.999;
+
         private long _written;
 
         public override bool CanRead => false;
@@ -531,7 +543,8 @@ internal sealed class ProtonDriveBrowser(
             _written += count;
             if (total > 0)
             {
-                progress?.Report(Math.Min(1, (double)_written / total));
+                // Never all of it from here: whether all of it has come is said once the content has ended.
+                progress?.Report(Math.Min(AllButDone, (double)_written / total));
             }
         }
     }

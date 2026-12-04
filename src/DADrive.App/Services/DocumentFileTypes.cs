@@ -22,7 +22,7 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
     /// <summary>How long each of the desktop's tools is given. They take a fraction of a second.</summary>
     private static readonly TimeSpan ToolLimit = TimeSpan.FromSeconds(20);
 
-    private readonly Func<string, string, bool> _refresh = refresh ?? Run;
+    private readonly Func<string, string, bool> _refresh = refresh ?? ((tool, folder) => Run(tool, folder, ToolLimit));
 
     /// <summary>The two file types, as the desktop's shared database of types takes them.</summary>
     public const string Types =
@@ -152,7 +152,7 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
     }
 
     /// <summary>Runs one of the desktop's tools on a folder. A tool that has not ended at the limit is ended, and not waited for after that.</summary>
-    private static bool Run(string tool, string folder)
+    internal static bool Run(string tool, string folder, TimeSpan limit)
     {
         try
         {
@@ -167,7 +167,7 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
             process.ErrorDataReceived += static (_, _) => { };
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            if (process.WaitForExit(ToolLimit))
+            if (process.WaitForExit(limit))
             {
                 return process.ExitCode == 0;
             }

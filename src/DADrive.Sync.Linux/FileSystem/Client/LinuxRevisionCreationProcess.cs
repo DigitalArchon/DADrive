@@ -165,7 +165,8 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             new FdStream(_file, writable: true, FileInfo.Id).Write(System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note));
 
             hashes = LinuxFileRevision.ComputeHashes(_file, FileInfo.Id, cancellationToken);
-            Check(Libc.FChmod(_file.Value, 0x124), "chmod");
+            Check(Libc.FChmod(_file.Value, PlaceholderMode), "chmod");
+            _isPlaceholder = true;
         }
 
         SetLastWriteTime();
@@ -227,6 +228,12 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         Check(Libc.FUtimeNs(_file.Value, times), "futimens");
     }
 
+    /// <summary>A placeholder's mode: read-only, for everyone who could read it.</summary>
+    private const uint PlaceholderMode = 0x124;
+
+    /// <summary>Whether what is being finished is a document's placeholder.</summary>
+    private bool _isPlaceholder;
+
     /// <summary>Gives the finished temporary file its real name.</summary>
     private void Promote()
     {
@@ -242,8 +249,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         ThrowIfNotExpected(original, _initialInfo);
 
         // The new version gets the permissions the file had (a new file's are narrowed by the user's umask): a file
-        // shared with the group, or made executable, stays so.
-        Check(Libc.FChmod(_file.Value, original.Mode & 0x1FF), "chmod");
+        // shared with the group, or made executable, stays so. A document's placeholder stays read-only, whatever the
+        // one it replaces was (one made before placeholders were, or made writable by hand).
+        Check(Libc.FChmod(_file.Value, _isPlaceholder ? PlaceholderMode : original.Mode & 0x1FF), "chmod");
 
         if (!BackupInfo.IsEmpty)
         {

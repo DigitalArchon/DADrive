@@ -3,33 +3,60 @@
 using System.Diagnostics;
 using System.Net;
 
-namespace DADrive.Core.Backend.ProtonAccount;
+namespace DADrive.Core.Backend;
 
 /// <summary>
-/// When content last arrived from the Drive: the body of an answer that is not one of the API's own (a block of a
-/// file, that is), as it is read. It is what tells a slow line from a silent Drive. A wait for a file's content that
-/// goes by the clock alone cannot: Proton hands a file out by whole blocks of up to 4 MiB, so on a slow line nothing
-/// of a file is to be seen for minutes while its block arrives byte by byte.
+/// When content last arrived from the Drive for one piece of work: the body of an answer that is not one of the API's
+/// own (a block of a file, that is), as it is read, for the requests made under <see cref="Watching"/>. It is what
+/// tells a slow line from a silent Drive. A wait for a file's content that goes by the clock alone cannot: Proton
+/// hands a file out by whole blocks of up to 4 MiB, so on a slow line nothing of a file is to be seen for minutes
+/// while its block arrives byte by byte.
 /// </summary>
+/// <remarks>
+/// One watch for a piece of work, not one for the account: content arriving for anything else (another folder's
+/// engine downloading for hours) kept a request of this work that was stuck on a dead connection waited for without
+/// end. Counted over the work's own requests, the wait ends once they have all come or stopped.
+/// </remarks>
 internal sealed class ArrivalWatch
 {
+    private static readonly AsyncLocal<ArrivalWatch?> CurrentWatch = new();
+
     private long _last = Stopwatch.GetTimestamp();
 
     /// <summary>How long ago content last arrived (since this was made, if none has).</summary>
     public TimeSpan Since => Stopwatch.GetElapsedTime(Volatile.Read(ref _last));
 
+    /// <summary>The watch that requests made from here, in this flow of work, note their content in; none outside such work.</summary>
+    internal static ArrivalWatch? Current => CurrentWatch.Value;
+
     public void Note() => Volatile.Write(ref _last, Stopwatch.GetTimestamp());
+
+    /// <summary>Has the requests made from here on, in this flow of work, note their content in this watch, until disposed.</summary>
+    public Scope Watching()
+    {
+        var before = CurrentWatch.Value;
+        CurrentWatch.Value = this;
+
+        return new Scope(before);
+    }
+
+    public readonly struct Scope(ArrivalWatch? before) : IDisposable
+    {
+        public void Dispose() => CurrentWatch.Value = before;
+    }
 }
 
-/// <summary>Notes each piece of content as it is read from an answer (see <see cref="ArrivalWatch"/>).</summary>
-internal sealed class ArrivalHandler(ArrivalWatch watch) : DelegatingHandler
+/// <summary>Notes each piece of content as it is read from an answer, in the watch of the work that asked for it (see <see cref="ArrivalWatch"/>).</summary>
+internal sealed class ArrivalHandler : DelegatingHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        // Taken before the request goes: the flow of work it was made in.
+        var watch = ArrivalWatch.Current;
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
         // The API's own answers are JSON, short, and say nothing of whether file content is coming.
-        if (response.IsSuccessStatusCode && response.Content is { } content && content.Headers.ContentType?.MediaType is not "application/json")
+        if (watch is not null && response.IsSuccessStatusCode && response.Content is { } content && content.Headers.ContentType?.MediaType is not "application/json")
         {
             response.Content = new Watched(content, watch);
         }

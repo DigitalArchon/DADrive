@@ -263,6 +263,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     private async Task<Plan> ReadAsync(string folderId, CancellationToken cancellationToken)
     {
+        // Where the Drive cannot be asked, the file is fetched as any other: a document then fails as one with no content.
+        async Task<bool> IsDocumentAsync(string id)
+        {
+            try
+            {
+                return await browser.DocumentKindAsync(id, cancellationToken).ConfigureAwait(false) is not null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return false;
+            }
+        }
+
         var plan = new Plan();
         var seen = new HashSet<string>(StringComparer.Ordinal) { folderId };
         var folders = new Queue<(string Id, string Relative, int Depth)>();
@@ -291,7 +304,13 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 else if (!item.IsFolder)
                 {
                     var size = Math.Max(0, item.Size ?? 0);
-                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null));
+
+                    // A placeholder only for what the Drive itself calls a Proton Doc or Sheet. The name and an empty
+                    // or unknown size are not enough: a file of the user's can have both (one with no signed details
+                    // has no size known here), and its content would not have been fetched.
+                    var isDocument = ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null
+                        && await IsDocumentAsync(item.Id).ConfigureAwait(false);
+                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, isDocument));
                     plan.Bytes += size;
                 }
                 else if (folder.Depth >= Deepest || !seen.Add(item.Id))
@@ -366,20 +385,23 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     private static void ThrowIfNoRoom(Plan plan, string localFolder)
     {
-        long free;
+        long free, whole;
         try
         {
-            free = new DriveInfo(localFolder).AvailableFreeSpace;
+            var drive = new DriveInfo(localFolder);
+            (free, whole) = (drive.AvailableFreeSpace, drive.TotalSize);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            // Not to be learnt here: the download says so if the disk fills.
+            // Not to be learnt here: each file is held to the room there as it is written.
             return;
         }
 
-        if (plan.Bytes > free)
+        // The same room each file's download is held to as it is written (a download never fills a disk): passed
+        // here and refused there, every file failed one after another.
+        if (plan.Bytes > free - DiskRoom.LeftFree(whole))
         {
-            throw new ServiceException($"This folder is {Size(plan.Bytes)} on the Drive, and the disk you chose has {Size(free)} free. Nothing was downloaded.");
+            throw new ServiceException($"This folder is {Size(plan.Bytes)} on the Drive, and the disk you chose has {Size(free)} free, of which a download leaves {Size(DiskRoom.LeftFree(whole))}. Nothing was downloaded.");
         }
     }
 

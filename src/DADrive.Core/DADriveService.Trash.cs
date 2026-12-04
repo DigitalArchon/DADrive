@@ -64,7 +64,7 @@ public sealed partial class DADriveService
     /// <summary>Puts items in the Drive's trash back where they were. In a synced folder they then come back to this computer too.</summary>
     public async Task<TrashActionResult> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
-        var asked = ListedInTrash(ids);
+        var asked = ListedInTrash(ids, out var headerNamed);
 
         // A file with the header's name goes back only to the top of an encrypted folder that is set up on this
         // computer, where it is that folder's header. Put back anywhere else, it would mark a plain folder as an
@@ -73,9 +73,9 @@ public sealed partial class DADriveService
         var kept = new List<TrashFailureInfo>();
         lock (_lock)
         {
-            foreach (var id in asked.Where(_headerNamedInTrash.ContainsKey).ToList())
+            foreach (var (id, parent) in headerNamed)
             {
-                if (!_encrypted.ContainsKey(_headerNamedInTrash[id]))
+                if (!_encrypted.ContainsKey(parent))
                 {
                     asked.Remove(id);
                     kept.Add(new TrashFailureInfo(id, $"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder, and the folder this one was in is not an encrypted folder set up on this computer: put back there, it could make a plain folder look like an encrypted one. It stays in the trash. (If it is the header of an encrypted folder of yours, put it back on a computer where that folder is synced.)"));
@@ -133,7 +133,13 @@ public sealed partial class DADriveService
     /// The items asked for, if each is one the newest look at the trash showed: nothing else is put back, and above all
     /// nothing else is deleted, whatever the request names.
     /// </summary>
-    private List<string> ListedInTrash(IReadOnlyList<string>? ids)
+    private List<string> ListedInTrash(IReadOnlyList<string>? ids) => ListedInTrash(ids, out _);
+
+    /// <param name="headerNamed">
+    /// Of those, the files with the header's name, and the folder each was in: taken under the same lock as the check
+    /// that they are listed, so that a listing begun in between (which forgets both) cannot let one through unseen.
+    /// </param>
+    private List<string> ListedInTrash(IReadOnlyList<string>? ids, out Dictionary<string, string> headerNamed)
     {
         if (ids is not { Count: > 0 })
         {
@@ -152,6 +158,8 @@ public sealed partial class DADriveService
             {
                 throw new ServiceException("The trash has changed since it was shown. Open it again.");
             }
+
+            headerNamed = asked.Where(_headerNamedInTrash.ContainsKey).ToDictionary(id => id, id => _headerNamedInTrash[id], StringComparer.Ordinal);
         }
 
         return asked;

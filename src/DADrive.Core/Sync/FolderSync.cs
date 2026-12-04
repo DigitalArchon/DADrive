@@ -126,6 +126,12 @@ public sealed record RecordsTimings
 
     /// <summary>How long one go at passing accepted changes on to the engines may take; what it has not got to waits for the next.</summary>
     public TimeSpan ReleaseLimit { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// How long an Accept waits for its change to be passed on before it answers; the passing on goes on after that.
+    /// Well within the app's own wait for an answer.
+    /// </summary>
+    public TimeSpan AcceptWait { get; init; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>
@@ -550,9 +556,14 @@ public sealed class FolderSync : IAsyncDisposable
             long id;
             try
             {
+                // A file's ID is its ID on its own file system only, and the engine knows those of this folder's: one
+                // on another (a btrfs subvolume or a disk mounted in the folder, which are not synced) can have the ID
+                // of an item here, and would have been taken for it.
+                using var root = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, _folder.LocalPath);
+                var device = LinuxFs.Describe(root).Device;
                 using var item = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path);
-                var stat = LinuxFs.Describe(item);
-                if (stat.Kind == NodeKind.Other)
+                var stat = LinuxFs.Describe(item.Value, idOnlyOnDevice: device);
+                if (stat.Kind == NodeKind.Other || stat.Device != device || stat.Id == 0)
                 {
                     return null;
                 }
@@ -761,8 +772,7 @@ public sealed class FolderSync : IAsyncDisposable
                             ? new EncryptedSide(
                                 _backend.FileSystemClients.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
                                 folder.Key,
-                                _options.CompareSilenceLimit,
-                                () => _backend.SinceContentArrived)
+                                _options.CompareSilenceLimit)
                             : null,
                         _stateDirectory,
                         _contentWitness,
