@@ -488,7 +488,17 @@ internal sealed class EncryptedFolderGuard : IDisposable
     {
         lock (_lock)
         {
-            if (!_elsewhere.Contains(parentId) || _encrypted.Contains(folderId) || _inside.Contains(folderId))
+            if (!_elsewhere.Contains(parentId))
+            {
+                // In a folder that is not known to be elsewhere: if it was found elsewhere before, it has moved since
+                // (into this sync folder, perhaps, in the web app), and is no longer taken for elsewhere. It stayed so,
+                // and the feed's word of it was passed over: not guarded, and nothing said.
+                _elsewhere.Remove(folderId);
+
+                return false;
+            }
+
+            if (_encrypted.Contains(folderId) || _inside.Contains(folderId))
             {
                 return false;
             }

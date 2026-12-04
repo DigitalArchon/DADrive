@@ -667,6 +667,46 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
 {
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task A_folder_of_an_encrypted_folder_moved_into_a_plain_sync_folder_in_the_web_app_is_seen_there()
+    {
+        var (a, aLocal, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+
+        // A plain sync folder beside the encrypted one.
+        var documents = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Documents", Ct);
+        var plainLocal = Directory.CreateDirectory(A.Folder.Combine("Documents here")).FullName;
+        await a.AddFolderAsync(plainLocal, documents, "Documents", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // Two folders made in the encrypted one. The plain folder's guard asks where the first is (elsewhere on the
+        // Drive), and takes the second, made in the same place, for elsewhere too without asking.
+        async Task<string> MadeAsync(string name)
+        {
+            var before = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+            Directory.CreateDirectory(Path.Combine(aLocal, name));
+            string? made = null;
+            await A.WaitUntilAsync(async () => (made = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).FirstOrDefault(i => !before.Contains(i.Id))?.Id) is not null, name + " up");
+            await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date after " + name);
+
+            return made!;
+        }
+
+        await MadeAsync("First");
+        var second = await MadeAsync("Second");
+
+        // Moved into the plain sync folder in the web app: found there, and said. It stayed taken for elsewhere, and
+        // the feed's word of it was passed over, with nothing said.
+        await web.Browser.MoveAsync(second, documents, Ct);
+        await A.WaitUntilAsync(
+            () => a.GetState().Folders.Single(f => !f.Encrypted).EncryptionNote?.Contains("An encrypted folder is inside this folder on the Drive", StringComparison.Ordinal) == true,
+            () => "said on the plain folder's card; it says: " + a.GetState().Folders.Single(f => !f.Encrypted).EncryptionNote);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(plainLocal));
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task A_plain_sync_folder_and_an_encrypted_folder_never_overlap_and_neither_is_taken_for_the_other()
     {
         var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
