@@ -128,8 +128,23 @@ public sealed class SecretVault
         }
 
         EnsurePrivateDirectory(directory);
+        ThrowIfItemsCannotBeRead(directory);
 
         return new SecretVault(directory, key, logger);
+    }
+
+    /// <summary>
+    /// Every stored item can be opened by this user. One left owned by another (after DA Drive was once run as root)
+    /// failed where it was first read, deep in the start, with nothing said; here it is the folder's problem, which
+    /// is said.
+    /// </summary>
+    /// <exception cref="UnauthorizedAccessException">One of them cannot be read by this user.</exception>
+    private static void ThrowIfItemsCannotBeRead(string directory)
+    {
+        foreach (var file in Directory.EnumerateFiles(directory))
+        {
+            using var readable = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        }
     }
 
     /// <summary>

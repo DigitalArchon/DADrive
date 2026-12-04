@@ -11,22 +11,41 @@ namespace DADrive.Core.Sync;
 /// folder say what in it is not synced.
 /// </summary>
 /// <remarks>
-/// Failures that pass (a file in use, a change during the transfer, Proton not reached) are not kept, nor are the
-/// refusals DA Drive itself makes, which are shown where the user can answer them. An item is forgotten when the engine
-/// syncs it, and when the engine has said nothing of it for <see cref="ForgottenAfter"/>: it says nothing more of a
-/// failing file that is deleted.
+/// Failures that pass (a file in use, a change during the transfer, Proton not reached) are not kept at first, nor are
+/// the refusals DA Drive itself makes, which are shown where the user can answer them. One that comes back at every try
+/// for a while is kept all the same (<see cref="PassingTriesNamedAfter"/>): an item the Drive refused each time kept
+/// the folder at "Syncing" for good, naming nothing. An item is forgotten when the engine syncs it, and when the engine
+/// has said nothing of it for a while: it says nothing more of a failing file that is deleted.
 /// </remarks>
 internal sealed class FailingItems(TimeProvider? clock = null)
 {
     /// <summary>The engine tries a failing item again about every minute; three with nothing said, and it is no longer failing.</summary>
     public static readonly TimeSpan ForgottenAfter = TimeSpan.FromMinutes(3);
 
+    /// <summary>
+    /// An item whose every try fails for a reason that would pass by itself is named as failing once it has failed so
+    /// this many times in a row, over at least <see cref="PassingLastingAfter"/>.
+    /// </summary>
+    public const int PassingTriesNamedAfter = 5;
+
+    /// <summary>See <see cref="PassingTriesNamedAfter"/>.</summary>
+    public static readonly TimeSpan PassingLastingAfter = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How long such an item is kept with nothing said of it: the engine tries an item that keeps failing so less and
+    /// less often, up to half an hour apart.
+    /// </summary>
+    public static readonly TimeSpan PassingForgottenAfter = TimeSpan.FromHours(1);
+
     /// <summary>The most items kept track of; with more failing, the folder is described by these.</summary>
     private const int Kept = 1000;
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Lock _lock = new();
-    private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset Last, string Why)> _items = [];
+    private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse)> _items = [];
+
+    /// <summary>Items whose tries fail for a reason that would pass: since when, the last, and how many in a row.</summary>
+    private readonly Dictionary<(int FolderId, string Path), (DateTimeOffset First, DateTimeOffset Last, int Tries)> _passing = [];
 
     /// <summary>The engine said something of an item.</summary>
     /// <param name="failed">Whether it failed; if not, whether it <paramref name="ended"/> (synced, skipped, stopped) or is only being tried.</param>
@@ -34,25 +53,59 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     /// <param name="toDrive">Whether the item was going up to the Drive or coming down, where that is known.</param>
     public bool Record(int folderId, string path, bool failed, bool ended, FileSystemErrorCode code, string? message, bool? toDrive = null)
     {
-        var why = !failed ? null : Failures.IsOwnRefusal(message) ? OwnLasting(message!) : Lasting(code, toDrive);
+        var ownRefusal = Failures.IsOwnRefusal(message);
+        var why = !failed ? null : ownRefusal ? OwnLasting(message!) : Lasting(code, toDrive);
+        var key = (folderId, path);
         lock (_lock)
         {
+            var now = _clock.GetUtcNow();
+            var lapse = ForgottenAfter;
+            if (why is null && failed && !ownRefusal)
+            {
+                // A reason that would pass: counted, and named once it has not passed for a while.
+                var tries = _passing.TryGetValue(key, out var before) && now - before.Last <= PassingForgottenAfter
+                    ? (before.First, Last: now, Tries: before.Tries + 1)
+                    : (First: now, Last: now, Tries: 1);
+                if (_passing.ContainsKey(key) || _passing.Count < Kept)
+                {
+                    _passing[key] = tries;
+                }
+
+                if (tries.Tries >= PassingTriesNamedAfter && now - tries.First >= PassingLastingAfter)
+                {
+                    why = $"it has failed at every try for a while: {ReasonOf(Failures.Describe(code, message, toDrive))}";
+                    lapse = PassingForgottenAfter;
+                }
+            }
+            else if (failed || ended)
+            {
+                _passing.Remove(key);
+            }
+
             if (why is not null)
             {
-                if (!_items.ContainsKey((folderId, path)) && _items.Count >= Kept)
+                if (!_items.ContainsKey(key) && _items.Count >= Kept)
                 {
                     return false;
                 }
 
-                var known = _items.TryGetValue((folderId, path), out var was) && was.Why == why;
-                _items[(folderId, path)] = (_clock.GetUtcNow(), why);
+                var known = _items.TryGetValue(key, out var was) && was.Why == why;
+                _items[key] = (now, why, lapse);
 
                 return !known;
             }
 
             // Being tried again says nothing yet: the item stays as it was until that try ends.
-            return (failed || ended) && _items.Remove((folderId, path));
+            return (failed || ended) && _items.Remove(key);
         }
+    }
+
+    /// <summary>A failure's words as a reason inside a sentence: "Proton's servers had a problem", "it is in use".</summary>
+    private static string ReasonOf(string said)
+    {
+        var reason = said.Split(';', 2)[0].TrimEnd('.');
+
+        return reason.StartsWith("Proton", StringComparison.Ordinal) || reason.Length == 0 ? reason : char.ToLowerInvariant(reason[0]) + reason[1..];
     }
 
     /// <summary>A sync folder is no longer synced (removed, stopped): nothing in it is failing.</summary>
@@ -63,6 +116,11 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             foreach (var key in _items.Keys.Where(k => folderId is null || k.FolderId == folderId).ToList())
             {
                 _items.Remove(key);
+            }
+
+            foreach (var key in _passing.Keys.Where(k => folderId is null || k.FolderId == folderId).ToList())
+            {
+                _passing.Remove(key);
             }
         }
     }
@@ -87,11 +145,11 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             var now = _clock.GetUtcNow();
             if (!isFolder)
             {
-                return _items.TryGetValue((folderId, path), out var item) && now - item.Last <= ForgottenAfter ? $"Not synced: {item.Why}. It is tried again every minute or so." : null;
+                return _items.TryGetValue((folderId, path), out var item) && now - item.Last <= item.Lapse ? $"Not synced: {item.Why}. It is tried again {HowOften(item.Lapse)}." : null;
             }
 
             var below = path + "/";
-            var inside = _items.Where(i => i.Key.FolderId == folderId && i.Key.Path.StartsWith(below, StringComparison.Ordinal) && now - i.Value.Last <= ForgottenAfter).ToList();
+            var inside = _items.Where(i => i.Key.FolderId == folderId && i.Key.Path.StartsWith(below, StringComparison.Ordinal) && now - i.Value.Last <= i.Value.Lapse).ToList();
 
             return inside.Count switch
             {
@@ -105,13 +163,18 @@ internal sealed class FailingItems(TimeProvider? clock = null)
     /// <summary>What in a sync folder is not synced, in words for the user; null if nothing.</summary>
     public string? Describe(int folderId)
     {
-        List<KeyValuePair<(int FolderId, string Path), (DateTimeOffset Last, string Why)>> failing;
+        List<KeyValuePair<(int FolderId, string Path), (DateTimeOffset Last, string Why, TimeSpan Lapse)>> failing;
         lock (_lock)
         {
             var now = _clock.GetUtcNow();
-            foreach (var lapsed in _items.Where(i => now - i.Value.Last > ForgottenAfter).Select(i => i.Key).ToList())
+            foreach (var lapsed in _items.Where(i => now - i.Value.Last > i.Value.Lapse).Select(i => i.Key).ToList())
             {
                 _items.Remove(lapsed);
+            }
+
+            foreach (var lapsed in _passing.Where(i => now - i.Value.Last > PassingForgottenAfter).Select(i => i.Key).ToList())
+            {
+                _passing.Remove(lapsed);
             }
 
             failing = [.. _items.Where(i => i.Key.FolderId == folderId).OrderBy(i => i.Key.Path, StringComparer.Ordinal)];
@@ -123,11 +186,15 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         }
 
         var (path, why) = (failing[0].Key.Path, failing[0].Value.Why);
+        var often = HowOften(failing.Max(f => f.Value.Lapse));
 
         return failing.Count == 1
-            ? $"An item here is not synced: {path} ({why}). It is tried again every minute or so."
-            : $"{failing.Count} items here are not synced, {path} among them ({why}). They are tried again every minute or so.";
+            ? $"An item here is not synced: {path} ({why}). It is tried again {often}."
+            : $"{failing.Count} items here are not synced, {path} among them ({why}). They are tried again {often}.";
     }
+
+    /// <summary>How often an item kept so is tried again, in words: one that fails for a passing reason, less and less often.</summary>
+    private static string HowOften(TimeSpan lapse) => lapse <= ForgottenAfter ? "every minute or so" : "from time to time";
 
     /// <summary>
     /// Why, for a refusal of DA Drive's own that the user is asked about nowhere else and that stays until they do

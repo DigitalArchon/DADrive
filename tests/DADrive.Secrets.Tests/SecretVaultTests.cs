@@ -84,6 +84,25 @@ public sealed class SecretVaultTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_this_user_cannot_read_is_said_when_the_vault_is_opened()
+    {
+        // As after DA Drive was once run as root: the item's file belongs to another user. It failed deep in the start,
+        // where it was first read, with nothing said.
+        var vault = await Open();
+        vault.WriteString("account", "the sign-in");
+        var item = Directory.EnumerateFiles(_directory).Single();
+        File.SetUnixFileMode(item, UnixFileMode.None);
+        try
+        {
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(Open);
+        }
+        finally
+        {
+            File.SetUnixFileMode(item, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    [Fact]
     public async Task A_key_missing_from_the_keyring_is_not_quietly_replaced_while_items_exist()
     {
         (await Open()).WriteString("session", "old");

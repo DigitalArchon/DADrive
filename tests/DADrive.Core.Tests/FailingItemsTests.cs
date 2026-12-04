@@ -90,6 +90,48 @@ public sealed class FailingItemsTests
     }
 
     [Fact]
+    public void An_item_that_fails_at_every_try_for_a_reason_that_should_pass_is_named_after_a_while()
+    {
+        // The Drive refuses it each time: a reason that would pass by itself, so nothing was said, and the folder said
+        // "Syncing" for as long as it went on.
+        var clock = new ManualTime();
+        var failing = new FailingItems(clock);
+        for (var tried = 1; tried < FailingItems.PassingTriesNamedAfter; tried++)
+        {
+            Assert.False(failing.Record(1, "report.pdf", failed: true, ended: true, FileSystemErrorCode.ServerError, null, toDrive: true));
+            clock.Advance(TimeSpan.FromMinutes(3));
+        }
+
+        Assert.Null(failing.Describe(1));
+
+        // The fifth try, more than ten minutes after the first: named, with why, and tried less often from now on.
+        Assert.True(failing.Record(1, "report.pdf", failed: true, ended: true, FileSystemErrorCode.ServerError, null, toDrive: true));
+        Assert.Equal(
+            "An item here is not synced: report.pdf (it has failed at every try for a while: Proton's servers had a problem). It is tried again from time to time.",
+            failing.Describe(1));
+
+        // Tried half an hour later and failing again: still named; an hour with nothing said, and it goes.
+        clock.Advance(TimeSpan.FromMinutes(30));
+        Assert.NotNull(failing.Describe(1));
+        failing.Record(1, "report.pdf", failed: true, ended: true, FileSystemErrorCode.ServerError, null, toDrive: true);
+        clock.Advance(FailingItems.PassingForgottenAfter + TimeSpan.FromMinutes(1));
+        Assert.Null(failing.Describe(1));
+
+        // One that goes through in between starts the count again.
+        for (var tried = 0; tried < FailingItems.PassingTriesNamedAfter; tried++)
+        {
+            failing.Record(2, "notes.txt", failed: true, ended: true, FileSystemErrorCode.NetworkError, null);
+            clock.Advance(TimeSpan.FromMinutes(3));
+            if (tried == 2)
+            {
+                failing.Record(2, "notes.txt", failed: false, ended: true, FileSystemErrorCode.Unknown, null);
+            }
+        }
+
+        Assert.Null(failing.Describe(2));
+    }
+
+    [Fact]
     public void A_file_there_is_no_room_for_says_whether_the_Drive_or_this_computer_is_full()
     {
         var failing = new FailingItems(new ManualTime());
