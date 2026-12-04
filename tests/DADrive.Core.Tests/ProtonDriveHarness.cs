@@ -17,14 +17,11 @@ namespace DADrive.Core.Tests;
 /// </summary>
 internal sealed class ProtonDriveHarness : IDisposable
 {
-    private readonly TimeSpan _pollInterval = ForkSignIn.PollInterval;
-
     // A socket path must be short (108 bytes), so the service's runtime folder goes in /tmp.
     private readonly string _runtime = Path.Combine(Path.GetTempPath(), "dad-" + Guid.NewGuid().ToString("N")[..10]);
 
     public ProtonDriveHarness()
     {
-        ForkSignIn.PollInterval = TimeSpan.FromMilliseconds(20);
     }
 
     /// <summary>Another computer of the same user: a setup of its own, signed in to the same stand-in Proton.</summary>
@@ -60,7 +57,6 @@ internal sealed class ProtonDriveHarness : IDisposable
 
     public void Dispose()
     {
-        ForkSignIn.PollInterval = _pollInterval;
         Folder.Dispose();
         if (Directory.Exists(_runtime))
         {
@@ -169,6 +165,11 @@ internal sealed class ProtonDriveHarness : IDisposable
     private ProtonApiSettings Settings() => new()
     {
         TestNetwork = () => new Forwarder(Proton),
+
+        // The sign-in page is "signed in on" at once here: asked about every 20 ms, not every five seconds. This
+        // provider's own setting: it was one for the whole process, set by each harness and put back when it ended,
+        // so that a test still signing in could be left with another's five seconds.
+        SignInPollInterval = TimeSpan.FromMilliseconds(20),
 
         // In proportion to the looks at the change feed, which here come every second (Proton's: every 90 seconds,
         // an answer shared for 10). Left at 10 seconds, each change on the Drive would wait that long to be seen.

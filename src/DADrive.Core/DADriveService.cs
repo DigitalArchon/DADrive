@@ -294,7 +294,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     internal static TimeSpan RunningTimeStep { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
-    internal static TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
+    internal TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -528,7 +528,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private void TakeUpSafetyRecord()
     {
         var record = SafetyStore.Load(_paths.SafetyFile, _logger, out var damaged);
-        _safety = new SafetyStore(_paths.SafetyFile, SafetySnapshot, _logger);
+        _safety = new SafetyStore(_paths.SafetyFile, SafetySnapshot, _logger, _folderOptions.SafetySaveDelay);
 
         Gate.Restore(record.Removals ?? RemovalGateState.Empty);
 
@@ -3379,7 +3379,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         if (content is null)
         {
-            var opened = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>());
+            var opened = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>(), _folderOptions.ContentRecordsSaveDelay);
             lock (_lock)
             {
                 _content[folder.Id] = opened;
@@ -4487,7 +4487,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>What was recorded for a file: from the folder's open record, or read from the vault if its engine is not running.</summary>
     private ContentRecord? RecordOf(int folderId, long fileId)
     {
-        var records = ContentRecordsOf(folderId) ?? ContentRecords.Open(_vault, folderId, _logger);
+        var records = ContentRecordsOf(folderId) ?? ContentRecords.Open(_vault, folderId, _logger, _folderOptions.ContentRecordsSaveDelay);
 
         return records.TryGet(fileId, out var record) ? record : null;
     }

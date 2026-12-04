@@ -63,7 +63,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private static readonly TimeSpan QuitLimit = TimeSpan.FromSeconds(2);
 
     /// <summary>How long a service of another build is given to quit before it is ended. Shorter in tests.</summary>
-    internal static TimeSpan ReplaceWait { get; set; } = TimeSpan.FromSeconds(10);
+    internal TimeSpan ReplaceWait { get; set; } = TimeSpan.FromSeconds(10);
 
     private readonly string _socketPath;
     private readonly DaemonCommand? _daemon;
@@ -448,7 +448,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     /// Ends a service that does not answer: asked to stop (SIGTERM), then made to (SIGKILL) if it is still there a few
     /// seconds later. Never waits long: one stuck on a dead disk cannot even be killed until the disk lets go, and is left.
     /// </summary>
-    private static async Task EndServiceAsync(ServiceProcess service)
+    private async Task EndServiceAsync(ServiceProcess service)
     {
         if (!service.IsAlive)
         {
@@ -480,7 +480,7 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     }
 
     /// <summary>How long a service asked to stop (SIGTERM) is given before it is made to.</summary>
-    internal static TimeSpan KillAfter { get; set; } = TimeSpan.FromSeconds(3);
+    internal TimeSpan KillAfter { get; set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>
     /// Asks the service now and then whether it is still there. One that stops answering is shown as not answering, with

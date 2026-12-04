@@ -13,19 +13,13 @@ namespace DADrive.Core.Tests;
 /// </summary>
 public sealed class SafetyStateTests : IDisposable
 {
-    private readonly ProtonDriveHarness _drive = new();
-    private readonly TimeSpan _saveDelay = SafetyStore.SaveDelay;
-
-    public SafetyStateTests()
-    {
-        SafetyStore.SaveDelay = TimeSpan.FromMilliseconds(50);
-    }
+    // What is held is saved a twentieth of a second after a change here, not a second: this harness's own setting.
+    private readonly ProtonDriveHarness _drive = new() { Options = options => options with { SafetySaveDelay = TimeSpan.FromMilliseconds(50) } };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public void Dispose()
     {
-        SafetyStore.SaveDelay = _saveDelay;
         _drive.Dispose();
     }
 

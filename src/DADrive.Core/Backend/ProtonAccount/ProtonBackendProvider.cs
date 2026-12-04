@@ -148,7 +148,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
         var forked = false;
         try
         {
-            var fork = await ForkSignIn.WaitAsync(auth, pending, cancellationToken).ConfigureAwait(false);
+            var fork = await ForkSignIn.WaitAsync(auth, pending, _settings.SignInPollInterval, cancellationToken).ConfigureAwait(false);
             forked = true;
 
             using var setUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

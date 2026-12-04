@@ -40,6 +40,9 @@ internal sealed record ProtonApiSettings
     /// <summary>Replaces the network for tests: every request goes to this handler instead.</summary>
     public Func<HttpMessageHandler>? TestNetwork { get; init; }
 
+    /// <summary>How often Proton is asked whether the user has finished signing in in the browser. Shorter in tests.</summary>
+    public TimeSpan SignInPollInterval { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Changes to Proton's settings file for tests (timings). They cannot weaken the connection: the checks of
     /// pinning, HTTPS and the app's name come after them.

@@ -53,8 +53,8 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         _logger = logger;
     }
 
-    /// <summary>How long after a change the record is saved. Shorter in tests.</summary>
-    internal static TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>How long after a change the record is saved; half a minute unless said otherwise where it is opened (tests shorten it).</summary>
+    internal TimeSpan SaveDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     public int Count
     {
@@ -94,7 +94,8 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     }
 
     /// <summary>The folder's record as last saved; an empty one if there is none or it cannot be read.</summary>
-    public static ContentRecords Open(SecretVault? vault, int folderId, ILogger logger)
+    /// <param name="saveDelay">How long after a change the record is saved; half a minute if not given.</param>
+    public static ContentRecords Open(SecretVault? vault, int folderId, ILogger logger, TimeSpan? saveDelay = null)
     {
         var name = ItemName(folderId);
         var records = new Dictionary<long, ContentRecord>();
@@ -114,7 +115,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
             logger.LogWarning("The content record of sync folder {FolderId} could not be read ({ExceptionType}); starting a new one", folderId, ex.GetType().Name);
         }
 
-        return new ContentRecords(records, vault, name, logger) { _passStartedUtc = passStarted, _lastPassFinishedUtc = lastPassFinished };
+        return new ContentRecords(records, vault, name, logger) { _passStartedUtc = passStarted, _lastPassFinishedUtc = lastPassFinished, SaveDelay = saveDelay ?? TimeSpan.FromSeconds(30) };
     }
 
     /// <summary>Deletes a folder's saved record (the folder is no longer synced).</summary>

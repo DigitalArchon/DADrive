@@ -31,9 +31,6 @@ internal static class ForkSignIn
     private const int NonceLength = 12;
     private const int TagLength = 16;
 
-    /// <summary>How often Proton is asked whether the user has finished signing in.</summary>
-    internal static TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(5);
-
     /// <summary>A fork that has been asked for, waiting for the user.</summary>
     /// <param name="Url">The sign-in page. Holds the key to the key password: treat it like a password.</param>
     public sealed record Pending(string Url, string Selector, byte[] Key);
@@ -54,13 +51,14 @@ internal static class ForkSignIn
     }
 
     /// <summary>Waits until the user has signed in on the page, then collects the new session.</summary>
-    public static async Task<ForkedSession> WaitAsync(HttpClient auth, Pending pending, CancellationToken cancellationToken)
+    /// <param name="pollInterval">How often Proton is asked whether the user has finished signing in.</param>
+    public static async Task<ForkedSession> WaitAsync(HttpClient auth, Pending pending, TimeSpan pollInterval, CancellationToken cancellationToken)
     {
         try
         {
             while (true)
             {
-                await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(pollInterval, cancellationToken).ConfigureAwait(false);
 
                 using var response = await auth.GetAsync($"v4/sessions/forks/{Uri.EscapeDataString(pending.Selector)}", cancellationToken).ConfigureAwait(false);
 

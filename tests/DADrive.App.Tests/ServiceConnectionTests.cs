@@ -169,8 +169,6 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
     [Fact]
     public async Task Quit_ends_a_service_that_has_not_answered_yet_and_ignores_being_asked_to_stop()
     {
-        var killAfter = ServiceConnection.KillAfter;
-        ServiceConnection.KillAfter = TimeSpan.FromMilliseconds(500);
         Directory.CreateDirectory(_folder);
 
         // A service still starting (no socket yet), stuck so that it ignores SIGTERM; known only by the ID it wrote.
@@ -188,7 +186,8 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), stuck.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
         try
         {
-            var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null };
+            // Half a second before a service that will not stop is made to: this connection's own setting.
+            var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null, KillAfter = TimeSpan.FromMilliseconds(500) };
             var quitting = Stopwatch.StartNew();
 
             await connection.QuitServiceAsync();
@@ -213,7 +212,6 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         }
         finally
         {
-            ServiceConnection.KillAfter = killAfter;
             if (!stuck.HasExited)
             {
                 stuck.Kill();
@@ -260,8 +258,6 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
     [Fact]
     public async Task A_service_of_another_build_is_asked_to_quit_and_one_of_the_apps_build_takes_its_place()
     {
-        var wait = ServiceConnection.ReplaceWait;
-        ServiceConnection.ReplaceWait = TimeSpan.FromMilliseconds(200);
         try
         {
             var quit = 0;
@@ -272,7 +268,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
                 _ => null,
             }));
 
-            var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline) { RetryAfter = null };
+            var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline) { RetryAfter = null, ReplaceWait = TimeSpan.FromMilliseconds(200) };
             await connection.ConnectAsync();
 
             Assert.Equal(1, quit);
@@ -295,7 +291,6 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
         }
         finally
         {
-            ServiceConnection.ReplaceWait = wait;
         }
     }
 

@@ -39,16 +39,9 @@ public sealed class ProtonAccountTests : IDisposable
 
     private readonly TestFolder _folder = new();
     private readonly FakeProton _proton = new();
-    private readonly TimeSpan _pollInterval = ForkSignIn.PollInterval;
-
-    public ProtonAccountTests()
-    {
-        ForkSignIn.PollInterval = TimeSpan.FromMilliseconds(20);
-    }
 
     public void Dispose()
     {
-        ForkSignIn.PollInterval = _pollInterval;
         _folder.Dispose();
     }
 
@@ -105,7 +98,7 @@ public sealed class ProtonAccountTests : IDisposable
     public async Task Every_request_goes_over_HTTPS_to_Proton_whatever_address_the_server_hands_out()
     {
         // The storage addresses file blocks go to come from the server, and Proton's code uses them as they are.
-        await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance, new ProtonApiSettings { TestNetwork = () => new Forwarder(_proton) });
+        await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance, new ProtonApiSettings { SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton) });
         var http = api.Services.GetRequiredService<IHttpClientFactory>();
         string[] refused =
         [
@@ -361,7 +354,7 @@ public sealed class ProtonAccountTests : IDisposable
         var clients = new WatchedDriveClients();
         var provider = new ProtonBackendProvider(_log.Factory(), new ProtonApiSettings
         {
-            TestNetwork = () => new Forwarder(_proton),
+            SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton),
             TestServices = services => services.AddSingleton<ISdkClientFactory>(p =>
                 clients.Watch(p.GetRequiredService<SdkClientFactory>(), p.GetRequiredService<IAuthenticationService>())),
         });
@@ -561,7 +554,7 @@ public sealed class ProtonAccountTests : IDisposable
     private readonly RecordingLogger _log = new();
 
     private ProtonBackendProvider Provider() =>
-        new(_log.Factory(), new ProtonApiSettings { TestNetwork = () => new Forwarder(_proton) });
+        new(_log.Factory(), new ProtonApiSettings { SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton) });
 
     private async Task<Backend.IDriveBackend> SignInAsync(ProtonBackendProvider provider, SecretVault vault)
     {

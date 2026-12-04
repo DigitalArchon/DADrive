@@ -23,16 +23,9 @@ public sealed class SharedChangeFeedTests : IDisposable
 
     private readonly TestFolder _folder = new();
     private readonly FakeProton _proton = new();
-    private readonly TimeSpan _pollInterval = ForkSignIn.PollInterval;
-
-    public SharedChangeFeedTests()
-    {
-        ForkSignIn.PollInterval = TimeSpan.FromMilliseconds(20);
-    }
 
     public void Dispose()
     {
-        ForkSignIn.PollInterval = _pollInterval;
         _folder.Dispose();
     }
 
@@ -168,7 +161,7 @@ public sealed class SharedChangeFeedTests : IDisposable
         var vault = await SecretVault.OpenAsync(new MemoryKeyring(), Path.Combine(_folder.Path, "vault"), NullLogger.Instance, TestContext.Current.CancellationToken);
         var provider = new ProtonBackendProvider(NullLoggerFactory.Instance, new ProtonApiSettings
         {
-            TestNetwork = () => new Forwarder(_proton),
+            SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton),
 
             // In proportion: shorter than the time between looks, as 10 seconds is to Proton's 90.
             EventsShareWindow = TimeSpan.FromMilliseconds(150),

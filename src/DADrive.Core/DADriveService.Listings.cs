@@ -39,7 +39,7 @@ public sealed partial class DADriveService
     private static readonly TimeSpan ListingWaitStep = TimeSpan.FromMilliseconds(200);
 
     /// <summary>How long the reading waits for the next item before it gives the folder up.</summary>
-    internal static TimeSpan ListingStallLimit { get; set; } = TimeSpan.FromMinutes(2);
+    internal TimeSpan ListingStallLimit { get; set; } = TimeSpan.FromMinutes(2);
 
     private readonly Dictionary<int, Listing> _listings = [];
     private int _nextListingId = 1;

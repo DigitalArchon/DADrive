@@ -53,6 +53,12 @@ public sealed record FolderSyncOptions
     /// <summary>The background check for silent corruption; its defaults if not given (tests shorten them).</summary>
     public Integrity.IntegrityCheckOptions? Integrity { get; init; }
 
+    /// <summary>How long after a change a sync folder's record of its files' content is saved; half a minute if not given (tests shorten it).</summary>
+    public TimeSpan? ContentRecordsSaveDelay { get; init; }
+
+    /// <summary>How long after a change what is held for the user's answer is saved; a second if not given (tests shorten it).</summary>
+    public TimeSpan? SafetySaveDelay { get; init; }
+
     /// <summary>The change records' timings; their defaults if not given (tests shorten them).</summary>
     public RecordsTimings? Records { get; init; }
 

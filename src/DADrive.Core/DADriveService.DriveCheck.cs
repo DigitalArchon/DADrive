@@ -19,7 +19,7 @@ public sealed partial class DADriveService
     private static readonly TimeSpan DriveCheckReportEvery = TimeSpan.FromMilliseconds(500);
 
     /// <summary>How long the check waits for the next item of a folder before it gives the folder up (for now).</summary>
-    internal static TimeSpan DriveCheckStallLimit { get; set; } = TimeSpan.FromMinutes(2);
+    internal TimeSpan DriveCheckStallLimit { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>Where each held item is and whether it is a folder, as learnt while checking (kept with the held items).</summary>
     private readonly Dictionary<string, (string Location, bool IsFolder)> _heldPlaces = [];

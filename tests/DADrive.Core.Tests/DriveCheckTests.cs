@@ -101,17 +101,10 @@ public sealed class DriveCheckTests : IDisposable
 
         // Proton stops answering for that one folder's listing, longer than the check waits for a next item.
         _drive.Proton.DelayFor = path => path.Contains($"/folders/{slow}/children", StringComparison.Ordinal) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero;
-        var limit = DADriveService.DriveCheckStallLimit;
-        DADriveService.DriveCheckStallLimit = TimeSpan.FromSeconds(1);
-        try
-        {
-            service.StartDriveCheck();
-            await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check finished");
-        }
-        finally
-        {
-            DADriveService.DriveCheckStallLimit = limit;
-        }
+        // This service's own limit: no other test's listing or check is given a second by it.
+        service.DriveCheckStallLimit = TimeSpan.FromSeconds(1);
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check finished");
 
         var check = service.GetState().DriveCheck!;
         Assert.NotNull(check.FinishedUtc);
@@ -128,8 +121,7 @@ public sealed class DriveCheckTests : IDisposable
         await using var service = await _drive.StartServiceAsync();
         var slow = await service.CreateDriveFolderAsync(service.DriveRoot(), "Slow", Ct);
         _drive.Proton.DelayFor = path => path.Contains($"/folders/{slow}/children", StringComparison.Ordinal) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero;
-        var limit = DADriveService.ListingStallLimit;
-        DADriveService.ListingStallLimit = TimeSpan.FromSeconds(1);
+        service.ListingStallLimit = TimeSpan.FromSeconds(1);
         try
         {
             var listing = service.StartListing(slow);
@@ -141,7 +133,6 @@ public sealed class DriveCheckTests : IDisposable
         }
         finally
         {
-            DADriveService.ListingStallLimit = limit;
             _drive.Proton.DelayFor = null;
         }
     }

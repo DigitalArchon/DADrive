@@ -56,15 +56,17 @@ internal sealed class SafetyStore : IAsyncDisposable
     private bool _saveScheduled;
 
     /// <param name="snapshot">What to save, taken when the save happens.</param>
-    public SafetyStore(string path, Func<SafetyRecord> snapshot, ILogger logger)
+    /// <param name="saveDelay">How long after a change it is saved; a second if not given (tests shorten it).</param>
+    public SafetyStore(string path, Func<SafetyRecord> snapshot, ILogger logger, TimeSpan? saveDelay = null)
     {
         _path = path;
         _snapshot = snapshot;
         _logger = logger;
+        SaveDelay = saveDelay ?? TimeSpan.FromSeconds(1);
     }
 
     /// <summary>How long after a change it is saved. Short, so that a crash loses little; a burst of changes is saved once.</summary>
-    internal static TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan SaveDelay { get; }
 
     /// <summary>
     /// Reads what was kept. Nothing kept yet gives an empty record. A file that cannot be read is set aside (it is not

@@ -13,19 +13,14 @@ namespace DADrive.Core.Tests;
 /// <summary>Silent corruption of synced files (docs/integrity-plan.md).</summary>
 public sealed class IntegrityTests : IDisposable
 {
-    private readonly ProtonDriveHarness _drive = new();
-    private readonly TimeSpan _saveDelay = ContentRecords.SaveDelay;
-
-    public IntegrityTests()
-    {
-        ContentRecords.SaveDelay = TimeSpan.FromMilliseconds(100);
-    }
+    // The record of a folder's content is saved a tenth of a second after a change here, not half a minute: this
+    // harness's own setting, not one for every test in the process.
+    private readonly ProtonDriveHarness _drive = new() { Options = options => options with { ContentRecordsSaveDelay = TimeSpan.FromMilliseconds(100) } };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public void Dispose()
     {
-        ContentRecords.SaveDelay = _saveDelay;
         _drive.Dispose();
     }
 
@@ -386,12 +381,10 @@ public sealed class IntegrityTests : IDisposable
     public async Task Restore_waits_for_a_slow_download_that_keeps_going_and_gives_up_on_one_that_stops()
     {
         _drive.Integrity = Quick();
-        var stallLimit = DADriveService.RestoreStallLimit;
-        DADriveService.RestoreStallLimit = TimeSpan.FromSeconds(3);
-        try
         {
             var (service, local, remote) = await SyncedFolderAsync(("Film.mkv", (2 * 4 * 1024 * 1024) + 1000));
             await using var _ = service;
+            service.RestoreStallLimit = TimeSpan.FromSeconds(3);
             var film = Path.Combine(local, "Film.mkv");
             var damaged = await DamageAsync(service, film);
             var folderId = Assert.Single(service.GetState().Folders).Id;
@@ -410,10 +403,6 @@ public sealed class IntegrityTests : IDisposable
             Assert.Equal(ActivityStatus.Done, (await RestoreAsync(service, folderId, film)).Status);
             Assert.Equal(_contents["Film.mkv"], await File.ReadAllBytesAsync(film, Ct));
             Assert.Empty(service.GetState().DamagedFiles ?? []);
-        }
-        finally
-        {
-            DADriveService.RestoreStallLimit = stallLimit;
         }
     }
 
