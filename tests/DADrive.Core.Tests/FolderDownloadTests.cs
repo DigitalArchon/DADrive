@@ -383,11 +383,13 @@ public sealed class FolderDownloadTests : IDisposable
         var top = _drive.Folder("root", "Films");
         _drive.File(top, "large.mkv", "a large film");
 
-        // All of it has come, and the disk takes its time over the last of it: longer than the stall limit.
-        _drive.AfterContent = (_, _) => Task.Delay(TimeSpan.FromMilliseconds(900), Ct);
+        // All of it has come, and the disk takes its time over the last of it: longer than the stall limit. (The
+        // limit is two seconds, not a fraction of one: the content has to come within it first, on a machine busy
+        // with every other test.)
+        _drive.AfterContent = (_, _) => Task.Delay(TimeSpan.FromSeconds(3), Ct);
         var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
 
-        await Download(downloadStallLimit: TimeSpan.FromMilliseconds(300)).RunAsync(top, "Films", into, null, Ct);
+        await Download(downloadStallLimit: TimeSpan.FromSeconds(2)).RunAsync(top, "Films", into, null, Ct);
         Assert.Equal("a large film", await File.ReadAllTextAsync(Path.Combine(into, "Films", "large.mkv"), Ct));
     }
 
