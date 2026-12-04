@@ -350,6 +350,13 @@ public static class Methods
     public const string DocumentAddress = "documentAddress";
 
     /// <summary>
+    /// "doc" or "sheet" if the Drive calls an item (<see cref="RemoteIdRequest"/>) a Proton Doc or Sheet; null for anything
+    /// else. Asked by the Drive page of an item that only looks like one (an ending of the two and no size), so that a
+    /// file of the user's is not taken for a document by its name.
+    /// </summary>
+    public const string DocumentKind = "documentKind";
+
+    /// <summary>
     /// The same for a file in a sync folder (<see cref="LocalPathRequest"/>): which document it stands for is asked of
     /// the sync engine and the Drive; nothing is read from the file.
     /// </summary>

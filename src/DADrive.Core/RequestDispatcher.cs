@@ -275,6 +275,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.DocumentAddress:
                 return JsonValue.Create(await service.DocumentAddressAsync(Params<RemoteIdRequest>().Id, ct));
 
+            case Methods.DocumentKind:
+                return JsonValue.Create(await service.DocumentKindAsync(Params<RemoteIdRequest>().Id, ct));
+
             case Methods.DocumentAddressOfPath:
                 return JsonValue.Create(await service.DocumentAddressOfPathAsync(Params<LocalPathRequest>().Path, ct));
 

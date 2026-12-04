@@ -22,11 +22,29 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
 
     public string Icon => Info.IsFolder ? "FolderIcon" : "FileIcon";
 
-    /// <summary>A Proton Doc or Sheet: it has no content to download, and opens in the browser.</summary>
-    public bool IsDocument => Info.Document is not null;
+    /// <summary>
+    /// A Proton Doc or Sheet: it has no content to download, and opens in the browser. Listed by how it looks (an ending
+    /// of the two and no size); once the Drive has said it is not one, it is a file like any other.
+    /// </summary>
+    public bool IsDocument => Info.Document is not null && !_notADocument;
+
+    private bool _notADocument;
+
+    /// <summary>Whether the Drive has been asked what the item is, or is being asked (<see cref="DriveViewModel"/>).</summary>
+    internal bool DocumentAsked { get; set; }
+
+    /// <summary>The Drive says it is not a Proton Doc or Sheet: a file of the user's with a name like one's.</summary>
+    internal void TakeAsNotADocument()
+    {
+        _notADocument = true;
+        OnPropertyChanged(nameof(IsDocument));
+        OnPropertyChanged(nameof(SizeText));
+        OnPropertyChanged(nameof(CanBeDownloaded));
+    }
 
     public string SizeText => Info.IsFolder ? (Info.Encrypted ? "Encrypted" : string.Empty)
-        : Info.Document switch { "doc" => "Proton Doc", "sheet" => "Proton Sheet", _ => Desktop.Bytes(Info.Size) };
+        : !IsDocument ? Desktop.Bytes(Info.Size)
+        : Info.Document == "sheet" ? "Proton Sheet" : "Proton Doc";
 
     public string ModifiedText => InTrash
         ? Info.Held
@@ -342,6 +360,44 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         _ = ShowTrashedPlaceAsync(value);
+        _ = AskWhetherDocumentAsync(value);
+    }
+
+    /// <summary>
+    /// The page lists a Proton Doc or Sheet by how it looks: an ending of the two, and no size (a document has no signed
+    /// details). A file of the user's that looks the same had Download and its versions withheld, and "Open in browser"
+    /// then said it is not a document: its content could be had only by downloading its folder. The Drive is asked what
+    /// it is, once, when it is selected; one it does not call a document is a file like any other.
+    /// </summary>
+    private async Task AskWhetherDocumentAsync(DriveItemViewModel? item)
+    {
+        if (item is null || InTrash || !item.IsDocument || item.IsHeld || item.DocumentAsked)
+        {
+            return;
+        }
+
+        item.DocumentAsked = true;
+        string? kind;
+        try
+        {
+            kind = await Service.CallAsync<string>(Methods.DocumentKind, new RemoteIdRequest(item.Info.Id), TimeSpan.FromSeconds(30));
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException or OperationCanceledException)
+        {
+            // Not known: shown as it looks, and asked again when it is next selected.
+            item.DocumentAsked = false;
+
+            return;
+        }
+
+        if (kind is null)
+        {
+            item.TakeAsNotADocument();
+            foreach (var name in (string[])[nameof(CanDownload), nameof(SelectedIsDocument), nameof(SelectedIsOwnFile), nameof(SelectedIsFile)])
+            {
+                OnPropertyChanged(name);
+            }
+        }
     }
 
     private async Task ShowTrashedPlaceAsync(DriveItemViewModel? item)

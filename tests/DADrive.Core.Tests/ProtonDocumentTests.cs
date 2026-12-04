@@ -92,7 +92,10 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         // is a document as before, and its placeholder is here again.
         File.Delete(placeholder);
         await Drive.WaitUntilAsync(() => Server.Find(doc.Id)!.TrashTime is not null, "the document in the Drive's trash");
-        Assert.Contains(await TrashListing.ReadAsync(service, Ct), item => item.Id == doc.Id);
+        // In the trash it is listed as everywhere else here: with its ending, and marked as a document (it was listed
+        // under its bare Drive name, unmarked).
+        var trashed = Assert.Single(await TrashListing.ReadAsync(service, Ct), item => item.Id == doc.Id);
+        Assert.Equal(("Meeting notes.protondoc", "doc"), (trashed.Name, trashed.Document));
         Assert.Empty((await service.RestoreFromTrashAsync([doc.Id], Ct)).Failed);
         await Drive.WaitUntilAsync(() => File.Exists(placeholder) && service.GetState() is { Status: OverallStatus.UpToDate } now && now.Folders.Single().NotSynced is null, "the placeholder back");
         Assert.Equal(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note, await File.ReadAllTextAsync(placeholder, Ct));

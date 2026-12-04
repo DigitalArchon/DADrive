@@ -341,12 +341,29 @@ public sealed class DriveSelectionScreenTests
         await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads");
         Assert.Equal([Methods.DownloadFolder], service.Calls.Skip(before).Select(call => call.Method));
 
-        // An empty file of the user's own with the ending looks the same in the list. The service says it is not a
-        // document when it is asked to open it: that is said, and nothing is opened.
+        // An empty file of the user's own with the ending looks the same in the list. Selected, the Drive is asked what it
+        // is, and says it is not a document: it is a file like any other, with Download and its versions (they were
+        // withheld, and "Open in browser" then said it is not a document), and nothing opens in the browser.
+        Assert.Equal("Proton Doc", Item("Mine.protondoc").SizeText);
         drive.Selected = Item("Mine.protondoc");
+        Headless.Settle();
+        Assert.Equal((Methods.DocumentKind, (object?)new RemoteIdRequest("e1")), service.Calls[^1]);
+        Assert.False(drive.SelectedIsDocument);
+        Assert.True(drive.CanDownload && drive.SelectedIsOwnFile);
+        Assert.NotEqual("Proton Doc", Item("Mine.protondoc").SizeText);
+        Assert.Null(Named("Open in browser"));
+        Assert.True(Named("Download…")!.IsEffectivelyEnabled);
+        Assert.True(Named("Versions…")!.IsEffectivelyEnabled);
         await drive.OpenDocumentCommand.ExecuteAsync(null);
         Assert.Single(opened);
-        Assert.Contains("not a Proton Doc or Sheet", model.Message, StringComparison.Ordinal);
+
+        // Asked once: selected again, not asked again. The real document is asked once too, and stays one.
+        drive.Selected = Item("Photos");
+        drive.Selected = Item("Mine.protondoc");
+        drive.Selected = Item("Meeting notes.protondoc");
+        Assert.Equal(1, service.Calls.Count(call => call.Method == Methods.DocumentKind && Equals(call.Parameters, new RemoteIdRequest("e1"))));
+        Assert.Equal(1, service.Calls.Count(call => call.Method == Methods.DocumentKind && Equals(call.Parameters, new RemoteIdRequest("d1"))));
+        Assert.True(drive.SelectedIsDocument);
     });
 
     [Fact]

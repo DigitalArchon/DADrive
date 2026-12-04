@@ -257,15 +257,33 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
         }
 
         var file = node as FileNode;
+        var size = file?.ActiveRevision.ClaimedSize is { } claimed and >= 0 ? claimed : (long?)null;
 
         return new TrashedNode(
             id,
             node.ParentUid is { } parent ? IdOf(parent) : null,
-            node.Name.TryGetValueElseError(out var name, out _) && name.Length > 0 ? name : null,
+            node.Name.TryGetValueElseError(out var name, out _) && name.Length > 0 ? AsListed(name, file, size) : null,
             node is FolderNode,
-            file?.ActiveRevision.ClaimedSize is { } size and >= 0 ? size : null,
+            size,
             file?.ActiveRevision.ClaimedModificationTime,
             trashed.Year is > 2000 and < 9999 ? DateTime.SpecifyKind(trashed, DateTimeKind.Utc) : null);
+    }
+
+    /// <summary>
+    /// A Proton Doc or Sheet under the name it has everywhere else here, with the ending the sync engine gives it (and by
+    /// which the Drive page marks it): in the trash it was listed under its bare Drive name, and unmarked. As the engine
+    /// does, only for a file with no content, whatever the server says its type is.
+    /// </summary>
+    private static string AsListed(string name, FileNode? file, long? size)
+    {
+        var ending = file is null || size is not (null or 0) ? null : ProtonDocuments.KindOf(file.MediaType) switch
+        {
+            ProtonDocuments.Doc => DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.DocEnding,
+            ProtonDocuments.Sheet => DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.SheetEnding,
+            _ => null,
+        };
+
+        return ending is null || name.EndsWith(ending, StringComparison.Ordinal) ? name : name + ending;
     }
 
     /// <summary>The item's ID within this account's Drive; null for an ID of another volume, or one no item has.</summary>

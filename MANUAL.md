@@ -363,10 +363,13 @@ come, and the reading can be stopped.
 A Proton Doc or Sheet is not a file with content: on your Drive it is an empty item of a type
 of its own, and the document itself is kept by Proton's Docs service and opens in the browser.
 
-- **On the Drive page** it says "Proton Doc" or "Proton Sheet" where a file's size would be.
-  Select it and choose **Open in browser**. There is nothing of it to download; a folder
-  downloaded from the Drive page holds, for each document in it, the same placeholder a sync
-  folder would (see the next point), which opens nothing from there.
+- **On the Drive page** it says "Proton Doc" or "Proton Sheet" where a file's size would be,
+  in the trash too. Select it and choose **Open in browser**. There is nothing of it to
+  download; a folder downloaded from the Drive page holds, for each document in it, the same
+  placeholder a sync folder would (see the next point), which opens nothing from there. The
+  list goes by how an item looks (one of the two endings, and no size), so a file of yours
+  can look like one; when you select it, the Drive is asked what it is, and a file it does
+  not call a document is offered for download and versions like any other.
 - **In a sync folder** it is a small file whose name ends in `.protondoc` or `.protonsheet`
   (Proton's own apps name it so). It is a placeholder: it holds one line that says what it
   is, it is made read-only, and **nothing written into it is ever uploaded onto the

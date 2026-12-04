@@ -129,6 +129,9 @@ internal sealed class FakeService : IServiceClient
             Methods.ListingPage => Page((ListingPageRequest)parameters!),
             Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.DocumentAddress => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
+            Methods.DocumentKind => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) is { } address
+                ? (address.Contains("type=sheet", StringComparison.Ordinal) ? "sheet" : "doc")
+                : null,
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,

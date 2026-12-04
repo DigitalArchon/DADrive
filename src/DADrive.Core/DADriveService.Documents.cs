@@ -15,6 +15,14 @@ public sealed partial class DADriveService
     private static readonly TimeSpan PathLookupLimit = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// "doc" or "sheet" if the Drive calls the item a Proton Doc or Sheet, null otherwise: for the Drive page, which
+    /// lists items by how they look (an ending of the two, and no size) and withheld Download and versions from a file
+    /// of the user's that only looked like one.
+    /// </summary>
+    public Task<string?> DocumentKindAsync(string itemId, CancellationToken cancellationToken) =>
+        Browse(browser => browser.DocumentKindAsync(itemId, cancellationToken), cancellationToken);
+
+    /// <summary>
     /// The address that opens a Proton Doc or Sheet in the browser, for an item of the Drive. Refused for anything
     /// the Drive does not call a document.
     /// </summary>
