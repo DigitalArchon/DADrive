@@ -6,7 +6,7 @@
 #   <out>/daemon/dadrive-daemon the sync service
 # They are kept apart because they use different versions of some of the same libraries.
 #
-# For trying DA Drive out and for the lab machines; the reproducible AppImage build comes later.
+# For trying DA Drive out and for the tests; the reproducible AppImage is built by build/build-appimage.sh.
 #
 #   build/publish-dev.sh <out>
 

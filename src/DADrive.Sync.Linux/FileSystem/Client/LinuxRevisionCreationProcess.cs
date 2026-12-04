@@ -155,11 +155,12 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             throw new FileSystemClientException<long>("The downloaded file could not be made ready to take its name", FileSystemErrorCode.Unknown, FileInfo.Id);
         }
 
-        // A new, empty file under a name the engine gives a Proton Doc or Sheet is its placeholder. It is given a
+        // An empty file under a name the engine gives a Proton Doc or Sheet is its placeholder, whether it is new or
+        // takes the place of the one before (the document's version on the Drive changed). It is given a
         // line that says what it is (see DocumentPlaceholders.Note for why it must not stay empty), and made
         // read-only, so that a program about to write into it is told by the file. (What it wrote would go nowhere:
         // nothing is uploaded onto a document.) The hashes kept of it are of the file as it now is.
-        if (_initialInfo is null && DocumentPlaceholders.HasEnding(_finalName) && (_fileStream?.Position ?? 0) == 0)
+        if (DocumentPlaceholders.HasEnding(_finalName) && (_fileStream?.Position ?? 0) == 0)
         {
             new FdStream(_file, writable: true, FileInfo.Id).Write(System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note));
 

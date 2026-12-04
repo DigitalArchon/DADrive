@@ -308,6 +308,32 @@ public sealed class ProtonDriveTests : IDisposable
     }
 
     [Fact]
+    public async Task A_vault_folder_that_cannot_be_used_is_said_as_that_and_can_be_tried_again()
+    {
+        // Something is where the vault's folder would be, and is not a folder (as good as one this user cannot use).
+        Directory.CreateDirectory(Path.GetDirectoryName(_drive.Paths.VaultDirectory)!);
+        await File.WriteAllTextAsync(_drive.Paths.VaultDirectory, "not a folder", Ct);
+        await using var service = _drive.CreateService();
+        await service.StartAsync(Ct);
+
+        // The start ends, and says what is wrong and where; signing in is refused with the same words, and the way on
+        // that is offered is one that is there.
+        var state = service.GetState();
+        Assert.False(state.Account.Starting);
+        Assert.True(state.Account.KeyringUnavailable);
+        Assert.Contains("cannot use the folder it keeps its secrets in (" + _drive.Paths.VaultDirectory + ")", state.Problem, StringComparison.Ordinal);
+        Assert.Equal(state.Problem, (await Assert.ThrowsAsync<ServiceException>(() => service.BeginSignInAsync())).Message);
+
+        // Put right, and tried again: nothing is wrong, and signing in works.
+        File.Delete(_drive.Paths.VaultDirectory);
+        await service.RetryKeyringAsync();
+        await _drive.WaitUntilAsync(() => !service.GetState().Account.Starting && !service.GetState().Account.KeyringUnavailable, "the vault in use");
+        Assert.Null(service.GetState().Problem);
+        await service.BeginSignInAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
+    }
+
+    [Fact]
     public async Task Without_the_keyring_nobody_is_signed_in()
     {
         // No keyring answers: DA Drive starts, says so, and does not sign anyone in. Nothing is asked of Proton, and no

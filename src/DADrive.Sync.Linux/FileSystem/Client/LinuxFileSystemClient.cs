@@ -315,6 +315,13 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         ThrowIfIdentityMismatch(stat.Id, info.Id);
         ThrowIfMetadataMismatch(stat, info);
 
+        // A file with content is not given a document's ending because the Drive now calls it one (the type is the
+        // server's word, unsigned): under that name its edits would be refused as a placeholder's are.
+        if (stat.Kind == NodeKind.File && DocumentPlaceholders.HasEnding(newName) && !DocumentPlaceholders.HasEnding(name) && !DocumentPlaceholders.HasPlaceholderSize(stat.Size))
+        {
+            throw DADrive.Sync.Safety.Refusal.Of(DocumentPlaceholders.HoldsContentRefusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+        }
+
         using var newParent = isRename ? null : OpenParent(destinationInfo, out _);
 
         if (Libc.RenameAt2(parent.Value, name, (newParent ?? parent).Value, newName, Libc.RENAME_NOREPLACE) != 0)

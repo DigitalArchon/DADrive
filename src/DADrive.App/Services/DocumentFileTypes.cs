@@ -104,8 +104,8 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
         }
         else
         {
-            File.Delete(TypesFile);
-            File.Delete(HandlerFile);
+            Remove(TypesFile);
+            Remove(HandlerFile);
         }
 
         var missing = new List<string>();
@@ -120,12 +120,28 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
         return missing;
     }
 
+    /// <summary>Removes a file; one that is not there, in a folder that is not there, is removed already.</summary>
+    private static void Remove(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw new IOException(ex.Message, ex);
+        }
+    }
+
     private static void Write(string path, string content)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var temporary = path + ".tmp";
+            var temporary = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
             File.WriteAllText(temporary, content);
             File.Move(temporary, path, overwrite: true);
         }

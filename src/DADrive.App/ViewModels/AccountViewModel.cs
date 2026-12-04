@@ -36,8 +36,9 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     public partial bool ForgetFoldersOnSignOut { get; set; }
 
     /// <summary>
-    /// Encrypted folders are set up: signing out takes the code and their keys off this computer, so the question
-    /// asks whether the code or the recovery sheet is kept elsewhere, and there is no signing out before the answer.
+    /// Encrypted folders are set up, or change records are on: signing out takes the code (and the folders' keys) off
+    /// this computer, so the question asks whether the code or the recovery sheet is kept elsewhere, and there is no
+    /// signing out before the answer.
     /// </summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SignOutCommand))]
@@ -76,7 +77,8 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     {
         Name = state.Account.Name ?? string.Empty;
         IsTestDrive = state.Account.BackendKind == "test";
-        AsksKeptCodeOnSignOut = state.Folders.Any(folder => folder.Encrypted);
+        // The code opens the encrypted folders, and it is the key of change records: either way it is about to be forgotten here.
+        AsksKeptCodeOnSignOut = state.Code?.Held == true && (state.Folders.Any(folder => folder.Encrypted) || state.Records?.On == true);
         if (state.Account is { UsedBytes: { } used, TotalBytes: { } total } && total > 0)
         {
             StoragePercent = Math.Clamp(100.0 * used / total, 0, 100);

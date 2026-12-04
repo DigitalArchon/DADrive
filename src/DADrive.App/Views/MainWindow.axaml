@@ -36,6 +36,7 @@
       <Border Classes="attention" IsVisible="{Binding IsConfirmingSwitch}">
         <StackPanel Spacing="10">
           <TextBlock Classes="wrap" Text="{Binding SwitchQuestion}" />
+          <CheckBox Content="That account's DA Drive code, or its recovery sheet, is kept somewhere other than this computer" IsChecked="{Binding KeptOtherCode}" IsVisible="{Binding AsksKeptOtherCode}" />
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
             <Button Content="Cancel" Command="{Binding CancelSwitchCommand}" />
             <Button Classes="accent" Content="Switch this computer" Command="{Binding UseThisAccountCommand}" />

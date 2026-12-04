@@ -79,7 +79,8 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         var failure = service.GetState().Activity.First(a => a.Name == "Meeting notes.protondoc" && a.Status == ActivityStatus.Failed);
         Assert.Equal("A Proton Doc or Sheet is changed in the browser: what is written into its file here is not uploaded.", failure.Error);
         await Drive.WaitUntilAsync(() => service.GetState().Folders.Single().NotSynced is not null, "the folder saying it");
-        Assert.Contains("Meeting notes.protondoc (it is a Proton Doc or Sheet", service.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+        Assert.Contains("Meeting notes.protondoc (the Drive has it as a Proton Doc or Sheet", service.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+        Assert.Contains("If the file holds something you want, copy it somewhere else first", service.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
         Assert.Contains("put the document back from the trash on the Drive page", service.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
 
         // That way back: the file to the Trash here takes the document to the Drive's trash; put back from there, it
@@ -110,6 +111,16 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal(address, await service.DocumentAddressAsync(doc.Id, Ct));
         Assert.Contains("type=sheet&", await service.DocumentAddressOfPathAsync(sheetPlaceholder, Ct), StringComparison.Ordinal);
 
+        // The folder downloaded from the Drive page: each document comes as its placeholder (the line, read-only),
+        // not as an ordinary empty file, and the download is whole.
+        var downloads = Directory.CreateDirectory(Drive.Folder.Combine("Downloads")).FullName;
+        var download = service.StartDownloadFolder(remote, "Sync", downloads);
+        await Drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == download).Status is ActivityStatus.Done or ActivityStatus.Failed, "the folder download");
+        Assert.Equal((ActivityStatus.Done, (string?)null), (service.GetState().Transfers.Single(t => t.Id == download).Status, service.GetState().Transfers.Single(t => t.Id == download).Error));
+        var downloaded = Path.Combine(downloads, "Sync", "Budget.protonsheet");
+        Assert.Equal(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note, await File.ReadAllTextAsync(downloaded, Ct));
+        Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(downloaded) & write);
+
         // A copy of a placeholder is an empty file of the user's own: it goes up as one, and opens nothing.
         var copy = Path.Combine(local, "Copy of plan.protondoc");
         await ProtonDriveHarness.WriteOldAsync(copy, Array.Empty<byte>());
@@ -128,6 +139,46 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         var (plainId, _) = await UploadAsync(service, remote, "Report.pdf", blocks: 1);
         refused = await Assert.ThrowsAsync<ServiceException>(() => service.DocumentAddressAsync(plainId, Ct));
         Assert.Contains("not a Proton Doc or Sheet", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Attack", "D2")]
+    public async Task A_file_with_content_that_the_server_then_calls_a_document_keeps_its_name_and_content_here()
+    {
+        // A file of the user's, made on another computer, that this one has only ever seen without signed details
+        // (an old upload): patch 19 has nothing to hold it by when the server says what it likes about it.
+        string remote;
+        FakeDrive.Node file;
+        using (var web = new ProtonDriveHarness(Drive.Proton))
+        {
+            await using var maker = await web.StartServiceAsync();
+            remote = await maker.CreateDriveFolderAsync(maker.DriveRoot()!, "Sync", Ct);
+            var (id, _) = await UploadAsync(maker, remote, "Accounts.ods", blocks: 1);
+            file = Server.Find(id)!;
+            file.Active!.XAttr = null;
+            Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        }
+
+        await using var service = await Drive.StartServiceAsync();
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var here = Path.Combine(local, "Accounts.ods");
+        await Drive.WaitUntilAsync(() => File.Exists(here) && service.GetState().Status == OverallStatus.UpToDate, "the file synced");
+        var content = await File.ReadAllBytesAsync(here, Ct);
+        Assert.NotEmpty(content);
+
+        // The server: "it is a Proton Sheet, and it is empty". (Seen after a restart: a running client keeps what it read.)
+        await service.DisposeAsync();
+        file.MediaType = SheetType;
+        file.Active.EncryptedSize = 0;
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await using var restarted = await Drive.StartServiceAsync(signIn: false);
+
+        // The file here is not renamed into a placeholder's name, and keeps what it holds; the folder says why.
+        await Drive.WaitUntilAsync(() => restarted.GetState().Folders.Single().NotSynced is not null, "the folder saying it");
+        Assert.Contains("the Drive now calls it a Proton Doc or Sheet, but it holds content here", restarted.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+        Assert.Equal(["Accounts.ods"], Directory.GetFiles(local).Select(Path.GetFileName));
+        Assert.Equal(content, await File.ReadAllBytesAsync(here, Ct));
     }
 
     [Fact]
@@ -161,27 +212,33 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         public ValueTask DisposeAsync() => close();
     }
 
-    /// <summary>A Drive folder holding a Doc and a Sheet as Proton's web app makes them: files with no content, and the type.</summary>
+    /// <summary>
+    /// A Drive folder holding a Doc and a Sheet as Proton's web app makes them, as seen on a real account: files with
+    /// no content, the type, and no signed details (so their size is not known to a client). They are made from
+    /// another computer, so that this one has never seen them with details.
+    /// </summary>
     private async Task<(DADriveService Service, string Remote, FakeDrive.Node Doc, FakeDrive.Node Sheet)> DriveWithDocumentsAsync()
     {
-        var service = await Drive.StartServiceAsync();
-        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        string remote;
         var made = new List<FakeDrive.Node>();
-        foreach (var (name, type) in new[] { ("Meeting notes", DocType), ("Budget", SheetType) })
+        using (var web = new ProtonDriveHarness(Drive.Proton))
         {
-            var source = Path.Combine(Directory.CreateDirectory(Drive.Folder.Combine("sources")).FullName, name);
-            await ProtonDriveHarness.WriteOldAsync(source, Array.Empty<byte>());
-            service.StartUpload(source, remote);
-            await Drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Name == name && t.Status == ActivityStatus.Done), "the upload of " + name);
-            var node = Server.Find((await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == name).Id)!;
-            node.MediaType = type;
-            Server.Changed(node, FakeDrive.EventType.UpdateMetadata);
-            made.Add(node);
+            await using var maker = await web.StartServiceAsync();
+            remote = await maker.CreateDriveFolderAsync(maker.DriveRoot()!, "Sync", Ct);
+            foreach (var (name, type) in new[] { ("Meeting notes", DocType), ("Budget", SheetType) })
+            {
+                var source = Path.Combine(Directory.CreateDirectory(web.Folder.Combine("sources")).FullName, name);
+                await ProtonDriveHarness.WriteOldAsync(source, Array.Empty<byte>());
+                maker.StartUpload(source, remote);
+                await web.WaitUntilAsync(() => maker.GetState().Transfers.Any(t => t.Name == name && t.Status == ActivityStatus.Done), "the upload of " + name);
+                var node = Server.Find((await maker.ListDriveAsync(remote, Ct)).Single(i => i.Name == name).Id)!;
+                node.MediaType = type;
+                node.Active!.XAttr = null;
+                Server.Changed(node, FakeDrive.EventType.UpdateMetadata);
+                made.Add(node);
+            }
         }
 
-        // Started again: a running client keeps the items it has read.
-        await service.DisposeAsync();
-
-        return (await Drive.StartServiceAsync(signIn: false), remote, made[0], made[1]);
+        return (await Drive.StartServiceAsync(), remote, made[0], made[1]);
     }
 }

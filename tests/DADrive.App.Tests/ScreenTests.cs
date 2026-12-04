@@ -439,7 +439,21 @@ public sealed class ScreenTests
         // The usual answer: sign in as the account the computer is set up for. Then the yes to switching, the other time.
         await model.SignInAsSetUpAccountCommand.ExecuteAsync(null);
         Assert.Equal(Methods.SignInAsSetUpAccount, service.Calls[^1].Method);
+        // It takes the other account's code and keys off this computer: not before a tick that the code is kept
+        // elsewhere, asked for anew each time.
         model.AskToUseThisAccountCommand.Execute(null);
+        Headless.Settle();
+        Button Switch() => window.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && Equals(button.Content, "Switch this computer"));
+        Assert.True(model.AsksKeptOtherCode);
+        Assert.False(Switch().IsEffectivelyEnabled);
+        Assert.False(model.UseThisAccountCommand.CanExecute(null));
+        model.KeptOtherCode = true;
+        Headless.Settle();
+        Assert.True(Switch().IsEffectivelyEnabled);
+        model.CancelSwitchCommand.Execute(null);
+        model.AskToUseThisAccountCommand.Execute(null);
+        Assert.False(model.UseThisAccountCommand.CanExecute(null));
+        model.KeptOtherCode = true;
         await model.UseThisAccountCommand.ExecuteAsync(null);
         Assert.Equal(Methods.UseThisAccount, service.Calls[^1].Method);
 
@@ -881,9 +895,16 @@ public sealed class ScreenTests
         Assert.True(model.Account.SignOutCommand.CanExecute(null));
         model.Account.CancelSignOutCommand.Execute(null);
 
+        // Change records on, and no encrypted folder: the code is their key, and signing out forgets it all the same.
+        service.Set(FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null), Records = new RecordsInfo(true, true, false, "desk", [], null, null, [], 0) });
+        model.Account.AskToSignOutCommand.Execute(null);
+        Assert.True(model.Account.AsksKeptCodeOnSignOut);
+        Assert.False(model.Account.SignOutCommand.CanExecute(null));
+        model.Account.CancelSignOutCommand.Execute(null);
+
         // With an encrypted folder set up, signing out takes the code and its key off this computer: the question
         // asks whether the code or the sheet is kept elsewhere, and "Sign out" cannot be pressed before the answer.
-        var withVault = FakeService.Busy();
+        var withVault = FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null) };
         service.Set(withVault with { Folders = [.. withVault.Folders, new FolderInfo(7, "/home/jamie/Private", "vault", "Vault", false, FolderStatus.UpToDate, null, Encrypted: true)] });
         model.Account.AskToSignOutCommand.Execute(null);
         Headless.Settle();

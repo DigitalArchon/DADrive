@@ -20,6 +20,15 @@ public static class DocumentPlaceholders
     /// </summary>
     public const string Note = "This file stands for a Proton Doc or Sheet on your Drive. It holds nothing of the document: open it with DA Drive, or in Proton's web app. Nothing written here is uploaded.\n";
 
+    /// <summary>
+    /// Said when the Drive calls a file a document that holds content here: what a file is called on the Drive is the
+    /// server's word, and a file of the user's is not made to look like a placeholder on it.
+    /// </summary>
+    public const string HoldsContentRefusal = "The Drive now calls this file a Proton Doc or Sheet, but it holds content here: it keeps its name on this computer and is left as it is";
+
+    /// <summary>Whether a file of this size can be a placeholder: empty, or holding the line and nothing else.</summary>
+    public static bool HasPlaceholderSize(long size) => size == 0 || size == System.Text.Encoding.UTF8.GetByteCount(Note);
+
     /// <summary>Whether a file name is one the engine gives a document's placeholder.</summary>
     public static bool HasEnding(string name) =>
         name.EndsWith(DocEnding, StringComparison.OrdinalIgnoreCase) || name.EndsWith(SheetEnding, StringComparison.OrdinalIgnoreCase);

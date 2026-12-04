@@ -1,7 +1,7 @@
 # Plan: desktop integration, Docs and Sheets, sharing, and a drive with files on demand
 
 Written 2026-12-04. Status: **agreed** (the owner answered its decisions the same day; they
-are under "Decisions" below, and worked into the parts). Nothing of it is built yet. It
+are under "Decisions" below, and worked into the parts). Part 1 is built; the rest is not. It
 follows the owner's decision that these four are the main things DA Drive still needs, and
 that the other Linux client's code may be read and its good parts replicated.
 
@@ -105,8 +105,10 @@ would be in without step 5 below.
    Doc or Sheet is refused and listed under "Not synced", with the reason. The stub is made
    read-only. Renaming, moving and deleting go through as for any file (a delete goes to
    Proton's trash and can be put back).
-3. **The Drive page** shows Docs and Sheets with their own icon and **Open in browser** as
-   their action. Download is not offered; a folder download leaves them out and says so.
+3. **The Drive page** shows Docs and Sheets as what they are and offers **Open in browser**.
+   Download is not offered. (As built: the row says "Proton Doc" or "Proton Sheet" where the
+   size would be, with the ordinary file icon; and a folder download writes each document's
+   placeholder, not nothing, so that the folder is whole and each file in it says what it is.)
 4. **Opening the file.** `DADrive --open <path>` asks the service which Drive item the path is
    (the engine has this lookup: `RemoteIdsFromLocalPathProvider`), checks with the Drive that
    it is a Doc or Sheet, and builds the address itself:
@@ -127,8 +129,9 @@ opening the right document.
 ### What DA Drive has
 
 A tray icon (only where the desktop has a tray), start at login, notifications, and a menu
-entry inside the AppImage that nothing installs. No file-manager integration, no command
-line, no file types.
+entry inside the AppImage that nothing installs. No file-manager integration. Since Part 1
+there is one command (`dadrive open <file>`) and one switch in Settings that registers two
+file types; the command line and "Settings, Desktop" below are to grow from those.
 
 ### What the other client does, and what is worth taking
 

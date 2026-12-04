@@ -214,7 +214,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// most likely): nothing is synced or changed until the user says which account the computer is for.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowOtherAccount), nameof(ShowShell), nameof(ShowMessageOutsideShell), nameof(OtherAccountText), nameof(OtherAccountHas), nameof(SwitchQuestion), nameof(SignInAsSetUpLabel))]
+    [NotifyPropertyChangedFor(nameof(ShowOtherAccount), nameof(ShowShell), nameof(ShowMessageOutsideShell), nameof(OtherAccountText), nameof(OtherAccountHas), nameof(SwitchQuestion), nameof(SignInAsSetUpLabel), nameof(AsksKeptOtherCode))]
     public partial OtherAccountInfo? OtherAccount { get; set; }
 
     /// <summary>The address of the account signed in now.</summary>
@@ -259,13 +259,31 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private Task SignInAsSetUpAccountAsync() => CallAsync(Methods.SignInAsSetUpAccount);
 
+    /// <summary>
+    /// Switching removes the other account's DA Drive code and the keys of its encrypted folders from this computer:
+    /// the question asks whether that code is kept elsewhere, as signing out does, and waits for the tick.
+    /// </summary>
+    public bool AsksKeptOtherCode => OtherAccount is { } other && (other.HasCode || other.EncryptedFolders > 0);
+
+    /// <summary>The user's word that the other account's code is kept elsewhere (<see cref="AsksKeptOtherCode"/>).</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(UseThisAccountCommand))]
+    public partial bool KeptOtherCode { get; set; }
+
+    private bool CanUseThisAccount() => !AsksKeptOtherCode || KeptOtherCode;
+
     [RelayCommand]
-    private void AskToUseThisAccount() => IsConfirmingSwitch = true;
+    private void AskToUseThisAccount()
+    {
+        KeptOtherCode = false;
+        IsConfirmingSwitch = true;
+        UseThisAccountCommand.NotifyCanExecuteChanged();
+    }
 
     [RelayCommand]
     private void CancelSwitch() => IsConfirmingSwitch = false;
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseThisAccount))]
     private async Task UseThisAccountAsync()
     {
         await CallAsync(Methods.UseThisAccount);

@@ -351,7 +351,25 @@ public sealed partial class DADriveService : IAsyncDisposable
             // What the keyring's library said goes to the log, not to the user: it is not written for them.
             _logger.LogWarning("The vault could not be opened: the keyring could not be used ({Problem}): {Said}", ex.Problem, ex.Message);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The folder the vault is in cannot be used (left owned by another user after one run as root, a full
+            // disk): said as what it is, with the same way on as for a keyring that could not be used. Without this
+            // the start ended here, nothing was said, and signing in was refused with advice that did not fit.
+            _vaultKeyMissing = false;
+            _keyringUnavailable = true;
+            _problem = VaultFolderProblemText(_paths.VaultDirectory, ex);
+            _logger.LogWarning("The vault could not be opened: its folder could not be used ({ExceptionType})", ex.GetType().Name);
+        }
     }
+
+    /// <summary>Why the folder DA Drive keeps its secrets in could not be used, and what to do, for the user.</summary>
+    internal static string VaultFolderProblemText(string folder, Exception exception) =>
+        $"DA Drive cannot use the folder it keeps its secrets in ({folder}): "
+        + (exception is UnauthorizedAccessException
+            ? "this user account is not allowed to read or write it (it may belong to another user, after DA Drive was once run as root)."
+            : "it could not be read or written (the disk may be full, or not answering).")
+        + " DA Drive does not sign in without it. Once that is put right, choose \"Try the keyring again\" on the first screen, or restart DA Drive.";
 
     /// <summary>
     /// DA Drive does not sign in without the keyring (the owner's rule): a sign-in held in memory only would be a

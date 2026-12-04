@@ -347,17 +347,29 @@ A Proton Doc or Sheet is not a file with content: on your Drive it is an empty i
 of its own, and the document itself is kept by Proton's Docs service and opens in the browser.
 
 - **On the Drive page** it says "Proton Doc" or "Proton Sheet" where a file's size would be.
-  Select it and choose **Open in browser**. There is nothing of it to download.
+  Select it and choose **Open in browser**. There is nothing of it to download; a folder
+  downloaded from the Drive page holds, for each document in it, the same placeholder a sync
+  folder would (see the next point), which opens nothing from there.
 - **In a sync folder** it is a small file whose name ends in `.protondoc` or `.protonsheet`
   (Proton's own apps name it so). It is a placeholder: it holds one line that says what it
   is, it is made read-only, and **nothing written into it is ever uploaded onto the
   document**. (The line is there because GNOME and Cinnamon take every empty file for "an
-  empty file", whatever its name, and would open it in a text editor.) Renaming or moving the
-  placeholder renames or moves the document, and removing it moves the document to Proton's
-  trash, as for any file. If a program writes into it all the same, the upload is refused,
-  Activity says why, and the folder's card says that the file is not synced. To have the
-  placeholder back, move the file to the Trash on your computer, then put the document back
-  from the trash on the Drive page.
+  empty file", whatever its name, and would open it in a text editor.) Renaming the
+  placeholder, or moving it within its sync folder, renames or moves the document. Removing
+  it moves the document to Proton's trash, as for any file, and **so does moving it out of
+  its sync folder, into another sync folder included**: each sync folder is synced by
+  itself, so the document is removed from the one, and what arrives in the other is the
+  placeholder's line as an ordinary file, not the document. Move a document between Drive
+  folders on the Drive page. If a program writes into a placeholder all the same, the upload
+  is refused, Activity says why, and the folder's card says that the file is not synced. To
+  have the placeholder back: copy the file somewhere else first if it holds something you
+  want, move it to the Trash on your computer, then put the document back from the trash on
+  the Drive page.
+- **What the Drive calls a document is the server's word.** A file of yours that holds
+  content on this computer is never renamed into a placeholder's name because the Drive now
+  calls it a Doc or Sheet: it keeps its name and its content here, and the folder's card
+  says so. Its later edits are then not uploaded, which a server can bring about in other
+  ways too; nothing of yours is replaced.
 - **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
   browser**, registers the two file types for your user (two small files in
   `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs
@@ -829,8 +841,9 @@ file in the folder (`.dadrive-encrypted`, the **header**), locked with your
   are gone.** Proton cannot help. The same goes for losing the header together with every
   computer and every recovery sheet that had it.
 - That is why DA Drive asks **Have you kept your DA Drive code?** before your first encrypted
-  folder is made, and again each time you sign out while encrypted folders are set up. It
-  goes on only once you tick that the code (or the recovery sheet) is kept somewhere other
+  folder is made, each time you sign out while encrypted folders are set up or change records
+  are on (the code is their key too), and when you switch this computer to another account
+  whose code is kept here. It goes on only once you tick that the code (or the recovery sheet) is kept somewhere other
   than this computer. DA Drive cannot check that; it is your word.
 
 **Making one.** Folders, **Add a folder**, choose the folder on this computer, then **A new
@@ -1165,14 +1178,18 @@ Only the requests the work needs, to Proton, over HTTPS:
 - Requests carry `x-pm-appversion: external-drive-dadrive@<version>-alpha`, as Proton asks of
   third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
-- Besides the work itself, the only regular request is the Drive's change feed: every 90
-  seconds or so, one request for all the sync folders on the Drive, as in Proton's own app.
+- Besides the work itself, the one request that is always made is the Drive's change feed:
+  every 90 seconds or so, one request for all the sync folders on the Drive, as in Proton's
+  own app. Three more are made only while something is waiting: held Drive items are read
+  again every hour; with change records on, the record files are read again every five
+  minutes while a change is held; and Proton's time is asked for every minute while its clock
+  and this computer's differ.
 - With [change records](#change-records) on: this computer's record files, in the
   `DA Drive records` folder on your Drive. Besides Proton's own encryption they are locked
   with the code, which never leaves your computers; inside are this computer's name (as your
   other computers show it) and, for each change it made, the item's name and short hashes of
   its Drive IDs and content. They are read when the change feed shows another computer wrote
-  its own; nothing is polled for them.
+  its own, and, while a change is held, every five minutes as said above.
 
 ### What DA Drive keeps on your computer
 

@@ -23,7 +23,8 @@ internal static class OpenCommand
 
     /// <param name="open">Opens an address in the browser.</param>
     /// <param name="say">Tells the user why nothing was opened: a double-click has no terminal to read it in.</param>
-    internal static async Task<int> RunAsync(string[] arguments, string socketPath, Func<string, Task> open, Func<string, Task> say, TextWriter error)
+    /// <param name="answerLimit">How long the service is given to answer; a test gives less.</param>
+    internal static async Task<int> RunAsync(string[] arguments, string socketPath, Func<string, Task> open, Func<string, Task> say, TextWriter error, TimeSpan? answerLimit = null)
     {
         if (arguments is not [{ Length: > 0 } given])
         {
@@ -35,10 +36,23 @@ internal static class OpenCommand
         string? problem;
         try
         {
-            // A file manager may hand over a file:// address in place of a path.
-            var path = Uri.TryCreate(given, UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : Path.GetFullPath(given);
-            await using var service = await IpcClient.ConnectAsync(socketPath, TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
-            var address = await service.CallAsync<string>(Methods.DocumentAddressOfPath, new LocalPathRequest(path), AnswerLimit).ConfigureAwait(false);
+            // A file manager may hand over a file:// address in place of a path. Anything else is a path as it is: a
+            // name with a percent sign in it is not an address to be decoded.
+            var path = given.StartsWith("file:", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(given, UriKind.Absolute, out var uri) && uri.IsFile
+                ? uri.LocalPath
+                : Path.GetFullPath(given);
+            IpcClient connection;
+            try
+            {
+                connection = await IpcClient.ConnectAsync(socketPath, TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (ServiceUnavailableException)
+            {
+                throw new NotRunningException();
+            }
+
+            await using var service = connection;
+            var address = await service.CallAsync<string>(Methods.DocumentAddressOfPath, new LocalPathRequest(path), answerLimit ?? AnswerLimit).ConfigureAwait(false);
             if (address is { Length: > 0 })
             {
                 await open(address).ConfigureAwait(false);
@@ -52,9 +66,14 @@ internal static class OpenCommand
         {
             problem = ex.Message;
         }
-        catch (ServiceUnavailableException)
+        catch (NotRunningException)
         {
             problem = "DA Drive is not running, so it cannot say which document this file stands for. Start DA Drive and open the file again.";
+        }
+        catch (ServiceUnavailableException)
+        {
+            // It is running, and did not answer in time or went away meanwhile.
+            problem = "DA Drive did not answer in time which document this file stands for. Try again in a moment, or open the document from DA Drive's Drive page.";
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -66,4 +85,6 @@ internal static class OpenCommand
 
         return 1;
     }
+
+    private sealed class NotRunningException : Exception;
 }

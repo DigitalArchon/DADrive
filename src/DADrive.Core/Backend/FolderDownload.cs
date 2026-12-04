@@ -243,7 +243,18 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         public long Bytes { get; set; }
     }
 
-    private sealed record PlannedFile(string Id, string Relative, long Size);
+    /// <param name="IsDocument">A Proton Doc or Sheet, as the Drive page marks one: there is nothing of it to fetch, and its placeholder is written.</param>
+    private static void WritePlaceholder(string path)
+    {
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            file.Write(System.Text.Encoding.UTF8.GetBytes(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note));
+        }
+
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+    }
+
+    private sealed record PlannedFile(string Id, string Relative, long Size, bool IsDocument = false);
 
     private sealed record Failed(List<(string Relative, string Why)> Files, bool GaveUp);
 
@@ -277,7 +288,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 else if (!item.IsFolder)
                 {
                     var size = Math.Max(0, item.Size ?? 0);
-                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size));
+                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null));
                     plan.Bytes += size;
                 }
                 else if (folder.Depth >= Deepest || !seen.Add(item.Id))
@@ -418,7 +429,16 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 try
                 {
-                    await browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit), stalled.Token).ConfigureAwait(false);
+                    if (file.IsDocument)
+                    {
+                        // A Proton Doc or Sheet has no content on the Drive: what a sync folder holds for one is
+                        // written, the line that says what it is, read-only. It opens nothing from here (see the line).
+                        await Task.Run(() => WritePlaceholder(Path.Combine(working, file.Relative)), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit), stalled.Token).ConfigureAwait(false);
+                    }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {

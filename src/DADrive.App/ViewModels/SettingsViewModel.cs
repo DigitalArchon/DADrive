@@ -81,13 +81,23 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
         var types = DocumentTypes;
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
-        DocumentTypesSettled = Task.Run(() => types.Set(program, value)).ContinueWith(
+        var asked = ++_documentTypesAsked;
+
+        // One at a time, in the order asked for: two switches in quick succession write the same files.
+        DocumentTypesSettled = DocumentTypesSettled.ContinueWith(_ => types.Set(program, value), TaskScheduler.Default).ContinueWith(
             done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
+                // Not the last word any more: the change asked for after this one says how it ended.
+                if (asked != _documentTypesAsked)
+                {
+                    return;
+                }
+
                 if (done.IsFaulted)
                 {
+                    // The switch shows what is there now, which a failure part-way may have left either way.
                     _settingDocumentTypes = true;
-                    OpensDocuments = !value;
+                    OpensDocuments = types.IsOn;
                     _settingDocumentTypes = false;
                     Report("That could not be changed: DA Drive could not write to your data folder (" + types.HandlerFile + ").");
                 }
@@ -98,6 +108,8 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             }),
             TaskScheduler.Default);
     }
+
+    private int _documentTypesAsked;
 
     /// <summary>The last change of <see cref="OpensDocuments"/> under way: a test waits for it.</summary>
     internal Task DocumentTypesSettled { get; private set; } = Task.CompletedTask;

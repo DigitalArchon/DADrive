@@ -123,6 +123,47 @@ public sealed class DocumentFileTypesTests : IDisposable
         Assert.Contains("could not write to your data folder", model.Message, StringComparison.Ordinal);
     });
 
+    [Fact]
+    public Task Switched_on_and_off_in_quick_succession_the_files_and_the_switch_end_as_last_asked() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (_, model) = Headless.Open(service);
+
+        // The desktop's tool is slow, so that each change is still under way when the next is asked for.
+        model.Settings.DocumentTypes = new DocumentFileTypes(_dataHome, (tool, folder) =>
+        {
+            Thread.Sleep(40);
+
+            return true;
+        });
+        for (var round = 0; round < 3; round++)
+        {
+            model.Settings.OpensDocuments = true;
+            model.Settings.OpensDocuments = false;
+        }
+
+        await model.Settings.DocumentTypesSettled;
+        Headless.Settle();
+        Assert.False(model.Settings.OpensDocuments);
+        Assert.False(model.Settings.DocumentTypes.IsOn);
+        Assert.False(File.Exists(model.Settings.DocumentTypes.TypesFile) || File.Exists(model.Settings.DocumentTypes.HandlerFile));
+        Assert.Null(model.Message);
+
+        model.Settings.OpensDocuments = false;
+        model.Settings.OpensDocuments = true;
+        await model.Settings.DocumentTypesSettled;
+        Headless.Settle();
+        Assert.True(model.Settings.OpensDocuments && model.Settings.DocumentTypes.IsOn);
+
+        // Off where there is nothing to turn off (the folder itself is gone): done, not an error.
+        Directory.Delete(_dataHome, recursive: true);
+        model.Settings.OpensDocuments = false;
+        await model.Settings.DocumentTypesSettled;
+        Headless.Settle();
+        Assert.False(model.Settings.OpensDocuments);
+        Assert.Null(model.Message);
+    });
+
     private Func<string, string, bool> Refresh(bool works) => (tool, folder) =>
     {
         _refreshed.Add((tool, folder));

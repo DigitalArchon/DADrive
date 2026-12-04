@@ -76,6 +76,36 @@ public sealed class OpenCommandTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_service_that_is_running_and_slow_is_not_said_to_be_not_running()
+    {
+        var never = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Directory.CreateDirectory(_folder);
+        _server = new IpcServer(SocketPath, (_, _, _) => never.Task, NullLogger.Instance);
+        _server.Start();
+
+        Assert.Equal(1, await OpenCommand.RunAsync(["/home/jamie/Documents/Meeting notes.protondoc"], SocketPath, Open, Say, _error, TimeSpan.FromMilliseconds(300)));
+        Assert.Empty(_opened);
+        Assert.Contains("did not answer in time", Assert.Single(_said), StringComparison.Ordinal);
+        Assert.DoesNotContain("not running", _said[0], StringComparison.Ordinal);
+        never.SetResult(null);
+    }
+
+    [Fact]
+    public async Task A_path_with_a_percent_sign_is_the_path_as_given()
+    {
+        string? asked = null;
+        Serve((_, parameters) =>
+        {
+            asked = parameters?["path"]?.GetValue<string>();
+
+            return JsonValue.Create("https://docs.proton.me/doc?type=doc&mode=open&volumeId=v1&linkId=d1");
+        });
+
+        Assert.Equal(0, await RunAsync("/home/jamie/Documents/100%41 done.protondoc"));
+        Assert.Equal("/home/jamie/Documents/100%41 done.protondoc", asked);
+    }
+
+    [Fact]
     public async Task Without_a_file_it_says_how_it_is_used()
     {
         Assert.Equal(2, await OpenCommand.RunAsync([], SocketPath, Open, Say, _error));

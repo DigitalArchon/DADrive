@@ -261,10 +261,10 @@ internal sealed class Adoption
                     continue;
                 }
 
-                // A Proton Doc or Sheet's placeholder: an empty item on the Drive, and here the line DA Drive gives
-                // it (DocumentPlaceholders.Note). They are the same item, though their sizes are not: taken for one,
+                // A Proton Doc or Sheet's placeholder: an empty item on the Drive (its size 0, or not known: a real
+                // document has no signed details), and here the line DA Drive gives it (DocumentPlaceholders.Note). They are the same item, though their sizes are not: taken for one,
                 // or the placeholder would be kept beside the document as a file of its own.
-                if (encrypted is null && remote is { Size: 0, RevisionId: { Length: > 0 } documentRevision }
+                if (encrypted is null && remote is { Size: <= 0, RevisionId: { Length: > 0 } documentRevision }
                     && await Task.Run(() => IsDocumentPlaceholder(path, mine), cancellationToken).ConfigureAwait(false))
                 {
                     compared++;
