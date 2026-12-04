@@ -17,46 +17,72 @@
     </Border>
 
     <ScrollViewer>
-      <StackPanel Spacing="14" MaxWidth="720" HorizontalAlignment="Left">
+      <StackPanel Spacing="10" MaxWidth="720" HorizontalAlignment="Left" Margin="0,0,0,8">
+        <TextBlock Classes="section" Text="THIS COMPUTER" />
         <Border Classes="card">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="4">
-              <TextBlock Classes="h2" Text="Start at login" />
-              <TextBlock Classes="wrap muted"
-                         Text="Starts DA Drive in the system tray when you log in, and with it syncing. With the AppImage, keep the file where it is: this points at it." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding StartAtLogin}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
-          </Grid>
+          <StackPanel Spacing="14">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="3">
+                <TextBlock Classes="h3" Text="Start at login" />
+                <TextBlock Classes="desc" Text="Starts DA Drive in the system tray when you log in, and with it syncing." />
+              </StackPanel>
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding StartAtLogin}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+            </Grid>
+
+            <Border Classes="divider" />
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="3">
+                <TextBlock Classes="h3" Text="Open Proton Docs and Sheets in the browser" />
+                <TextBlock Classes="desc"
+                           Text="A Proton Doc or Sheet shows in a sync folder as a small file ending in .protondoc or .protonsheet. With this on, opening such a file in your file manager opens the document in your browser. It adds two small files to your own data folder and nothing else; turning it off removes them." />
+              </StackPanel>
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding OpensDocuments}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+            </Grid>
+
+            <Border Classes="divider" IsVisible="{Binding NemoAvailable}" />
+            <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding NemoAvailable}">
+              <StackPanel Spacing="3">
+                <TextBlock Classes="h3" Text="Marks and a DA Drive menu in Nemo" />
+                <TextBlock Classes="desc"
+                           Text="Marks each file and folder in your sync folders in Nemo, the file manager: synced, syncing, waiting for your answer, not synced, or a problem. A file is marked synced only when DA Drive knows it is. Its right-click menu gets a DA Drive part, to show an item in DA Drive or say why it is marked so. Nemo windows opened after you turn it on have it; close Nemo's windows first. It adds an extension and five small icons to your own data folder; turning it off removes them." />
+              </StackPanel>
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+            </Grid>
+
+            <Border Classes="divider" />
+            <TextBlock Classes="small muted wrap" Text="With the AppImage, keep the file where it is: what these turn on points at it." />
+          </StackPanel>
         </Border>
 
+        <TextBlock Classes="section" Text="SAFETY" />
         <Border Classes="card">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="4">
-              <TextBlock Classes="h2" Text="Open Proton Docs and Sheets in the browser" />
-              <TextBlock Classes="wrap muted"
-                         Text="A Proton Doc or Sheet shows in a sync folder as a small file ending in .protondoc or .protonsheet. With this on, opening such a file in your file manager opens the document in your browser. It adds two small files to your own data folder and nothing else; turning it off removes them. With the AppImage, keep the file where it is: this points at it." />
+          <StackPanel Spacing="12">
+            <StackPanel Spacing="3">
+              <TextBlock Classes="h3" Text="Many removals or replacements at once" />
+              <TextBlock Classes="desc"
+                         Text="When many files are removed or replaced in a short time, on either side of a sync folder, DA Drive holds the rest back and asks before passing them on. Files inside a removed folder count. Going ahead lets through what you were shown; counting then starts again. Ten times the number within a day is asked about too, however spread out; a very high number turns this protection off in practice." />
             </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding OpensDocuments}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
-          </Grid>
+            <Grid ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+              <TextBlock Text="Ask when more than" VerticalAlignment="Center" />
+              <NumericUpDown Grid.Column="1" Value="{Binding Threshold}" Minimum="1" Maximum="1000000" Increment="10" FormatString="0" Width="150" />
+              <TextBlock Grid.Column="2" Text="files" VerticalAlignment="Center" />
+              <TextBlock Grid.Row="1" Text="go within" VerticalAlignment="Center" />
+              <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding WindowMinutes}" Minimum="1" Maximum="1440" Increment="1" FormatString="0" Width="150" />
+              <TextBlock Grid.Row="1" Grid.Column="2" Text="minutes" VerticalAlignment="Center" />
+            </Grid>
+            <TextBlock Classes="wrap small error" Text="{Binding ThresholdWarning}" IsVisible="{Binding ThresholdWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <TextBlock Classes="wrap small muted"
+                       Text="Separately, a folder that is found missing, rather than seen being deleted, is never removed from your Drive without asking, however small." />
+          </StackPanel>
         </Border>
 
-        <Border Classes="card" IsVisible="{Binding NemoAvailable}">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="4">
-              <TextBlock Classes="h2" Text="Marks and a DA Drive menu in Nemo" />
-              <TextBlock Classes="wrap muted"
-                         Text="Marks each file and folder in your sync folders in Nemo, the file manager: synced, syncing, waiting for your answer, not synced, or a problem. A file is marked synced only when DA Drive knows it is. Its right-click menu gets a DA Drive part, to show an item in DA Drive or say why it is marked so. Nemo windows opened after you turn it on have it; close Nemo's windows first. It adds an extension and five small icons to your own data folder; turning it off removes them. With the AppImage, keep the file where it is: this points at it." />
-            </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
-          </Grid>
-        </Border>
-
+        <TextBlock Classes="section" Text="HISTORY" />
         <Border Classes="card">
           <StackPanel Spacing="12">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Spacing="4">
-                <TextBlock Classes="h2" Text="Change journal" />
-                <TextBlock Classes="wrap muted"
+                <TextBlock Classes="h3" Text="Change journal" />
+                <TextBlock Classes="desc"
                            Text="Keeps a record of which version of each file was where on your Drive, from moment to moment, so that a later version of DA Drive can put things back as they were on an earlier day. Proton keeps old versions of each file, but not of the Drive as a whole." />
               </StackPanel>
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding JournalEnabled}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
@@ -83,31 +109,13 @@
           </StackPanel>
         </Border>
 
-        <Border Classes="card">
-          <StackPanel Spacing="12">
-            <TextBlock Classes="h2" Text="Many removals or replacements at once" />
-            <TextBlock Classes="wrap muted"
-                       Text="When many files are removed or replaced in a short time, on either side of a sync folder, DA Drive holds the rest back and asks before passing them on. Files inside a removed folder count. Going ahead lets through what you were shown; counting then starts again. Ten times the number within a day is asked about too, however spread out; a very high number turns this protection off in practice." />
-            <Grid ColumnDefinitions="Auto,Auto,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-              <TextBlock Text="Ask when more than" VerticalAlignment="Center" />
-              <NumericUpDown Grid.Column="1" Value="{Binding Threshold}" Minimum="1" Maximum="1000000" Increment="10" FormatString="0" Width="150" />
-              <TextBlock Grid.Column="2" Text="files" VerticalAlignment="Center" />
-              <TextBlock Grid.Row="1" Text="go within" VerticalAlignment="Center" />
-              <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding WindowMinutes}" Minimum="1" Maximum="1440" Increment="1" FormatString="0" Width="150" />
-              <TextBlock Grid.Row="1" Grid.Column="2" Text="minutes" VerticalAlignment="Center" />
-            </Grid>
-            <TextBlock Classes="wrap small error" Text="{Binding ThresholdWarning}" IsVisible="{Binding ThresholdWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
-            <TextBlock Classes="wrap small muted"
-                       Text="Separately, a folder that is found missing, rather than seen being deleted, is never removed from your Drive without asking, however small." />
-          </StackPanel>
-        </Border>
-
+        <TextBlock Classes="section" Text="TROUBLESHOOTING" />
         <Border Classes="card">
           <StackPanel Spacing="12">
             <Grid ColumnDefinitions="*,Auto">
-              <StackPanel Spacing="4">
-                <TextBlock Classes="h2" Text="Detailed log" />
-                <TextBlock Classes="wrap muted"
+              <StackPanel Spacing="3">
+                <TextBlock Classes="h3" Text="Detailed log" />
+                <TextBlock Classes="desc"
                            Text="For tracking down a problem. DA Drive always keeps a log, but it leaves out the names of your files and your account's address. The detailed log has everything, those included." />
               </StackPanel>
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding DetailedLog}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />

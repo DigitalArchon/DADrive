@@ -26,7 +26,7 @@
       <StackPanel Spacing="14">
         <StackPanel IsVisible="{Binding IsStep1}" Spacing="10">
           <TextBlock Classes="h2" Text="1. Choose a folder on this computer" />
-          <TextBlock Classes="muted wrap" Text="Everything in it, at any depth, will be synced. A folder of its own, such as one in your home folder, works best." />
+          <TextBlock Classes="desc" Text="Everything in it, at any depth, will be synced. A folder of its own, such as one in your home folder, works best." />
           <Grid ColumnDefinitions="*,Auto">
             <TextBox Text="{Binding LocalPath}" Watermark="/home/you/Documents" />
             <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose…" Click="ChooseLocalFolder" />
@@ -44,7 +44,7 @@
         <StackPanel IsVisible="{Binding IsStep2}" Spacing="10">
           <TextBlock Classes="h2" Text="{Binding Step2Title}" />
           <StackPanel Spacing="8" IsVisible="{Binding NamesNewFolder}">
-            <TextBlock Classes="muted wrap" Text="It is made at the top of your Drive. This name is not encrypted: Proton can read it, so give it a name that says nothing. (Of what is inside, Proton sees how many items there are, how they nest, their sizes and when they change, and no name or content.)" />
+            <TextBlock Classes="desc" Text="It is made at the top of your Drive. This name is not encrypted: Proton can read it, so give it a name that says nothing. (Of what is inside, Proton sees how many items there are, how they nest, their sizes and when they change, and no name or content.)" />
             <TextBox Text="{Binding NewFolderName}" Watermark="Name of the new folder" />
           </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding PicksDriveFolder}">
@@ -70,7 +70,8 @@
                 <StackPanel Orientation="Horizontal" Spacing="10">
                   <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" />
                   <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
-                  <TextBlock Classes="small" FontWeight="SemiBold" Text="· Encrypted" IsVisible="{Binding Encrypted}" VerticalAlignment="Center" />
+                  <PathIcon Data="{StaticResource LockIcon}" Width="12" Height="12" Foreground="{DynamicResource AccentTextBrush}" IsVisible="{Binding Encrypted}" VerticalAlignment="Center" />
+                  <TextBlock Classes="small" FontWeight="SemiBold" Text="Encrypted" IsVisible="{Binding Encrypted}" VerticalAlignment="Center" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -130,7 +131,9 @@
               <Border Classes="card">
                 <StackPanel Spacing="10">
                   <Grid ColumnDefinitions="Auto,*,Auto">
-                    <PathIcon Data="{StaticResource FolderIcon}" Margin="0,2,14,0" VerticalAlignment="Top" Foreground="{DynamicResource SystemAccentColor}" />
+                    <Border Classes="badge" Background="{DynamicResource NoticeBrush}" Margin="0,0,14,0" VerticalAlignment="Top">
+                      <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource AccentTextBrush}" />
+                    </Border>
                     <StackPanel Grid.Column="1" Spacing="2">
                       <TextBlock Classes="h2" Text="{Binding LocalName, Converter={x:Static services:DisplayText.Converter}}" />
                       <TextBlock Classes="small muted" Text="{Binding LocalPath, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
@@ -138,42 +141,48 @@
                         <TextBlock Classes="small muted" Text="Synced with" />
                         <PathIcon Data="{StaticResource CloudIcon}" Width="13" Height="13" Foreground="{DynamicResource MutedBrush}" />
                         <TextBlock Classes="small" Text="{Binding RemoteName, Converter={x:Static services:DisplayText.Converter}}" />
+                        <PathIcon Data="{StaticResource LockIcon}" Width="12" Height="12" Margin="6,0,0,0" Foreground="{DynamicResource AccentTextBrush}" IsVisible="{Binding IsEncrypted}" />
                         <TextBlock Classes="small" FontWeight="SemiBold" Text="{Binding EncryptedLabel}" IsVisible="{Binding IsEncrypted}" />
                       </StackPanel>
                       <TextBlock Classes="small muted" Text="{Binding CheckLettersText}" IsVisible="{Binding HasCheckLetters}" ToolTip.Tip="{Binding CheckLettersHelp}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
-                      <PathIcon Data="{Binding StatusIcon, Converter={x:Static app:IconConverter.Instance}}" Width="14" Height="14" />
-                      <TextBlock Classes="small" Text="{Binding StatusText}" VerticalAlignment="Center" />
-                    </StackPanel>
-                  </Grid>
-                  <StackPanel Spacing="3" IsVisible="{Binding HasProgress}">
-                    <ProgressBar Value="{Binding ProgressPercent}" Maximum="100" Height="4" IsVisible="{Binding ShowsProgressBar}" />
-                    <TextBlock Classes="small muted" Text="{Binding ProgressText}" />
-                  </StackPanel>
-                  <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
-                  <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
-                  <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
-                  <Button Content="{Binding ShowNotEncryptedLabel}" Command="{Binding ShowNotEncryptedCommand}" IsVisible="{Binding HasNotEncrypted}" HorizontalAlignment="Left" />
-                  <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasDeclined}">
-                    <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
-                    <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />
-                  </Grid>
-                  <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
-                    <Button Content="Open folder" Command="{Binding OpenCommand}" />
-                    <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
-                    <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />
-                  </StackPanel>
-                  <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">
-                    <Grid ColumnDefinitions="*,Auto">
-                      <TextBlock Classes="wrap" VerticalAlignment="Center"
-                                 Text="{Binding RemoveQuestion}" />
-                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
-                        <Button Content="Cancel" Command="{Binding CancelRemoveCommand}" />
-                        <Button Classes="accent" Content="Stop syncing" Command="{Binding RemoveCommand}" />
+                    <Border Grid.Column="2" Classes="pill" app:Tone.Of="{Binding StatusTone}" VerticalAlignment="Top" Margin="12,0,0,0">
+                      <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Data="{Binding StatusIcon, Converter={x:Static app:IconConverter.Instance}}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" />
                       </StackPanel>
+                    </Border>
+                  </Grid>
+                  <!-- Below the header, in line with the folder's name. -->
+                  <StackPanel Spacing="10" Margin="48,0,0,0">
+                    <StackPanel Spacing="3" IsVisible="{Binding HasProgress}">
+                      <ProgressBar Value="{Binding ProgressPercent}" Maximum="100" Height="4" IsVisible="{Binding ShowsProgressBar}" />
+                      <TextBlock Classes="small muted" Text="{Binding ProgressText}" />
+                    </StackPanel>
+                    <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
+                    <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
+                    <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
+                    <Button Content="{Binding ShowNotEncryptedLabel}" Command="{Binding ShowNotEncryptedCommand}" IsVisible="{Binding HasNotEncrypted}" HorizontalAlignment="Left" />
+                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasDeclined}">
+                      <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
+                      <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />
                     </Grid>
-                  </Border>
+                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
+                      <Button Content="Open folder" Command="{Binding OpenCommand}" />
+                      <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
+                      <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />
+                    </StackPanel>
+                    <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Classes="wrap" VerticalAlignment="Center"
+                                   Text="{Binding RemoveQuestion}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                          <Button Content="Cancel" Command="{Binding CancelRemoveCommand}" />
+                          <Button Classes="accent" Content="Stop syncing" Command="{Binding RemoveCommand}" />
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+                  </StackPanel>
                 </StackPanel>
               </Border>
             </DataTemplate>

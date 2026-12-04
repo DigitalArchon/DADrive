@@ -7,7 +7,7 @@
              x:DataType="vm:WelcomeViewModel">
   <ScrollViewer>
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520" Margin="32" Spacing="18">
-      <PathIcon Data="{StaticResource CloudIcon}" Classes="large" HorizontalAlignment="Left" Foreground="{DynamicResource SystemAccentColor}" />
+      <Image Source="/Assets/dadrive.png" Width="64" Height="64" HorizontalAlignment="Left" RenderOptions.BitmapInterpolationMode="HighQuality" />
       <TextBlock Classes="h1" Text="Welcome to DA Drive" />
       <TextBlock Classes="wrap" FontSize="15"
                  Text="An unofficial Linux app for Proton Drive: keep folders on this computer in sync with your Drive, and browse your Drive without syncing all of it." />

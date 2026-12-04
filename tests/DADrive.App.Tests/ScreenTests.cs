@@ -40,8 +40,12 @@ public sealed class ScreenTests
         Assert.False(model.Welcome.CanSignIn);
         Headless.Screenshot(window, "01b-starting");
 
+        // The tray says so too, rather than that the account is signed out, until the service knows which it is.
+        Assert.Equal("Starting…", DADrive.App.Services.Tray.Describe(model));
+
         service.Set(FakeService.SignedOut());
         Assert.True(model.Welcome.CanSignIn);
+        Assert.Equal("Signed out", DADrive.App.Services.Tray.Describe(model));
         await Task.CompletedTask;
     });
 
@@ -1205,7 +1209,7 @@ public sealed class ScreenTests
         Assert.Equal([true, false], folders.Folders.Select(f => f.IsEncrypted));
         Assert.All(folders.Folders, f => Assert.True(f.HasEncryptionNote));
         Assert.Equal([true, false], folders.Folders.Select(f => f.HasNotEncrypted));
-        Assert.Equal("· Encrypted", folders.Folders[0].EncryptedLabel);
+        Assert.Equal("Encrypted", folders.Folders[0].EncryptedLabel);
 
         // The check letters are said for what they are, not left as a word and four characters.
         Assert.Equal("Check letters: K7QP. Every computer that syncs this folder shows the same four.", folders.Folders[0].CheckLettersText);

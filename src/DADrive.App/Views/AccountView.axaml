@@ -42,7 +42,7 @@
     <Border Classes="card">
       <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="DA Drive code" />
-        <TextBlock Classes="wrap muted"
+        <TextBlock Classes="desc"
                    Text="One code for all your computers that run DA Drive. &quot;Create a code&quot; makes one at random (160 bits), and it is never sent anywhere, so Proton cannot have it or guess it. Change records and encrypted folders are locked with it. Make it on one computer, keep it in a password manager, and paste it on each of the others." />
         <TextBlock Classes="wrap" Text="{Binding CodeStatus}" />
         <TextBlock Classes="wrap small error" Text="{Binding CodeProblem}" IsVisible="{Binding CodeProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -105,7 +105,7 @@
     <Border Classes="card">
       <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="Change records" />
-        <TextBlock Classes="wrap muted"
+        <TextBlock Classes="desc"
                    Text="Each of your computers running DA Drive records the changes it makes on your Drive, locked with your DA Drive code. A change in a sync folder that none of them made (on the web, on your phone, in another app, or by the server itself) is then held here until you look at it, and your copy stays as it was. Proton never sees the code, so even a server that has your password cannot make a change look like one of yours." />
         <TextBlock Classes="wrap" Text="{Binding RecordsStatus}" />
         <TextBlock Classes="wrap small error" Text="{Binding RecordsProblem}" IsVisible="{Binding RecordsProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
@@ -175,7 +175,7 @@
     <Border Classes="card">
       <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="Check your Drive" />
-        <TextBlock Classes="wrap muted"
+        <TextBlock Classes="desc"
                    Text="Reads every file and folder on your Drive the way syncing does, and lists any that DA Drive would hold, without syncing or changing anything. Worth doing before you sync an account that has been in use for a while." />
         <TextBlock Classes="wrap" Text="{Binding CheckStatus}" IsVisible="{Binding CheckStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <TextBlock Classes="wrap small" Text="{Binding NotCheckedText}" IsVisible="{Binding NotCheckedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />

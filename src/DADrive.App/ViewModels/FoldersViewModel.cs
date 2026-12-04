@@ -46,7 +46,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
     /// <summary>What is said beside the Drive folder's name: that it is encrypted.</summary>
-    public string EncryptedLabel => "· Encrypted";
+    public string EncryptedLabel => "Encrypted";
 
     /// <summary>
     /// The encrypted folder's four check letters, once this computer has its key, with what they are for: on their own
@@ -117,6 +117,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         ItemsLeft = left;
         ItemsToSync = toSync;
     }
+
+    /// <summary>How the folder stands, for the colour of its status (see <see cref="Tone"/>).</summary>
+    public string StatusTone => StatusTones.Of(Info.Status);
 
     public string StatusIcon => Info.Status switch
     {

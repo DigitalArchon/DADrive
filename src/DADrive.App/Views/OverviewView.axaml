@@ -7,27 +7,41 @@
              x:DataType="vm:OverviewViewModel">
   <DockPanel>
     <StackPanel DockPanel.Dock="Top" Spacing="14">
+      <TextBlock Classes="h1" Text="Overview" />
+
       <Border Classes="card" Padding="20">
         <Grid ColumnDefinitions="Auto,*,Auto">
-          <PathIcon Classes="large" Data="{Binding HeadlineIcon, Converter={x:Static app:IconConverter.Instance}}" Margin="0,0,16,0"
-                    Foreground="{DynamicResource SystemAccentColor}" />
-          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+          <Border Classes="badge large" app:Tone.Of="{Binding HeadlineTone}" Margin="0,0,16,0" VerticalAlignment="Center">
+            <PathIcon Data="{Binding HeadlineIcon, Converter={x:Static app:IconConverter.Instance}}" />
+          </Border>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
             <TextBlock Classes="h2" FontSize="18" Text="{Binding Headline}" />
             <TextBlock Classes="muted wrap" Text="{Binding Detail}" />
             <ProgressBar Value="{Binding SyncPercent}" Maximum="100" Height="6" Margin="0,6,0,0" IsVisible="{Binding ShowsSyncProgress}" />
           </StackPanel>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-            <Button Classes="accent" Content="Add a folder" Command="{Binding GoToFoldersCommand}" IsVisible="{Binding !HasFolders}" />
-            <Button Content="Sync now" Command="{Binding SyncNowCommand}" IsVisible="{Binding HasFolders}" />
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
+            <Button Classes="accent" Command="{Binding GoToFoldersCommand}" IsVisible="{Binding !HasFolders}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource PlusIcon}" Width="14" Height="14" />
+                <TextBlock Text="Add a folder" />
+              </StackPanel>
+            </Button>
+            <Button Command="{Binding SyncNowCommand}" IsVisible="{Binding HasFolders}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <PathIcon Data="{StaticResource SyncIcon}" Width="14" Height="14" />
+                <TextBlock Text="Sync now" />
+              </StackPanel>
+            </Button>
           </StackPanel>
         </Grid>
       </Border>
 
       <Border Classes="card" IsVisible="{Binding HasStorage}">
-        <StackPanel Spacing="8">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="Storage" FontWeight="SemiBold" />
-            <TextBlock Grid.Column="1" Classes="muted" Text="{Binding StorageText}" />
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <PathIcon Data="{StaticResource CloudIcon}" Width="16" Height="16" Margin="0,0,10,0" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock Grid.Column="1" Text="Storage" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Classes="muted" Text="{Binding StorageText}" VerticalAlignment="Center" />
           </Grid>
           <ProgressBar Value="{Binding StoragePercent}" Maximum="100" Height="6" />
         </StackPanel>
@@ -36,36 +50,39 @@
       <TextBlock Classes="h2" Text="Recent activity" Margin="0,8,0,0" />
     </StackPanel>
 
-    <Panel>
-      <TextBlock Classes="muted" Text="Nothing has been synced yet." IsVisible="{Binding !HasActivity}" Margin="0,8" />
-      <ScrollViewer IsVisible="{Binding HasActivity}" Margin="0,8,0,0">
-        <ItemsControl ItemsSource="{Binding Activity}">
-          <!-- Only the lines in view are made and laid out: the list changes several times a second during a sync. -->
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <VirtualizingStackPanel />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:ActivityItemViewModel">
-              <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="0,0,16,12">
-                <PathIcon Data="{Binding Icon, Converter={x:Static app:IconConverter.Instance}}" Margin="2,2,14,0" VerticalAlignment="Top"
-                          Foreground="{DynamicResource MutedBrush}" />
-                <StackPanel Grid.Column="1" Spacing="1">
-                  <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                  <StackPanel Orientation="Horizontal" Spacing="6">
-                    <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" />
-                    <TextBlock Classes="small muted" Text="{Binding Folder, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
+    <Panel Margin="0,10,0,0">
+      <TextBlock Classes="muted" Text="Nothing has been synced yet." IsVisible="{Binding !HasActivity}" />
+      <Border Classes="card" Padding="6" IsVisible="{Binding HasActivity}" VerticalAlignment="Top">
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding Activity}">
+            <!-- Only the lines in view are made and laid out: the list changes several times a second during a sync. -->
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <VirtualizingStackPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ActivityItemViewModel">
+                <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" Margin="10,7,14,7">
+                  <Border Grid.RowSpan="2" Classes="badge" app:Tone.Of="{Binding IconTone}" Margin="0,0,12,0" VerticalAlignment="Top">
+                    <PathIcon Data="{Binding Icon, Converter={x:Static app:IconConverter.Instance}}" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" />
+                      <TextBlock Classes="small muted" Text="{Binding Folder, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
                   </StackPanel>
-                </StackPanel>
-                <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding When}" VerticalAlignment="Top" />
-                <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Value="{Binding Progress}" Maximum="100" Height="4" Margin="0,4,0,0"
-                             IsVisible="{Binding ShowProgress}" />
-              </Grid>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </ScrollViewer>
+                  <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding When}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                  <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Value="{Binding Progress}" Maximum="100" Height="4" Margin="0,6,0,0"
+                               IsVisible="{Binding ShowProgress}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Border>
     </Panel>
   </DockPanel>
 </UserControl>

@@ -51,13 +51,14 @@ public sealed class Tray : IDisposable
     internal static string Describe(MainWindowViewModel model) => model.IsConnected switch
     {
         false => "Not connected to the sync service",
-        true when !model.IsSignedIn => "Signed out",
+        true when !model.IsSignedIn => model.IsAccountStarting ? "Starting…" : "Signed out",
         _ => model.StatusText,
     };
 
     private void OnModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainWindowViewModel.StatusText) or nameof(MainWindowViewModel.IsConnected) or nameof(MainWindowViewModel.IsSignedIn))
+        if (e.PropertyName is nameof(MainWindowViewModel.StatusText) or nameof(MainWindowViewModel.IsConnected) or nameof(MainWindowViewModel.IsSignedIn)
+            or nameof(MainWindowViewModel.IsAccountStarting))
         {
             Show();
         }

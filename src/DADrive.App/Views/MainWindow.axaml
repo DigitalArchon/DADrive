@@ -14,6 +14,7 @@
   <Grid>
     <!-- Connecting to the sync service, or it is not there. -->
     <StackPanel IsVisible="{Binding ShowConnection}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14" MaxWidth="460">
+      <Image Source="/Assets/dadrive.png" Width="64" Height="64" HorizontalAlignment="Center" RenderOptions.BitmapInterpolationMode="HighQuality" />
       <TextBlock Classes="h1" Text="DA Drive" HorizontalAlignment="Center" />
       <controls:BusyDots IsActive="{Binding IsConnecting}" HorizontalAlignment="Center" IsVisible="{Binding !CanRetry}" />
       <TextBlock Text="{Binding ConnectionText}" Classes="muted wrap" TextAlignment="Center" />
@@ -49,18 +50,25 @@
     <Grid IsVisible="{Binding ShowShell}" ColumnDefinitions="232,*">
       <Border Background="{DynamicResource SidebarBrush}">
         <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Margin="20,22,20,14" Spacing="2">
-            <TextBlock Text="DA Drive" FontSize="20" FontWeight="SemiBold" />
-            <TextBlock Text="{Binding StatusText}" Classes="muted small" />
-          </StackPanel>
+          <Grid DockPanel.Dock="Top" Margin="20,22,16,18" ColumnDefinitions="Auto,*">
+            <Image Source="/Assets/dadrive-64.png" Width="36" Height="36" Margin="0,0,11,0" VerticalAlignment="Center"
+                   RenderOptions.BitmapInterpolationMode="HighQuality" />
+            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+              <TextBlock Text="DA Drive" FontSize="18" FontWeight="SemiBold" />
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Border Classes="dot" app:Tone.Of="{Binding StatusTone}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding StatusText}" Classes="muted small" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
 
           <StackPanel DockPanel.Dock="Bottom" Margin="16" Spacing="10">
             <Border Classes="notice" IsVisible="{Binding IsTestDrive}">
               <TextBlock Classes="small wrap" Text="Test Drive: a stand-in for development. Nothing leaves this computer." />
             </Border>
-            <Button HorizontalAlignment="Stretch" Command="{Binding AskToQuitCommand}">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <PathIcon Data="{StaticResource PowerIcon}" Width="14" Height="14" />
+            <Button Classes="quiet" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Command="{Binding AskToQuitCommand}">
+              <StackPanel Orientation="Horizontal" Spacing="10" Margin="2,0,0,0">
+                <PathIcon Data="{StaticResource PowerIcon}" Width="15" Height="15" />
                 <TextBlock Text="Quit DA Drive" />
               </StackPanel>
             </Button>
@@ -84,7 +92,7 @@
           <!-- Something stopping the service from working properly (the keyring, for instance). -->
           <Border Classes="attention" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}">
             <StackPanel Orientation="Horizontal" Spacing="10">
-              <PathIcon Data="{StaticResource WarningIcon}" />
+              <PathIcon Data="{StaticResource WarningIcon}" Foreground="{DynamicResource WarnBrush}" />
               <TextBlock Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" Classes="wrap" MaxWidth="680" />
             </StackPanel>
           </Border>
@@ -100,7 +108,7 @@
               <DataTemplate x:DataType="vm:BannerViewModel">
                 <Border Classes="attention">
                   <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto">
-                    <PathIcon Data="{StaticResource WarningIcon}" Margin="0,2,12,0" VerticalAlignment="Top" />
+                    <PathIcon Data="{StaticResource WarningIcon}" Margin="0,2,12,0" VerticalAlignment="Top" Foreground="{DynamicResource WarnBrush}" />
                     <TextBlock Grid.Column="1" Text="{Binding Message, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" Classes="wrap" />
                     <TextBlock Grid.Column="1" Grid.Row="1" Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" Classes="wrap small muted" Margin="0,4,0,0" />
                     <StackPanel Grid.Column="2" Grid.RowSpan="2" VerticalAlignment="Center" Margin="16,0,0,0" Spacing="8">
@@ -144,7 +152,7 @@
     </Border>
 
     <!-- Quit is within reach on every screen; signed in, it is in the sidebar. -->
-    <Button IsVisible="{Binding !ShowShell}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="16" Command="{Binding AskToQuitCommand}">
+    <Button Classes="quiet" IsVisible="{Binding !ShowShell}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="16" Command="{Binding AskToQuitCommand}">
       <StackPanel Orientation="Horizontal" Spacing="8">
         <PathIcon Data="{StaticResource PowerIcon}" Width="14" Height="14" />
         <TextBlock Text="Quit DA Drive" />

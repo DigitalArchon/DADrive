@@ -216,6 +216,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     public partial string StatusText { get; set; } = string.Empty;
 
+    /// <summary>How everything stands, for the dot beside it in the sidebar (see <see cref="Tone"/>).</summary>
+    [ObservableProperty]
+    public partial string StatusTone { get; set; } = Tone.Idle;
+
+    /// <summary>The service is still getting the account ready (from the keyring): not signed out, starting.</summary>
+    [ObservableProperty]
+    public partial bool IsAccountStarting { get; set; }
+
     [ObservableProperty]
     public partial string? Problem { get; set; }
 
@@ -413,6 +421,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         IsSignedIn = state.Account.SignedIn;
+        IsAccountStarting = state.Account.Starting;
         SignedInAs = state.Account.Name;
         OtherAccount = state.Account.SignedIn ? state.Account.OtherAccount : null;
         if (OtherAccount is null)
@@ -423,6 +432,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         IsTestDrive = state.Account.BackendKind == "test";
         Problem = state.Problem;
         StatusText = Describe(state.Status);
+        StatusTone = StatusTones.Of(state.Status);
 
         // Said once per wording, also with the window closed: that nothing has synced for days is otherwise seen
         // only by whoever opens the window.

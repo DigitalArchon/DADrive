@@ -11,12 +11,18 @@
     <Setter Property="Background" Value="{DynamicResource WindowBrush}" />
   </Style>
 
+  <!-- Text. -->
   <Style Selector="TextBlock.h1">
     <Setter Property="FontSize" Value="24" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="TextBlock.h2">
     <Setter Property="FontSize" Value="16" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <!-- A setting's or a row's name, in a card. -->
+  <Style Selector="TextBlock.h3">
+    <Setter Property="FontSize" Value="15" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="TextBlock.muted">
@@ -31,13 +37,30 @@
   <Style Selector="TextBlock.wrap">
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
+  <!-- What a setting or a step does: a little smaller than what it is about, and quieter. -->
+  <Style Selector="TextBlock.desc">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="LineHeight" Value="19" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <!-- A heading over a group of cards. -->
+  <Style Selector="TextBlock.section">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0.6" />
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+    <Setter Property="Margin" Value="2,10,0,0" />
+  </Style>
 
+  <!-- Surfaces. -->
   <Style Selector="Border.card">
     <Setter Property="Background" Value="{DynamicResource CardBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="16" />
+    <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}" />
   </Style>
   <Style Selector="Border.attention">
     <Setter Property="Background" Value="{DynamicResource AttentionBrush}" />
@@ -51,7 +74,14 @@
     <Setter Property="CornerRadius" Value="8" />
     <Setter Property="Padding" Value="14,10" />
   </Style>
+  <!-- A line between the rows of one card. -->
+  <Style Selector="Border.divider">
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource DividerBrush}" />
+    <Setter Property="Margin" Value="-16,0" />
+  </Style>
 
+  <!-- Icons. -->
   <Style Selector="PathIcon">
     <Setter Property="Width" Value="18" />
     <Setter Property="Height" Value="18" />
@@ -64,6 +94,141 @@
     <Setter Property="Foreground" Value="{DynamicResource GoodBrush}" />
   </Style>
 
+  <!--
+    How something stands (see Tone.cs): good, busy, idle, a warning, a problem. An icon or a word in its colour; a badge
+    (a square behind an icon), a pill (a status in words) or a dot on its soft ground.
+  -->
+  <Style Selector="PathIcon.tone-good">
+    <Setter Property="Foreground" Value="{DynamicResource GoodBrush}" />
+  </Style>
+  <Style Selector="TextBlock.tone-good">
+    <Setter Property="Foreground" Value="{DynamicResource GoodBrush}" />
+  </Style>
+  <Style Selector="PathIcon.tone-busy">
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="TextBlock.tone-busy">
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="PathIcon.tone-idle">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <Style Selector="TextBlock.tone-idle">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <Style Selector="PathIcon.tone-warn">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="TextBlock.tone-warn">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="PathIcon.tone-bad">
+    <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+  </Style>
+  <Style Selector="TextBlock.tone-bad">
+    <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+  </Style>
+
+  <Style Selector="Border.badge">
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="34" />
+    <Setter Property="CornerRadius" Value="9" />
+  </Style>
+  <Style Selector="Border.badge PathIcon">
+    <Setter Property="Width" Value="16" />
+    <Setter Property="Height" Value="16" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.badge.large">
+    <Setter Property="Width" Value="52" />
+    <Setter Property="Height" Value="52" />
+    <Setter Property="CornerRadius" Value="26" />
+  </Style>
+  <Style Selector="Border.badge.large PathIcon">
+    <Setter Property="Width" Value="26" />
+    <Setter Property="Height" Value="26" />
+  </Style>
+  <Style Selector="Border.pill">
+    <Setter Property="CornerRadius" Value="11" />
+    <Setter Property="Padding" Value="9,3,10,3" />
+  </Style>
+  <Style Selector="Border.pill PathIcon">
+    <Setter Property="Width" Value="13" />
+    <Setter Property="Height" Value="13" />
+  </Style>
+  <Style Selector="Border.pill TextBlock">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Border.dot">
+    <Setter Property="Width" Value="8" />
+    <Setter Property="Height" Value="8" />
+    <Setter Property="CornerRadius" Value="4" />
+  </Style>
+
+  <Style Selector="Border.badge.tone-good, Border.pill.tone-good">
+    <Setter Property="Background" Value="{DynamicResource GoodSoftBrush}" />
+  </Style>
+  <Style Selector="Border.badge.tone-busy, Border.pill.tone-busy">
+    <Setter Property="Background" Value="{DynamicResource BusySoftBrush}" />
+  </Style>
+  <Style Selector="Border.badge.tone-idle, Border.pill.tone-idle">
+    <Setter Property="Background" Value="{DynamicResource IdleSoftBrush}" />
+  </Style>
+  <Style Selector="Border.badge.tone-warn, Border.pill.tone-warn">
+    <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}" />
+  </Style>
+  <Style Selector="Border.badge.tone-bad, Border.pill.tone-bad">
+    <Setter Property="Background" Value="{DynamicResource BadSoftBrush}" />
+  </Style>
+  <Style Selector="Border.tone-good PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource GoodBrush}" />
+  </Style>
+  <Style Selector="Border.tone-good TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource GoodBrush}" />
+  </Style>
+  <Style Selector="Border.tone-busy PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Border.tone-busy TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Border.tone-idle PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <Style Selector="Border.tone-idle TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <Style Selector="Border.tone-warn PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.tone-warn TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.tone-bad PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+  </Style>
+  <Style Selector="Border.tone-bad TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+  </Style>
+  <Style Selector="Border.dot.tone-good">
+    <Setter Property="Background" Value="{DynamicResource GoodBrush}" />
+  </Style>
+  <Style Selector="Border.dot.tone-busy">
+    <Setter Property="Background" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Border.dot.tone-idle">
+    <Setter Property="Background" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <Style Selector="Border.dot.tone-warn">
+    <Setter Property="Background" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.dot.tone-bad">
+    <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+  </Style>
+
+  <!-- Buttons. -->
   <Style Selector="Button.icon">
     <Setter Property="Padding" Value="8,6" />
   </Style>
@@ -71,7 +236,35 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Padding" Value="4,2" />
-    <Setter Property="Foreground" Value="{DynamicResource SystemAccentColor}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Button.link:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.link:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="Button.link:pointerover">
+    <Setter Property="Opacity" Value="0.8" />
+  </Style>
+  <!-- One that is there to be found rather than to be pressed: Quit. -->
+  <Style Selector="Button.quiet">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+    <Setter Property="Padding" Value="10,7" />
+  </Style>
+  <Style Selector="Button.quiet:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource NavHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource ButtonForeground}" />
+  </Style>
+  <Style Selector="Button.quiet:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource NavSelectedBrush}" />
+  </Style>
+
+  <!-- A bar's track: a soft line rather than a grey one. -->
+  <Style Selector="ProgressBar">
+    <Setter Property="Background" Value="{DynamicResource TrackBrush}" />
+    <Setter Property="CornerRadius" Value="3" />
   </Style>
 
   <!-- The sidebar's list of pages. -->
@@ -81,6 +274,35 @@
   <Style Selector="ListBox.nav ListBoxItem">
     <Setter Property="Padding" Value="12,9" />
     <Setter Property="Margin" Value="8,1" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="7" />
+  </Style>
+  <Style Selector="ListBox.nav ListBoxItem PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+  </Style>
+  <Style Selector="ListBox.nav ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource NavHoverBrush}" />
+  </Style>
+  <Style Selector="ListBox.nav ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter, ListBox.nav ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter, ListBox.nav ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter, ListBox.nav ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource NavSelectedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource ButtonForeground}" />
+  </Style>
+  <Style Selector="ListBox.nav ListBoxItem:selected PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+  </Style>
+  <Style Selector="ListBox.nav ListBoxItem:selected TextBlock">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <!-- The Drive page's list: a heading over its columns, and rows a little closer together. -->
+  <Style Selector="ListBox.files ListBoxItem">
+    <Setter Property="Padding" Value="14,7" />
+  </Style>
+  <Style Selector="ListBox.files ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter, ListBox.files ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource NavSelectedBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource ButtonForeground}" />
+  </Style>
+  <Style Selector="ListBox.files ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter, ListBox.files ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource BusySoftBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource ButtonForeground}" />
   </Style>
 </Styles>

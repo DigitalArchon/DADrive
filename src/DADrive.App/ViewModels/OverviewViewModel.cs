@@ -57,6 +57,9 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info) : Observabl
     public bool ShowProgress { get; } = info.Status is ActivityStatus.InProgress && info.Direction is TransferDirection.Upload or TransferDirection.Download;
 
     public bool IsFailed { get; } = info.Status is ActivityStatus.Failed;
+
+    /// <summary>How it went, for the colour of its icon (see <see cref="Tone"/>).</summary>
+    public string IconTone { get; } = StatusTones.Of(info);
 }
 
 public sealed partial class OverviewViewModel(IServiceClient service, Action<string> report, Action<PageViewModel> navigate) : PageViewModel(service, report)
@@ -77,6 +80,10 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
 
     [ObservableProperty]
     public partial string HeadlineIcon { get; set; } = "CheckIcon";
+
+    /// <summary>How everything stands, for the colour of the headline's icon (see <see cref="Tone"/>).</summary>
+    [ObservableProperty]
+    public partial string HeadlineTone { get; set; } = Tone.Good;
 
     [ObservableProperty]
     public partial bool HasFolders { get; set; }
@@ -115,6 +122,7 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
         int? toSync = syncing.Count > 0 && !uncounted ? syncing.Sum(f => Math.Max(f.ItemsToSync ?? 0, f.ItemsLeft!.Value)) : null;
         var leftText = left is { } n ? SyncProgress.Left(uncounted ? FolderInfo.MostItemsCounted : n) : null;
 
+        HeadlineTone = StatusTones.Of(state.Status);
         (Headline, HeadlineIcon) = state.Status switch
         {
             OverallStatus.NotSyncing => ("No folders are being synced yet", "InfoIcon"),

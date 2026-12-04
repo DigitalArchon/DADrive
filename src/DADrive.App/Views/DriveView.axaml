@@ -11,22 +11,33 @@
     <StackPanel DockPanel.Dock="Top" Spacing="12" Margin="0,0,0,12">
       <TextBlock Classes="h1" Text="Drive" />
 
-      <ItemsControl ItemsSource="{Binding Path}" IsVisible="{Binding InFolder}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <StackPanel Orientation="Horizontal" />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="vm:Crumb">
-            <StackPanel Orientation="Horizontal">
-              <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
-                      Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).GoToCommand}" CommandParameter="{Binding}" />
-              <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
-            </StackPanel>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <!-- Where it is, with what is not about the selection at its right: looking again, and the trash. -->
+      <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding InFolder}">
+        <ItemsControl ItemsSource="{Binding Path}" VerticalAlignment="Center">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel Orientation="Horizontal" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:Crumb">
+              <StackPanel Orientation="Horizontal">
+                <Button Classes="link" Content="{Binding Name, Converter={x:Static services:DisplayText.Converter}}"
+                        Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).GoToCommand}" CommandParameter="{Binding}" />
+                <PathIcon Data="{StaticResource ChevronIcon}" Width="12" Height="12" Foreground="{DynamicResource MutedBrush}" />
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Button Classes="quiet" Command="{Binding RefreshCommand}" ToolTip.Tip="Look at the Drive again">
+            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource RefreshIcon}" Width="15" Height="15" /><TextBlock Text="Refresh" /></StackPanel>
+          </Button>
+          <Button Classes="quiet" Command="{Binding ShowTrashCommand}" ToolTip.Tip="What was removed from your Drive">
+            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="15" Height="15" /><TextBlock Text="Trash" /></StackPanel>
+          </Button>
+        </StackPanel>
+      </Grid>
 
       <WrapPanel Orientation="Horizontal" IsVisible="{Binding InFolder}">
         <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}">
@@ -45,8 +56,6 @@
         <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
-        <Button Margin="0,0,8,6" Content="Refresh" Command="{Binding RefreshCommand}" />
-        <Button Margin="0,0,8,6" Content="Open the trash" Command="{Binding ShowTrashCommand}" />
       </WrapPanel>
       <TextBlock Classes="small muted" Text="{Binding SelectionText}" IsVisible="{Binding HasSeveralSelected}" />
 
@@ -240,34 +249,42 @@
     </Border>
 
     <Border Classes="card" Padding="0">
-      <Panel>
-        <StackPanel VerticalAlignment="Top" IsVisible="{Binding IsLoading}" ZIndex="1">
-          <controls:BusyDots IsActive="{Binding IsLoading}" HorizontalAlignment="Left" Margin="12,12,12,0" />
-          <Border Classes="notice" Margin="12" HorizontalAlignment="Left">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-              <TextBlock Classes="small" Text="{Binding LoadingText}" VerticalAlignment="Center" />
-              <Button Classes="link" Content="Stop" Command="{Binding StopLoadingCommand}" />
-            </StackPanel>
-          </Border>
-        </StackPanel>
-        <TextBlock Classes="muted" Text="{Binding EmptyText}" Margin="16" IsVisible="{Binding IsEmpty}" />
-        <ListBox x:Name="ItemList" ItemsSource="{Binding Items}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
-          <ListBox.ItemTemplate>
-            <DataTemplate x:DataType="vm:DriveItemViewModel">
-              <Grid ColumnDefinitions="Auto,*,110,170">
-                <Panel Margin="0,0,12,0">
-                  <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" IsVisible="{Binding ShowsFolderIcon}" />
-                  <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
-                  <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" />
-                </Panel>
-                <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />
-                <TextBlock Grid.Column="3" Classes="small muted" Text="{Binding ModifiedText}" VerticalAlignment="Center" />
-              </Grid>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-      </Panel>
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="32,*,110,170" Margin="14,10,14,8" IsVisible="{Binding !IsEmpty}">
+          <TextBlock Grid.Column="1" Classes="small muted" FontWeight="SemiBold" Text="Name" />
+          <TextBlock Grid.Column="2" Classes="small muted" FontWeight="SemiBold" Text="Size" TextAlignment="Right" Margin="0,0,16,0" />
+          <TextBlock Grid.Column="3" Classes="small muted" FontWeight="SemiBold" Text="Modified" IsVisible="{Binding !InTrash}" />
+        </Grid>
+        <Border DockPanel.Dock="Top" Classes="divider" Margin="0" IsVisible="{Binding !IsEmpty}" />
+        <Panel>
+          <StackPanel VerticalAlignment="Top" IsVisible="{Binding IsLoading}" ZIndex="1">
+            <controls:BusyDots IsActive="{Binding IsLoading}" HorizontalAlignment="Left" Margin="12,12,12,0" />
+            <Border Classes="notice" Margin="12" HorizontalAlignment="Left">
+              <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock Classes="small" Text="{Binding LoadingText}" VerticalAlignment="Center" />
+                <Button Classes="link" Content="Stop" Command="{Binding StopLoadingCommand}" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+          <TextBlock Classes="muted" Text="{Binding EmptyText}" Margin="16" IsVisible="{Binding IsEmpty}" />
+          <ListBox x:Name="ItemList" Classes="files" ItemsSource="{Binding Items}" SelectionMode="Multiple" SelectionChanged="SelectionChanged" DoubleTapped="OpenItem" Background="Transparent" IsEnabled="{Binding !IsPrompting}">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:DriveItemViewModel">
+                <Grid ColumnDefinitions="32,*,110,170">
+                  <Panel HorizontalAlignment="Left">
+                    <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" IsVisible="{Binding ShowsFolderIcon}" />
+                    <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
+                    <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" Foreground="{DynamicResource WarnBrush}" />
+                  </Panel>
+                  <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />
+                  <TextBlock Grid.Column="3" Classes="small muted" Text="{Binding ModifiedText}" VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Panel>
+      </DockPanel>
     </Border>
   </DockPanel>
 </UserControl>
