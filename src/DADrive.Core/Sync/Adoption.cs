@@ -348,11 +348,23 @@ internal sealed class Adoption
                     async (pair, stop) =>
                     {
                         // Null: the Drive did not answer. Such a pair is neither the same nor different yet.
+                        // Whether the Drive was asked at all: what is decided without it (a pair found the same in a
+                        // go before, a file with nothing to compare by, one given up on) says nothing of whether the
+                        // Drive answers.
+                        var asked = false;
                         bool? same = earlier?.Holds(pair.Mine, pair.RemoteId, pair.Revision) == true
                             ? true
                             : pair.Stored is not { } stored || !string.Equals(stored.RevisionId, pair.Revision, StringComparison.Ordinal) || takenForDifferent?.Contains(pair.RemoteId) == true
                                 ? false
-                                : await encrypted.IsSameAsync(stored, pair.Path, pair.Mine, stop).ConfigureAwait(false);
+                                : await AskAsync(stored).ConfigureAwait(false);
+
+                        Task<bool?> AskAsync(NodeInfo<string> stored)
+                        {
+                            asked = true;
+
+                            return encrypted.IsSameAsync(stored, pair.Path, pair.Mine, stop);
+                        }
+
                         AdoptionProgress now;
                         lock (adoption)
                         {
@@ -368,8 +380,14 @@ internal sealed class Adoption
                                 return;
                             }
 
-                            inARow = 0;
-                            answeredAny |= earlier?.Holds(pair.Mine, pair.RemoteId, pair.Revision) != true;
+                            if (asked)
+                            {
+                                // The Drive answered for this one. (Only then: counted for everything decided here,
+                                // an outage after one file was given up on aged every other file towards the same.)
+                                inARow = 0;
+                                answeredAny = true;
+                            }
+
                             compared++;
                             if (same == true)
                             {

@@ -248,6 +248,63 @@ public sealed class SeedingInterruptedTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task On_a_slow_line_the_files_whose_start_does_not_come_in_time_are_given_longer_and_none_is_doubled()
+    {
+        // Four files whose content the Drive brings slowly, and two that come at once.
+        var slow = Enumerable.Range(0, 4).Select(i => $"film {i}.mkv").ToArray();
+        var quick = new[] { "note a.txt", "note b.txt" };
+        var (a, aLocal, folder, code) = await FirstComputerAsync([.. slow.Concat(quick).Select(n => (n, Secret + n + new string('f', 300)))]);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "the first computer up to date");
+        var listed = await a.ListDriveAsync(folder.RemoteFolderId, Ct);
+        var slowBlobs = listed.Where(item => slow.Contains(item.Name))
+            .SelectMany(item => A.Proton.Drive.Find(item.Id)!.Active!.Blocks.Values.Select(block => $"/storage/blobs/{block.BlobId}"))
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(4, slowBlobs.Count);
+        await a.DisposeAsync();
+
+        // The second computer waits half a second for a file's start the first time; the slow ones take two seconds,
+        // every time they are asked for. With one fixed limit they never came: go after go they were "not answered"
+        // beside files that were, and after five goes they were taken for different and kept twice.
+        using var computer = new ProtonDriveHarness(A.Proton)
+        {
+            Options = options => Quick(options) with { CompareStartLimit = TimeSpan.FromMilliseconds(500), CompareAgainAfter = TimeSpan.FromMilliseconds(100) },
+        };
+        await using var b = await computer.StartServiceAsync();
+        await b.EnterCodeAsync(code, Ct);
+        var bLocal = Directory.CreateDirectory(computer.Folder.Combine("Private copy")).FullName;
+        foreach (var name in slow.Concat(quick))
+        {
+            File.Copy(Path.Combine(aLocal, name), Path.Combine(bLocal, name));
+            File.SetLastWriteTimeUtc(Path.Combine(bLocal, name), DateTime.UtcNow.AddHours(-2));
+        }
+
+        computer.Proton.DelayFor = path => slowBlobs.Contains(path) ? TimeSpan.FromSeconds(2) : TimeSpan.Zero;
+        var upBefore = Transfers(computer, "/storage/blocks");
+        Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct)).Encrypted);
+        await computer.WaitUntilAsync(() => b.GetState() is { Status: OverallStatus.UpToDate } state && state.Folders.Single().Problem is null, "the second computer in sync");
+
+        // Every file is there once, nothing was sent, and each slow file was asked for a few times, not without end:
+        // at half a second, one, and then two and more, which is when it comes.
+        Assert.False(Doubled(bLocal));
+        Assert.Equal(slow.Concat(quick).Order(StringComparer.Ordinal), Directory.EnumerateFiles(bLocal).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(0, Transfers(computer, "/storage/blocks") - upBefore);
+        var asked = computer.Proton.Requests.Count(r => slowBlobs.Contains(r.Uri.AbsolutePath));
+        Assert.InRange(asked, 4 * 3, 4 * 4);
+    }
+
+    [Fact]
+    public void A_files_start_is_waited_for_twice_as_long_each_go_up_to_half_an_hour()
+    {
+        var goes = new Dictionary<string, int> { ["twice"] = 2, ["often"] = 40 };
+        var side = new Sync.EncryptedSide(null!, null!, null, goes);
+
+        Assert.Equal(TimeSpan.FromMinutes(1), side.StartLimitFor("first time"));
+        Assert.Equal(TimeSpan.FromMinutes(4), side.StartLimitFor("twice"));
+        Assert.Equal(Sync.EncryptedSide.LongestStartLimit, side.StartLimitFor("often"));
+        Assert.Equal(TimeSpan.FromMinutes(1), side.StartLimitFor(null));
+    }
+
+    [Fact]
     public async Task A_file_the_Drive_never_answers_for_while_it_answers_for_the_others_is_left_to_the_sync_after_a_number_of_goes()
     {
         var names = Enumerable.Range(0, 5).Select(i => $"paper {i}.txt").ToArray();
