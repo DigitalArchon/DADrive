@@ -219,10 +219,8 @@ off the list again), and nothing is synced. Some details:
   - **Not for encrypted folders.** An encrypted folder is added only with one side empty: an
     empty local folder, into which it is downloaded, or an encrypted folder that holds
     nothing yet, into which the files here go up. Adding one with files on both sides is
-    refused, and the window says so before you add it. (The Drive's digest of a file in an
-    encrypted folder is of the encrypted file, which starts with the random salt it was
-    encrypted under, so checking a file here against it means fetching part of every file
-    on the Drive first. That was judged not worth its complexity and risk.)
+    refused, and the window says so before you add it. Why: see the rules of
+    [encrypted folders](#encrypted-folders).
   - A Drive file that carries no digest (rare: every Proton app writes one) is not taken for
     the same as anything.
   - Only files found when the folder is first looked at are compared. A file put on both
@@ -915,6 +913,23 @@ folder is never added with files on both sides (see the limits of
   header stays in Proton's version history. For a new code, the files go up again under it:
   see **If your code gets out**, below.
 - **Modification times are not hidden.**
+- **Never added over a copy of its files.** On another computer, an encrypted folder goes into
+  an empty local folder (or, while it holds nothing yet, over a folder of files that then go
+  up). This follows from how its content is encrypted: every upload of every file gets a new
+  random salt, and with it a key of its own. So Proton cannot tell two files with the same
+  content from two that differ, nor a file put back as it was, nor which part of a file an
+  edit changed; and a file changed on the Drive does not open. The price is that nothing
+  about a file on your computer says, without the Drive's copy, that it is the one on the
+  Drive. Checking a copy would mean fetching part of every file first (Proton hands out at
+  least a block of up to 4 MiB), which is slow and easily cut short on a poor line. That was
+  built once and taken out again: not worth its complexity and risk.
+  Some other services choose the other way. Seafile's encrypted libraries, for example,
+  encrypt every file of a library with the same key and IV, so the same content always
+  encrypts the same way and a copy can be checked without a download. By Seafile's own
+  manual, its server can then see which files and parts of files are the same and which
+  byte ranges an edit altered; file and folder names are not encrypted; and a change made
+  to a file on the server goes unnoticed. DA Drive keeps the stronger encryption and asks
+  for one empty side instead.
 
 **What is not yours in it.** Anything in the folder that was not made by a DA Drive with the
 folder's key (uploaded or renamed on the web or a phone, or put there by the server) is never
