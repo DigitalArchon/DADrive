@@ -116,36 +116,99 @@ public sealed class VersionItemViewModel(DriveVersionInfo info, string fileName)
     }
 }
 
-public sealed class TransferItemViewModel(TransferInfo info, IAsyncRelayCommand cancel)
+/// <summary>
+/// One upload or download started from the Drive page. The line stays the same line for as long as the transfer is
+/// shown, and is changed in place as it goes: its Cancel was made anew at every change of progress, so a press and its
+/// release either side of one were lost.
+/// </summary>
+public sealed partial class TransferItemViewModel : ObservableObject
 {
-    /// <summary>What the line was made from: while the service says the same, the line stays as it is.</summary>
-    internal TransferInfo Info { get; } = info;
+    private readonly Func<Task> _cancel;
 
-    public int Id { get; } = info.Id;
-
-    public string Name { get; } = info.Name;
-
-    public string Icon { get; } = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
-
-    public string What { get; } = info.Status switch
+    public TransferItemViewModel(TransferInfo info, Func<Task> cancel)
     {
-        ActivityStatus.Done => info.Direction == TransferDirection.Upload ? "Uploaded" : "Downloaded",
-        ActivityStatus.Failed => "Failed: " + info.Error,
-        ActivityStatus.Cancelled => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
-        ActivityStatus.Waiting => "Waiting",
-        _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
-    };
+        _cancel = cancel;
+        Id = info.Id;
+        Name = info.Name;
+        Icon = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
+        Update(info);
+    }
 
-    public double Progress { get; } = info.Progress * 100;
+    /// <summary>What the line shows now.</summary>
+    internal TransferInfo Info { get; private set; } = null!;
 
-    public bool InProgress { get; } = info.Status == ActivityStatus.InProgress;
+    public int Id { get; }
 
-    public bool Failed { get; } = info.Status == ActivityStatus.Failed;
+    public string Name { get; }
+
+    public string Icon { get; }
+
+    [ObservableProperty]
+    public partial string What { get; private set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial double Progress { get; private set; }
+
+    [ObservableProperty]
+    public partial bool InProgress { get; private set; }
+
+    [ObservableProperty]
+    public partial bool Failed { get; private set; }
 
     /// <summary>Running or waiting: it can still be stopped.</summary>
-    public bool CanCancel { get; } = info.Status is ActivityStatus.InProgress or ActivityStatus.Waiting;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCancel))]
+    public partial bool CanCancel { get; private set; }
 
-    public IAsyncRelayCommand Cancel { get; } = cancel;
+    /// <summary>
+    /// Cancel was pressed once: the line asks whether to stop, with Stop and Keep. One press stopped it at once, and with
+    /// several downloads under way the line under the pointer could be another's, a whole folder's included.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCancel))]
+    public partial bool IsConfirmingCancel { get; private set; }
+
+    public bool ShowCancel => CanCancel && !IsConfirmingCancel;
+
+    /// <summary>Takes in what the service says of the transfer now.</summary>
+    internal void Update(TransferInfo info)
+    {
+        if (info == Info)
+        {
+            return;
+        }
+
+        Info = info;
+        What = info.Status switch
+        {
+            ActivityStatus.Done => info.Direction == TransferDirection.Upload ? "Uploaded" : "Downloaded",
+            ActivityStatus.Failed => "Failed: " + info.Error,
+            ActivityStatus.Cancelled => info.Error is { Length: > 0 } note ? "Stopped. " + note : "Stopped",
+            ActivityStatus.Waiting => "Waiting",
+            _ => info.Direction == TransferDirection.Upload ? "Uploading…" : "Downloading…",
+        };
+        Progress = info.Progress * 100;
+        InProgress = info.Status == ActivityStatus.InProgress;
+        Failed = info.Status == ActivityStatus.Failed;
+        CanCancel = info.Status is ActivityStatus.InProgress or ActivityStatus.Waiting;
+        if (!CanCancel)
+        {
+            IsConfirmingCancel = false;
+        }
+    }
+
+    [RelayCommand]
+    private void Cancel() => IsConfirmingCancel = CanCancel;
+
+    [RelayCommand]
+    private void KeepGoing() => IsConfirmingCancel = false;
+
+    [RelayCommand]
+    private async Task StopAsync()
+    {
+        IsConfirmingCancel = false;
+        await _cancel();
+    }
 }
 
 /// <summary>
@@ -574,17 +637,24 @@ public sealed partial class DriveViewModel : PageViewModel
             CancelMode();
         }
 
-        // Running and failed ones first, so that a failure is never pushed out of sight by those after it.
+        // Which are shown: running and failed ones first, so that a failure is never pushed out of sight by those after
+        // it. In what order: newest first, whatever each is doing, so that a line never changes places with another
+        // under the pointer as one ends or starts (they did, at every change of state).
         var shown = state.Transfers
             .OrderBy(t => t.Status switch { ActivityStatus.InProgress => 0, ActivityStatus.Waiting => 1, ActivityStatus.Failed => 2, _ => 3 })
             .ThenByDescending(t => t.Id)
             .Take(TransfersShown)
+            .OrderByDescending(t => t.Id)
             .ToList();
         ListSync.Update(
             Transfers,
-            shown,
-            line => line.Info,
-            transfer => new TransferItemViewModel(transfer, new AsyncRelayCommand(() => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(transfer.Id))))));
+            [.. shown.Select(t => t.Id)],
+            line => line.Id,
+            id => new TransferItemViewModel(shown.First(t => t.Id == id), () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id)))));
+        foreach (var line in Transfers)
+        {
+            line.Update(shown.First(t => t.Id == line.Id));
+        }
 
         // An item taken into its encrypted folder is under another name on the Drive now (and the old one gone): shown.
         if (_takingIn.Count > 0)

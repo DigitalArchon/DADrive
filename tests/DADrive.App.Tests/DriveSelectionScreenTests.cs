@@ -12,6 +12,74 @@ public sealed class DriveSelectionScreenTests
 {
     private static List<object?> Sent(FakeService service, string method) => [.. service.Calls.Where(c => c.Method == method).Select(c => c.Parameters)];
 
+    /// <summary>
+    /// The transfers under the list: a line stays where it is and stays the same line while its transfer goes on, ends,
+    /// or another starts (lines changed places at every change of state, and each change of progress made a line, and
+    /// its Cancel, anew); and Cancel asks once more before it stops one, as the line under the pointer can be another's,
+    /// a whole folder's included.
+    /// </summary>
+    [Fact]
+    public Task Transfer_lines_stay_in_place_and_Cancel_asks_before_it_stops_one() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+
+        void Transfers(params TransferInfo[] transfers)
+        {
+            service.Set(service.State! with { Transfers = transfers });
+            Headless.Settle();
+        }
+
+        Transfers(
+            new TransferInfo(1, "Photos", TransferDirection.Download, ActivityStatus.Waiting, 0, null),
+            new TransferInfo(2, "a.txt", TransferDirection.Download, ActivityStatus.InProgress, 0.1, null),
+            new TransferInfo(3, "b.txt", TransferDirection.Download, ActivityStatus.InProgress, 0.2, null));
+        Assert.Equal([3, 2, 1], drive.Transfers.Select(t => t.Id));
+        var lines = drive.Transfers.ToList();
+        Button CancelOf(int id) => window.GetVisualDescendants().OfType<Button>()
+            .Single(b => b.Content as string == "Cancel" && b.DataContext is TransferItemViewModel line && line.Id == id);
+        var cancelOfPhotos = CancelOf(1);
+
+        // Progress, one ending and the waiting one starting: the same lines, in the same places, with the same Cancel.
+        Transfers(
+            new TransferInfo(1, "Photos", TransferDirection.Download, ActivityStatus.InProgress, 0.05, null),
+            new TransferInfo(2, "a.txt", TransferDirection.Download, ActivityStatus.Done, 1, null),
+            new TransferInfo(3, "b.txt", TransferDirection.Download, ActivityStatus.InProgress, 0.6, null));
+        Assert.Equal(lines, drive.Transfers);
+        Assert.Same(cancelOfPhotos, CancelOf(1));
+        Assert.Equal(60, drive.Transfers[0].Progress, 3);
+        Assert.Equal("Downloaded", drive.Transfers[1].What);
+        Assert.False(drive.Transfers[1].CanCancel);
+
+        // Cancel once: asked, nothing stopped. Keep: nothing stopped.
+        service.Calls.Clear();
+        var photos = drive.Transfers[2];
+        photos.CancelCommand.Execute(null);
+        Headless.Settle();
+        Assert.True(photos.IsConfirmingCancel);
+        Assert.False(cancelOfPhotos.IsEffectivelyVisible);
+        Headless.Screenshot(window, "10l-drive-transfer-stop-asked");
+        photos.KeepGoingCommand.Execute(null);
+        Assert.Empty(Sent(service, Methods.CancelTransfer));
+
+        // Cancel, then Stop: that one, and only it, is stopped.
+        photos.CancelCommand.Execute(null);
+        await photos.StopCommand.ExecuteAsync(null);
+        Assert.Equal([new TransferIdRequest(1)], Sent(service, Methods.CancelTransfer));
+        Assert.False(photos.IsConfirmingCancel);
+
+        // A transfer that ends while asked: the question goes with it.
+        photos.CancelCommand.Execute(null);
+        Transfers(
+            new TransferInfo(1, "Photos", TransferDirection.Download, ActivityStatus.Done, 1, null),
+            new TransferInfo(2, "a.txt", TransferDirection.Download, ActivityStatus.Done, 1, null),
+            new TransferInfo(3, "b.txt", TransferDirection.Download, ActivityStatus.InProgress, 0.7, null));
+        Assert.False(photos.IsConfirmingCancel);
+    });
+
     [Fact]
     public Task Several_items_are_selected_in_the_list_and_what_is_for_one_item_only_is_not_offered_for_them() => Headless.RunAsync(async () =>
     {
