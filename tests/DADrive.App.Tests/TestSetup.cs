@@ -14,5 +14,6 @@ internal static class TestSetup
     internal static void Initialize()
     {
         SettingsViewModel.AutostartEntry = Path.Combine(Folder, "autostart", "dadrive.desktop");
+        SettingsViewModel.DesktopDataHome = Path.Combine(Folder, "data");
     }
 }

@@ -19,7 +19,7 @@ public sealed class DesktopSessionTests
         var program = Autostart.Program(environment.GetValueOrDefault, "/tmp/.mount_DADrivXYZ/usr/lib/dadrive/app/", "/tmp/.mount_DADrivXYZ/usr/lib/dadrive/app/dadrive");
 
         Assert.Equal("/home/someone/Applications/DADrive.AppImage", program);
-        Assert.Contains("Exec=\"/home/someone/Applications/DADrive.AppImage\" --tray\n", Autostart.Entry(program!), StringComparison.Ordinal);
+        Assert.Contains("Exec=\"/home/someone/Applications/DADrive.AppImage\" --tray\n", Autostart.Entry(program!, "/home/someone/.local/share/dadrive/dadrive.png"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -43,16 +43,31 @@ public sealed class DesktopSessionTests
         Assert.Equal(quoted, Autostart.Quote(path));
     }
 
+    /// <summary>The icon is named by its path, which a desktop entry reads back with its own escapes.</summary>
+    [Theory]
+    [InlineData("/home/me/.local/share/dadrive/dadrive.png", "Icon=/home/me/.local/share/dadrive/dadrive.png\n")]
+    [InlineData("/home/me/My Data/dadrive/dadrive.png", "Icon=/home/me/My Data/dadrive/dadrive.png\n")]
+    [InlineData("/home/me/back\\slash/dadrive.png", "Icon=/home/me/back\\\\slash/dadrive.png\n")]
+    [InlineData("/home/me/two\nlines/dadrive.png", "Icon=/home/me/two\\nlines/dadrive.png\n")]
+    public void The_entry_names_the_apps_icon_by_its_file(string icon, string line)
+    {
+        Assert.Contains(line, Autostart.Entry("/opt/dadrive/app/dadrive", icon), StringComparison.Ordinal);
+    }
+
     [Fact]
-    public void Turning_it_on_writes_the_entry_and_off_removes_it()
+    public void Turning_it_on_writes_the_entry_and_the_icon_it_names_and_off_removes_the_entry()
     {
         var entry = Path.Combine(TestSetup.Folder, "own", "autostart", "dadrive.desktop");
+        var dataHome = Path.Combine(TestSetup.Folder, "own", "data");
 
-        Autostart.Set(entry, "/opt/dadrive/app/dadrive", on: true);
+        Autostart.Set(entry, "/opt/dadrive/app/dadrive", on: true, dataHome);
         Assert.True(Autostart.IsOn(entry));
         Assert.StartsWith("[Desktop Entry]\n", File.ReadAllText(entry), StringComparison.Ordinal);
+        Assert.Contains("Icon=" + AppIcon.File(dataHome) + "\n", File.ReadAllText(entry), StringComparison.Ordinal);
+        Assert.True(AppIcon.IsThere(dataHome));
+        Assert.Equal([0x89, (byte)'P', (byte)'N', (byte)'G'], File.ReadAllBytes(AppIcon.File(dataHome))[..4]);
 
-        Autostart.Set(entry, "/opt/dadrive/app/dadrive", on: false);
+        Autostart.Set(entry, "/opt/dadrive/app/dadrive", on: false, dataHome);
         Assert.False(Autostart.IsOn(entry));
     }
 }

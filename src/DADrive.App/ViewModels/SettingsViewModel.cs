@@ -16,6 +16,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// <summary>Where the autostart entry goes; another place in tests.</summary>
     internal static string AutostartEntry { get; set; } = Autostart.EntryPath(Environment.GetEnvironmentVariable);
 
+    /// <summary>The user's data folder, where the app's icon that the autostart entry names is written; another in tests.</summary>
+    internal static string DesktopDataHome { get; set; } = DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable);
+
     private bool _settingAutostart;
 
     /// <summary>
@@ -33,7 +36,8 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         }
 
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
-        _ = Task.Run(() => Autostart.Set(AutostartEntry, program, value)).ContinueWith(
+        var dataHome = DesktopDataHome;
+        _ = Task.Run(() => Autostart.Set(AutostartEntry, program, value, dataHome)).ContinueWith(
             done =>
             {
                 if (done.IsFaulted)

@@ -44,12 +44,19 @@ public sealed class NemoExtensionTests : IDisposable
         Assert.True(nemo.PointsAt(program));
         Assert.False(nemo.PointsAt(program + " moved"));
 
+        // Its menu shows the app's icon, a file in DA Drive's data folder; an extension whose icon has gone is written again.
+        Assert.True(AppIcon.IsThere(_dataHome));
+        File.Delete(AppIcon.File(_dataHome));
+        Assert.False(nemo.PointsAt(program));
+        nemo.Set(program, on: true);
+        Assert.True(nemo.PointsAt(program));
+
         if (Python() is { } python)
         {
-            var (code, output) = await RunAsync(python, ["-I", "-c", "import importlib.util,sys,json; s=importlib.util.spec_from_file_location('x', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps([m.APP, m.FOLDER_NAME]))", nemo.ExtensionFile]);
+            var (code, output) = await RunAsync(python, ["-I", "-c", "import importlib.util,sys,json; s=importlib.util.spec_from_file_location('x', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps([m.APP, m.FOLDER_NAME, m.ICON]))", nemo.ExtensionFile]);
             Assert.True(code == 0, output);
             var read = JsonNode.Parse(output)!.AsArray();
-            Assert.Equal((program, AppFolders.Name), (read[0]!.GetValue<string>(), read[1]!.GetValue<string>()));
+            Assert.Equal((program, AppFolders.Name, AppIcon.File(_dataHome)), (read[0]!.GetValue<string>(), read[1]!.GetValue<string>(), read[2]!.GetValue<string>()));
         }
 
         nemo.Set(program, on: false);
@@ -73,7 +80,7 @@ public sealed class NemoExtensionTests : IDisposable
         Assert.SkipWhen(python is null, "python3 is not here");
         var extension = Path.Combine(_dataHome, "dadrive-nemo.py");
         Directory.CreateDirectory(_dataHome);
-        await File.WriteAllTextAsync(extension, NemoExtension.Text("/opt/dadrive", "dadrive"), Ct);
+        await File.WriteAllTextAsync(extension, NemoExtension.Text("/opt/dadrive", "dadrive", "/opt/dadrive.png"), Ct);
 
         var (code, output) = await RunAsync(python!, ["-I", Path.Combine(AppContext.BaseDirectory, "Desktop", "nemo_core_test.py"), extension]);
         Assert.True(code == 0, output);
@@ -100,19 +107,20 @@ public sealed class NemoExtensionTests : IDisposable
             server.Start();
 
             var extension = Path.Combine(run, "dadrive-nemo.py");
-            await File.WriteAllTextAsync(extension, NemoExtension.Text("/opt/dadrive", "dadrive"), Ct);
+            await File.WriteAllTextAsync(extension, NemoExtension.Text("/opt/dadrive", "dadrive", "/opt/dadrive.png"), Ct);
             const string Script = """
-                import importlib.util, sys, time, json
+                import importlib.util, sys, json
                 s = importlib.util.spec_from_file_location("x", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+                loop = m.SelectLoop()
                 events = []
-                link = m.Link(path_of=lambda: sys.argv[2], on_items=events.append)
-                roots = link.request("syncRoots")
-                states = link.request("itemStates", {"path": "/home/u/Sync"})
-                print(json.dumps([roots, states]), flush=True)
+                answers = {}
+                link = m.Link(loop, path_of=lambda: sys.argv[2], on_items=events.append)
+                assert link.request("syncRoots", None, lambda result: answers.__setitem__("roots", result))
+                assert link.request("itemStates", {"path": "/home/u/Sync"}, lambda result: answers.__setitem__("states", result))
+                loop.run_until(lambda: len(answers) == 2, 10)
+                print(json.dumps([answers.get("roots"), answers.get("states")]), flush=True)
                 sys.stdin.readline()
-                end = time.monotonic() + 5
-                while not events and time.monotonic() < end:
-                    time.sleep(0.01)
+                loop.run_until(lambda: events, 5)
                 print(json.dumps(events), flush=True)
                 """;
             using var process = Process.Start(new ProcessStartInfo(python!, ["-I", "-c", Script, extension, socket]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true })!;

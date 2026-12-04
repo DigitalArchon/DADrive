@@ -56,14 +56,15 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
     }
 
     /// <summary>The hidden entry: it is in no menu, and only says what opens the two types.</summary>
-    public static string Handler(string program) =>
+    /// <param name="icon">The app's icon file (<see cref="AppIcon"/>).</param>
+    public static string Handler(string program, string icon) =>
         $"""
         [Desktop Entry]
         Type=Application
         Name=DA Drive
         Comment=Opens a Proton Doc or Sheet from a sync folder in the browser
         Exec={Autostart.Quote(program)} {OpenCommand.Name} %f
-        Icon=dadrive
+        Icon={Autostart.Value(icon)}
         Terminal=false
         NoDisplay=true
         MimeType=application/vnd.proton.doc;application/vnd.proton.sheet;
@@ -72,12 +73,15 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
 
     public bool IsOn => File.Exists(TypesFile) && File.Exists(HandlerFile);
 
-    /// <summary>Whether the entry runs this program: after the AppImage was moved it does not, and is written again.</summary>
+    /// <summary>
+    /// Whether the entry runs this program, with its icon there: after the AppImage was moved it does not, and is
+    /// written again.
+    /// </summary>
     public bool PointsAt(string program)
     {
         try
         {
-            return File.Exists(HandlerFile) && File.ReadAllText(HandlerFile) == Handler(program);
+            return File.Exists(HandlerFile) && File.ReadAllText(HandlerFile) == Handler(program, AppIcon.File(dataHome)) && AppIcon.IsThere(dataHome);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -99,8 +103,9 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
                 throw new IOException("The app's own program could not be found");
             }
 
+            AppIcon.Write(dataHome);
             Write(TypesFile, Types);
-            Write(HandlerFile, Handler(program));
+            Write(HandlerFile, Handler(program, AppIcon.File(dataHome)));
         }
         else
         {

@@ -48,6 +48,14 @@ public sealed class DocumentFileTypesTests : IDisposable
         // The desktop is asked to read both folders again, each with its own tool.
         Assert.Equal([("update-mime-database", Path.Combine(_dataHome, "mime")), ("update-desktop-database", Path.Combine(_dataHome, "applications"))], _refreshed);
 
+        // With the app's icon, as a file in DA Drive's data folder; an entry whose icon has gone is written again.
+        Assert.Contains("Icon=" + AppIcon.File(_dataHome), entry);
+        Assert.True(AppIcon.IsThere(_dataHome));
+        File.Delete(AppIcon.File(_dataHome));
+        Assert.False(types.PointsAt(program));
+        types.Set(program, on: true);
+        Assert.True(types.PointsAt(program));
+
         // Off: both files are gone, and the desktop reads again.
         _refreshed.Clear();
         Assert.Empty(types.Set(program, on: false));

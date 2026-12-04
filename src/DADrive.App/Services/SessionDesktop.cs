@@ -139,14 +139,15 @@ public static class Autostart
     }
 
     /// <summary>The entry: the app started in the tray (<c>--tray</c>), which starts the sync service.</summary>
-    public static string Entry(string program) =>
+    /// <param name="icon">The app's icon file (<see cref="AppIcon"/>).</param>
+    public static string Entry(string program, string icon) =>
         $"""
         [Desktop Entry]
         Type=Application
         Name=DA Drive
         Comment=Keeps your sync folders in sync with Proton Drive
         Exec={Quote(program)} --tray
-        Icon=dadrive
+        Icon={Value(icon)}
         Terminal=false
         X-GNOME-Autostart-enabled=true
 
@@ -174,10 +175,23 @@ public static class Autostart
         return quoted.Append('"').ToString();
     }
 
+    /// <summary>
+    /// A text as a desktop entry's value reads it back: a backslash written as <c>\\</c>, and a line break, tab or
+    /// carriage return by its escape, which would otherwise end or change the line.
+    /// </summary>
+    public static string Value(string text) =>
+        text.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal)
+            .Replace("\t", "\\t", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal);
+
     public static bool IsOn(string entryPath) => File.Exists(entryPath);
 
-    /// <summary>Writes the entry, or removes it. Throws <see cref="IOException"/> if the folder cannot be written.</summary>
-    public static void Set(string entryPath, string? program, bool on)
+    /// <summary>
+    /// Writes the entry, with the app's icon in <paramref name="dataHome"/> that it names, or removes the entry. Throws
+    /// <see cref="IOException"/> if the folder cannot be written.
+    /// </summary>
+    public static void Set(string entryPath, string? program, bool on, string dataHome)
     {
         if (!on)
         {
@@ -191,9 +205,10 @@ public static class Autostart
             throw new IOException("The app's own program could not be found");
         }
 
+        AppIcon.Write(dataHome);
         Directory.CreateDirectory(Path.GetDirectoryName(entryPath)!);
         var temporary = entryPath + ".tmp";
-        File.WriteAllText(temporary, Entry(program));
+        File.WriteAllText(temporary, Entry(program, AppIcon.File(dataHome)));
         File.Move(temporary, entryPath, overwrite: true);
     }
 }

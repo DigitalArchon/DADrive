@@ -34,18 +34,25 @@ public sealed class NemoExtension(string dataHome)
 
     public bool IsOn => File.Exists(ExtensionFile);
 
-    /// <summary>The extension as it is written: with the program its menu runs, and the name of DA Drive's folders.</summary>
-    public static string Text(string program, string folderName) =>
+    /// <summary>
+    /// The extension as it is written: with the program its menu runs, the name of DA Drive's folders, and the app's icon
+    /// file (<see cref="AppIcon"/>) for its menu.
+    /// </summary>
+    public static string Text(string program, string folderName, string icon) =>
         Resource("dadrive-nemo.py")
             .Replace("\"@DADRIVE_APP@\"", JsonSerializer.Serialize(program), StringComparison.Ordinal)
-            .Replace("\"@DADRIVE_FOLDER_NAME@\"", JsonSerializer.Serialize(folderName), StringComparison.Ordinal);
+            .Replace("\"@DADRIVE_FOLDER_NAME@\"", JsonSerializer.Serialize(folderName), StringComparison.Ordinal)
+            .Replace("\"@DADRIVE_ICON@\"", JsonSerializer.Serialize(icon), StringComparison.Ordinal);
 
-    /// <summary>Whether the extension runs this program: after the AppImage was moved it does not, and is written again.</summary>
+    /// <summary>
+    /// Whether the extension runs this program, with its icon there: after the AppImage was moved it does not, and is
+    /// written again.
+    /// </summary>
     public bool PointsAt(string program)
     {
         try
         {
-            return File.Exists(ExtensionFile) && File.ReadAllText(ExtensionFile) == Text(program, AppFolders.Name);
+            return File.Exists(ExtensionFile) && File.ReadAllText(ExtensionFile) == Text(program, AppFolders.Name, AppIcon.File(dataHome)) && AppIcon.IsThere(dataHome);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -64,13 +71,14 @@ public sealed class NemoExtension(string dataHome)
                 throw new IOException("The app's own program could not be found");
             }
 
-            // The emblems first: the extension names them as soon as Nemo loads it.
+            // The emblems and the icon first: the extension names them as soon as Nemo loads it.
             foreach (var emblem in Emblems)
             {
                 Write(Path.Combine(EmblemFolder, emblem + ".svg"), Resource(emblem + ".svg"));
             }
 
-            Write(ExtensionFile, Text(program, AppFolders.Name));
+            AppIcon.Write(dataHome);
+            Write(ExtensionFile, Text(program, AppFolders.Name, AppIcon.File(dataHome)));
         }
         else
         {

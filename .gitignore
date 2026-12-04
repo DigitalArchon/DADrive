@@ -44,3 +44,6 @@ testaccount*
 
 # Reviews and responses to them are for internal use only.
 docs/review-*.md
+
+# Python byte code, from running the Nemo extension's tests against its source
+__pycache__/

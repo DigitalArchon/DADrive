@@ -46,9 +46,11 @@
     <AvaloniaResource Include="Assets/**" />
   </ItemGroup>
 
-  <!-- What DA Drive writes into the user's data folder for a file manager (Settings, Desktop): the extension, its emblems. -->
+  <!-- What DA Drive writes into the user's data folder for the desktop (Settings, Desktop): Nemo's extension, its
+       emblems, and the app's icon that the entries and Nemo's menu name. -->
   <ItemGroup>
     <EmbeddedResource Include="Desktop/**/*.py;Desktop/**/*.svg" LogicalName="DADrive.Desktop.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets/dadrive.png" LogicalName="DADrive.Desktop.dadrive.png" />
   </ItemGroup>
 
   <ItemGroup>

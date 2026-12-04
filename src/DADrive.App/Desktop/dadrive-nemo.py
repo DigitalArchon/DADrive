@@ -5,33 +5,38 @@
 #
 # Written into ~/.local/share/nemo-python/extensions/ by DA Drive (Settings, Desktop), which also takes it out again.
 # It asks DA Drive's sync service over the service's own socket, in a folder only this user can enter, and never makes
-# Nemo wait for it: Nemo is answered at once from what is remembered (or with no mark), and the service is asked on a
-# thread of the extension's own, within short limits. A mark says only what the service said; what it did not say
-# gets none.
+# Nemo wait for it: Nemo is answered at once from what is remembered (or with no mark), and the service is asked in
+# turns of Nemo's own main loop, over a socket that is never waited on. What the service sends is read when it is
+# there, and an answer that is not there within a short limit is given up. A mark says only what the service said;
+# what it did not say gets none.
+#
+# There is no thread of its own: Nemo's Python support, as Mint 22 and others ship it, keeps Python to itself between
+# its calls, so a thread of the extension's would run only now and then, when Nemo happens to call in.
 #
 # The parts that do not need Nemo (the link to the service, what is remembered) are tested on their own, against a
-# stand-in service, by importing this file where Nemo is not there.
+# stand-in service, by importing this file where Nemo is not there, with a loop of their own (SelectLoop).
 
+import itertools
 import json
 import os
 import select
 import socket
 import stat
 import subprocess
-import threading
 import time
 from collections import OrderedDict, deque
 
-# Filled in when DA Drive writes this file: the program to run for the menu, and the name of DA Drive's folders
-# ("dadrive", or "dadrive-test" for the stand-in Drive).
+# Filled in when DA Drive writes this file: the program to run for the menu, the name of DA Drive's folders
+# ("dadrive", or "dadrive-test" for the stand-in Drive), and the app's icon file for the menu.
 APP = "@DADRIVE_APP@"
 FOLDER_NAME = "@DADRIVE_FOLDER_NAME@"
+ICON = "@DADRIVE_ICON@"
 
-CONNECT_LIMIT = 0.5
 ANSWER_LIMIT = 2.0
 FOLDERS_REMEMBERED = 256
 LONGEST_WAIT = 60.0
 LONGEST_LINE = 8 * 1024 * 1024
+READ_AT_ONCE = 1024 * 1024
 
 EMBLEMS = {
     "Synced": "dadrive-synced",
@@ -64,131 +69,194 @@ def is_own_folder(path):
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (st.st_mode & 0o077) == 0
 
 
-class Link:
-    """One connection to the service, kept open. Its events are handed on; a request is answered within a limit, or
-    not at all. While the service is away it is looked for again after a wait that doubles, up to a minute."""
+class SelectLoop:
+    """A loop for where Nemo's is not (the tests): the sockets watched with select(), and timers. In Nemo, GLibLoop.
+    Either calls back on the thread that runs it, one callback at a time."""
 
-    def __init__(self, path_of=socket_path, on_items=None, on_connected=None, on_lost=None, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._ids = itertools.count(1)
+        self._watches = {}
+        self._timers = {}
+
+    def now(self):
+        return self._clock()
+
+    def watch(self, fd, callback):
+        """Calls back whenever fd has something to read, or has been closed at the other end, until cancelled."""
+        handle = next(self._ids)
+        self._watches[handle] = (fd, callback)
+        return handle
+
+    def later(self, seconds, callback):
+        """Calls back once, in a turn of the loop at least this many seconds from now."""
+        handle = next(self._ids)
+        self._timers[handle] = (self._clock() + max(0.0, seconds), handle, callback)
+        return handle
+
+    def cancel(self, handle):
+        self._watches.pop(handle, None)
+        self._timers.pop(handle, None)
+
+    def run_once(self, longest=0.05):
+        due = sorted(t for t in self._timers.values() if t[0] <= self._clock())
+        for _, handle, callback in due:
+            if self._timers.pop(handle, None) is not None:
+                callback()
+        wait = 0.0 if due else longest
+        if self._timers:
+            wait = min(wait, max(0.0, min(t[0] for t in self._timers.values()) - self._clock()))
+        watched = {fd: handle for handle, (fd, _) in self._watches.items()}
+        if watched:
+            ready = select.select(list(watched), [], [], wait)[0]
+        else:
+            time.sleep(wait)
+            ready = []
+        for fd in ready:
+            entry = self._watches.get(watched[fd])
+            if entry is not None:
+                entry[1]()
+
+    def run_until(self, condition, limit):
+        """Runs the loop until condition() holds, or the limit is over; whether it holds."""
+        end = time.monotonic() + limit
+        while not condition():
+            if time.monotonic() >= end:
+                return False
+            self.run_once()
+        return True
+
+
+class Link:
+    """One connection to the service, kept open, on a socket that is never waited on: what is sent goes at once or the
+    connection is let go of, and what comes is read when the loop says it is there. Its events are handed on; a request
+    is answered within a limit, or given up. While the service is away it is looked for again after a wait that doubles,
+    up to a minute. It calls back from the loop only, never from within a call made to it."""
+
+    def __init__(self, loop, path_of=socket_path, on_items=None, on_connected=None, on_lost=None):
+        self._loop = loop
         self._path_of = path_of
         self._on_items = on_items
         self._on_connected = on_connected
         self._on_lost = on_lost
-        self._clock = clock
-        self._lock = threading.Lock()
         self._sock = None
+        self._watch = None
+        self._buffer = bytearray()
         self._next_id = 0
         self._waiting = {}
         self._retry_at = 0.0
         self._wait = 1.0
 
-    def request(self, method, params=None, limit=ANSWER_LIMIT):
-        """The result, or None if there is none within the limit (the service away, slow, or refusing)."""
-        sock = self._connected()
-        if sock is None:
-            return None
-        with self._lock:
-            self._next_id += 1
-            ident = self._next_id
-            slot = [threading.Event(), None]
-            self._waiting[ident] = slot
-        message = {"id": ident, "method": method}
-        if params is not None:
-            message["params"] = params
-        if not self._send(sock, message):
-            return None
-        answered = slot[0].wait(limit)
-        with self._lock:
-            self._waiting.pop(ident, None)
-        if not answered:
-            # Given up: the service is told, so that it does not go on with it for nobody.
-            self._send(sock, {"givenUp": ident})
-            return None
-        reply = slot[1]
-        if not isinstance(reply, dict) or "error" in reply:
-            return None
-        return reply.get("result")
+    @property
+    def connected(self):
+        return self._sock is not None
 
     def connect(self):
-        """Connects now if not connected and its wait is over; whether it is connected."""
-        return self._connected() is not None
-
-    def retry_in(self):
-        """How long until it may look for the service again."""
-        with self._lock:
-            return max(0.0, self._retry_at - self._clock())
-
-    def close(self):
-        with self._lock:
-            sock, self._sock = self._sock, None
-        if sock is not None:
-            self._drop(sock)
-
-    def _connected(self):
-        with self._lock:
-            if self._sock is not None:
-                return self._sock
-            if self._clock() < self._retry_at:
-                return None
+        """Connects now if not connected and its wait is over; whether it is connected. A local socket takes the
+        connection at once or not at all: nothing is waited for."""
+        if self._sock is not None:
+            return True
+        if self._loop.now() < self._retry_at:
+            return False
         path = self._path_of()
         sock = None
         try:
             if not is_own_folder(path):
                 raise OSError("not this user's own folder")
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(CONNECT_LIMIT)
+            sock.setblocking(False)
             sock.connect(path)
-            sock.settimeout(None)
         except OSError:
             if sock is not None:
                 sock.close()
-            with self._lock:
-                self._retry_at = self._clock() + self._wait
-                self._wait = min(self._wait * 2, LONGEST_WAIT)
-            return None
-        with self._lock:
-            if self._sock is not None:
-                sock.close()
-                return self._sock
-            self._sock = sock
-            self._wait = 1.0
-        threading.Thread(target=self._read, args=(sock,), name="dadrive-link", daemon=True).start()
-        # Only what changes among the items is to be sent unasked, not everything the app is sent.
-        self._send(sock, {"id": 0, "method": "watchItems"})
-        if self._on_connected is not None:
-            self._on_connected()
-        return sock
-
-    def _send(self, sock, message):
-        data = (json.dumps(message) + "\n").encode("utf-8")
-        deadline = self._clock() + ANSWER_LIMIT
-        try:
-            while data:
-                left = deadline - self._clock()
-                if left <= 0 or not select.select([], [sock], [], left)[1]:
-                    raise OSError("the service takes nothing")
-                sent = sock.send(data, socket.MSG_DONTWAIT)
-                data = data[sent:]
-            return True
-        except OSError:
-            self._lost(sock)
+            self._away()
             return False
+        self._sock = sock
+        self._buffer = bytearray()
+        self._wait = 1.0
+        self._watch = self._loop.watch(sock.fileno(), self._readable)
+        # Only what changes among the items is to be sent unasked, not everything the app is sent.
+        if not self._send({"id": 0, "method": "watchItems"}):
+            return False
+        if self._on_connected is not None:
+            self._loop.later(0, self._on_connected)
+        return True
 
-    def _read(self, sock):
-        buffer = b""
+    def retry_in(self):
+        """How long until it may look for the service again."""
+        return max(0.0, self._retry_at - self._loop.now())
+
+    def request(self, method, params, on_answer, limit=ANSWER_LIMIT):
+        """Asks the service. on_answer is called once, from the loop: with the result, or with None if there is none
+        within the limit (the service slow, refusing, or gone). False, and no call, if it could not be asked."""
+        if not self.connect():
+            return False
+        self._next_id += 1
+        ident = self._next_id
+        message = {"id": ident, "method": method}
+        if params is not None:
+            message["params"] = params
+        if not self._send(message):
+            return False
+        self._waiting[ident] = (on_answer, self._loop.later(limit, lambda: self._expire(ident)))
+        return True
+
+    def close(self):
+        """Lets go of the connection, telling nobody."""
+        self._waiting.clear()
+        self._drop()
+
+    def _expire(self, ident):
+        waiting = self._waiting.pop(ident, None)
+        if waiting is None:
+            return
+        # Given up: the service is told, so that it does not go on with it for nobody.
+        if self._sock is not None:
+            self._send({"givenUp": ident})
+        waiting[0](None)
+
+    def _send(self, message):
+        """Sends all of it at once, or the connection is let go of: a service that takes nothing more is stuck."""
+        data = (json.dumps(message) + "\n").encode("utf-8")
         try:
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                buffer += chunk
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    self._take(line)
-                if len(buffer) > LONGEST_LINE:
-                    break
+            sent = self._sock.send(data, socket.MSG_NOSIGNAL)
         except OSError:
-            pass
-        self._lost(sock)
+            sent = -1
+        if sent != len(data):
+            self._lost()
+            return False
+        return True
+
+    def _readable(self):
+        sock = self._sock
+        if sock is None:
+            return
+        taken = 0
+        while taken < READ_AT_ONCE:
+            try:
+                chunk = sock.recv(65536)
+            except BlockingIOError:
+                break
+            except OSError:
+                self._lost()
+                return
+            if not chunk:
+                self._lost()
+                return
+            taken += len(chunk)
+            self._buffer += chunk
+        lines = []
+        if b"\n" in self._buffer:
+            lines = bytes(self._buffer).split(b"\n")
+            self._buffer = bytearray(lines.pop())
+        if len(self._buffer) > LONGEST_LINE:
+            self._lost()
+            return
+        for line in lines:
+            if self._sock is not sock:
+                # Let go of while what came was handed on.
+                return
+            self._take(line)
 
     def _take(self, line):
         try:
@@ -201,43 +269,58 @@ class Link:
             if self._on_items is not None and isinstance(message.get("data"), dict):
                 self._on_items(message["data"])
             return
-        with self._lock:
-            slot = self._waiting.get(message.get("id"))
-        if slot is not None:
-            slot[1] = message
-            slot[0].set()
+        ident = message.get("id")
+        waiting = self._waiting.pop(ident, None) if isinstance(ident, int) else None
+        if waiting is None:
+            return
+        on_answer, timer = waiting
+        self._loop.cancel(timer)
+        on_answer(None if "error" in message else message.get("result"))
 
-    def _lost(self, sock):
-        with self._lock:
-            was = self._sock is sock
-            if was:
-                self._sock = None
-                self._retry_at = self._clock() + self._wait
-                self._wait = min(self._wait * 2, LONGEST_WAIT)
-            waiting = list(self._waiting.values())
-        for slot in waiting:
-            slot[0].set()
-        self._drop(sock)
-        if was and self._on_lost is not None:
-            self._on_lost()
+    def _lost(self):
+        """The connection is gone, or let go of: what waits on it is answered None, and on_lost told, from the loop."""
+        if self._sock is None:
+            return
+        self._drop()
+        self._away()
+        waiting = list(self._waiting.values())
+        self._waiting.clear()
+        for on_answer, timer in waiting:
+            self._loop.cancel(timer)
+            self._loop.later(0, lambda on_answer=on_answer: on_answer(None))
+        if self._on_lost is not None:
+            self._loop.later(0, self._on_lost)
 
-    @staticmethod
-    def _drop(sock):
-        try:
-            sock.close()
-        except OSError:
-            pass
+    def _drop(self):
+        sock, self._sock = self._sock, None
+        if self._watch is not None:
+            self._loop.cancel(self._watch)
+            self._watch = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _away(self):
+        self._retry_at = self._loop.now() + self._wait
+        self._wait = min(self._wait * 2, LONGEST_WAIT)
+
+
+# What is being asked of the service now: nothing.
+_NOTHING = object()
 
 
 class Marks:
     """What is remembered of the folders Nemo has shown: each item's state, by folder, for the last few hundred
-    folders. Asked for at once; what is not remembered is asked of the service on the worker thread, and
-    on_folder_ready is told when it has come, so that Nemo can ask again."""
+    folders. Asked for at once; what is not remembered is asked of the service, one request at a time, in the loop's
+    turns (never within a call from Nemo), and on_folder_ready is told when it has come, so that Nemo can ask again.
+    The sync folders are asked for as None."""
 
-    def __init__(self, link=None, on_folder_ready=None, start=True):
-        self._link = link if link is not None else Link(on_items=self.items_changed, on_connected=self.forget, on_lost=self.lost)
+    def __init__(self, loop, on_folder_ready=None, link=None):
+        self._loop = loop
+        self._link = link if link is not None else Link(loop, on_items=self.items_changed, on_connected=self.forget, on_lost=self.lost)
         self._on_folder_ready = on_folder_ready
-        self._cv = threading.Condition()
         self._folders = OrderedDict()
         self._stale = set()
         self._queue = deque()
@@ -247,38 +330,36 @@ class Marks:
         self._before_roots = OrderedDict()
         self._shown = OrderedDict()
         self._looking = False
-        if start:
-            threading.Thread(target=self._work, name="dadrive-marks", daemon=True).start()
+        self._asking = _NOTHING
+        self._turn = None
+        self._look = None
 
     def state(self, folder, name):
         """(state, why) for an item, from what is remembered; None for no mark. Never waits for the service."""
-        with self._cv:
-            self._shown[folder] = None
-            self._shown.move_to_end(folder)
-            while len(self._shown) > FOLDERS_REMEMBERED:
-                self._shown.popitem(last=False)
-            items = self._folders.get(folder)
-            if items is None or folder in self._stale:
-                self._ask(folder)
-            if items is None:
-                return None
-            self._folders.move_to_end(folder)
-            return items.get(name)
+        self._shown[folder] = None
+        self._shown.move_to_end(folder)
+        while len(self._shown) > FOLDERS_REMEMBERED:
+            self._shown.popitem(last=False)
+        items = self._folders.get(folder)
+        if (items is None and self._asking != folder) or folder in self._stale:
+            self._ask(folder)
+        if items is None:
+            return None
+        self._folders.move_to_end(folder)
+        return items.get(name)
 
     def concerns(self, folder):
         """Whether items of this folder may get a mark: it is in a sync folder, or holds one. While the sync folders are
         not known yet, so that they are asked for."""
-        with self._cv:
-            roots = self._roots
-            if roots is None or self._roots_stale:
-                self._ask(None)
-            if roots is None:
-                # Shown before the sync folders were known: looked at again once they are.
-                self._before_roots[folder] = None
-                while len(self._before_roots) > FOLDERS_REMEMBERED:
-                    self._before_roots.popitem(last=False)
-                return False
-        return self._concerns(folder, roots)
+        if self._roots_stale:
+            self._ask(None)
+        if self._roots is None:
+            # Shown before the sync folders were known: looked at again once they are.
+            self._before_roots[folder] = None
+            while len(self._before_roots) > FOLDERS_REMEMBERED:
+                self._before_roots.popitem(last=False)
+            return False
+        return self._concerns(folder, self._roots)
 
     @staticmethod
     def _concerns(folder, roots):
@@ -286,112 +367,128 @@ class Marks:
 
     def root_of(self, path):
         """The sync folder a path is in, if it is in one that is known."""
-        with self._cv:
-            roots = self._roots or []
-        return next((r for r in roots if path == r or path.startswith(r + "/")), None)
+        return next((r for r in self._roots or [] if path == r or path.startswith(r + "/")), None)
 
     def items_changed(self, data):
         """The service says what to ask again: the folders named, and every folder at or below those under "below"."""
         folders = [f for f in data.get("folders", []) if isinstance(f, str)]
         below = [b for b in data.get("below", []) if isinstance(b, str)]
-        with self._cv:
-            if below:
-                self._roots_stale = True
-                self._ask(None)
-            for folder in list(self._folders):
-                if folder in folders or any(folder == b or folder.startswith(b + "/") for b in below):
-                    self._stale.add(folder)
-                    self._ask(folder)
+        if below:
+            self._roots_stale = True
+            self._ask(None)
+        for folder in list(self._folders):
+            if folder in folders or any(folder == b or folder.startswith(b + "/") for b in below):
+                self._stale.add(folder)
+                self._ask(folder)
 
     def forget(self):
         """The service is (back) on a new connection: nothing remembered from before is certain, and what Nemo has
-        shown is asked for again."""
-        with self._cv:
-            folders = list(self._folders.items())
-            self._folders.clear()
-            self._stale.clear()
+        shown is asked for again (but for what is being asked on this connection already)."""
+        folders = list(self._folders.items())
+        self._folders.clear()
+        self._stale.clear()
+        self._looking = False
+        if self._asking is not None:
             self._roots_stale = True
-            self._looking = False
             self._ask(None)
-            for shown in self._shown:
+        for shown in self._shown:
+            if shown != self._asking:
                 self._ask(shown)
         for folder, items in folders:
             self._ready(folder, sorted(items))
 
     def lost(self):
         """The service is gone: no mark stays (nothing says what changes meanwhile), and it is looked for again."""
-        with self._cv:
-            folders = list(self._folders.items())
-            self._folders.clear()
-            self._stale.clear()
-            self._looking = True
-            self._cv.notify()
+        folders = list(self._folders.items())
+        self._folders.clear()
+        self._stale.clear()
+        self._looking = True
+        self._look_later()
         for folder, items in folders:
             self._ready(folder, sorted(items))
 
     def _ask(self, folder):
-        # Called with the condition held.
         if folder not in self._queued:
             self._queued.add(folder)
             self._queue.append(folder)
-            self._cv.notify()
+        self._take_turn()
 
-    def _work(self):
-        while True:
-            with self._cv:
-                look = False
-                while not self._queue:
-                    if self._looking:
-                        # Looked for again once its wait is over; on finding it, everything shown is asked for anew.
-                        self._cv.wait(max(0.05, self._link.retry_in()))
-                        if not self._queue and self._looking and self._link.retry_in() <= 0:
-                            look = True
-                            break
-                    else:
-                        self._cv.wait()
-                if not look:
-                    folder = self._queue.popleft()
-                    self._queued.discard(folder)
-            if look:
-                self._link.connect()
-                continue
-            if folder is None:
-                roots = self._link.request("syncRoots")
-                if isinstance(roots, list):
-                    with self._cv:
-                        self._roots = [r["localPath"] for r in roots if isinstance(r, dict) and isinstance(r.get("localPath"), str)]
-                        self._roots_stale = False
-                        # Asked for now; their answers name the items Nemo is to look at again.
-                        for waited in [f for f in self._before_roots if self._concerns(f, self._roots)]:
-                            self._ask(waited)
-                        self._before_roots.clear()
-                continue
-            answer = self._link.request("itemStates", {"path": folder})
-            if not isinstance(answer, dict) or not isinstance(answer.get("items"), dict):
-                # Nothing to go by: the folder keeps no marks it may have had, and is asked again when Nemo next shows it.
-                with self._cv:
-                    known = self._folders.pop(folder, None)
-                    self._stale.discard(folder)
-                if known:
-                    self._ready(folder, sorted(known))
-                continue
-            items = {}
-            for name, item in answer["items"].items():
-                if isinstance(item, dict) and item.get("state") in EMBLEMS:
-                    items[name] = (item["state"], item.get("why"))
-            with self._cv:
-                before = self._folders.get(folder)
-                changed = before != items
-                # Every item whose mark may differ now: those it had before and those it has.
-                names = sorted(set(before or {}) | set(items))
-                self._folders[folder] = items
-                self._folders.move_to_end(folder)
-                self._stale.discard(folder)
-                while len(self._folders) > FOLDERS_REMEMBERED:
-                    gone, _ = self._folders.popitem(last=False)
-                    self._stale.discard(gone)
-            if changed:
-                self._ready(folder, names)
+    def _take_turn(self):
+        if self._turn is None and self._asking is _NOTHING and self._queue:
+            self._turn = self._loop.later(0, self._next)
+
+    def _next(self):
+        self._turn = None
+        if self._asking is not _NOTHING or not self._queue:
+            return
+        if not self._link.connect():
+            # Away: looked for again once its wait is over.
+            self._look_later()
+            return
+        folder = self._queue[0]
+        if folder is None:
+            sent = self._link.request("syncRoots", None, self._roots_came)
+        else:
+            sent = self._link.request("itemStates", {"path": folder}, lambda answer: self._states_came(folder, answer))
+        if not sent:
+            self._look_later()
+            return
+        self._queue.popleft()
+        self._queued.discard(folder)
+        self._asking = folder
+        if folder is None:
+            self._roots_stale = False
+        else:
+            self._stale.discard(folder)
+
+    def _roots_came(self, roots):
+        self._asking = _NOTHING
+        if isinstance(roots, list):
+            self._roots = [r["localPath"] for r in roots if isinstance(r, dict) and isinstance(r.get("localPath"), str)]
+            # Asked for now; their answers name the items Nemo is to look at again.
+            for waited in [f for f in self._before_roots if self._concerns(f, self._roots)]:
+                self._ask(waited)
+            self._before_roots.clear()
+        else:
+            # Asked again when Nemo next shows a folder.
+            self._roots_stale = True
+        self._take_turn()
+
+    def _states_came(self, folder, answer):
+        self._asking = _NOTHING
+        self._take_turn()
+        if not isinstance(answer, dict) or not isinstance(answer.get("items"), dict):
+            # Nothing to go by: the folder keeps no marks it may have had, and is asked again when Nemo next shows it.
+            known = self._folders.pop(folder, None)
+            self._stale.discard(folder)
+            if known:
+                self._ready(folder, sorted(known))
+            return
+        items = {}
+        for name, item in answer["items"].items():
+            if isinstance(item, dict) and item.get("state") in EMBLEMS:
+                items[name] = (item["state"], item.get("why"))
+        before = self._folders.get(folder)
+        # Every item whose mark may differ now: those it had before and those it has.
+        names = sorted(set(before or {}) | set(items))
+        self._folders[folder] = items
+        self._folders.move_to_end(folder)
+        while len(self._folders) > FOLDERS_REMEMBERED:
+            gone, _ = self._folders.popitem(last=False)
+            self._stale.discard(gone)
+        if before != items:
+            self._ready(folder, names)
+
+    def _look_later(self):
+        if self._look is None:
+            self._look = self._loop.later(max(0.05, self._link.retry_in()), self._look_again)
+
+    def _look_again(self):
+        self._look = None
+        if self._link.connect():
+            self._take_turn()
+        elif self._looking or self._queue:
+            self._look_later()
 
     def _ready(self, folder, names):
         """Tells Nemo's side which items of a folder to look at again."""
@@ -413,10 +510,51 @@ except (ImportError, ValueError):
 if Nemo is not None:
     from urllib.parse import quote
 
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+
+        _add_fd_watch = GLibUnix.fd_add_full
+    except (ImportError, ValueError):
+        # GLib before 2.80.
+        _add_fd_watch = GLib.unix_fd_add_full
+
+    class GLibLoop:
+        """Nemo's own main loop: all the extension does is done in its turns, on Nemo's thread."""
+
+        @staticmethod
+        def now():
+            return time.monotonic()
+
+        @staticmethod
+        def watch(fd, callback):
+            condition = GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
+            return _add_fd_watch(GLib.PRIORITY_DEFAULT, fd, condition, GLibLoop._fd_ready, callback)
+
+        @staticmethod
+        def _fd_ready(_fd, _condition, callback):
+            callback()
+            return True
+
+        @staticmethod
+        def later(seconds, callback):
+            return GLib.timeout_add(max(0, int(seconds * 1000)), GLibLoop._once, callback)
+
+        @staticmethod
+        def _once(callback):
+            callback()
+            return False
+
+        @staticmethod
+        def cancel(handle):
+            source = GLib.MainContext.default().find_source_by_id(handle)
+            if source is not None and not source.is_destroyed():
+                source.destroy()
+
     class DADriveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider):
         def __init__(self):
             super().__init__()
-            self._marks = Marks(on_folder_ready=self._folder_ready)
+            self._marks = Marks(GLibLoop(), on_folder_ready=self._look_again)
 
         # --- Marks
 
@@ -431,12 +569,10 @@ if Nemo is not None:
                     file.add_emblem(EMBLEMS[state[0]])
             return Nemo.OperationResult.COMPLETE
 
-        def _folder_ready(self, folder, names):
-            # On Nemo's own thread; the folder itself is never read there (it may be on a share that has gone). Items
-            # are looked up by address, not kept: Nemo lets go of what it no longer shows.
-            GLib.idle_add(self._look_again, folder, names)
-
-        def _look_again(self, folder, names):
+        @staticmethod
+        def _look_again(folder, names):
+            # In a turn of Nemo's loop; the folder itself is never read (it may be on a share that has gone). Items are
+            # looked up by address, not kept: Nemo lets go of what it no longer shows.
             parent = Nemo.FileInfo.lookup_for_uri("file://" + quote(folder))
             if parent is not None:
                 parent.invalidate_extension_info()
@@ -444,7 +580,6 @@ if Nemo is not None:
                 item = Nemo.FileInfo.lookup_for_uri("file://" + quote(os.path.join(folder, name)))
                 if item is not None:
                     item.invalidate_extension_info()
-            return False
 
         # --- The menu
 
@@ -453,17 +588,17 @@ if Nemo is not None:
             if not paths or any(p is None or self._marks.root_of(p) is None for p in paths):
                 return []
             menu = Nemo.Menu()
-            top = Nemo.MenuItem(name="DADrive::Menu", label="DA Drive", tip="", icon="")
+            top = Nemo.MenuItem(name="DADrive::Menu", label="DA Drive", tip="", icon=ICON)
             top.set_submenu(menu)
             if len(paths) == 1:
-                show = Nemo.MenuItem(name="DADrive::Show", label="Show in DA Drive", tip="Opens DA Drive at this item", icon="")
+                show = Nemo.MenuItem(name="DADrive::Show", label="Show in DA Drive", tip="Opens DA Drive at this item", icon=None)
                 show.set_property("sensitive", os.access(APP, os.X_OK))
                 show.connect("activate", lambda _item: self._run("show", paths[0]))
                 menu.append_item(show)
                 folder, name = os.path.split(paths[0])
                 state = self._marks.state(folder, name)
                 if state is not None and state[1]:
-                    why = Nemo.MenuItem(name="DADrive::Why", label="Why is it marked so?", tip="", icon="")
+                    why = Nemo.MenuItem(name="DADrive::Why", label="Why is it marked so?", tip="", icon=None)
                     why.connect("activate", lambda _item: self._say(name, state[1]))
                     menu.append_item(why)
             return [top]

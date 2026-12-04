@@ -448,8 +448,37 @@ want. Quitting, pausing, removing a sync folder and signing out do not do this: 
 an upload that is at that step, for a second or two. Only if Proton has not answered by then
 do they go ahead, and the same can happen.
 
+### Marks in your file manager
+
+In **Nemo** (Cinnamon's file manager, on Linux Mint for instance), Settings, **Marks and a DA
+Drive menu in Nemo**, marks each item of your sync folders, and of the folder that holds one:
+
+- **Synced** (a green tick): DA Drive knows the item is the same here and on your Drive. A
+  folder is marked synced only when everything in it is.
+- **Syncing** (blue arrows): a change is on its way, or waits a moment to be sure the file is
+  no longer being written.
+- **Waiting for your answer** (an amber question mark): held, for instance a removal DA Drive
+  is asking you about, or a damaged file.
+- **Not synced** (a grey minus): left out of sync (a link, another disk, the Trash), or the
+  folder is paused.
+- **A problem** (a red exclamation mark): it failed to sync, and DA Drive says why.
+
+An item with no mark is one DA Drive has said nothing about yet, or DA Drive is not running.
+Right-click an item and choose **DA Drive**: **Show in DA Drive** opens the Drive page at it,
+and **Why is it marked so?** says why it is not synced, or what the problem is.
+
+Nemo never waits for DA Drive. It shows each item as DA Drive last said, asks again what
+changed, and an answer that has not come within two seconds is given up. The switch shows
+only where Nemo's Python support is installed (`python-nemo` or `nemo-python`; Mint has it).
+It writes an extension and five small icons into your own data folder (`~/.local/share`),
+which turning it off removes, and DA Drive's icon for its menu (see
+[what DA Drive keeps](#what-da-drive-keeps-on-your-computer)). Nemo windows opened after it
+is turned on have it: Nemo reads its extensions when it starts, so close Nemo's windows first.
+With the AppImage, keep the file where it is: the menu runs it from there.
+
 ### Settings
 
+- **Marks and a DA Drive menu in Nemo**: see [marks in your file manager](#marks-in-your-file-manager).
 - **Many removals at once**: how many files may be removed or replaced in one sync folder, and
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
   100 files within 10 minutes). Ten times that number within a day is asked about too, however
@@ -1158,8 +1187,8 @@ Drive's early days that were never signed (names before 2021, folder hash keys b
 account shows none, and neither did either of the accounts DA Drive was tested on, once DA
 Drive accepted folders signed the way Proton's older apps signed them.
 
-Other things not built yet: thumbnails, sharing, file-manager integration, a drive with files
-on demand (these three are planned in
+Other things not built yet: thumbnails, sharing, marks and menus in file managers other than
+Nemo (Dolphin is next), a drive with files on demand (these three are planned in
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
 
@@ -1254,6 +1283,8 @@ Only the requests the work needs, to Proton, over HTTPS:
   (`~/.local/share/dadrive/engine`): the folder's tree, file names included, readable only by
   your user account. It is not encrypted, as the synced files themselves are not.
 - **The change journal**, if you turn it on: encrypted, on this computer only.
+- **DA Drive's icon** (`~/.local/share/dadrive/dadrive.png`), written when you turn on starting
+  at login, opening Proton Docs and Sheets, or the Nemo menu, which all show it by this file.
 - **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files is
   damaged, it is set aside under a new name (never written over), and the app says so; if the
   disk will not give it, it is left as it is until a restart reads it.
