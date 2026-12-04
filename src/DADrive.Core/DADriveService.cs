@@ -250,6 +250,13 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private readonly HashSet<int> _recheckContent = [];
 
+    /// <summary>
+    /// The damaged-file records of sync folders not known at this start, because the list of sync folders could not be
+    /// read: kept as they were, and written back with every save, for the start that reads the list again (third
+    /// review, S45). Under <see cref="_lock"/>.
+    /// </summary>
+    private IReadOnlyList<DamagedFileRecord> _damagedSetAside = [];
+
     /// <param name="detailedLog">The log's detailed mode, turned on and off by the setting; none in tests.</param>
     public DADriveService(
         DADrivePaths paths,
@@ -558,6 +565,15 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _damaged[(found.FolderId, found.FileId)] = new IntegrityFinding(found.FileId, found.Path, found.Problem, found.FoundUtc, found.SavedOverBy);
             }
 
+            // With the list of sync folders unreadable, none is known: what was found damaged in them is kept as it was,
+            // not dropped by the first save. So is the mark to check them all again.
+            if (_foldersUnreadable)
+            {
+                _damagedSetAside = [.. (record.DamagedFiles ?? []).Where(d => !folderIds.Contains(d.FolderId))];
+            }
+
+            _recheckContent.UnionWith((record.RecheckContent ?? []).Where(id => folderIds.Contains(id) || _foldersUnreadable));
+
             if (record.HeldItemsAccountId is { } account)
             {
                 var items = record.HeldDriveItems ?? [];
@@ -682,7 +698,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             return new SafetyRecord
             {
                 Removals = removals,
-                DamagedFiles = [.. _damaged.Select(d => new DamagedFileRecord(d.Key.FolderId, d.Value.FileId, d.Value.Path, d.Value.Problem, d.Value.FoundUtc, d.Value.SavedOverBy))],
+                DamagedFiles = [.. _damaged.Select(d => new DamagedFileRecord(d.Key.FolderId, d.Value.FileId, d.Value.Path, d.Value.Problem, d.Value.FoundUtc, d.Value.SavedOverBy)), .. _damagedSetAside],
+                RecheckContent = [.. _recheckContent.Order()],
                 HeldItemsAccountId = _heldItems?.AccountId,
                 HeldDriveItems = _heldItems is { } held
                     ? [.. held.Items.Select(h => _heldPlaces.TryGetValue(h.Id, out var place)
@@ -3479,6 +3496,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (_recheckContent.Remove(folder.Id))
             {
                 content.MakePassDue();
+                _safety?.Changed();
             }
         }
 

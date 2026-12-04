@@ -301,6 +301,51 @@ public sealed class SafetyStateTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Third review, S45: at a start where the list of sync folders could not be read, no folder is known, and the
+    /// damaged files found in them were dropped by the first save of the record, as was the mark to check all their
+    /// files again. Both are kept for the start that reads the list.
+    /// </summary>
+    [Fact]
+    public async Task What_was_found_damaged_survives_a_start_that_could_not_read_the_folder_list()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every file");
+        int folder;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            folder = (await service.AddFolderAsync(Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName, remote, "Sync", Ct)).Id;
+            await service.SetFolderPausedAsync(folder, true, Ct);
+        }
+
+        var damaged = new DamagedFileRecord(folder, 42, "Thesis.odt", DADrive.Core.Integrity.IntegrityProblem.ContentChanged, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+        DADrive.Core.Configuration.JsonFile.Write(_drive.Paths.SafetyFile, new SafetyRecord { DamagedFiles = [damaged], RecheckContent = [folder] });
+        File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.None);
+        try
+        {
+            await using var service = await _drive.StartServiceAsync(signIn: false, before: s => s.ReadRetryDelay = TimeSpan.FromMilliseconds(10));
+            Assert.Empty(service.GetState().Folders);
+
+            // Something held: the record is written again.
+            var written = File.GetLastWriteTimeUtc(_drive.Paths.SafetyFile);
+            service.Gate.HoldAllRemovals([folder]);
+            await _drive.WaitUntilAsync(() => File.GetLastWriteTimeUtc(_drive.Paths.SafetyFile) != written, "the record written again");
+        }
+        finally
+        {
+            File.SetUnixFileMode(_drive.Paths.FoldersFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        var kept = DADrive.Core.Configuration.JsonFile.Read<SafetyRecord>(_drive.Paths.SafetyFile)!;
+        Assert.Equal([damaged], kept.DamagedFiles);
+        Assert.Equal([folder], kept.RecheckContent);
+
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            Assert.Equal("Thesis.odt", Assert.Single(service.GetState().DamagedFiles!).Path);
+        }
+    }
+
     /// <summary>The change journal is a convenience: a damaged one is said, and stops nothing.</summary>
     [Fact]
     public async Task A_journal_whose_key_is_damaged_is_said_and_the_service_starts_and_syncs_all_the_same()

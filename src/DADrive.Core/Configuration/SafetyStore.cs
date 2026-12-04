@@ -32,6 +32,12 @@ public sealed record SafetyRecord
     public string? HeldItemsAccountId { get; init; }
 
     public IReadOnlyList<HeldItemRecord> HeldDriveItems { get; init; } = [];
+
+    /// <summary>
+    /// The sync folders whose files are all to be checked for damage again at their next start: those set up when the
+    /// record before this one could not be read. Kept until that check has been made.
+    /// </summary>
+    public IReadOnlyList<int> RecheckContent { get; init; } = [];
 }
 
 /// <summary>
