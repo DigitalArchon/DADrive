@@ -84,8 +84,9 @@ internal sealed class ProtonApi : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly SignatureTimes _signatureTimes;
 
-    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits, ReachWatch reach)
+    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits, ReachWatch reach, ArrivalWatch arrivals)
     {
+        Arrivals = arrivals;
         _services = services;
         HeldItems = heldItems;
         _signatureTimes = signatureTimes;
@@ -98,6 +99,9 @@ internal sealed class ProtonApi : IAsyncDisposable
 
     /// <summary>Whether Proton answers at all, from what becomes of the requests made.</summary>
     internal ReachWatch Reach { get; }
+
+    /// <summary>When file content last arrived from the Drive (<see cref="ArrivalWatch"/>).</summary>
+    internal ArrivalWatch Arrivals { get; }
 
     public IServiceProvider Services => _services;
 
@@ -178,6 +182,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>(), settings.EventsShareWindow));
         var commits = new CommitGate();
         var reach = new ReachWatch();
+        var arrivals = new ArrivalWatch();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             // Outermost, in tests as well: a request to anything but Proton over HTTPS goes no further, whoever
@@ -194,6 +199,9 @@ internal sealed class ProtonApi : IAsyncDisposable
             // Innermost, below Proton's own handlers (which try again, and may put an error of their own in a failure's
             // place): what becomes of each request as it is sent, for saying that Proton cannot be reached.
             builder.AdditionalHandlers.Add(new ReachHandler(reach));
+
+            // Next to it: file content is noted as it arrives, for telling a slow line from a silent Drive.
+            builder.AdditionalHandlers.Add(new ArrivalHandler(arrivals));
 
             if (settings.TestNetwork is { } network)
             {
@@ -225,7 +233,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach);
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, arrivals);
     }
 
     public async ValueTask DisposeAsync()

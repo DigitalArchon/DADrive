@@ -75,11 +75,11 @@ public sealed record FolderSyncOptions
     public TimeSpan? CompareAgainAfter { get; init; }
 
     /// <summary>
-    /// How long the start of a Drive file is waited for when an encrypted folder is first compared, the first time
-    /// the file is asked for; twice as long each go after (see <see cref="EncryptedSide.StartLimitFor"/>). A minute
-    /// if not given (tests shorten it).
+    /// When an encrypted folder is first compared: how long the Drive may send no file content at all before the
+    /// start of a file is no longer waited for in that go (see <see cref="EncryptedSide.WaitedInVain"/>). A minute if
+    /// not given (tests shorten it).
     /// </summary>
-    public TimeSpan? CompareStartLimit { get; init; }
+    public TimeSpan? CompareSilenceLimit { get; init; }
 
     /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
     public TimeSpan? ProgressEvery { get; init; }
@@ -743,7 +743,6 @@ public sealed class FolderSync : IAsyncDisposable
         var lastSaid = Stopwatch.GetTimestamp();
         var last = default(AdoptionProgress);
         var unanswered = new Dictionary<string, int>(StringComparer.Ordinal);
-        var goesWithoutAnswer = new Dictionary<string, int>(StringComparer.Ordinal);
         var takenForDifferent = new HashSet<string>(StringComparer.Ordinal);
         var wait = _options.CompareAgainAfter ?? TimeSpan.FromSeconds(10);
         try
@@ -762,8 +761,8 @@ public sealed class FolderSync : IAsyncDisposable
                             ? new EncryptedSide(
                                 _backend.FileSystemClients.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
                                 folder.Key,
-                                _options.CompareStartLimit,
-                                new Dictionary<string, int>(goesWithoutAnswer, StringComparer.Ordinal))
+                                _options.CompareSilenceLimit,
+                                () => _backend.SinceContentArrived)
                             : null,
                         _stateDirectory,
                         _contentWitness,
@@ -789,12 +788,6 @@ public sealed class FolderSync : IAsyncDisposable
                         _folder.Id,
                         ex.InnerException?.GetType().Name ?? "no answer",
                         ex.Unanswered.Count);
-
-                    // Each is given longer in the next go, whatever the reason was.
-                    foreach (var id in ex.Unanswered)
-                    {
-                        goesWithoutAnswer[id] = goesWithoutAnswer.GetValueOrDefault(id) + 1;
-                    }
 
                     // The Drive answers, only not for these: after a number of goes they are left to the engine.
                     if (ex.AnsweredAny)

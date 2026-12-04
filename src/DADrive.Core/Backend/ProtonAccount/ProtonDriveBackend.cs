@@ -149,6 +149,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         return node is Proton.Drive.Sdk.Nodes.FileNode file ? ProtonDocuments.KindOf(file.MediaType) : null;
     }
 
+    public TimeSpan? SinceContentArrived => _api.Arrivals.Since;
+
     public string? ConnectionProblem { get; private set; }
 
     public IReadOnlyList<HeldDriveItem> HeldItems => _api.HeldItems.Items;

@@ -217,10 +217,11 @@ off the list again), and nothing is synced. Some details:
   by itself from where it had got to (what was compared is kept, also across a restart).
   Syncing without it would keep every file twice. In an encrypted folder the start of each
   Drive file has to come first, and Proton hands out nothing of a file before a whole block
-  of it (up to 4 MiB) has come: a file whose start does not come within a minute is given
-  twice as long at the next go, and twice that at the one after, up to half an hour, so a
-  slow line takes longer and doubles nothing. A single file the Drive will not answer for at
-  all, while it answers for others, is left to the sync after five goes and kept twice like
+  of it (up to 4 MiB) has arrived. That is waited for as long as content keeps arriving from
+  the Drive, for this file or any other: a slow line takes its time, and doubles nothing. A
+  file is given up on, for one go, only when the Drive has sent nothing at all for a minute.
+  A single file the Drive stays silent about, while it sends the others, is left to the sync
+  after five such goes and kept twice like
   a file that differs. Some limits:
   - In an encrypted folder the Drive has no digest of a file's plain content. What it has,
     signed, is the SHA-1 of the encrypted file, and that file starts with the random salt it

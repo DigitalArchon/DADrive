@@ -162,6 +162,12 @@ public interface IDriveBackend : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// How long ago file content last arrived from the Drive, to whoever asked for it; null where that is not known.
+    /// It tells a slow line (content keeps arriving) from a Drive that sends nothing.
+    /// </summary>
+    TimeSpan? SinceContentArrived => null;
+
     /// <summary>"proton", or "test" for the stand-in.</summary>
     string Kind { get; }
 

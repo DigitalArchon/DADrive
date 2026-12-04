@@ -99,6 +99,12 @@ internal sealed class FakeProton : HttpMessageHandler
     /// <summary>A longer wait for some requests, by path (one slow folder, say; file storage too).</summary>
     public Func<string, TimeSpan>? DelayFor { get; set; }
 
+    /// <summary>
+    /// A slow line for some answers, by path: the time over which the answer's body is sent, piece by piece, where
+    /// <see cref="DelayFor"/> says nothing for a while and then sends all of it at once. Null for at once.
+    /// </summary>
+    public Func<string, TimeSpan?>? SentSlowlyFor { get; set; }
+
     /// <summary>An answer of the test's own for a request, instead of the usual one; null to answer as usual.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? AnswerWith { get; set; }
 
@@ -179,6 +185,17 @@ internal sealed class FakeProton : HttpMessageHandler
         if (HoldAnswer?.Invoke(request) is { } held)
         {
             await held.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (response.IsSuccessStatusCode && response.Content is { } whole && SentSlowlyFor?.Invoke(path) is { } over)
+        {
+            var slow = new StreamContent(new SlowBody(await whole.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false), over));
+            foreach (var header in whole.Headers)
+            {
+                slow.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+
+            response.Content = slow;
         }
 
         return response;
@@ -493,3 +510,55 @@ internal sealed class FakeProton : HttpMessageHandler
         return Error(HttpStatusCode.NotFound, 2501, "Not in the fake");
     }
 }
+
+/// <summary>A body that arrives over a given time, a twentieth at a time: a slow line.</summary>
+internal sealed class SlowBody(byte[] content, TimeSpan over) : Stream
+{
+    private readonly int _piece = Math.Max(1, content.Length / 20);
+    private int _sent;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => content.Length;
+
+    public override long Position
+    {
+        get => _sent;
+        set => throw new NotSupportedException();
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (_sent >= content.Length)
+        {
+            return 0;
+        }
+
+        await Task.Delay(over / 20, cancellationToken).ConfigureAwait(false);
+        var count = Math.Min(Math.Min(_piece, buffer.Length), content.Length - _sent);
+        content.AsMemory(_sent, count).CopyTo(buffer);
+        _sent += count;
+
+        return count;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
