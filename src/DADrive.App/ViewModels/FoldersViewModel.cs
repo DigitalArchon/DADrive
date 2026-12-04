@@ -71,7 +71,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public string ShowNotEncryptedLabel => Info.NotEncrypted is { Count: > 1 } ? "Show them on the Drive page" : "Show it on the Drive page";
 
     public string RemoveQuestion => Info.Encrypted
-        ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both."
+        ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both. To sync it here again later, add it into an empty folder: its files come down from your Drive again."
         : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
 
     public string PauseLabel => Info.Paused ? "Resume" : "Pause";

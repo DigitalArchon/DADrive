@@ -42,6 +42,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private const string RecordDamagedText = "DA Drive's own record of what is synced in this folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. To sync it again, take it off the list and add it again: the files that are on both sides are compared first, and those that are the same are not sent again.";
 
+    /// <summary>The same for an encrypted folder, which is added again only with one side empty.</summary>
+    private const string EncryptedRecordDamagedText = "DA Drive's own record of what is synced in this encrypted folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. DA Drive does not compare the two sides of an encrypted folder, so to sync it again: stop syncing it, move its files aside, and add it again into an empty folder. Its files then come down from your Drive; move back in whatever had not gone up yet.";
+
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
     private const int PreviewCountLimit = 10_000;
 
@@ -486,7 +489,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             // Which sync folders there were is not known, so none is synced; their numbers are not given out again.
             _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
-            _foldersNotice = $"The list of sync folders was damaged, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Nothing in your folders is lost. Before adding a folder again, see what its preview says: where both it and its Drive folder hold the same files, both copies of each are kept.";
+            _foldersNotice = $"The list of sync folders was damaged, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Nothing in your folders is lost. Adding a folder again over its files compares the two sides first, so that nothing is doubled; an encrypted folder is added again only into an empty folder, and its files come down from your Drive.";
         }
 
         if (settingsAside is not null)
@@ -1106,7 +1109,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             // Within a limit, like the check above, and left to finish on its own past it: the folder may have stopped
             // answering since.
-            local = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, cancellationToken), CancellationToken.None)
+            local = await Task.Run(() => LocalTreeCounter.Count(localPath, PreviewCountLimit, asSyncRoot: true, cancellationToken), CancellationToken.None)
                 .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
 
             // Names at the top of the local folder, to find those the Drive folder has too: Proton's engine takes two files of
@@ -3497,7 +3500,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             else if (IsDamagedRecord(ex))
             {
-                startProblem = RecordDamagedText;
+                startProblem = folder.Encrypted ? EncryptedRecordDamagedText : RecordDamagedText;
             }
         }
 

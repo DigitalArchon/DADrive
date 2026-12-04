@@ -123,6 +123,65 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
         Assert.Empty(A.Proton.Unexpected);
     }
 
+    /// <summary>
+    /// Stopping the engine during its first pass (a pause, a quit) makes it idle. That is not the engine having had
+    /// nothing left: the folder must not be marked as having been in sync, or the next start leaves the comparison out
+    /// and keeps every file twice (S53 of the fifth review).
+    /// </summary>
+    [Fact]
+    public async Task A_folder_paused_during_its_first_pass_is_not_marked_in_sync_and_doubles_nothing_when_it_goes_on()
+    {
+        var a = await A.StartServiceAsync();
+        await using var _a = a;
+        var remote = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Papers", Ct);
+        var local = Directory.CreateDirectory(A.Folder.Combine("Papers")).FullName;
+        for (var i = 0; i < 12; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"paper {i}.txt"), $"paper {i}");
+        }
+
+        var first = await a.AddFolderAsync(local, remote, "Papers", Ct);
+        await A.WaitUntilAsync(async () => a.GetState().Status == OverallStatus.UpToDate && (await a.ListDriveAsync(remote, Ct)).Count == 12, "all of it up");
+        await a.RemoveFolderAsync(first.Id, Ct);
+        var before = Snapshot(local);
+
+        // Added again over the same files: compared, and then the engine's first pass is held at the Drive.
+        string[] Compared() => Directory.GetFiles(A.Paths.EngineStateDirectory, "same-on-both-sides.json", SearchOption.AllDirectories);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        A.Proton.HoldAnswer = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method != HttpMethod.Get || !path.StartsWith("/drive/", StringComparison.Ordinal) || path.Contains("/events/", StringComparison.Ordinal) || Compared().Length == 0)
+            {
+                return null;
+            }
+
+            held.TrySetResult();
+
+            return release.Task;
+        };
+        var (upBefore, downBefore) = (Transfers(A, "/storage/blocks"), Transfers(A, "/storage/blobs"));
+        var folder = await a.AddFolderAsync(local, remote, "Papers", Ct);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        // Paused in the middle of it: the engine stops, and is idle on the way out.
+        await a.SetFolderPausedAsync(folder.Id, true, Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single() is { Paused: true, Status: FolderStatus.Paused }, "paused");
+        Assert.Empty(Directory.GetFiles(A.Paths.EngineStateDirectory, "in-sync-once", SearchOption.AllDirectories));
+
+        // Gone on with, after a restart too: each pair is still taken for one file.
+        A.Proton.HoldAnswer = null;
+        release.SetResult();
+        await a.DisposeAsync();
+        await using var again = await A.StartServiceAsync(signIn: false);
+        await again.SetFolderPausedAsync(folder.Id, false, Ct);
+        await A.WaitUntilAsync(() => again.GetState().Status == OverallStatus.UpToDate && Directory.GetFiles(A.Paths.EngineStateDirectory, "in-sync-once", SearchOption.AllDirectories).Length == 1, "in sync");
+        Assert.Equal(before, Snapshot(local));
+        Assert.Equal(12, (await again.ListDriveAsync(remote, Ct)).Count);
+        Assert.Equal((upBefore, downBefore), (Transfers(A, "/storage/blocks"), Transfers(A, "/storage/blobs")));
+    }
+
     [Fact]
     public async Task A_folder_that_has_been_in_sync_is_not_compared_again_because_its_comparisons_result_can_no_longer_be_read()
     {
@@ -233,6 +292,38 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
         await using var again = await B.StartServiceAsync(signIn: false);
         await B.WaitUntilAsync(() => again.GetState().Folders is [{ Problem: Sync.FolderSync.EncryptedComparisonLost }], "the folder says why it is not synced");
         Assert.NotEqual(FolderStatus.UpToDate, again.GetState().Folders[0].Status);
+        Assert.Equal(before, Snapshot(local));
+    }
+
+    /// <summary>
+    /// One side was empty when the encrypted folder was added here, but by its engine's very first start both sides hold
+    /// files (another computer filled the Drive folder meanwhile, over its own copy). Nothing would compare them: it
+    /// does not start, and says why (S54 of the fifth review).
+    /// </summary>
+    [Fact]
+    public async Task An_encrypted_folder_whose_two_sides_both_hold_files_at_its_first_start_does_not_start_and_says_why()
+    {
+        var (a, _, folder, code) = await FirstComputerAsync(("will.txt", Secret + "the will"));
+        await using var _a = a;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Private")).FullName;
+        string state;
+        await using (var b = await B.StartServiceAsync())
+        {
+            await b.EnterCodeAsync(code, Ct);
+            await b.AddExistingEncryptedFolderAsync(local, folder.RemoteFolderId, "Private", Ct);
+            await B.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && File.Exists(Path.Combine(local, "will.txt")), "in sync on the second computer");
+            state = Path.GetDirectoryName(Directory.GetFiles(B.Paths.EngineStateDirectory, "*.sqlite", SearchOption.AllDirectories)[0])!;
+        }
+
+        // As before its first start: no engine records, nothing compared; and files on both sides.
+        foreach (var file in Directory.GetFiles(state))
+        {
+            File.Delete(file);
+        }
+
+        var before = Snapshot(local);
+        await using var again = await B.StartServiceAsync(signIn: false);
+        await B.WaitUntilAsync(() => again.GetState().Folders is [{ Problem: Sync.FolderSync.EncryptedBothSidesAtStart }], "the folder says why it is not synced");
         Assert.Equal(before, Snapshot(local));
     }
 

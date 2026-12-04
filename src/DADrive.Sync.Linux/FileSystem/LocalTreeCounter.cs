@@ -11,35 +11,49 @@ public static class LocalTreeCounter
     /// Counts the files and folders inside the folder at <paramref name="path"/>, at any depth, and stops as
     /// soon as the count reaches <paramref name="cap"/>. A folder that cannot be read counts as what could be read.
     /// </summary>
-    public static int Count(string path, int cap, CancellationToken cancellationToken)
+    public static int Count(string path, int cap, CancellationToken cancellationToken) => Count(path, cap, asSyncRoot: false, cancellationToken);
+
+    /// <param name="asSyncRoot">
+    /// The folder is, or is to be, a sync folder, and the question is what sync would take of it: what sync leaves out
+    /// is not counted (the desktop Trash at its top; anywhere, a temporary file's name or a folder that cannot be read,
+    /// such as a fresh disk's <c>lost+found</c>), and a top whose names cannot be read is an error, never empty.
+    /// </param>
+    /// <exception cref="LinuxIoException">With <paramref name="asSyncRoot"/>, the folder itself cannot be read.</exception>
+    public static int Count(string path, int cap, bool asSyncRoot, CancellationToken cancellationToken)
     {
         var count = 0;
         var pending = new Stack<SafeFd>();
 
         try
         {
-            pending.Push(LinuxFs.OpenDirectory(Libc.AT_FDCWD, path));
-            var device = LinuxFs.Describe(pending.Peek()).Device;
+            var top = LinuxFs.OpenDirectory(Libc.AT_FDCWD, path);
+            pending.Push(top);
+            var device = LinuxFs.Describe(top).Device;
 
             while (pending.TryPop(out var directory) && count < cap)
             {
                 using (directory)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    var isTop = ReferenceEquals(directory, top);
 
                     List<string> names;
                     try
                     {
                         names = LinuxFs.ReadNames(directory);
                     }
-                    catch (LinuxIoException)
+                    catch (LinuxIoException) when (!(asSyncRoot && isTop))
                     {
                         continue;
                     }
 
                     foreach (var name in names)
                     {
-                        if (!LinuxFs.TryDescribeAt(directory.Value, name, out var stat, idOnlyOnDevice: device) || !SyncExclusions.IsSyncable(name, stat, device, inSyncRoot: false))
+                        NodeStat stat;
+                        var counted = asSyncRoot
+                            ? SyncExclusions.TryDescribeSyncable(directory.Value, name, device, inSyncRoot: isTop, out stat, out _) && !SkippedEntries.IsUsersTemporary(name, stat.Kind == NodeKind.Directory)
+                            : LinuxFs.TryDescribeAt(directory.Value, name, out stat, idOnlyOnDevice: device) && SyncExclusions.IsSyncable(name, stat, device, inSyncRoot: false);
+                        if (!counted)
                         {
                             continue;
                         }

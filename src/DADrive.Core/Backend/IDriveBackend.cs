@@ -235,7 +235,7 @@ public interface IDriveBackend : IAsyncDisposable
     /// changes that were held and have since been recorded by a DA Drive, or accepted by the user.
     /// </summary>
     Task<ReleaseResult> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken) =>
-        Task.FromResult(new ReleaseResult([.. items.Select(item => item.Id)], [.. items.Select(item => item.Id)], [], CutShort: false));
+        Task.FromResult(new ReleaseResult([.. items.Select(item => item.Id)], [.. items.Select(item => item.Id)], [], CutShort: false) { Passed = [.. items.Select(item => item.Id)] });
 }
 
 /// <summary>What came of one go at passing held items on to the engines.</summary>
@@ -246,4 +246,7 @@ public interface IDriveBackend : IAsyncDisposable
 public sealed record ReleaseResult(IReadOnlyList<string> Asked, IReadOnlyList<string> Tried, IReadOnlyList<string> Gone, bool CutShort)
 {
     public static readonly ReleaseResult Nothing = new([], [], [], CutShort: false);
+
+    /// <summary>Of <see cref="Tried"/>, the items put before the engines: answered with the item itself, or removed.</summary>
+    public IReadOnlyList<string> Passed { get; init; } = [];
 }

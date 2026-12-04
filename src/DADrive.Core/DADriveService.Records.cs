@@ -158,8 +158,116 @@ public sealed partial class DADriveService
         ForgetRecords();
         OnChanged();
 
-        // What was held only by the records goes on to the engines as it is. Not waited for: it asks the Drive.
-        _ = ReleaseAsync([.. held.Select(h => (h.Id, h.Seen.Removed)), .. waiting], _stopping.Token);
+        // What was held only by the records goes on to the engines as it is: kept here, the records being gone, and
+        // passed on go by go until the Drive has answered for each. In one go, what the go did not reach (a long list,
+        // the Drive not answering just then) was dropped, held no more and never synced.
+        lock (_lock)
+        {
+            foreach (var item in held.Select(h => (h.Id, h.Seen.Removed)).Concat(waiting))
+            {
+                _passOnAfterRecords[item.Item1] = item.Item2;
+            }
+        }
+
+        _ = PassOnAfterRecordsAsync();
+    }
+
+    /// <summary>How many accepted (or since recorded) changes are still to be passed on to the engines: for tests.</summary>
+    internal int PendingReleaseCount => _records?.PendingReleases.Count ?? 0;
+
+    /// <summary>What was held, or accepted, when the change records were turned off, and is still to reach the engines.</summary>
+    private readonly Dictionary<string, bool> _passOnAfterRecords = new(StringComparer.Ordinal);
+
+    /// <summary>How often, and since when, the Drive has answered about an item of <see cref="_passOnAfterRecords"/> without the item.</summary>
+    private readonly Dictionary<string, (int Answered, long Since)> _passOnAfterRecordsTried = new(StringComparer.Ordinal);
+
+    /// <summary>How many of what was held when the change records were turned off are still to reach the engines: for tests.</summary>
+    internal int PassOnAfterRecordsCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _passOnAfterRecords.Count;
+            }
+        }
+    }
+
+    private bool _passingOnAfterRecords;
+
+    /// <summary>
+    /// Passes on what the change records held when they were turned off: a go at a time, the next at once where one
+    /// ended part-way with answers, otherwise after the records' own wait, until the Drive has answered for every item.
+    /// Not past the service's end: what is left is taken up when each item next changes or its folder is next listed.
+    /// </summary>
+    private async Task PassOnAfterRecordsAsync()
+    {
+        lock (_lock)
+        {
+            if (_passingOnAfterRecords)
+            {
+                return;
+            }
+
+            _passingOnAfterRecords = true;
+        }
+
+        try
+        {
+            while (!_stopping.IsCancellationRequested)
+            {
+                List<(string Id, bool Removed)> items;
+                lock (_lock)
+                {
+                    items = [.. _passOnAfterRecords.Select(p => (p.Key, p.Value))];
+                }
+
+                if (items.Count == 0)
+                {
+                    return;
+                }
+
+                var result = await ReleaseAsync(items, _stopping.Token).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    // Put before the engines, or not on the Drive any more: done with.
+                    foreach (var id in result.Passed.Concat(result.Gone))
+                    {
+                        _passOnAfterRecords.Remove(id);
+                        _passOnAfterRecordsTried.Remove(id);
+                    }
+
+                    // Answered about without the item: given up as the records give one up, after a dozen such answers
+                    // over an hour. One the Drive could not be asked about is not counted.
+                    var now = Stopwatch.GetTimestamp();
+                    foreach (var id in result.Tried.Except(result.Passed))
+                    {
+                        var (answered, since) = _passOnAfterRecordsTried.TryGetValue(id, out var tried) ? tried : (0, now);
+                        _passOnAfterRecordsTried[id] = (++answered, since);
+                        if (answered > ReleaseAttemptsAtMost && Stopwatch.GetElapsedTime(since) > ReleaseTriedFor)
+                        {
+                            _passOnAfterRecords.Remove(id);
+                            _passOnAfterRecordsTried.Remove(id);
+                        }
+                    }
+                }
+
+                if (!(result.CutShort && result.Tried.Count > 0))
+                {
+                    await Task.Delay(RecordsTiming.ReReadInterval, _stopping.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _passingOnAfterRecords = false;
+            }
+        }
     }
 
     /// <summary>
@@ -1330,9 +1438,15 @@ public sealed partial class DADriveService
         // of a long list, the next begins with what it left, and an item the Drive keeps silent about cannot take
         // every go's time from the rest.
         IReadOnlyList<(string Id, bool Removed)> pending;
+        bool everyEngineRuns;
         lock (_lock)
         {
             pending = [.. records.PendingReleases.OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.LastAsked : 0)];
+
+            // Which folder an item is in is not kept with it: while any folder's engine is not running (paused, not in
+            // place, starting), an item of that folder may be passed on and taken by no engine, and is not to be given
+            // up for it. Its folder takes it once it runs again.
+            everyEngineRuns = _folders.Folders.All(f => FolderStatusOf(f) is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete);
         }
 
         var result = await ReleaseAsync(pending, cancellationToken).ConfigureAwait(false);
@@ -1357,8 +1471,9 @@ public sealed partial class DADriveService
                 _releaseAttempts.Remove(id);
             }
 
-            // Only what the Drive answered for counts as tried: an item the Drive could not be asked about was not.
-            foreach (var id in result.Tried)
+            // Only what the Drive answered for counts as tried: an item the Drive could not be asked about was not; nor
+            // anything while an engine that may be the item's is not running.
+            foreach (var id in everyEngineRuns ? result.Tried : [])
             {
                 var (answered, since, lastAsked) = _releaseAttempts.TryGetValue(id, out var tried) ? tried : (0, 0L, now);
                 if (answered++ == 0)
@@ -1374,7 +1489,8 @@ public sealed partial class DADriveService
                 }
             }
 
-            return result.CutShort && result.Tried.Count > 0;
+            // At once again only where this go's time ran out with answers, and every engine can take what it passes.
+            return result.CutShort && result.Tried.Count > 0 && everyEngineRuns;
         }
     }
 

@@ -668,7 +668,7 @@ public sealed partial class DADriveService
         try
         {
             // Within a limit, and left to finish on its own past it: the folder may be on a share that has gone.
-            local = await Task.Run(() => LocalTreeCounter.Count(localPath, 1, cancellationToken), CancellationToken.None)
+            local = await Task.Run(() => LocalTreeCounter.Count(localPath, 1, asSyncRoot: true, cancellationToken), CancellationToken.None)
                 .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)

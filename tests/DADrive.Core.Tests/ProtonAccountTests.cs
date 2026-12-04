@@ -40,6 +40,28 @@ public sealed class ProtonAccountTests : IDisposable
     private readonly TestFolder _folder = new();
     private readonly FakeProton _proton = new();
 
+    /// <summary>
+    /// Proton's client gives a request that did not reach the Drive, or that the Drive could not answer then, as codes
+    /// of its own, which <c>Safe</c> hands over as an answer. None is the Drive's word on an item, and an accepted change
+    /// is not given up for any of them (R12 of the fifth review: an hour offline did). What the Drive itself said is.
+    /// </summary>
+    [Theory]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.NetworkError, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.ServerError, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.Timeout, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.Offline, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.Unknown, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.TooManyRequests, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.Unauthorized, true)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.InvalidRequirements, false)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.InvalidEncryptedIdFormat, false)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.NotAllowed, false)]
+    [InlineData(Proton.Drive.Shared.Client.ResponseCode.Success, false)]
+    public void Only_the_Drives_own_answers_count_as_a_try_at_passing_a_change_on(Proton.Drive.Shared.Client.ResponseCode code, bool couldNotBeAsked)
+    {
+        Assert.Equal(couldNotBeAsked, Backend.ProtonAccount.ProtonDriveBackend.CouldNotBeAsked(code));
+    }
+
     public void Dispose()
     {
         _folder.Dispose();

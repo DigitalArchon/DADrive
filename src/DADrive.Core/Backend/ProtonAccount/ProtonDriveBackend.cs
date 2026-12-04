@@ -290,6 +290,14 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// Puts each item, as it is now (or as gone), in the change feed's next answer, as the held items' recheck does: the
     /// engines then take it up like any change, through every check.
     /// </summary>
+    /// <summary>
+    /// Whether an answer is the client's own for a request that did not reach the Drive, or that the Drive could not
+    /// answer then (overloaded, the session not accepted): no answer about the item itself.
+    /// </summary>
+    internal static bool CouldNotBeAsked(ResponseCode code) =>
+        code is ResponseCode.NetworkError or ResponseCode.ServerError or ResponseCode.Timeout or ResponseCode.Offline
+            or ResponseCode.Unknown or ResponseCode.TooManyRequests or ResponseCode.Unauthorized;
+
     public async Task<ReleaseResult> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
     {
         if (items.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
@@ -300,7 +308,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         var links = _api.Services.GetRequiredService<ILinkApiClient>();
         var now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var events = new List<EventListItem>();
-        List<string> asked = [], tried = [], gone = [];
+        List<string> asked = [], tried = [], gone = [], passed = [];
         var cutShort = false;
         foreach (var (id, removed) in items)
         {
@@ -332,6 +340,16 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                     continue;
                 }
 
+                if (CouldNotBeAsked(response.Code))
+                {
+                    // Proton's client turns a failed connection, a time-out, an open circuit and a server error into
+                    // codes of its own, and Safe gives them as an answer: none is the Drive's word on the item, and
+                    // counted as a try, an hour offline gave up a change the user had accepted.
+                    _logger.LogInformation("An item could not be fetched to be passed on: code {Code}", (int)response.Code);
+
+                    continue;
+                }
+
                 if (response.Code == ResponseCode.DoesNotExist)
                 {
                     // Not passed on as removed: that would remove it here on the server's word alone, past the hold
@@ -357,6 +375,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                 tried.Add(id);
             }
 
+            passed.Add(id);
             events.Add(new EventListItem
             {
                 Id = "dadrive-release-" + id,
@@ -369,7 +388,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
         feed.Recheck(VolumeId, events);
 
-        return new ReleaseResult(asked, tried, gone, cutShort);
+        return new ReleaseResult(asked, tried, gone, cutShort) { Passed = passed };
     }
 
     private async Task<IFileSystemClient<string>> BrowserClientAsync(CancellationToken cancellationToken)

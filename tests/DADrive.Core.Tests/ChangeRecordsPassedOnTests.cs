@@ -205,3 +205,104 @@ public sealed class ChangeRecordsReleaseGoTests : ChangeRecordsSyncBase
         Assert.Empty(A.Proton.Unexpected);
     }
 }
+
+/// <summary>
+/// Accepted changes, passed on go after go, against the give-up rule: only the Drive's own answers about an item count
+/// as tries, and the hour after which an item is given up can be set. (Which of the client's codes are not the Drive's
+/// word, R12 of the fifth review, is in <see cref="ProtonAccountTests"/>: a failed connection takes the client a minute
+/// of its own retries to give as a code, too long for a test of goes.)
+/// </summary>
+public sealed class ChangeRecordsGiveUpTests : ChangeRecordsSyncBase
+{
+    // A go every fifth of a second, so that many goes pass in a short test.
+    private protected override Sync.RecordsTimings Timings => Quick with { ReReadInterval = TimeSpan.FromMilliseconds(200) };
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task An_accepted_change_is_never_given_up_for_answers_that_are_not_the_Drives_word_on_it()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        using var key = A.Proton.UnlockedAddressKey();
+        var planted = ServerCrypto.PlantFile(Server, remote, "scan.pdf", Encoding.UTF8.GetBytes("scan"), key, FakeProton.Email);
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "held");
+
+        // Every answer about the item breaks off part-way (a connection that drops while it is answered). And an item
+        // is given up after nought of time: only the count of tries stands in the way, and no go may count as one.
+        a.ReleaseTriedFor = TimeSpan.Zero;
+        var asked = 0;
+        var failing = true;
+        A.Proton.AnswerWith = request =>
+        {
+            if (!Volatile.Read(ref failing) || request.Method != HttpMethod.Get || !request.RequestUri!.AbsolutePath.EndsWith("/links/" + planted.Id, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref asked);
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"Code":1000,"Link":{"LinkID":""", Encoding.UTF8, "application/json") };
+        };
+        await a.AcceptHeldChangeAsync(planted.Id, a.GetState().Records!.HeldChanges.Single().Token, Ct);
+
+        // Go after go, well past the dozen tries an item is given up after: it is still to be passed on.
+        await A.WaitUntilAsync(() => Volatile.Read(ref asked) > 30, () => $"go after go; the Drive asked {Volatile.Read(ref asked)} times");
+        Assert.Equal(1, a.PendingReleaseCount);
+
+        // Answered whole again: the accepted change arrives.
+        Volatile.Write(ref failing, false);
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "scan.pdf")), "the accepted change on this computer once the Drive answers");
+        Assert.Equal("scan", await File.ReadAllTextAsync(Path.Combine(local, "scan.pdf"), Ct));
+    }
+}
+
+/// <summary>
+/// Turning change records off passes on what they held, go after go, until each item has reached the engines (R13 of
+/// the fifth review: it went in one go, and what that go did not reach was held no more and never synced).
+/// </summary>
+public sealed class ChangeRecordsTurnedOffTests : ChangeRecordsSyncBase
+{
+    // A go every fifth of a second, so that the passing on is seen to go on.
+    private protected override Sync.RecordsTimings Timings => Quick with { ReReadInterval = TimeSpan.FromMilliseconds(200) };
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task What_was_held_when_records_are_turned_off_is_passed_on_until_it_arrives()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        using var key = A.Proton.UnlockedAddressKey();
+        var planted = Enumerable.Range(0, 3)
+            .Select(i => ServerCrypto.PlantFile(Server, remote, $"web {i}.txt", Encoding.UTF8.GetBytes($"made on the web {i}"), key, FakeProton.Email))
+            .ToList();
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 3, "all three held");
+
+        // The Drive answers for each item without it, for now; and records are turned off.
+        var answering = 0;
+        var failing = true;
+        A.Proton.AnswerWith = request =>
+        {
+            if (!Volatile.Read(ref failing) || request.Method != HttpMethod.Get || !planted.Any(p => request.RequestUri!.AbsolutePath.EndsWith("/links/" + p.Id, StringComparison.Ordinal)))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref answering);
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                Content = new StringContent("""{"Code":2000,"Error":"not now"}""", Encoding.UTF8, "application/json"),
+            };
+        };
+        await a.StopRecordsAsync(Ct);
+
+        // Several goes, and the three are still to be passed on.
+        await A.WaitUntilAsync(() => Volatile.Read(ref answering) >= 9, "several goes at passing them on");
+        Assert.Equal(3, a.PassOnAfterRecordsCount);
+        Assert.Empty(Directory.EnumerateFiles(local, "web *"));
+
+        // Answered again: all three arrive, and nothing is left to pass on.
+        Volatile.Write(ref failing, false);
+        await A.WaitUntilAsync(() => Directory.EnumerateFiles(local, "web *").Count() == 3 && a.PassOnAfterRecordsCount == 0, "all three on this computer");
+    }
+}

@@ -361,6 +361,14 @@ public sealed class FolderSync : IAsyncDisposable
             {
                 throw new FolderStartRefusedException(EncryptedComparisonLost);
             }
+
+            // One side was empty when the folder was added; at its engine's very first start it is asked again. Another
+            // computer may have put files into the Drive folder meanwhile, over its own copy, while this one had not
+            // started yet: both sides then hold files that are never compared.
+            if (firstStart && adoption is null && await BothSidesHoldFilesAsync(guardedRemote, wanted.Token).ConfigureAwait(false))
+            {
+                throw new FolderStartRefusedException(EncryptedBothSidesAtStart);
+            }
         }
         else if (!_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart))
         {
@@ -446,6 +454,9 @@ public sealed class FolderSync : IAsyncDisposable
             }
             else
             {
+                // Set already while it works, so that the moment it is idle (before the line above runs) never reads as
+                // "nothing left".
+                _leftWhenIdle = true;
                 StatusChanged?.Invoke(this, status);
             }
         };
@@ -531,6 +542,38 @@ public sealed class FolderSync : IAsyncDisposable
 
     private volatile bool _hasBeenInSync;
 
+    /// <summary>Said on the card of an encrypted folder that holds files on both sides at its first start.</summary>
+    internal const string EncryptedBothSidesAtStart =
+        "This encrypted folder holds files here and on your Drive, and has never been synced on this computer: files went into the Drive folder (from another computer, most likely) before this one first synced it. DA Drive does not compare the two sides of an encrypted folder, so every file would be kept twice, and the folder is not synced. Stop syncing it here, move its files aside, and add it again into an empty folder: the Drive's files come down, and you can then move back in what is not there yet.";
+
+    /// <summary>
+    /// Whether the local folder holds anything sync would take, and the Drive folder anything but the header. The local
+    /// side within a limit, and left to finish on its own past it: the folder may be on a share that has gone.
+    /// </summary>
+    private async Task<bool> BothSidesHoldFilesAsync(IRemoteFileSystemClientFactory remoteFiles, CancellationToken cancellationToken)
+    {
+        var path = _folder.LocalPath;
+        var local = await Task.Run(() => LocalTreeCounter.Count(path, 1, asSyncRoot: true, cancellationToken), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        if (local == 0)
+        {
+            return false;
+        }
+
+        var client = remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId));
+        await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(_folder.RemoteFolderId), cancellationToken).ConfigureAwait(false))
+        {
+            if (child.Name == DADrive.Encryption.FolderHeader.FileName && !child.Attributes.HasFlag(FileAttributes.Directory))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Said on the card of an encrypted folder whose comparison by an earlier build is lost (see <see cref="StartAsync"/>).</summary>
     internal const string EncryptedComparisonLost =
         "This encrypted folder was added over a copy of its files by an earlier version of DA Drive, which compared the two sides before the first sync, and what it found can no longer be read. This version does not compare encrypted folders again, and without that every file would be kept twice, so the folder is not synced. Stop syncing it, and add it again into an empty folder: its files are then downloaded.";
@@ -586,7 +629,10 @@ public sealed class FolderSync : IAsyncDisposable
             }
         }
 
-        if (_hasBeenInSync || left != 0)
+        // Only the folder's current engine: one being stopped (a pause, a quit, a sign-out) is idle on its way out, in
+        // the middle of a pass, with nothing counted yet. That is not having had nothing left, and marking it would
+        // leave the comparison out at the next start, and every file on both sides doubled.
+        if (_hasBeenInSync || left != 0 || !ReferenceEquals(Volatile.Read(ref _agent), agent))
         {
             return;
         }
