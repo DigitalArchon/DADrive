@@ -240,8 +240,8 @@ off the list again), and nothing is synced. Some details:
   Drive tries again after 10 seconds, then less and less often, up to every 15 minutes. When
   it is watching again, it reads the whole folder, so nothing changed meanwhile is missed.
   Meanwhile a folder removed on the Drive is not removed here: what you made in it would go
-  to the Trash with it, unseen. It goes once changes are noticed again, unless something new
-  is in it by then, and the folder's card names it until then.
+  to the Trash with it, unseen. The folder's card names it, and it is dealt with once changes
+  are noticed again and what is in it has been looked at.
 
 ### The Drive page
 
