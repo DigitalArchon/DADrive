@@ -1171,7 +1171,8 @@ public sealed class ScreenTests
         // header, is said then and cannot be added.
         service.EncryptedPreviews["docs"] = new EncryptedFolderPreview(null, "This computer's DA Drive code does not open that folder. Check the code against the one on the computer that made the folder (Account, DA Drive code): the four letters shown there are the same for the same code.");
         await folders.NextCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.PreviewEncryptedFolder, (object?)new RemoteIdRequest("docs")), service.Calls[^1]);
+        // Asked with the local folder too: an encrypted folder is never added with files on both sides.
+        Assert.Equal((Methods.PreviewEncryptedFolder, (object?)new FolderRequest("/home/jamie/Private", "docs", "Documents")), service.Calls[^1]);
         Assert.Null(folders.PreviewText);
         Assert.StartsWith("This computer's DA Drive code does not open that folder.", folders.PreviewProblem, StringComparison.Ordinal);
         Assert.False(folders.CanAdd);
@@ -1184,6 +1185,7 @@ public sealed class ScreenTests
         await folders.NextCommand.ExecuteAsync(null);
         Assert.Contains("opened with your DA Drive code", folders.PreviewText, StringComparison.Ordinal);
         Assert.Contains("This folder's check letters are K7QP. They are on the folder's card on every computer that syncs it", folders.PreviewText, StringComparison.Ordinal);
+        Assert.Contains("An encrypted folder is never added with files on both sides", folders.PreviewText, StringComparison.Ordinal);
         Assert.True(folders.CanAdd);
         Headless.Settle();
         Headless.Screenshot(window, "07f3-folders-encrypted-check-letters");

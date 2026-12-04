@@ -13,39 +13,34 @@ namespace DADrive.Core.Sync;
 /// <summary>How a comparison is going, for whoever shows it.</summary>
 /// <param name="Compared">Files on both sides looked at so far.</param>
 /// <param name="Same">Of those, the ones found to be the same.</param>
-/// <param name="Waiting">The comparison could not be finished (the Drive did not answer) and is waiting to go on.</param>
+/// <param name="Waiting">The comparison could not be finished (the Drive could not be asked) and is waiting to go on.</param>
 public readonly record struct AdoptionProgress(int Compared, int Same, bool Waiting = false);
 
 /// <summary>
-/// A comparison that could not be finished: a folder could not be listed, the Drive did not answer for a file, or what
-/// was found could not be saved. What was compared is kept, and the comparison goes on from there when made again.
-/// The engine must not be started on the strength of it: every file not yet compared would be taken for two.
+/// A comparison that could not be finished: a folder could not be listed, or what was found could not be saved. What
+/// was compared is kept, and the comparison goes on from there when made again. The engine must not be started on the
+/// strength of it: every file not yet compared would be taken for two.
 /// </summary>
-/// <param name="unanswered">The Drive files (as Proton has them) the Drive did not answer for; none where a listing or the save failed.</param>
-/// <param name="answeredAny">Whether the Drive answered for any other file in the same go: if so, it can be reached, and these are files it does not hand out.</param>
-internal sealed class ComparisonIncompleteException(string message, IReadOnlyCollection<string> unanswered, bool answeredAny, Exception? inner = null) : Exception(message, inner)
-{
-    public IReadOnlyCollection<string> Unanswered { get; } = unanswered;
-
-    public bool AnsweredAny { get; } = answeredAny;
-}
+internal sealed class ComparisonIncompleteException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>
-/// The files of a sync folder that were found, before its first sync, to be on both sides already and the same: the
-/// file here and the file of that name in the same place on the Drive. Proton's engine knows two files to be the same
-/// only once it has synced them, and takes a file that is on both sides of a newly set up folder for two: it renames
-/// the one here ("Name clash"), uploads it and downloads the Drive's. So a folder added again over its own files, or
-/// one "seeded" by copying the files to a second computer by hand, doubled every file.
+/// The files of a plain sync folder that were found, before its first sync, to be on both sides already and the same:
+/// the file here and the file of that name in the same place on the Drive. Proton's engine knows two files to be the
+/// same only once it has synced them, and takes a file that is on both sides of a newly set up folder for two: it
+/// renames the one here ("Name clash"), uploads it and downloads the Drive's. So a folder added again over its own
+/// files, or one "seeded" by copying the files to a second computer by hand, doubled every file.
 /// </summary>
 /// <remarks>
 /// <para>
-/// What makes a pair the same. In an ordinary folder: equal sizes, and the SHA-1 of the file here equal to the one in
-/// the Drive file's signed attributes (which Proton's own check holds every download to). A Drive file without one is
-/// not taken for the same. In an encrypted folder that SHA-1 is of the encrypted content, which begins with the
-/// upload's own salt: the first bytes of the Drive's file are fetched, the file here is encrypted again under them
-/// (in memory, kept nowhere), and the SHA-1 of that is what must equal the Drive's (<see cref="SealedDigest"/>). Equal
-/// sizes and times alone never make a pair: a file changed with its size and time as they were would have been taken
-/// for the same, and left different on the two sides for good.
+/// What makes a pair the same: equal sizes, and the SHA-1 of the file here equal to the one in the Drive file's signed
+/// attributes (which Proton's own check holds every download to). A Drive file without one is not taken for the same.
+/// Equal sizes and times alone never make a pair: a file changed with its size and time as they were would have been
+/// taken for the same, and left different on the two sides for good.
+/// </para>
+/// <para>
+/// Never made for an encrypted folder (the owner's decision of 2026-12-04): its SHA-1 on the Drive is of content
+/// encrypted under each upload's own salt, which cannot be had without fetching part of every file. An encrypted folder
+/// is added only with one side empty (<see cref="DADriveService"/>, when it is added), so nothing is on both sides.
 /// </para>
 /// <para>
 /// How the engine is told: each pair is given one content version, handed to the engine with the file on either side
@@ -63,9 +58,6 @@ internal sealed class Adoption
 
     /// <summary>How often a comparison under way saves what it has found.</summary>
     private static readonly TimeSpan SavedEvery = TimeSpan.FromSeconds(30);
-
-    /// <summary>After this many files in a row that the Drive did not answer for, the rest are not asked about in this go.</summary>
-    internal const int UnansweredInARow = 8;
 
     private readonly Dictionary<long, (long Size, long Ticks, long Version)> _here = [];
     private readonly Dictionary<string, (string Revision, long Version)> _onDrive = new(StringComparer.Ordinal);
@@ -150,10 +142,8 @@ internal sealed class Adoption
     /// sides with one size is read. Takes as long as reading those files takes.
     /// </summary>
     /// <param name="here">The sync folder's own file client: what it lists is what the engine will see.</param>
-    /// <param name="onDrive">The Drive as the engine will see it (for an encrypted folder, in plain names and sizes).</param>
-    /// <param name="encrypted">For an encrypted folder: the Drive as Proton has it, and the folder's key, to compare by the encrypted content's digest.</param>
+    /// <param name="onDrive">The Drive as the engine will see it.</param>
     /// <param name="witness">Told the content of each file here that was read whole and found the same.</param>
-    /// <param name="takenForDifferent">Drive files (as Proton has them) not asked about: the Drive has not answered for them time and again, and they are synced as any other file.</param>
     /// <exception cref="ComparisonIncompleteException">It could not be finished. What was found is kept, and the next call goes on from there.</exception>
     public static async Task<Adoption?> CompareAsync(
         IFileSystemClient<long> here,
@@ -161,12 +151,10 @@ internal sealed class Adoption
         long localRootId,
         IFileSystemClient<string> onDrive,
         string remoteRootId,
-        EncryptedSide? encrypted,
         string stateDirectory,
         IContentWitness? witness,
         Action<AdoptionProgress>? progress,
-        CancellationToken cancellationToken,
-        IReadOnlySet<string>? takenForDifferent = null)
+        CancellationToken cancellationToken)
     {
         // What a go that did not finish found: those pairs are not read again, as long as both files are as they were.
         var earlier = Read(Path.Combine(stateDirectory, SoFarName)) is { Count: > 0 } found ? found : null;
@@ -174,7 +162,7 @@ internal sealed class Adoption
         var saved = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            return await CompareAsync(here, localRoot, localRootId, onDrive, remoteRootId, encrypted, stateDirectory, witness, progress, adoption, earlier, takenForDifferent, () =>
+            return await CompareAsync(here, localRoot, localRootId, onDrive, remoteRootId, stateDirectory, witness, progress, adoption, earlier, () =>
             {
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(saved) >= SavedEvery)
                 {
@@ -187,17 +175,14 @@ internal sealed class Adoption
         {
             // Stopped or failed: what was found is kept for the next go, with what the go before had found and this one
             // did not get to.
-            lock (adoption)
-            {
-                adoption.TrySaveSoFar(stateDirectory, earlier);
-            }
+            adoption.TrySaveSoFar(stateDirectory, earlier);
 
             if (ex is OperationCanceledException or ComparisonIncompleteException)
             {
                 throw;
             }
 
-            throw new ComparisonIncompleteException("What is on both sides could not be compared", [], answeredAny: false, ex);
+            throw new ComparisonIncompleteException("What is on both sides could not be compared", ex);
         }
     }
 
@@ -207,20 +192,15 @@ internal sealed class Adoption
         long localRootId,
         IFileSystemClient<string> onDrive,
         string remoteRootId,
-        EncryptedSide? encrypted,
         string stateDirectory,
         IContentWitness? witness,
         Action<AdoptionProgress>? progress,
         Adoption adoption,
         Adoption? earlier,
-        IReadOnlySet<string>? takenForDifferent,
         Action saveSoFar,
         CancellationToken cancellationToken)
     {
         var compared = 0;
-        // In an encrypted folder: every pair of one size, with the Drive's file as Proton has it, compared once the
-        // whole folder has been walked.
-        var toCompare = new List<(NodeInfo<long> Mine, string Path, string RemoteId, string Revision, NodeInfo<string>? Stored)>();
         var pending = new Stack<(string Path, long Id, string RemoteId)>();
         pending.Push((localRoot, localRootId, remoteRootId));
         while (pending.TryPop(out var folder))
@@ -239,8 +219,6 @@ internal sealed class Adoption
                 continue;
             }
 
-            // In an encrypted folder: the pairs of this folder that have one size, compared together once it is listed.
-            var pairs = new List<(NodeInfo<long> Mine, string Path, string RemoteId, string Revision)>();
             await foreach (var remote in onDrive.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
             {
                 if (remote.IsHeld || remote.Id is not { Length: > 0 } remoteId || !local.TryGetValue(remote.Name, out var mine))
@@ -264,7 +242,7 @@ internal sealed class Adoption
                 // A Proton Doc or Sheet's placeholder: an empty item on the Drive (its size 0, or not known: a real
                 // document has no signed details), and here the line DA Drive gives it (DocumentPlaceholders.Note). They are the same item, though their sizes are not: taken for one,
                 // or the placeholder would be kept beside the document as a file of its own.
-                if (encrypted is null && remote is { Size: <= 0, RevisionId: { Length: > 0 } documentRevision }
+                if (remote is { Size: <= 0, RevisionId: { Length: > 0 } documentRevision }
                     && await Task.Run(() => IsDocumentPlaceholder(path, mine), cancellationToken).ConfigureAwait(false))
                 {
                     compared++;
@@ -277,13 +255,6 @@ internal sealed class Adoption
 
                 if (remote.RevisionId is not { Length: > 0 } revision || remote.Size != mine.Size)
                 {
-                    continue;
-                }
-
-                if (encrypted is not null)
-                {
-                    pairs.Add((mine, path, remoteId, revision));
-
                     continue;
                 }
 
@@ -308,115 +279,6 @@ internal sealed class Adoption
 
                 progress?.Invoke(new AdoptionProgress(compared, adoption.Count));
                 saveSoFar();
-            }
-
-            if (encrypted is null || pairs.Count == 0)
-            {
-                continue;
-            }
-
-            // The same folder as Proton has it (its files' encrypted sizes, and the SHA-1 of what was uploaded).
-            var asProtonHasIt = new Dictionary<string, NodeInfo<string>>(StringComparer.Ordinal);
-            await foreach (var raw in encrypted.Raw.EnumerateAsync(NodeInfo<string>.Directory().WithId(folder.RemoteId), cancellationToken).ConfigureAwait(false))
-            {
-                if (raw.Id is { Length: > 0 } rawId && !raw.IsHeld)
-                {
-                    asProtonHasIt[rawId] = raw;
-                }
-            }
-
-            foreach (var pair in pairs)
-            {
-                toCompare.Add((pair.Mine, pair.Path, pair.RemoteId, pair.Revision, asProtonHasIt.GetValueOrDefault(pair.RemoteId)));
-            }
-        }
-
-        if (encrypted is not null && toCompare.Count > 0)
-        {
-            // A few at a time, across the whole folder: each comparison waits on the Drive for the start of a file, and
-            // one after another a folder of a thousand files took twenty minutes on a real account. (The engine itself
-            // has more transfers than this under way at once.)
-            var unanswered = new List<string>();
-            var inARow = 0;
-            var answeredAny = false;
-            using var notAnswering = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            try
-            {
-                await Parallel.ForEachAsync(
-                    toCompare,
-                    new ParallelOptions { MaxDegreeOfParallelism = EncryptedSide.ComparedAtOnce, CancellationToken = notAnswering.Token },
-                    async (pair, stop) =>
-                    {
-                        // Null: the Drive did not answer. Such a pair is neither the same nor different yet.
-                        // Whether the Drive was asked at all: what is decided without it (a pair found the same in a
-                        // go before, a file with nothing to compare by, one given up on) says nothing of whether the
-                        // Drive answers.
-                        var asked = false;
-                        bool? same = earlier?.Holds(pair.Mine, pair.RemoteId, pair.Revision) == true
-                            ? true
-                            : pair.Stored is not { } stored || !string.Equals(stored.RevisionId, pair.Revision, StringComparison.Ordinal) || takenForDifferent?.Contains(pair.RemoteId) == true
-                                ? false
-                                : await AskAsync(stored).ConfigureAwait(false);
-
-                        Task<bool?> AskAsync(NodeInfo<string> stored)
-                        {
-                            asked = EncryptedSide.Comparable(stored, pair.Mine);
-
-                            return encrypted.IsSameAsync(stored, pair.Path, pair.Mine, stop);
-                        }
-
-                        AdoptionProgress now;
-                        lock (adoption)
-                        {
-                            if (same is null)
-                            {
-                                unanswered.Add(pair.RemoteId);
-                                if (++inARow >= UnansweredInARow)
-                                {
-                                    // The Drive is not answering: the rest wait for the next go.
-                                    notAnswering.Cancel();
-                                }
-
-                                return;
-                            }
-
-                            if (asked)
-                            {
-                                // The Drive answered for this one. (Only then: counted for everything decided here,
-                                // an outage after one file was given up on aged every other file towards the same.)
-                                inARow = 0;
-                                answeredAny = true;
-                            }
-
-                            compared++;
-                            if (same == true)
-                            {
-                                adoption.Add(pair.Mine.Id, pair.Mine.Size, pair.Mine.LastWriteTimeUtc.Ticks, pair.RemoteId, pair.Revision);
-                            }
-
-                            now = new AdoptionProgress(compared, adoption.Count);
-                            saveSoFar();
-                        }
-
-                        progress?.Invoke(now);
-                    }).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && notAnswering.IsCancellationRequested)
-            {
-                // Given up for this go, below.
-            }
-
-            if (unanswered.Count > 0)
-            {
-                // Whether it is the Drive that does not answer, or these files it does not answer for: if nothing else
-                // was asked in this go, a file it answered for in a go before is asked for once more.
-                if (!answeredAny && earlier is not null
-                    && toCompare.FirstOrDefault(pair => pair.Stored is not null && earlier.Holds(pair.Mine, pair.RemoteId, pair.Revision)) is { Stored: { } known } probe)
-                {
-                    answeredAny = await encrypted.IsSameAsync(known, probe.Path, probe.Mine, cancellationToken).ConfigureAwait(false) is not null;
-                }
-
-                throw new ComparisonIncompleteException("The Drive did not answer for every file", unanswered, answeredAny);
             }
         }
 

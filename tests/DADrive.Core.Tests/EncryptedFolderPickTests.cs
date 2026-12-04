@@ -28,15 +28,15 @@ public sealed class EncryptedFolderPickTests : EncryptedFolderSyncBase
         Assert.Equal(["tax.txt"], (await b.ListDriveAsync(papers, Ct)).Select(i => i.Name));
 
         // The folder itself: opened, with its check letters, and added.
-        var preview = await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, Ct);
+        var preview = await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, localPath: null, Ct);
         Assert.Equal((a.GetState().Folders.Single().EncryptionCheck, (string?)null), (preview.Check, preview.Problem));
 
         // Not the folder itself: the top of the Drive (what a picker left at "My files" names), or a folder inside the
         // encrypted one. Each says what was chosen and what to choose, not that "that folder has no header file".
-        var atTop = await b.PreviewEncryptedFolderAsync(b.DriveRoot()!, Ct);
+        var atTop = await b.PreviewEncryptedFolderAsync(b.DriveRoot()!, localPath: null, Ct);
         Assert.Null(atTop.Check);
         Assert.Contains("\"My files\" itself", atTop.Problem, StringComparison.Ordinal);
-        var within = await b.PreviewEncryptedFolderAsync(papers, Ct);
+        var within = await b.PreviewEncryptedFolderAsync(papers, localPath: null, Ct);
         Assert.Null(within.Check);
         Assert.Contains("inside the encrypted folder \"Private\"", within.Problem, StringComparison.Ordinal);
         var local = Directory.CreateDirectory(B.Folder.Combine("Private on B")).FullName;

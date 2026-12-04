@@ -530,6 +530,14 @@ What differs from the plan above, or was settled only while building:
   folder has four check letters made from its ID, shown on its card, on the recovery sheet
   and before a folder is added, so that a second computer's first look (which has nothing
   else to go by) can be compared with the first computer's.
+- **Added only with one side empty** (the owner's decision, 2026-12-04). An encrypted folder
+  that holds files on the Drive is added only into an empty local folder, and one that holds
+  nothing yet may be added over local files; with files on both sides it is refused, in the
+  window before it is added and by the service. The two sides of an encrypted folder are
+  never compared: the Drive's SHA-1 of a file there is of the encrypted file, under that
+  upload's own salt, so a comparison has to fetch the start of every file (a block, up to
+  4 MiB). One was built on 2026-12-03 and taken out again for its complexity and risk (on a
+  slow line it doubled files, S46) for little gain. Plain folders are still compared.
 - **A key lost on a computer** (the vault item gone) is had again from the folder's header
   with the code when the folder's sync starts, as on the day it was added. Keys left in the
   vault for folders not on the list are deleted at start.

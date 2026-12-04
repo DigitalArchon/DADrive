@@ -237,7 +237,11 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
 
             case Methods.PreviewEncryptedFolder:
-                return Protocol.ToNode(await service.PreviewEncryptedFolderAsync(Params<RemoteIdRequest>().Id, ct));
+                {
+                    var request = Params<FolderRequest>();
+
+                    return Protocol.ToNode(await service.PreviewEncryptedFolderAsync(request.RemoteFolderId, request.LocalPath, ct));
+                }
 
             case Methods.DrivePath:
                 return Protocol.ToNode(await service.DrivePathAsync(Params<RemoteIdRequest>().Id, ct));

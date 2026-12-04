@@ -471,7 +471,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         var (id, name) = (Picker.ChosenId, Picker.ChosenName);
         try
         {
-            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, new RemoteIdRequest(id), TimeSpan.FromSeconds(90));
+            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, new FolderRequest(LocalPath.Trim(), id, name), TimeSpan.FromSeconds(90));
             if (Step != 3 || Picker.ChosenId != id)
             {
                 return;
@@ -486,7 +486,7 @@ public sealed partial class FoldersViewModel : PageViewModel
 
             PreviewText = $"\"{DisplayText.Name(name)}\" is opened with your DA Drive code and synced here in plain: its files are decrypted as they come down, and what you put in the local folder goes up encrypted.\n\n"
                 + $"This folder's check letters are {check}. They are on the folder's card on every computer that syncs it: if a card there shows other letters, this is not that folder as it was made, and it should not be added.\n\n"
-                + "The local folder can be empty, or hold a copy of the folder's files already. Files that are in both are compared first: those that are the same are left as they are, and of those that differ both are kept (yours beside the Drive's, with \"Name clash\" in its name).";
+                + "The local folder is empty, or this encrypted folder holds nothing yet: whatever is on one side is copied to the other. (An encrypted folder is never added with files on both sides: DA Drive does not compare them.)";
             CanAdd = true;
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)

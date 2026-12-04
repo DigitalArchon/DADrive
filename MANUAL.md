@@ -212,28 +212,17 @@ off the list again), and nothing is synced. Some details:
   the one here is renamed (with "Name clash" in its name) and uploaded, and the Drive's is
   downloaded. The comparison reads every such file once, so it takes as long as reading
   them takes; the folder's card says how far it is, and syncing starts when it is done. It
-  is made once for a sync folder. If Proton cannot be reached part-way, or does not answer
-  for some files, the folder is not synced yet: its card says so, and the comparison goes on
-  by itself from where it had got to (what was compared is kept, also across a restart).
-  Syncing without it would keep every file twice. In an encrypted folder the start of each
-  Drive file has to come first, and Proton hands out nothing of a file before a whole block
-  of it (up to 4 MiB) has arrived. That is waited for as long as content keeps arriving from
-  the Drive for the comparison, for this file or another of the folder's: a slow line takes
-  its time, and doubles nothing. A file is given up on, for one go, only when the Drive has
-  sent nothing of the comparison's files for a minute (what other folders download does not
-  count, or one request stuck on a dead connection would be waited for as long as they ran).
-  A single file the Drive stays silent about, while it sends the others, is left to the sync
-  after five such goes and kept twice like
-  a file that differs. Some limits:
-  - In an encrypted folder the Drive has no digest of a file's plain content. What it has,
-    signed, is the SHA-1 of the encrypted file, and that file starts with the random salt it
-    was encrypted under. So for each file of the same size on both sides DA Drive fetches the
-    start of the Drive's file, encrypts the file here again under that salt (in memory; the
-    result is kept nowhere and sent nowhere) and compares the SHA-1 with the Drive's. A file
-    is taken for the same only when that matches: never because its size and time happen to.
-    Proton hands a file out in blocks of up to 4 MiB, so the start of a file costs up to that
-    much to fetch (all of a small file): seeding an encrypted folder of many small files
-    saves writing and doubling them, not the download.
+  is made once for a sync folder. If Proton cannot be reached part-way, or a folder cannot be
+  read, the folder is not synced yet: its card says so, and the comparison goes on by itself
+  from where it had got to (what was compared is kept, also across a restart). Syncing
+  without it would keep every file twice. Some limits:
+  - **Not for encrypted folders.** An encrypted folder is added only with one side empty: an
+    empty local folder, into which it is downloaded, or an encrypted folder that holds
+    nothing yet, into which the files here go up. Adding one with files on both sides is
+    refused, and the window says so before you add it. (The Drive's digest of a file in an
+    encrypted folder is of the encrypted file, which starts with the random salt it was
+    encrypted under, so checking a file here against it means fetching part of every file
+    on the Drive first. That was judged not worth its complexity and risk.)
   - A Drive file that carries no digest (rare: every Proton app writes one) is not taken for
     the same as anything.
   - Only files found when the folder is first looked at are compared. A file put on both
@@ -893,6 +882,9 @@ named beside "Sync with" is the one that is added; with none clicked there is no
 on with). You say that it is encrypted; DA Drive does not work that out from what the Drive shows. If the folder
 has no header, or your code does not open it, it is not added at all, and never as a plain
 folder instead: a server that hid the header would otherwise get every new file unencrypted.
+The local folder has to be empty, unless the encrypted folder holds nothing yet: an encrypted
+folder is never added with files on both sides (see the limits of
+[seeding](#sync-folders)).
 
 **The rules.**
 - **Only at the top of your Drive, and a sync folder of its own.** Never inside another
@@ -1023,11 +1015,11 @@ to put the files up again under a new code and delete the old copies:
    sheet where you keep such things. Then **Add a folder**, the same local folder, **A new
    encrypted Drive folder**, under a name the old one does not have. Everything goes up again,
    under a new key that only the new code opens.
-4. On each other computer: paste the new code, then **Add a folder**, its own local copy of
-   the folder, **An encrypted Drive folder from another computer**, and pick the new one. The
-   files already there are compared with the Drive's and, being the same, are left as they
-   are: nothing is written again and nothing is doubled (the comparison fetches the start of
-   each of the Drive's files, up to 4 MiB of it).
+4. On each other computer: paste the new code, then **Add a folder**, a new, empty local
+   folder, **An encrypted Drive folder from another computer**, and pick the new one.
+   Everything comes down into it. (Its old local copy cannot be used for this: an encrypted
+   folder is never added with files on both sides.) Once the new folder is in sync, delete
+   the old local copy.
 5. On the Drive page, move the old folder to the trash, **Open the trash**, and **Delete for
    good…**. Turn change records on again if you use them (on one computer, then join on the
    rest).

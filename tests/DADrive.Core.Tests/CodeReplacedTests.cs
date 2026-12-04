@@ -6,8 +6,8 @@ namespace DADrive.Core.Tests;
 
 /// <summary>
 /// The DA Drive code replaced, by the steps the manual gives for a code that has got out: the files go up again under a
-/// new code as a new encrypted folder, the other computer links its own copies to it, and the old folder is deleted
-/// from the Drive for good. Nothing is doubled, nothing is fetched that is already there, and nothing is lost.
+/// new code as a new encrypted folder, the other computer downloads it into an empty folder, and the old folder is
+/// deleted from the Drive for good. Nothing is doubled, nothing is uploaded twice, and nothing is lost.
 /// </summary>
 public sealed class CodeReplacedTests : EncryptedFolderSyncBase
 {
@@ -50,18 +50,21 @@ public sealed class CodeReplacedTests : EncryptedFolderSyncBase
             "the files up again under the new code");
         Assert.Equal(before, Files(aLocal));
 
-        // 3. The new code on the other computer, and its own copies linked to the new folder: each is compared with
-        // what is there and found the same for sure (the start of the Drive's file is fetched for that; these files are
-        // small, so all of each), nothing is written here, and nothing goes up.
+        // 3. The new code on the other computer, and the new folder added there into an empty local folder: everything
+        // comes down, and nothing goes up. Its old copy cannot be linked to the new folder (an encrypted folder is never
+        // compared with files already here); it is deleted once the new one is in sync.
         await b.EnterCodeAsync(newCode, Ct);
-        var (upBefore, requestsBefore) = (A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal)), A.Proton.Requests.Count);
+        var upBefore = A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal));
+        Assert.StartsWith(DADriveService.BothSidesHoldFiles, (await Assert.ThrowsAsync<ServiceException>(() => b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private, again", Ct))).Message, StringComparison.Ordinal);
+        Assert.Equal(before, Files(bLocal));
+        var oldCopy = bLocal;
+        bLocal = Directory.CreateDirectory(B.Folder.Combine("Private, again")).FullName;
         Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private, again", Ct)).Encrypted);
-        await A.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && a.GetState().Status == OverallStatus.UpToDate, "the other computer in sync under the new code");
+        await A.WaitUntilAsync(() => Files(bLocal).Count == 2 && b.GetState().Status == OverallStatus.UpToDate && a.GetState().Status == OverallStatus.UpToDate, "the other computer in sync under the new code");
         Assert.Equal(before, Files(bLocal));
         Assert.Equal(before, Files(aLocal));
         Assert.Equal(upBefore, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal)));
-        Assert.Equal(3, A.Proton.Requests.Skip(requestsBefore).Select(r => r.Uri.AbsolutePath).Where(p => p.StartsWith("/storage/blobs", StringComparison.Ordinal)).Distinct().Count());
-        Assert.DoesNotContain(Files(bLocal).Keys, k => k.Contains("(#", StringComparison.Ordinal));
+        Directory.Delete(oldCopy, recursive: true);
 
         // 4. The old folder, with everything locked under the old code, to the trash and deleted for good.
         var everythingOld = A.Proton.Drive.All.Where(n => n.Id == old.RemoteFolderId || Under(n.ParentId, old.RemoteFolderId)).Select(n => n.Id).ToList();

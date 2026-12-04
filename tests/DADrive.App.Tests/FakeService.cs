@@ -131,7 +131,7 @@ internal sealed class FakeService : IServiceClient
             Methods.DocumentAddress => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.EncryptIntoFolder => 41,
-            Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? new EncryptedFolderPreview("K7QP", null),
+            Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
             Methods.CreateDriveFolder => "new-folder",

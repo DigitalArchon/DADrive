@@ -196,10 +196,6 @@ internal sealed class ProtonApi : IAsyncDisposable
             // place): what becomes of each request as it is sent, for saying that Proton cannot be reached.
             builder.AdditionalHandlers.Add(new ReachHandler(reach));
 
-            // Next to it: file content is noted as it arrives, for the work that watches for it (telling a slow line
-            // from a silent Drive).
-            builder.AdditionalHandlers.Add(new ArrivalHandler());
-
             if (settings.TestNetwork is { } network)
             {
                 builder.PrimaryHandler = network();

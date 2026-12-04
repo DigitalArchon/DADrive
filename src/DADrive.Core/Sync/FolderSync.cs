@@ -74,13 +74,6 @@ public sealed record FolderSyncOptions
     /// </summary>
     public TimeSpan? CompareAgainAfter { get; init; }
 
-    /// <summary>
-    /// When an encrypted folder is first compared: how long the Drive may send no file content at all before the
-    /// start of a file is no longer waited for in that go (see <see cref="EncryptedSide.WaitedInVain"/>). A minute if
-    /// not given (tests shorten it).
-    /// </summary>
-    public TimeSpan? CompareSilenceLimit { get; init; }
-
     /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
     public TimeSpan? ProgressEvery { get; init; }
 
@@ -355,10 +348,11 @@ public sealed class FolderSync : IAsyncDisposable
         // needed any more, and one that can no longer be read (an earlier build wrote it without making sure it
         // reached the disk) is no reason to compare a folder again that has synced for months, with nothing synced
         // meanwhile.
+        // Never for an encrypted folder: it is added only with one side empty, and nothing of it is compared.
         var firstStart = !Directory.EnumerateFiles(_stateDirectory, "*.sqlite").Any();
         Adoption? adoption = null;
         _hasBeenInSync = !firstStart && File.Exists(Path.Combine(_stateDirectory, InSyncOnceName));
-        if (!_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart))
+        if (Encrypted is null && !_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart))
         {
             adoption = await CompareUntilDoneAsync(localFiles, guardedRemote, wanted.Token).ConfigureAwait(false);
         }
@@ -740,21 +734,16 @@ public sealed class FolderSync : IAsyncDisposable
         }
     }
 
-    /// <summary>After this many goes in which the Drive answered for other files and not for this one, a file is no longer asked about: it is synced as any other.</summary>
-    internal const int UnansweredGoes = 5;
-
     /// <summary>
     /// Compares what is on both sides until that is done. A comparison that cannot be finished (a folder could not be
-    /// listed, the Drive did not answer, what was found could not be saved) is gone on with after a while, from where
-    /// it had got to, for as long as it takes: the engine is not started without it. It would take every file that
-    /// is on both sides for two, and double it (seen on a real account, with a thousand files).
+    /// listed, what was found could not be saved) is gone on with after a while, from where it had got to, for as long
+    /// as it takes: the engine is not started without it. It would take every file that is on both sides for two, and
+    /// double it (seen on a real account, with a thousand files).
     /// </summary>
     private async Task<Adoption?> CompareUntilDoneAsync(ILocalFileSystemClientFactory localFiles, IRemoteFileSystemClientFactory remoteFiles, CancellationToken cancellationToken)
     {
         var lastSaid = Stopwatch.GetTimestamp();
         var last = default(AdoptionProgress);
-        var unanswered = new Dictionary<string, int>(StringComparer.Ordinal);
-        var takenForDifferent = new HashSet<string>(StringComparer.Ordinal);
         var wait = _options.CompareAgainAfter ?? TimeSpan.FromSeconds(10);
         try
         {
@@ -768,12 +757,6 @@ public sealed class FolderSync : IAsyncDisposable
                         _folder.LocalFolderId,
                         remoteFiles.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
                         _folder.RemoteFolderId,
-                        Encrypted is { } folder
-                            ? new EncryptedSide(
-                                _backend.FileSystemClients.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
-                                folder.Key,
-                                _options.CompareSilenceLimit)
-                            : null,
                         _stateDirectory,
                         _contentWitness,
                         progress =>
@@ -785,8 +768,7 @@ public sealed class FolderSync : IAsyncDisposable
                                 Comparing?.Invoke(this, progress);
                             }
                         },
-                        cancellationToken,
-                        takenForDifferent).ConfigureAwait(false);
+                        cancellationToken).ConfigureAwait(false);
                     _logger.LogInformation("Sync folder {FolderId}: {Count} files are on both sides already and the same", _folder.Id, adoption?.Count ?? 0);
 
                     return adoption;
@@ -794,22 +776,9 @@ public sealed class FolderSync : IAsyncDisposable
                 catch (ComparisonIncompleteException ex)
                 {
                     _logger.LogWarning(
-                        "What is on both sides of sync folder {FolderId} could not all be compared ({ExceptionType}; {Unanswered} files not answered for): the folder is not synced until it is",
+                        "What is on both sides of sync folder {FolderId} could not all be compared ({ExceptionType}): the folder is not synced until it is",
                         _folder.Id,
-                        ex.InnerException?.GetType().Name ?? "no answer",
-                        ex.Unanswered.Count);
-
-                    // The Drive answers, only not for these: after a number of goes they are left to the engine.
-                    if (ex.AnsweredAny)
-                    {
-                        foreach (var id in ex.Unanswered)
-                        {
-                            if ((unanswered[id] = unanswered.GetValueOrDefault(id) + 1) >= UnansweredGoes)
-                            {
-                                takenForDifferent.Add(id);
-                            }
-                        }
-                    }
+                        ex.InnerException?.GetType().Name ?? "no answer");
                 }
 
                 Comparing?.Invoke(this, last with { Waiting = true });

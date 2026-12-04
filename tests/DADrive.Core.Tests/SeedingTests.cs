@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-using DADrive.Encryption;
 using DADrive.Ipc;
 
 namespace DADrive.Core.Tests;
@@ -161,135 +160,63 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
     }
 
     [Fact]
-    public async Task An_encrypted_folder_seeded_by_hand_takes_for_the_same_only_files_whose_content_is_the_same_for_sure()
+    public async Task An_encrypted_folder_with_files_is_not_added_over_a_local_folder_with_files_and_comes_down_whole_into_an_empty_one()
     {
         var (a, aLocal, folder, code) = await FirstComputerAsync(
             ("will.txt", Secret + "the will"),
-            (Path.Combine("Papers", "tax.txt"), Secret + "the tax return"),
-            ("edited since.txt", Secret + "as on the Drive"),
-            ("same size and time.txt", Secret + "as it is on the Drive"),
-            ("copied without its time.txt", Secret + "the same on both"));
-        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "the first computer up to date");
+            (Path.Combine("Papers", "tax.txt"), Secret + "the tax return"));
+        await using var _a = a;
 
-        // The first computer is switched off from here: what is asked of the Drive below is the second computer's
-        // alone (left running, the first would fetch what the second sends, at a time of its own choosing).
-        await a.DisposeAsync();
-
-        // Copied to the second computer with their times kept (cp -a, rsync -a).
         var b = await B.StartServiceAsync();
         await using var _b = b;
         await b.EnterCodeAsync(code, Ct);
-        var bLocal = Directory.CreateDirectory(B.Folder.Combine("Private copy")).FullName;
-        Directory.CreateDirectory(Path.Combine(bLocal, "Papers"));
-        foreach (var path in (string[])["will.txt", Path.Combine("Papers", "tax.txt"), "same size and time.txt", "copied without its time.txt"])
-        {
-            File.Copy(Path.Combine(aLocal, path), Path.Combine(bLocal, path));
-            File.SetLastWriteTimeUtc(Path.Combine(bLocal, path), File.GetLastWriteTimeUtc(Path.Combine(aLocal, path)));
-        }
 
-        // One edited there since, in the ordinary way: another size, another time.
-        await File.WriteAllTextAsync(Path.Combine(bLocal, "edited since.txt"), Secret + "edited on the second computer", Ct);
-        File.SetLastWriteTimeUtc(Path.Combine(bLocal, "edited since.txt"), DateTime.UtcNow.AddMinutes(-5));
+        // Copied to the second computer by hand, with their times (cp -a): files on both sides. The two are never
+        // compared, so it is not added, and the window says so before it is tried.
+        var copy = Directory.CreateDirectory(B.Folder.Combine("Private copy")).FullName;
+        File.Copy(Path.Combine(aLocal, "will.txt"), Path.Combine(copy, "will.txt"));
+        File.SetLastWriteTimeUtc(Path.Combine(copy, "will.txt"), File.GetLastWriteTimeUtc(Path.Combine(aLocal, "will.txt")));
+        var before = Snapshot(copy);
+        var upBefore = Transfers(B, "/storage/blocks");
+        Assert.Equal(new EncryptedFolderPreview(null, DADriveService.BothSidesHoldFiles), await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, copy, Ct));
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => b.AddExistingEncryptedFolderAsync(copy, folder.RemoteFolderId, "Private", Ct));
+        Assert.StartsWith(DADriveService.BothSidesHoldFiles, refused.Message, StringComparison.Ordinal);
 
-        // One whose content differs while its size and its time are those of the Drive's (a program that puts a file's
-        // time back, a copy gone wrong, a disk gone bad). Size and time say "the same"; it is not, and must not be
-        // taken for it: the two would stay different on the two sides for good, with nothing said.
-        var differs = Path.Combine(bLocal, "same size and time.txt");
-        await File.WriteAllTextAsync(differs, Secret + "AS IT IS NOT ANYWHERE", Ct);
-        Assert.Equal(new FileInfo(Path.Combine(aLocal, "same size and time.txt")).Length, new FileInfo(differs).Length);
-        File.SetLastWriteTimeUtc(differs, File.GetLastWriteTimeUtc(Path.Combine(aLocal, "same size and time.txt")));
+        // Nothing is set up, kept or sent, and the copy is as it was.
+        Assert.Empty(b.GetState().Folders);
+        Assert.Empty(b.ShowRecoverySheet().Folders);
+        Assert.Equal(before, Snapshot(copy));
+        Assert.Equal(upBefore, Transfers(B, "/storage/blocks"));
 
-        // And one that is the same, copied without its time (cp, a download): its time says "changed"; it is not.
-        File.SetLastWriteTimeUtc(Path.Combine(bLocal, "copied without its time.txt"), DateTime.UtcNow.AddMinutes(-3));
-
-        var (upBefore, requestsBefore) = (Transfers(B, "/storage/blocks"), B.Proton.Requests.Count);
-        Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct)).Encrypted);
-        await B.WaitUntilAsync(
-            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(bLocal) is { Count: 8 } now && now.Keys.Count(k => k.Contains("Name clash", StringComparison.Ordinal)) == 2,
-            "the second computer in sync");
-        var here = Snapshot(bLocal);
-        Assert.Equal(
-            ["Papers", Path.Combine("Papers", "tax.txt"), "copied without its time.txt", "edited since.txt", "same size and time.txt", "will.txt"],
-            here.Keys.Where(k => !k.Contains("Name clash", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
-
-        // The two that differ are kept twice: the Drive's under the name, this computer's beside it.
-        Assert.Equal(Secret + "as on the Drive", here["edited since.txt"]);
-        Assert.Equal(Secret + "as it is on the Drive", here["same size and time.txt"]);
-        Assert.Equal(
-            [Secret + "AS IT IS NOT ANYWHERE", Secret + "edited on the second computer"],
-            here.Where(k => k.Key.Contains("Name clash", StringComparison.Ordinal)).Select(k => k.Value).Order(StringComparer.Ordinal));
-
-        // Sent: the copies of the two that differ. Come down: the folder's header (read to open the folder, and looked
-        // at again and again by its upkeep); the start of each of the four files of one size on both sides, to
-        // compare them (these are small, so all of each); and the Drive's version of the one edited since. The three
-        // that are the same are not sent, and nothing of them is written here.
-        Assert.Equal(2, Transfers(B, "/storage/blocks") - upBefore);
-        Assert.Equal(6, B.Proton.Requests.Skip(requestsBefore).Select(r => r.Uri.AbsolutePath).Where(p => p.StartsWith("/storage/blobs", StringComparison.Ordinal)).Distinct().Count());
-        Assert.Empty(B.Proton.Unexpected);
+        // Into an empty folder it is added, and all of it comes down, once.
+        var empty = Directory.CreateDirectory(B.Folder.Combine("Private")).FullName;
+        Assert.Equal(folder.EncryptionCheck, (await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, empty, Ct)).Check);
+        Assert.True((await b.AddExistingEncryptedFolderAsync(empty, folder.RemoteFolderId, "Private", Ct)).Encrypted);
+        await B.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && Snapshot(empty).Count == 3, "the second computer in sync");
+        Assert.Equal(Snapshot(aLocal), Snapshot(empty));
+        Assert.Equal(upBefore, Transfers(B, "/storage/blocks"));
     }
-}
 
-/// <summary>
-/// What the comparison of an encrypted folder rests on (<see cref="DADrive.Encryption.SealedDigest"/>): a file here
-/// has the SHA-1 of the Drive's encrypted file exactly when its content is the Drive file's.
-/// </summary>
-public sealed class SealedDigestTests
-{
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(70_000)]
-    [InlineData(DADrive.Encryption.ContentFormat.FirstPlainSegmentSize)]
-    [InlineData(DADrive.Encryption.ContentFormat.FirstPlainSegmentSize + 1)]
-    [InlineData((3 * DADrive.Encryption.ContentFormat.PlainSegmentSize) + 77)]
-    public async Task A_file_has_the_digest_of_what_was_uploaded_only_if_its_content_is_the_same(int size)
+    [Fact]
+    public async Task An_encrypted_folder_that_holds_nothing_yet_is_added_over_a_local_folder_with_files_which_go_up()
     {
-        var key = DADrive.Encryption.FolderKey.New();
-        var content = EncryptionVectors.Pattern(size);
+        var (a, aLocal, folder, code) = await FirstComputerAsync();
+        await using var _a = a;
 
-        // What an upload puts on the Drive, and the SHA-1 Proton keeps of it.
-        byte[] onDrive;
-        await using (var upload = new DADrive.Encryption.EncryptingReadStream(new MemoryStream(content), key, content.Length))
-        {
-            var stored = new MemoryStream();
-            await upload.CopyToAsync(stored, Ct);
-            onDrive = stored.ToArray();
-        }
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        await b.EnterCodeAsync(code, Ct);
+        var bLocal = Directory.CreateDirectory(B.Folder.Combine("Private on B")).FullName;
+        Directory.CreateDirectory(Path.Combine(bLocal, "Papers"));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(bLocal, "will.txt"), Secret + "the will");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(bLocal, "Papers", "tax.txt"), Secret + "the tax return");
 
-#pragma warning disable CA5350
-        var kept = System.Security.Cryptography.SHA1.HashData(onDrive);
-#pragma warning restore CA5350
-        var start = onDrive.AsMemory(0, DADrive.Encryption.ContentFormat.HeaderSize);
+        // Only its header is on the Drive: one side is empty, so there is nothing to compare.
+        Assert.Equal(new EncryptedFolderPreview(folder.EncryptionCheck, null), await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, bLocal, Ct));
+        Assert.True((await b.AddExistingEncryptedFolderAsync(bLocal, folder.RemoteFolderId, "Private", Ct)).Encrypted);
 
-        // The same content, encrypted again under that upload's start: the same digest.
-        Assert.Equal(kept, await DADrive.Encryption.SealedDigest.Sha1Async(new MemoryStream(content), key, content.Length, start, Ct));
-
-        // Another upload of the same content is other bytes altogether (its own salt): only the start makes them comparable.
-        await using (var again = new DADrive.Encryption.EncryptingReadStream(new MemoryStream(content), key, content.Length))
-        {
-            var other = new MemoryStream();
-            await again.CopyToAsync(other, Ct);
-            Assert.NotEqual(onDrive, other.ToArray());
-        }
-
-        // Content that differs in one bit, at the start, in the middle or at the end: another digest.
-        if (size > 0)
-        {
-            foreach (var at in new[] { 0, size / 2, size - 1 }.Distinct())
-            {
-                var changed = (byte[])content.Clone();
-                changed[at] ^= 0x01;
-                Assert.NotEqual(kept, await DADrive.Encryption.SealedDigest.Sha1Async(new MemoryStream(changed), key, changed.Length, start, Ct));
-            }
-        }
-
-        // Another folder's key: another digest. A content that is not as long as it was said to be: refused.
-        Assert.NotEqual(kept, await DADrive.Encryption.SealedDigest.Sha1Async(new MemoryStream(content), DADrive.Encryption.FolderKey.New(), content.Length, start, Ct));
-        await Assert.ThrowsAnyAsync<IOException>(() => DADrive.Encryption.SealedDigest.Sha1Async(new MemoryStream([.. content, 0]), key, content.Length, start, Ct));
-
-        // A start that is not one an encrypted file has: refused, not compared.
-        await Assert.ThrowsAsync<DADrive.Encryption.ContentNotOpenedException>(() => DADrive.Encryption.SealedDigest.Sha1Async(new MemoryStream(content), key, content.Length, new byte[DADrive.Encryption.ContentFormat.HeaderSize], Ct));
+        // They go up encrypted, and come down on the first computer as they are here.
+        await A.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && Snapshot(aLocal).Count == 3, "the first computer has them");
+        Assert.Equal(Snapshot(bLocal), Snapshot(aLocal));
     }
 }

@@ -386,7 +386,10 @@ public static class Methods
     /// <summary>Syncs an encrypted folder another computer made (<see cref="FolderRequest"/>); answers with the folder.</summary>
     public const string AddEncryptedFolder = "addEncryptedFolder";
 
-    /// <summary>Looks at an encrypted folder on the Drive before it is added here (<see cref="RemoteIdRequest"/>): an <see cref="EncryptedFolderPreview"/>.</summary>
+    /// <summary>
+    /// Looks at an encrypted folder on the Drive before it is added here, with the local folder it is to be synced with
+    /// (<see cref="FolderRequest"/>): an <see cref="EncryptedFolderPreview"/>.
+    /// </summary>
     public const string PreviewEncryptedFolder = "previewEncryptedFolder";
 
     /// <summary>Answers with the code and each encrypted folder's header, to keep somewhere safe (<see cref="RecoverySheet"/>).</summary>

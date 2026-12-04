@@ -55,8 +55,8 @@ public sealed class HeaderBindingTests : EncryptedFolderSyncBase
         var b = await B.StartServiceAsync();
         await using var _b = new Disposal(() => b);
         await b.EnterCodeAsync(code, Ct);
-        Assert.Equal(new EncryptedFolderPreview(checks["Private"], null), await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, Ct));
-        var shown = await b.PreviewEncryptedFolderAsync(empty.RemoteFolderId, Ct);
+        Assert.Equal(new EncryptedFolderPreview(checks["Private"], null), await b.PreviewEncryptedFolderAsync(folder.RemoteFolderId, localPath: null, Ct));
+        var shown = await b.PreviewEncryptedFolderAsync(empty.RemoteFolderId, localPath: null, Ct);
         Assert.Equal(checks["Private"], shown.Check);
         Assert.NotEqual(checks["Empty"], shown.Check);
 
@@ -66,7 +66,7 @@ public sealed class HeaderBindingTests : EncryptedFolderSyncBase
         Assert.Equal(checks["Private"], added.EncryptionCheck);
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(privateOnB, "kept.txt")), "Private on B");
         var emptyOnB = Directory.CreateDirectory(B.Folder.Combine("Empty on B")).FullName;
-        var looked = await b.PreviewEncryptedFolderAsync(empty.RemoteFolderId, Ct);
+        var looked = await b.PreviewEncryptedFolderAsync(empty.RemoteFolderId, localPath: null, Ct);
         Assert.Null(looked.Check);
         Assert.Contains("is the header of \"Private\", another of your encrypted folders", looked.Problem, StringComparison.Ordinal);
         var refused = await Assert.ThrowsAsync<ServiceException>(() => b.AddExistingEncryptedFolderAsync(emptyOnB, empty.RemoteFolderId, "Empty", Ct));
@@ -75,7 +75,7 @@ public sealed class HeaderBindingTests : EncryptedFolderSyncBase
 
         // With its own header back, Empty is added, under its own letters.
         await PutHeaderAsync(web, empty.RemoteFolderId, headers["Empty"]);
-        Assert.Equal(checks["Empty"], (await b.PreviewEncryptedFolderAsync(empty.RemoteFolderId, Ct)).Check);
+        Assert.Equal(checks["Empty"], (await b.PreviewEncryptedFolderAsync(empty.RemoteFolderId, localPath: null, Ct)).Check);
         Assert.Equal(checks["Empty"], (await b.AddExistingEncryptedFolderAsync(emptyOnB, empty.RemoteFolderId, "Empty", Ct)).EncryptionCheck);
 
         // The computer loses a folder's key (its keyring item is gone) and has to have it again from the Drive, where

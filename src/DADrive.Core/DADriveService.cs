@@ -728,7 +728,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     FolderStatusOf(f),
                     _comparing.TryGetValue(f.Id, out var comparing)
                         ? comparing.Waiting
-                            ? $"The files here could not all be compared with those already on your Drive: Proton could not be reached, or did not answer for some of them. DA Drive goes on with it shortly, by itself. Nothing in this folder is synced until it is done, so that nothing is sent again or kept twice ({comparing.Compared:N0} compared so far)."
+                            ? $"The files here could not all be compared with those already on your Drive: Proton could not be reached, or a folder could not be read. DA Drive goes on with it shortly, by itself. Nothing in this folder is synced until it is done, so that nothing is sent again or kept twice ({comparing.Compared:N0} compared so far)."
                             : $"Comparing the files here with those already on your Drive, so that what is the same is not sent again or kept twice: {comparing.Compared:N0} compared so far, {comparing.Same:N0} of them the same. Syncing starts when this is done."
                         : _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
                     declined.GetValueOrDefault(f.Id),

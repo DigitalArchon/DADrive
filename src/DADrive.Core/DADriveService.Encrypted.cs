@@ -8,6 +8,7 @@ using DADrive.Core.Configuration;
 using DADrive.Core.Encrypted;
 using DADrive.Encryption;
 using DADrive.Ipc;
+using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Safety;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
@@ -289,6 +290,11 @@ public sealed partial class DADriveService
                 if (items > 0 && opened == 0)
                 {
                     throw new ServiceException(NotThisFoldersHeader + " It was not added. If it is one of yours, sync something into it from the computer that made it, or take out what was put into it on the web, and try again.");
+                }
+
+                if (await BothSidesHoldFilesAsync(drive, remoteFolderId, localPath, budget.Token).ConfigureAwait(false) is { } both)
+                {
+                    throw new ServiceException(both + " Nothing was added.");
                 }
             }
             catch (FolderHeaderException ex)
@@ -597,7 +603,8 @@ public sealed partial class DADriveService
     /// What is learned of an encrypted folder on the Drive before it is added here: its check letters (the same as on
     /// its card on every computer that syncs it), or why it cannot be opened on this computer.
     /// </summary>
-    public async Task<EncryptedFolderPreview> PreviewEncryptedFolderAsync(string remoteFolderId, CancellationToken cancellationToken)
+    /// <param name="localPath">The local folder it is to be synced with; null if not chosen yet.</param>
+    public async Task<EncryptedFolderPreview> PreviewEncryptedFolderAsync(string remoteFolderId, string? localPath, CancellationToken cancellationToken)
     {
         try
         {
@@ -616,9 +623,13 @@ public sealed partial class DADriveService
             }
 
             var key = FolderHeader.Open(code, found.Content);
+            if (OtherFolderWithThisHeader(key, remoteFolderId) is { } other)
+            {
+                return new EncryptedFolderPreview(null, HeaderOfAnother(other));
+            }
 
-            return OtherFolderWithThisHeader(key, remoteFolderId) is { } other
-                ? new EncryptedFolderPreview(null, HeaderOfAnother(other))
+            return localPath is not null && await BothSidesHoldFilesAsync(drive, remoteFolderId, localPath, budget.Token).ConfigureAwait(false) is { } both
+                ? new EncryptedFolderPreview(null, both)
                 : new EncryptedFolderPreview(key.Check, null);
         }
         catch (FolderHeaderException ex)
@@ -642,6 +653,54 @@ public sealed partial class DADriveService
             return new EncryptedFolderPreview(null, "That folder could not be read on the Drive. Try again.");
         }
     }
+
+    /// <summary>
+    /// Why an encrypted folder on the Drive cannot be synced with this local folder, if it cannot: both already hold
+    /// files. The two sides of an encrypted folder are never compared (the owner's decision of 2026-12-04: the Drive's
+    /// SHA-1 of a file there is of content encrypted under that upload's own salt, which cannot be had without fetching
+    /// part of every file), so every file on both sides would be taken for two and kept twice. One side is to be empty:
+    /// an empty local folder, into which the folder comes down, or an encrypted folder with nothing in it yet, into
+    /// which the local files go up.
+    /// </summary>
+    private async Task<string?> BothSidesHoldFilesAsync(IFileSystemClient<string> drive, string remoteFolderId, string localPath, CancellationToken cancellationToken)
+    {
+        int local;
+        try
+        {
+            // Within a limit, and left to finish on its own past it: the folder may be on a share that has gone.
+            local = await Task.Run(() => LocalTreeCounter.Count(localPath, 1, cancellationToken), CancellationToken.None)
+                .WaitAsync(LocalCheckLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return "That folder did not answer in time (is it on a network share that is gone?).";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return "That folder could not be read.";
+        }
+
+        if (local == 0)
+        {
+            return null;
+        }
+
+        // Anything in the Drive folder but its header, held items too: the engine would see them.
+        await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(remoteFolderId), cancellationToken).ConfigureAwait(false))
+        {
+            if (child.Name == FolderHeader.FileName && !child.Attributes.HasFlag(FileAttributes.Directory))
+            {
+                continue;
+            }
+
+            return BothSidesHoldFiles;
+        }
+
+        return null;
+    }
+
+    /// <summary>What adding an encrypted folder with files over a local folder with files says.</summary>
+    internal const string BothSidesHoldFiles = "The local folder already holds files, and so does this encrypted folder on your Drive. DA Drive does not compare the two sides of an encrypted folder, so one of them has to be empty: choose an empty local folder, and the folder's files are downloaded into it.";
 
     private const string NotThisFoldersHeader = "That folder's header opens with your DA Drive code, but the items in the folder do not open with the key it gives: it is another folder's header, or nothing in the folder was made by DA Drive.";
 

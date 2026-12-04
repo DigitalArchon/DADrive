@@ -30,7 +30,7 @@
             <CheckBox Content="My DA Drive code, or the recovery sheet, is kept somewhere other than this computer" IsChecked="{Binding KeptCodeBeforeSignOut}" IsVisible="{Binding AsksKeptCodeOnSignOut}" />
             <CheckBox Content="Also take my sync folders off this computer's list" IsChecked="{Binding ForgetFoldersOnSignOut}" />
             <TextBlock Classes="wrap small" IsVisible="{Binding ForgetFoldersOnSignOut}"
-                       Text="Their files stay where they are. To sync one again later, add it with one side empty: added over the same files, it has to compare every file with your Drive first." />
+                       Text="Their files stay where they are. To sync one again later, add it with one side empty: added over the same files, a folder has to compare every file with your Drive first, and an encrypted folder cannot be added over its files at all." />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelSignOutCommand}" />
               <Button Classes="accent" Content="Sign out" Command="{Binding SignOutCommand}" />
