@@ -97,6 +97,9 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   records, as last read, still show the item as present from before the removal. A computer
   that has not caught up, or is no longer used (its files stay on the Drive), keeps the removal
   alive on the others.
+- Removing a folder records the folder's removal only. When a computer drops a folder's
+  removal, it drops its own entries for what was inside the folder too (by the parents
+  recorded); an item moved out before the removal is elsewhere, and stays.
 
 ## Where it sits
 

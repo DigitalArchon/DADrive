@@ -373,6 +373,36 @@ public sealed class ChangeRecordsTests
         Assert.Contains(third[0].Entries, e => e.Item == IdKey.Of("b"));
     }
 
+    /// <summary>
+    /// Third review, R4: removing a folder records the folder's removal only, and what was inside stayed "present" in
+    /// this computer's records for ever. It is dropped with the folder's removal; an item moved out before stays.
+    /// </summary>
+    [Fact]
+    public void What_was_inside_a_removed_folder_is_dropped_with_its_removal()
+    {
+        var records = New();
+        records.RecordPresent("build", "root", "build", true, null, null);
+        records.RecordPresent("obj", "build", "obj", true, null, null);
+        records.RecordPresent("deep", "obj", "a.o", false, "v1", ContentA);
+        records.RecordPresent("kept", "build", "kept.txt", false, "v1", ContentB);
+        records.RecordPresent("kept", "root", "kept.txt", false, "v1", ContentB);
+        records.RecordRemoved("build");
+        records.Written(records.NextFiles(), records.ChangeCount);
+
+        _now += ChangeRecords.RemovalKeptFor + TimeSpan.FromDays(1);
+        for (var i = 0; i < 2001; i++)
+        {
+            records.RecordPresent($"n{i}", "root", $"n{i}", false, "v1", null);
+        }
+
+        var all = records.NextFiles();
+        Assert.Equal(RecordsFileKind.Base, all[0].Kind);
+        Assert.DoesNotContain(all[0].Entries, e => e.Item == IdKey.Of("build") || e.Item == IdKey.Of("obj") || e.Item == IdKey.Of("deep"));
+        Assert.Contains(all[0].Entries, e => e.Item == IdKey.Of("kept"));
+        records.Written(all, records.ChangeCount);
+        Assert.Equal(2002, records.EntryCount);
+    }
+
     [Fact]
     [Trait("Attack", "Records")]
     public void An_item_whose_removal_is_no_longer_kept_is_one_no_DA_Drive_knows_of_not_one_as_found()

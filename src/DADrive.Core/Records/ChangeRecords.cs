@@ -842,7 +842,8 @@ internal sealed class ChangeRecords
             var sequence = _sequence;
             if (_baseSequence < 0 || _ownSinceBase.Count > Math.Max(2000, (_own.Count - _ownSinceBase.Count) / 4))
             {
-                var kept = _own.Values.Where(e => !IsSpentRemoval(e, now)).ToList();
+                var inside = InsideSpentRemovals(now);
+                var kept = _own.Values.Where(e => !IsSpentRemoval(e, now) && !inside.Contains(e.Item)).ToList();
                 var baseFile = new RecordsFile(RecordsFileKind.Base, Computer, ComputerName, sequence + 1, sequence + 1, kept);
                 var empty = new RecordsFile(RecordsFileKind.Recent, Computer, ComputerName, sequence + 2, sequence + 1, []);
 
@@ -864,6 +865,73 @@ internal sealed class ChangeRecords
         entry.Removed
         && now - entry.RecordedUtc >= RemovalKeptFor
         && !_others.Values.Any(o => o.Get(entry.Item) is { Removed: false } theirs && theirs.Version < entry.Version);
+
+    /// <summary>
+    /// The items this computer's own entries show as present inside a folder whose removal it drops now (see
+    /// <see cref="IsSpentRemoval"/>): they went with the folder, and were kept for ever, in every computer's records
+    /// and in the vault, since only the folder's removal is recorded (third review, R4). They are dropped with it, as
+    /// items no DA Drive knows of any more. An item moved out before the removal is elsewhere, and stays. Called under
+    /// the lock.
+    /// </summary>
+    private HashSet<UInt128> InsideSpentRemovals(DateTime now)
+    {
+        var inside = new HashSet<UInt128>();
+        var spent = _own.Values.Where(e => e.IsFolder && IsSpentRemoval(e, now)).Select(e => e.Item).ToHashSet();
+        if (spent.Count == 0)
+        {
+            return inside;
+        }
+
+        var known = new Dictionary<UInt128, bool>();
+        foreach (var entry in _own.Values.Where(e => !e.Removed))
+        {
+            if (IsUnder(entry.Parent, spent, known))
+            {
+                inside.Add(entry.Item);
+            }
+        }
+
+        return inside;
+    }
+
+    /// <summary>Whether a folder is, or is inside, one of <paramref name="folders"/>, by the parents recorded now.</summary>
+    private bool IsUnder(UInt128 folder, HashSet<UInt128> folders, Dictionary<UInt128, bool> known)
+    {
+        var walked = new List<UInt128>();
+        var current = folder;
+        var found = false;
+
+        // A recorded tree is no deeper than a path can be; a loop in what was recorded ends the walk.
+        for (var depth = 0; depth < 4096; depth++)
+        {
+            if (folders.Contains(current))
+            {
+                found = true;
+                break;
+            }
+
+            if (known.TryGetValue(current, out var already))
+            {
+                found = already;
+                break;
+            }
+
+            walked.Add(current);
+            if (Current(current).FirstOrDefault() is not { } entry || entry.Parent == current || walked.Contains(entry.Parent))
+            {
+                break;
+            }
+
+            current = entry.Parent;
+        }
+
+        foreach (var step in walked)
+        {
+            known[step] = found;
+        }
+
+        return found;
+    }
 
     /// <summary>
     /// The sequence numbers of files about to be written are taken, before they are: kept with the records, a number is
@@ -909,13 +977,14 @@ internal sealed class ChangeRecords
                 _baseSequence = file.Sequence;
                 var sent = file.Entries.ToHashSet();
                 var now = _now();
+                var inside = InsideSpentRemovals(now);
                 foreach (var (item, entry) in _own.ToList())
                 {
                     if (sent.Contains(entry))
                     {
                         _ownSinceBase.Remove(item);
                     }
-                    else if (IsSpentRemoval(entry, now))
+                    else if (IsSpentRemoval(entry, now) || inside.Contains(item))
                     {
                         _own.Remove(item);
                         _ownSinceBase.Remove(item);
