@@ -329,11 +329,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         + " If it is gone for good, choose \"Start afresh on this computer\": you then sign in again, and paste your DA Drive code again for your encrypted folders. Your files are not touched either way.";
 
     /// <summary>Opens the vault, whose key is in the desktop keyring; without it, says why in words that tell the user what to do.</summary>
-    private async Task OpenVaultAsync(CancellationToken cancellationToken)
+    /// <param name="afresh">After what was kept was set aside: the new vault's key goes under a name of its own (see <see cref="SecretVault.OpenAsync"/>).</param>
+    private async Task OpenVaultAsync(CancellationToken cancellationToken, bool afresh = false)
     {
         try
         {
-            _vault = await SecretVault.OpenAsync(_keyring, _paths.VaultDirectory, _logger, cancellationToken).ConfigureAwait(false);
+            _vault = await SecretVault.OpenAsync(_keyring, _paths.VaultDirectory, _logger, cancellationToken, afresh).ConfigureAwait(false);
             _keyringUnavailable = false;
             _vaultKeyMissing = false;
             _problem = null;
@@ -439,7 +440,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _logger.LogWarning("What was kept under a key the keyring no longer has was set aside, on the user's word, as {Name}", Path.GetFileName(aside));
                 }
 
-                await OpenVaultAsync(_stopping.Token).ConfigureAwait(false);
+                await OpenVaultAsync(_stopping.Token, afresh).ConfigureAwait(false);
                 if (_vault is not null)
                 {
                     ApplyJournalSetting();

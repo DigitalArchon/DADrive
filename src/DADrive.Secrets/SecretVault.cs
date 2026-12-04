@@ -56,6 +56,12 @@ public sealed class VaultKeyMissingException : Exception
 public sealed class SecretVault
 {
     private const string KeyName = "vault-key";
+
+    /// <summary>
+    /// The file in the vault's folder that names its key in the keyring, where that is not <see cref="KeyName"/>: a
+    /// vault made by "Start afresh" has a key of its own name (see <see cref="OpenAsync"/>). Not secret: a name only.
+    /// </summary>
+    private const string KeyNameFile = "key-name";
     private const string KeyLabel = "DA Drive: key to its stored sign-in";
     private const int KeySize = 32;
     private const int NonceSize = 12;
@@ -91,11 +97,29 @@ public sealed class SecretVault
     /// <summary>
     /// Opens the vault, fetching its key from the keyring, or creating a key on first use.
     /// </summary>
+    /// <param name="afresh">
+    /// A vault made anew after the one before was set aside (<see cref="SetAside"/>): its key goes into the keyring under
+    /// a name of its own. Under the same name, the set-aside vault's key could be replaced for good: when the keyring
+    /// was only locked (its question closed), storing the new key asks to unlock it, the user does, and the old key,
+    /// which may be the only way to what was set aside (the DA Drive code among it), was gone.
+    /// </param>
     /// <exception cref="SecretStoreUnavailableException">The keyring could not be used.</exception>
     /// <exception cref="VaultKeyMissingException">The keyring has no key, but items stored with one exist.</exception>
-    public static async Task<SecretVault> OpenAsync(ISecretStore keyring, string directory, ILogger logger, CancellationToken cancellationToken)
+    public static async Task<SecretVault> OpenAsync(ISecretStore keyring, string directory, ILogger logger, CancellationToken cancellationToken, bool afresh = false)
     {
-        var stored = await keyring.LookupAsync(KeyName, cancellationToken).ConfigureAwait(false);
+        string keyName;
+        if (afresh && !HasStoredItems(directory))
+        {
+            EnsurePrivateDirectory(directory);
+            keyName = $"{KeyName}-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))}";
+            WriteKeyName(directory, keyName);
+        }
+        else
+        {
+            keyName = KeyNameOf(directory);
+        }
+
+        var stored = await keyring.LookupAsync(keyName, cancellationToken).ConfigureAwait(false);
         byte[] key;
 
         if (stored is not null && TryDecodeKey(stored, out var existing))
@@ -117,10 +141,10 @@ public sealed class SecretVault
             }
 
             key = RandomNumberGenerator.GetBytes(KeySize);
-            await keyring.StoreAsync(KeyName, KeyLabel, Convert.ToBase64String(key), cancellationToken).ConfigureAwait(false);
+            await keyring.StoreAsync(keyName, KeyLabel, Convert.ToBase64String(key), cancellationToken).ConfigureAwait(false);
 
             // Read back: a keyring that accepts a secret but does not keep it would lose every sign-in.
-            var check = await keyring.LookupAsync(KeyName, cancellationToken).ConfigureAwait(false);
+            var check = await keyring.LookupAsync(keyName, cancellationToken).ConfigureAwait(false);
             if (check is null || !TryDecodeKey(check, out var readBack) || !CryptographicOperations.FixedTimeEquals(readBack, key))
             {
                 throw new SecretStoreUnavailableException("The keyring accepted the vault key but did not give it back");
@@ -161,6 +185,8 @@ public sealed class SecretVault
     /// <exception cref="SecretStoreUnavailableException">The keyring could not be used; the files are removed anyway.</exception>
     public static async Task DestroyAsync(ISecretStore keyring, string directory, CancellationToken cancellationToken)
     {
+        // Its own key only: one under another name opens a vault set aside before.
+        var keyName = KeyNameOf(directory);
         if (Directory.Exists(directory))
         {
             foreach (var file in Directory.EnumerateFiles(directory))
@@ -169,7 +195,35 @@ public sealed class SecretVault
             }
         }
 
-        await keyring.ClearAsync(KeyName, cancellationToken).ConfigureAwait(false);
+        await keyring.ClearAsync(keyName, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The name of the vault's key in the keyring (<see cref="KeyNameFile"/>), or the first vault's.</summary>
+    private static string KeyNameOf(string directory)
+    {
+        try
+        {
+            var named = File.ReadAllText(Path.Combine(directory, KeyNameFile)).Trim();
+            if (named.Length == KeyName.Length + 33 && named.StartsWith(KeyName + "-", StringComparison.Ordinal) && named[(KeyName.Length + 1)..].All(char.IsAsciiHexDigitLower))
+            {
+                return named;
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+        }
+
+        return KeyName;
+    }
+
+    private static void WriteKeyName(string directory, string keyName)
+    {
+        var path = Path.Combine(directory, KeyNameFile);
+        using (var stream = new FileStream(path, new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, UnixCreateMode = PrivateFile }))
+        {
+            stream.Write(Encoding.UTF8.GetBytes(keyName + "\n"));
+            stream.Flush(flushToDisk: true);
+        }
     }
 
     /// <summary>

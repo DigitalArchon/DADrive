@@ -66,7 +66,8 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         "Start afresh on this computer? The sign-in, the DA Drive code and the keys of encrypted folders that DA Drive kept here are set aside and no longer used: "
         + "you sign in again, and your encrypted folders open again only once you paste your DA Drive code (or enter it from your recovery sheet). "
         + "If you do not have the code, find it first: on another computer that has it, or in your password manager. "
-        + "Your files, here and on your Drive, and your list of sync folders stay as they are.";
+        + "What DA Drive recorded of your sync folders' content is set aside too, so Restore has nothing to go on for a file damaged before now. "
+        + "Your files, here and on your Drive, and your list of sync folders stay as they are; and if the old key turns up in your keyring, what was set aside can still be opened with it.";
 
     [ObservableProperty]
     public partial bool ShowLink { get; set; }

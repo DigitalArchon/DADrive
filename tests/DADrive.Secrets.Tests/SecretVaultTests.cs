@@ -121,6 +121,35 @@ public sealed class SecretVaultTests : IDisposable
     }
 
     [Fact]
+    public async Task Starting_afresh_never_replaces_the_key_of_what_was_set_aside()
+    {
+        (await Open()).WriteString("session", "old");
+        var (oldName, oldKey) = _keyring.Items.Single();
+
+        // The keyring's question was closed: its key is there, but out of reach for now.
+        _keyring.Items.Clear();
+        await Assert.ThrowsAsync<VaultKeyMissingException>(Open);
+
+        // Started afresh; the keyring is unlocked when the new key is stored, and the old key is in it again. The new
+        // key went under the same name, and the old one was gone for good, and with it what was set aside.
+        var aside = SecretVault.SetAside(_directory)!;
+        _keyring.Items[oldName] = oldKey;
+        var fresh = await SecretVault.OpenAsync(_keyring, _directory, NullLogger.Instance, Ct, afresh: true);
+        Assert.Null(fresh.ReadString("session"));
+        fresh.WriteString("session", "new");
+        Assert.Equal(2, _keyring.Items.Count);
+        Assert.Equal(oldKey, _keyring.Items[oldName]);
+
+        // What was set aside still opens with its own key, and the new vault with its.
+        Assert.Equal("old", (await SecretVault.OpenAsync(_keyring, aside, NullLogger.Instance, Ct)).ReadString("session"));
+        Assert.Equal("new", (await Open()).ReadString("session"));
+
+        // Signing out takes the new vault's key only.
+        await SecretVault.DestroyAsync(_keyring, _directory, Ct);
+        Assert.Equal([oldName], _keyring.Items.Keys);
+    }
+
+    [Fact]
     public async Task Items_stored_under_another_key_cannot_be_read()
     {
         (await Open()).WriteString("session", "old");
