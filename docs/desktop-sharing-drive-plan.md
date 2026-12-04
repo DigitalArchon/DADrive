@@ -198,6 +198,16 @@ file types; the command line and "Settings, Desktop" below are to grow from thos
      with a script run at login; the plugin must tolerate a newer KDE than it was built
      against, or say plainly that it does not load. Both are to be tried on the CachyOS
      machine before the plugin is written in full.
+     *Tried (2026-12-04), with a plugin that ticks every file of one folder:* Dolphin 26.08
+     loads overlay plugins from `kf6/overlayicon` on Qt's plugin path, and one in the user's own
+     `~/.local/lib/qt6/plugins` when `QT_PLUGIN_PATH` names it. Built in a Debian 13 container
+     (Qt 6.8.2, KDE Frameworks 6.13), with `moc` and `g++` and no CMake, it loads in CachyOS's
+     Dolphin (Qt 6.12, Frameworks 6.31): Qt refuses only a plugin built against a newer Qt than
+     the one running. So the plugin is built against an old, pinned Debian, and covers every
+     Plasma 6 with Qt 6.8 or later. Still to see: Plasma setting `QT_PLUGIN_PATH` for the whole
+     session from a script in `~/.config/plasma-workspace/env/`, which needs a fresh login.
+     The interface is small (`getOverlays(url)` answered at once from what is remembered, then
+     `overlaysChanged` when the service has said), the same shape as Nemo's extension.
 6. **Files (GNOME), later**, sharing the Python core with Nemo. It needs the distribution's
    `nautilus-python` package, which neither Fedora nor Ubuntu installs by default. DA Drive
    says so and names the package.

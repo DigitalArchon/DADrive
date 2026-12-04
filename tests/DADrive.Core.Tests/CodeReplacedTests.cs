@@ -13,8 +13,7 @@ public sealed class CodeReplacedTests : EncryptedFolderSyncBase
 {
     private const string Ledger = "the ledger, as it was first written down, in forty bytes or more";
 
-    private static SortedDictionary<string, string> Files(string root) =>
-        new(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(p => Path.GetRelativePath(root, p), File.ReadAllText), StringComparer.Ordinal);
+    private static SortedDictionary<string, string> Files(string root) => FolderContent.Of(root);
 
     [Fact]
     public async Task The_manuals_steps_for_a_code_that_got_out_leave_both_computers_in_sync_under_a_new_code_with_nothing_doubled()

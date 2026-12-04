@@ -166,6 +166,6 @@ public sealed class HostileServerEncryptedVersionTests : EncryptedFolderSyncBase
             () => b.GetState().Activity.Any(x => x.Name == "ledger.txt" && x.Direction == TransferDirection.Download && x.Status == ActivityStatus.Failed),
             "the download refused on the second computer");
         Assert.False(File.Exists(Path.Combine(bLocal, "ledger.txt")));
-        Assert.DoesNotContain(Directory.EnumerateFiles(bLocal, "*", SearchOption.AllDirectories), f => File.ReadAllText(f).Contains("a year ago", StringComparison.Ordinal));
+        Assert.DoesNotContain(FolderContent.Of(bLocal).Values, text => text.Contains("a year ago", StringComparison.Ordinal));
     }
 }

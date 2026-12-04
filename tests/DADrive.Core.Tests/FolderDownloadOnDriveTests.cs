@@ -10,8 +10,7 @@ namespace DADrive.Core.Tests;
 /// </summary>
 public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
 {
-    private static SortedDictionary<string, string> Files(string root) =>
-        new(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(p => Path.GetRelativePath(root, p), File.ReadAllText), StringComparer.Ordinal);
+    private static SortedDictionary<string, string> Files(string root) => FolderContent.Of(root);
 
     private static async Task<TransferInfo> EndedAsync(ProtonDriveHarness computer, DADriveService service, int transfer)
     {
