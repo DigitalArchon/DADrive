@@ -1,8 +1,9 @@
 # Plan: desktop integration, Docs and Sheets, sharing, and a drive with files on demand
 
-Written 2026-12-04. Status: **proposed**, nothing of it built. It follows the owner's decision
-of the same day that these four are the main things DA Drive still needs, and that the other
-Linux client's code may be read and its good parts replicated.
+Written 2026-12-04. Status: **agreed** (the owner answered its decisions on 2026-12-05; they
+are under "Decisions" below, and worked into the parts). Nothing of it is built yet. It
+follows the owner's decision that these four are the main things DA Drive still needs, and
+that the other Linux client's code may be read and its good parts replicated.
 
 Sources read for it:
 
@@ -21,7 +22,7 @@ starts with a small test against the test account before anything is built on it
 | Part | What Proton's C# code already gives | What the other client shows | Size | Advice |
 |---|---|---|---|---|
 | Docs and Sheets | The file types, the stub files in sync folders, the lookup from a local path to the Drive IDs | The address that opens one; a hidden file-type handler | Small | Do first |
-| Desktop integration | Nothing (the Windows app relies on Windows) | A complete design for Files, Nemo and Dolphin, with its mistakes written down | Medium | Second; Nemo first |
+| Desktop integration | Nothing (the Windows app relies on Windows) | A complete design for Files, Nemo and Dolphin, with its mistakes written down | Medium | Second; Nemo, then Dolphin with its status icons; Files later |
 | Sharing | Lists and "leave" only. No links, no invitations, in the newest version too | All of it works through Proton's JavaScript SDK | Large | Port from the JavaScript SDK in stages; links before people |
 | Drive with files on demand | The whole engine side (it is how the Windows app does "files on demand"); the Windows file layer is the missing part | A working FUSE design, six weeks old, with the fixes it has needed since | Largest | Start with a two-part trial; then decide |
 
@@ -142,14 +143,20 @@ line, no file types.
 4. **Nemo** first (Mint is the first target, and its extension support is on a stock
    install): emblems, and a "DA Drive" menu: show in DA Drive, versions, why it is not
    synced, later Share and Copy link.
-5. **Files (GNOME)**, sharing the Python core with Nemo. It needs the distribution's
+5. **Dolphin, second, menus and status icons both** (the owner, 2026-12-05).
+   - The menu is a service-menu file. Its entries show on every file, not only in sync
+     folders: Dolphin offers no way to limit them. They sit in one "DA Drive" submenu.
+   - The status icons are a compiled plugin against KDE's libraries (Plasma 6; CachyOS has
+     KIO 6.31). It is the first C++ in the build: KDE's headers join the pinned tools, and the
+     plugin has to come out byte for byte the same like the rest of the AppImage. For a
+     user-level install, Qt has to be told where to look for it, which the other client does
+     with a script run at login; the plugin must tolerate a newer KDE than it was built
+     against, or say plainly that it does not load. Both are to be tried on the CachyOS
+     machine before the plugin is written in full.
+6. **Files (GNOME), later**, sharing the Python core with Nemo. It needs the distribution's
    `nautilus-python` package, which neither Fedora nor Ubuntu installs by default. DA Drive
    says so and names the package.
-6. **Dolphin:** the menu, as a service-menu file. Its entries show on every file, not only in
-   sync folders: Dolphin offers no way to limit them. They sit in one "DA Drive" submenu.
-7. **Dolphin status icons:** a compiled plugin against KDE's libraries. For a user-level
-   install it also needs a login script that changes where Qt looks for plugins. It would be
-   the first C++ in the build and has to be made reproducible. See decision 8.
+7. Other file managers can follow the same way.
 8. Small things from the comparison: an About page with the app's and the service's versions,
    the log folder and "copy diagnostics"; a change log for users.
 
@@ -303,7 +310,24 @@ and the helper stays small enough to read in one sitting.
 - **An open:** the helper asks the service; the engine downloads into a temporary file; it is
   checked whole (the signed digest, the blocks, the size limits, as for any download today);
   only then does it take the placeholder's place, and the open returns. A file that fails is
-  held as today and the reader gets an error. See decision 3.
+  held as today and the reader gets an error.
+- **Video is the one exception** (the owner, 2026-12-05): a video in a format that can be
+  played while it is incomplete is handed to the reader as it arrives, so it starts playing
+  at once.
+  - *Which files:* told from the start of the file, not from its name or the type the server
+    gives: Matroska and WebM, MPEG transport streams, and MP4 or MOV whose index is at the
+    front. An MP4 with its index at the end cannot be played before it is whole, and waits
+    like any other file.
+  - *What is checked before a byte is handed over:* Proton's code checks the signed list of
+    block hashes only at the end of a download. The Drive's listing gives each block's hash
+    beforehand, so the list can be checked against its signature first and each block
+    against the list as it arrives. If the trial bears that out, an early byte is as good as
+    a late one in everything but the whole-file digest. If it does not, this exception is
+    brought back to the owner before it is built.
+  - *When the whole-file check fails at the end:* the file is held and taken out of the
+    store, every later read fails, and DA Drive says that a program was given data from a
+    file that did not pass.
+  - Seeking ahead of what has arrived waits for it; the download is in order.
 - **Never waiting without a limit:** an open waits while data arrives. When nothing has
   arrived for a set time it fails with an error. A reader that gives up ends its download,
   unless another reader waits for the same file. Quitting DA Drive unmounts, and ends even if
@@ -353,32 +377,31 @@ document.
 5. **File managers:** the on-demand states (on the Drive only, on this computer, always kept)
    and the Keep and Free menu entries, added to Part 2's extensions.
 
-## Decisions for the owner
+## Decisions
 
-Each with what this plan assumes until told otherwise.
+Answered by the owner on 2026-12-05, unless marked as assumed.
 
-1. **Files on demand is an added way to use a folder; real files stay the default.** Assumed.
+1. **Files on demand is an added way to use a folder; real files stay the default.** Agreed.
 2. **Build it on Proton's engine (A), not as a second engine (B),** if the trial bears it
-   out. Assumed.
-3. **A file opens only once it is whole and checked.** The alternative lets a video start
-   playing while it downloads, at the price of handing a program data that has not been
-   checked against the signed digest. Assumed: whole and checked.
-4. **The helper is a small Rust program** (the other client's choice, and proven there). It
-   adds Rust code of DA Drive's own to the build, with pinned versions. It needs the
-   distribution's `fuse3`, which all four lab distributions install. Assumed.
-5. **Nothing is freed automatically at first:** Free up space by hand, and a refusal to
-   download when the disk would run low. Assumed.
-6. **Sharing is written in C# in DA Drive (B), links before people.** Assumed.
-7. **No sharing from inside an encrypted folder.** Assumed.
-8. **Dolphin gets menus now and status icons later, if at all.** The icons need a compiled
-   KDE plugin and a change to the user's login environment. CachyOS is a first target, so
-   this is the owner's call. Assumed: menus now, icons decided after Nemo and Files are done.
+   out. Assumed; not objected to.
+3. **A file opens only once it is whole and checked, except video in formats that can be
+   played while incomplete.** The owner's answer. How the exception is kept as safe as it can
+   be is under "How A would work".
+4. **The helper is a small Rust program**, needing the distribution's `fuse3`. Assumed.
+5. **Nothing is freed automatically at first:** Free up space by hand. Assumed.
+6. **Sharing is written in C# in DA Drive, links before people.** Assumed.
+7. **No sharing from inside an encrypted folder.** Agreed.
+8. **File managers: Nemo, then Dolphin with menus and status icons in the first round;**
+   the others can follow. The owner's answer.
 9. **A `.protondoc` file is opened from the Drive's own IDs, never from its content, and is
    read-only on disk.** Assumed.
-10. **The Test Drive** (the stand-in for trying DA Drive out, with no account and no secrets)
-    still runs without a keyring after today's change. Should it need one too?
-11. **Taking code from the other client** where it saves work (most likely parts of the
-    helper), with its MIT notice kept. Assumed allowed, as the owner said.
+10. **The Test Drive needs no keyring:** it has no secrets worth the name. The owner's
+    answer. (It is in the AppImage, chosen with `DADRIVE_BACKEND=test`, and keeps its files in
+    folders of its own, `dadrive-test`.)
+11. **Taking code from the other client** where it saves work, with its MIT notice kept.
+    Allowed by the owner on 2026-12-04.
+12. **"Have you kept your DA Drive code?"** before the first encrypted folder and at
+    sign-out: yes. Built on 2026-12-05.
 
 ## Out of scope
 
