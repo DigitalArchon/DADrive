@@ -90,6 +90,14 @@ internal sealed class RemovalBrake
     /// <summary>What the daily limit counts over.</summary>
     private static readonly TimeSpan Day = TimeSpan.FromDays(1);
 
+    /// <summary>
+    /// How long a removal let through is let through again unweighed when the engine asks for it again (it tries again
+    /// one that did not go through): long enough for its tries, not so long that what was put into a folder since goes
+    /// with it unweighed. Before, the yes stood for the day (third review, S45). After this it is weighed again, as it is
+    /// now, without counting itself twice.
+    /// </summary>
+    internal static readonly TimeSpan YesStandsFor = TimeSpan.FromHours(1);
+
     /// <summary>How long a held removal the engine no longer asks for is kept, in time the folder's engine was running.</summary>
     internal static readonly TimeSpan KeptFor = TimeSpan.FromDays(1);
 
@@ -182,9 +190,9 @@ internal sealed class RemovalBrake
     {
         PruneAdmitted(now);
 
-        if (_admitted.ContainsKey(key))
+        if (_admitted.TryGetValue(key, out var admitted) && now - admitted.At <= YesStandsFor)
         {
-            // Asked again (the engine retries): the answer stays yes.
+            // Asked again (the engine retries): the answer stays yes, for a while.
             return true;
         }
 
@@ -221,8 +229,9 @@ internal sealed class RemovalBrake
             return decided.Value;
         }
 
-        var recent = _admitted.Values.Where(a => a.At >= now - Options.Window).Sum(a => (long)a.Weight);
-        var today = _admitted.Values.Sum(a => (long)a.Weight);
+        // One let through before and weighed again now counts once, as it is now.
+        var recent = _admitted.Where(a => a.Key != key && a.Value.At >= now - Options.Window).Sum(a => (long)a.Value.Weight);
+        var today = _admitted.Where(a => a.Key != key).Sum(a => (long)a.Value.Weight);
         if (!IsEngaged && recent + weight <= Options.Threshold && today + weight <= Options.DailyLimit)
         {
             _admitted[key] = (now, weight);

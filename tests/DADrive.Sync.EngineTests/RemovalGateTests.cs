@@ -213,6 +213,26 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Empty(_gate.HeldMassRemovals);
     }
 
+    /// <summary>
+    /// Third review, S45: a removal let through stayed let through for the day, however much its folder had grown
+    /// meanwhile. The engine's tries of one that did not go through are let through again for an hour; after that it
+    /// is weighed again, as it is now, and counted once.
+    /// </summary>
+    [Fact]
+    public async Task A_removal_let_through_is_weighed_again_when_asked_for_much_later()
+    {
+        _gate.RecordWitnessedRemoval("folder-1");
+        Assert.Null(await RemoteFolder("folder-1", contents: 4));
+
+        _time.Advance(TimeSpan.FromMinutes(30));
+        Assert.Null(await RemoteFolder("folder-1", contents: 400));
+
+        // Much later, the same folder is asked for again, and by then holds far more: weighed, and held.
+        _time.Advance(TimeSpan.FromHours(2));
+        Assert.NotNull(await RemoteFolder("folder-1", contents: 400));
+        Assert.Single(_gate.HeldMassRemovals);
+    }
+
     [Fact]
     public async Task A_folder_counts_with_everything_in_it()
     {
