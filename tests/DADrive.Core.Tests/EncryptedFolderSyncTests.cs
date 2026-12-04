@@ -133,7 +133,9 @@ public abstract class EncryptedFolderSyncBase : IDisposable
 
     /// <summary>
     /// The same for a wait, where "not yet" is an answer: an item that is being replaced can be listed and then not be
-    /// there to read (the download finds it changed under it). Nothing then, and the wait looks again.
+    /// there to read (the download finds it changed under it), or be read between two of its changes, as neither (its
+    /// name then cannot be verified, seen once on the CachyOS machine). Nothing then, and the wait looks again: an
+    /// item that stays so never lets the wait end, and fails the test there.
     /// </summary>
     private protected static async Task<Dictionary<string, byte[]?>?> AsProtonSeesItOnceSettledAsync(IDriveBackend web, string folderId, string downloads)
     {
@@ -141,7 +143,7 @@ public abstract class EncryptedFolderSyncBase : IDisposable
         {
             return await AsProtonSeesItAsync(web, folderId, downloads);
         }
-        catch (Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
+        catch (Exception ex) when (ex is Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException or Backend.ProtonAccount.HeldItemException)
         {
             return null;
         }
