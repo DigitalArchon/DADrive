@@ -184,7 +184,7 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             await Task.Delay(20, Ct);
         }
 
-        await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), stuck.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
+        await WriteProcessFileAsync(ProcessIdentity.Of(stuck.Id)!);
         try
         {
             // Half a second before a service that will not stop is made to: this connection's own setting.
@@ -241,11 +241,16 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
     {
         Directory.CreateDirectory(_folder);
 
-        // The file names a process that is not the service: its ID was given to another since.
+        // The file names a process that is not the service: its ID was given to another since. Written as the service
+        // writes it, with the start time and program of the service that had the ID.
         using var other = Process.Start(new ProcessStartInfo("sleep", ["30"]) { UseShellExecute = false })!;
-        await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), other.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
+        var now = await BecameAsync(other, "sleep");
         try
         {
+            // Another start time: an earlier process with that ID. And the same start time with another program.
+            await WriteProcessFileAsync(now with { StartTime = "1" + now.StartTime, Program = "/opt/da/dadrive-daemon" });
+            await new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null }.QuitServiceAsync();
+            await WriteProcessFileAsync(now with { Program = "/opt/da/dadrive-daemon" });
             await new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null }.QuitServiceAsync();
 
             Assert.False(other.HasExited);
@@ -255,6 +260,124 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             other.Kill();
         }
     }
+
+    /// <summary>
+    /// The file of builds before this one held the ID alone, and the process was taken for the service when "daemon"
+    /// was anywhere in its command line, which other programs' are too. A stale file and an ID given to one of them:
+    /// Quit while not connected sent it SIGTERM, then SIGKILL. Such a file is not trusted now.
+    /// </summary>
+    [Fact]
+    public async Task Quit_does_not_end_a_process_named_by_a_file_of_the_old_form()
+    {
+        Directory.CreateDirectory(_folder);
+        using var other = Process.Start(new ProcessStartInfo("bash", ["-c", "exec -a 'gnome-keyring-daemon --daemonize' sleep 30"]) { UseShellExecute = false })!;
+        var became = Stopwatch.StartNew();
+        while (!File.ReadAllText($"/proc/{other.Id}/cmdline").StartsWith("gnome-keyring-daemon", StringComparison.Ordinal))
+        {
+            Assert.True(became.Elapsed < TimeSpan.FromSeconds(20), "the stand-in did not start");
+            await Task.Delay(20, Ct);
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(_folder, "daemon.pid"), other.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Ct);
+        try
+        {
+            await new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null, KillAfter = TimeSpan.FromMilliseconds(200) }.QuitServiceAsync();
+
+            Assert.False(EndedInTheKernel(other.Id), "a process named by an old file was ended");
+        }
+        finally
+        {
+            other.Kill();
+        }
+    }
+
+    /// <summary>
+    /// Quit within a second or two of the app's start, while the service it started has not said where it is yet: the
+    /// app went, and the service finished starting and synced, after a dialog that said syncing stops. The app now stops
+    /// waiting for it at once and leaves it word to stop, which the service reads once its ID is written.
+    /// </summary>
+    [Fact]
+    public async Task Quit_while_a_service_it_started_is_starting_leaves_it_word_to_stop_and_waits_no_longer()
+    {
+        Directory.CreateDirectory(_folder);
+        var started = Path.Combine(_folder, "started");
+
+        // An earlier quit's word: taken back before the service is started.
+        var word = Path.Combine(_folder, ServiceProcessFile.QuitWhileStartingName);
+        await File.WriteAllTextAsync(word, string.Empty, Ct);
+
+        // The stand-in for the program notes that it was started (and whether the old word was still there), and never
+        // opens the socket.
+        var connection = new ServiceConnection(SocketPath, new DaemonCommand("bash", ["-c", $"[ -e '{word}' ] && echo stale >> '{started}'; echo started >> '{started}'"]), onUiThread: Inline) { RetryAfter = null };
+        var connecting = connection.ConnectAsync();
+        var waited = Stopwatch.StartNew();
+        while (!File.Exists(started))
+        {
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(15), "the service was not started");
+            await Task.Delay(20, Ct);
+        }
+
+        Assert.Equal(["started"], await File.ReadAllLinesAsync(started, Ct));
+
+        var quitting = Stopwatch.StartNew();
+        await connection.QuitServiceAsync();
+        await connecting.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.True(quitting.Elapsed < TimeSpan.FromSeconds(5), $"Quit and the start took {quitting.Elapsed}");
+
+        // The word is there for the service, fresh: it reads it as it starts, and stops.
+        Assert.True(ServiceProcessFile.QuitWhileStarting(_folder, DateTime.UtcNow));
+        Assert.False(File.Exists(word));
+
+        // Nothing more is started, or connected to, as the app goes.
+        await connection.ConnectAsync();
+        Assert.Equal(["started"], await File.ReadAllLinesAsync(started, Ct));
+    }
+
+    [Fact]
+    public async Task The_service_heeds_a_word_to_stop_only_while_it_is_fresh_and_takes_it_as_it_reads_it()
+    {
+        Directory.CreateDirectory(_folder);
+        var word = Path.Combine(_folder, ServiceProcessFile.QuitWhileStartingName);
+        Assert.False(ServiceProcessFile.QuitWhileStarting(_folder, DateTime.UtcNow));
+
+        ServiceProcessFile.AskStartingToQuit(_folder);
+        Assert.True(ServiceProcessFile.QuitWhileStarting(_folder, DateTime.UtcNow));
+        Assert.False(ServiceProcessFile.QuitWhileStarting(_folder, DateTime.UtcNow));
+
+        // Left by a quit long ago, when no service came: a start now is not stopped by it.
+        ServiceProcessFile.AskStartingToQuit(_folder);
+        File.SetLastWriteTimeUtc(word, DateTime.UtcNow - ServiceProcessFile.QuitWhileStartingHolds - TimeSpan.FromSeconds(1));
+        Assert.False(ServiceProcessFile.QuitWhileStarting(_folder, DateTime.UtcNow));
+        Assert.False(File.Exists(word));
+
+        // The service's own file: whole, and naming this process.
+        var file = Path.Combine(_folder, ServiceProcessFile.Name);
+        Assert.True(ServiceProcessFile.WriteOwn(file));
+        Assert.Equal(Environment.ProcessId, ServiceProcessFile.Read(file)?.Pid);
+        await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The process once it runs the program named (just started, it is a copy of this one for a moment): on a busy
+    /// machine that takes longer than any fixed wait.
+    /// </summary>
+    private static async Task<ProcessIdentity> BecameAsync(Process process, string program)
+    {
+        var became = Stopwatch.StartNew();
+        while (true)
+        {
+            if (ProcessIdentity.Of(process.Id) is { } now && now.Program == program)
+            {
+                return now;
+            }
+
+            Assert.True(became.Elapsed < TimeSpan.FromSeconds(20), $"{program} did not start");
+            await Task.Delay(20, Ct);
+        }
+    }
+
+    private Task WriteProcessFileAsync(ProcessIdentity process) =>
+        File.WriteAllTextAsync(Path.Combine(_folder, ServiceProcessFile.Name), $"{process.Pid}\n{process.StartTime}\n{process.Program}\n", Ct);
 
     [Fact]
     public async Task A_service_of_another_build_is_asked_to_quit_and_one_of_the_apps_build_takes_its_place()

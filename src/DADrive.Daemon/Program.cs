@@ -36,8 +36,19 @@ if (instance is null)
     return 0;
 }
 
-// Before anything that can take long (the keyring): Quit in the app can then end this even before it answers.
-File.WriteAllText(paths.ProcessIdFile, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+// Before anything that can take long (the keyring): Quit in the app can then end this even before it answers. With the
+// start time and the program, so that a process given this ID after this one is gone is never taken for it.
+ServiceProcessFile.WriteOwn(paths.ProcessIdFile);
+
+// The app quit while this was starting, and found no ID to end yet: it left word to stop. Read only after the file
+// above is in place, so that a word left after this look finds the ID instead.
+if (ServiceProcessFile.QuitWhileStarting(paths.RuntimeDirectory, DateTime.UtcNow))
+{
+    Console.Error.WriteLine("dadrive-daemon: the app quit while the sync service was starting");
+    File.Delete(paths.ProcessIdFile);
+
+    return 0;
+}
 
 // The detailed log (Settings) goes to a file of its own, deleted when it is turned off.
 using var log = new FileLoggerProvider(Path.Combine(paths.LogDirectory, "daemon.log"), Path.Combine(paths.LogDirectory, "daemon-detailed.log"));
