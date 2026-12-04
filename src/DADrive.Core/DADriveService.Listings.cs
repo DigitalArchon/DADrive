@@ -84,6 +84,26 @@ public sealed partial class DADriveService
     }
 
     /// <summary>The items read since <paramref name="from"/> (at most a page), and whether that is all.</summary>
+    /// <summary>
+    /// A Drive item as the app is given it. One place for both ways the app lists a folder (in pages, as the Drive
+    /// page does, and whole): the mark for a Proton Doc or Sheet was made in the one the Drive page does not use, so
+    /// the page never offered to open one.
+    /// </summary>
+    private DriveItemInfo InfoOf(DriveItem item, bool inTrash = false) => new(
+        item.Id,
+        item.ParentId,
+        item.Name,
+        item.IsFolder,
+        item.Size,
+        item.ModifiedUtc,
+        item.Held,
+        !inTrash && item.IsFolder && IsEncryptedFolderOnDrive(item.Id),
+        item.NotEncrypted,
+        item.ContentNotOurs,
+        item.TrashedUtc,
+        item.Location,
+        item.Held ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder));
+
     public ListingPage ListingPage(int listingId, int from)
     {
         Listing listing;
@@ -200,8 +220,7 @@ public sealed partial class DADriveService
         var token = listing.Cancel.Token;
         var what = inTrash ? "the trash's" : "this folder's";
 
-        DriveItemInfo ToInfo(DriveItem item) =>
-            new(item.Id, item.ParentId, item.Name, item.IsFolder, item.Size, item.ModifiedUtc, item.Held, !inTrash && item.IsFolder && IsEncryptedFolderOnDrive(item.Id), item.NotEncrypted, item.ContentNotOurs, item.TrashedUtc, item.Location);
+        DriveItemInfo ToInfo(DriveItem item) => InfoOf(item, inTrash);
 
         // The top of the Drive is read whole first, then its folders are asked about, then it is given out: which of
         // them are encrypted folders is marked from the start. (It is short: the folders a Drive has at its top.)

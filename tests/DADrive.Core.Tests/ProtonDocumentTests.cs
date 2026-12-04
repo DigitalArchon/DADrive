@@ -111,6 +111,17 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal(address, await service.DocumentAddressAsync(doc.Id, Ct));
         Assert.Contains("type=sheet&", await service.DocumentAddressOfPathAsync(sheetPlaceholder, Ct), StringComparison.Ordinal);
 
+        // The Drive page lists a folder in pages, and that listing marks each document as what it is: the mark is
+        // what makes the page offer "Open in browser". (It was made only in the other way of listing, which the page
+        // does not use: the button was never there.)
+        var paged = service.StartListing(remote);
+        await Drive.WaitUntilAsync(() => service.ListingPage(paged, 0).Done, "the folder listed in pages");
+        var page = service.ListingPage(paged, 0).Items;
+        Assert.Equal("sheet", page.Single(i => i.Name == "Budget.protonsheet").Document);
+        Assert.Equal("doc", page.Single(i => i.Name.EndsWith(".protondoc", StringComparison.Ordinal) && i.Id == doc.Id).Document);
+        Assert.All(page.Where(i => i.Name.EndsWith(".txt", StringComparison.Ordinal)), i => Assert.Null(i.Document));
+        Assert.Equal("doc", (await service.ListDriveAsync(remote, Ct)).Single(i => i.Id == doc.Id).Document);
+
         // The folder downloaded from the Drive page: each document comes as its placeholder (the line, read-only),
         // not as an ordinary empty file, and the download is whole.
         var downloads = Directory.CreateDirectory(Drive.Folder.Combine("Downloads")).FullName;

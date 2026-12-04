@@ -137,6 +137,14 @@ Drive, and the app says so. **Cancel** closes the wizard at any step, also after
 syncing** while the folder is still being set up: the folder is then not added (or is taken
 off the list again), and nothing is synced. Some details:
 
+- **Two sync folders never share files.** A folder that is a sync folder already, lies in
+  one, or holds one is refused, and so is one of DA Drive's own folders (its settings,
+  records and log). That is checked by what the folders are, not only by how their paths are
+  written, so a path that leads to the same place through a link is refused as well.
+  **One case is not caught: a bind mount.** If you have mounted a folder from inside a sync
+  folder at a second place (`mount --bind`), DA Drive cannot tell that the second place is
+  the same folder. Do not add it: two sync folders would then sync the same files, and what
+  one removes the other takes for a removal of yours.
 - **Pause**, **Remove** and signing out stop a folder at once, also while it is still at the
   comparison before its first sync: the comparison ends, nothing more is asked of the Drive
   for it, and no syncing starts. Resumed, it is compared from where it had got to.

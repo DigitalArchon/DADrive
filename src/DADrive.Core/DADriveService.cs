@@ -1635,7 +1635,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         return items
             .OrderByDescending(i => i.IsFolder)
             .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held, i.IsFolder && IsEncryptedFolderOnDrive(i.Id), i.NotEncrypted, i.ContentNotOurs, Document: ProtonDocuments.LooksLike(i.Name, i.Size, i.IsFolder)))
+            .Select(i => InfoOf(i))
             .ToList();
     }
 
