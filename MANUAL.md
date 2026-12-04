@@ -64,7 +64,10 @@ without being asked; it is where trust in the server matters most.
   unlocked, brings everything back. **Start afresh on this computer…** is for a keyring that
   is gone: after a second question, what was kept is set aside (the folder `vault` in DA
   Drive's data folder is renamed, not deleted), and you sign in again and paste your DA
-  Drive code again. Your files and your list of sync folders are not touched.
+  Drive code again. The new key goes into the keyring under a name of its own, so the old
+  key, should it turn up after all, still opens what was set aside. DA Drive's record of
+  your sync folders' content is set aside too: Restore has nothing to go on for a file
+  damaged before. Your files and your list of sync folders are not touched.
 - Sync folders on **ext4 or btrfs**. DA Drive refuses folders on other file systems: it
   relies on file IDs and change notifications that it has tested on these two.
 - It is built and tested for Linux Mint and CachyOS first.
