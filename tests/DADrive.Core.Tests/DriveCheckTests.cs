@@ -138,6 +138,31 @@ public sealed class DriveCheckTests : IDisposable
     }
 
     [Fact]
+    [Trait("Attack", "H19")]
+    public async Task One_folder_with_more_items_than_are_checked_in_one_ends_the_check_and_says_where()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = service.DriveRoot();
+        var endless = await service.CreateDriveFolderAsync(root, "Endless", Ct);
+        using var serverKey = ServerCrypto.NewKey(FakeProton.Email);
+        for (var i = 0; i < 30; i++)
+        {
+            ServerCrypto.PlantFolder(Server, endless, $"Planted {i}", serverKey, FakeProton.Email, out var plantedKey);
+            plantedKey.Dispose();
+        }
+
+        // Thirty stand for a server sending one folder's items without end (unreadable ones need no signature): the
+        // cap was looked at between folders only, and the check went on reading, its lists growing, while items came.
+        // (This service's own cap; the real one is a million.)
+        service.DriveCheckMostInOneFolder = 20;
+        service.StartDriveCheck();
+        await _drive.WaitUntilAsync(() => service.GetState().DriveCheck is { Running: false }, "the check ended");
+
+        var check = service.GetState().DriveCheck!;
+        Assert.Equal("Stopped after 1 folder: a folder on the Drive holds more items than DA Drive checks in one (My files/Endless). What was read so far was checked.", check.Problem);
+    }
+
+    [Fact]
     public async Task However_many_items_are_held_the_state_lists_the_first_hundred_and_says_how_many_there_are()
     {
         await using var service = await _drive.StartServiceAsync();

@@ -108,6 +108,22 @@ public sealed partial class DADriveService
 
     private const int DriveCheckLongestPath = 32_768;
 
+    /// <summary>
+    /// The most items one folder is read for, and the most held items whose place is kept: far beyond any real folder.
+    /// The cap on folders is looked at between folders only, and a server that sends one folder's items without end
+    /// (unreadable ones need no signature) kept the check reading, and its lists growing, as long as they came.
+    /// </summary>
+    internal int DriveCheckMostInOneFolder { get; set; } = 1_000_000;
+
+    private const int DriveCheckMostHeldPlaces = 100_000;
+
+    private static string FoldersSaid(int folders) => folders == 1 ? "1 folder" : $"{folders:N0} folders";
+
+    /// <summary>A folder holds more items than the check reads in one folder: the check stops there.</summary>
+    private sealed class DriveCheckFolderTooLargeException : Exception
+    {
+    }
+
     private async Task RunDriveCheckAsync(IDriveBrowser browser, string root, CancellationTokenSource check)
     {
         var folders = 0;
@@ -130,7 +146,7 @@ public sealed partial class DADriveService
                     if (folders >= DriveCheckMostFolders || queue.Count > DriveCheckMostFolders || folder.Path.Length > DriveCheckLongestPath)
                     {
                         _logger.LogWarning("The check of the Drive stopped: more folders, or deeper ones, than are checked in one go");
-                        problem = $"Stopped after {folders:N0} folders: the Drive holds more folders, or deeper ones, than DA Drive checks in one go. What was read so far was checked.";
+                        problem = $"Stopped after {FoldersSaid(folders)}: the Drive holds more folders, or deeper ones, than DA Drive checks in one go. What was read so far was checked.";
 
                         return;
                     }
@@ -140,6 +156,13 @@ public sealed partial class DADriveService
                         await ReadFolderAsync(folder).ConfigureAwait(false);
                         folders++;
                         ReportNowAndThen();
+                    }
+                    catch (DriveCheckFolderTooLargeException)
+                    {
+                        _logger.LogWarning("The check of the Drive stopped: one folder holds more items than are checked in one go");
+                        problem = $"Stopped after {FoldersSaid(folders)}: a folder on the Drive holds more items than DA Drive checks in one ({folder.Path}). What was read so far was checked.";
+
+                        return;
                     }
                     catch (FileSystemClientException<string> ex) when (folder.Id == root && ex.InnerException is CryptographicException cause)
                     {
@@ -234,6 +257,11 @@ public sealed partial class DADriveService
                     var child = enumerator.Current;
                     counted++;
                     items++;
+                    if (counted > DriveCheckMostInOneFolder)
+                    {
+                        throw new DriveCheckFolderTooLargeException();
+                    }
+
                     if (child.Held)
                     {
                         held.Add((child.Id, child.IsFolder));
@@ -268,6 +296,12 @@ public sealed partial class DADriveService
                 {
                     foreach (var (id, isFolder) in held)
                     {
+                        if (_heldPlaces.Count >= DriveCheckMostHeldPlaces && !_heldPlaces.ContainsKey(id))
+                        {
+                            // Where it is goes unsaid past this many: the item is held all the same.
+                            break;
+                        }
+
                         _heldPlaces[id] = (folder.Path, isFolder);
                     }
                 }
