@@ -62,6 +62,7 @@ public sealed class App : Application
         };
 
         var model = new MainWindowViewModel(service, () => desktop.Shutdown());
+        _ = model.Settings.KeepDocumentTypesCurrentAsync();
         MainWindow? window = null;
 
         void Open()
@@ -166,7 +167,7 @@ public sealed class App : Application
     private Tray? _tray;
 
     /// <summary>Where the service listens; the same rule as the service uses.</summary>
-    private static string SocketPath()
+    internal static string SocketPath()
     {
         var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         if (string.IsNullOrEmpty(runtime) || !Path.IsPathRooted(runtime))

@@ -50,6 +50,79 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             TaskScheduler.Default);
     }
 
+    private bool _settingDocumentTypes;
+
+    /// <summary>What registers the two file types with the desktop; a test gives one that writes somewhere of its own.</summary>
+    internal DocumentFileTypes DocumentTypes
+    {
+        get;
+        set
+        {
+            field = value;
+            _settingDocumentTypes = true;
+            OpensDocuments = value.IsOn;
+            _settingDocumentTypes = false;
+        }
+    } = new(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable));
+
+    /// <summary>
+    /// Whether a Proton Doc or Sheet's file in a sync folder opens in the browser when it is opened in the file
+    /// manager. The app's own setting, applied at once: two small files in the user's data folder.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool OpensDocuments { get; set; } = new DocumentFileTypes(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable)).IsOn;
+
+    partial void OnOpensDocumentsChanged(bool value)
+    {
+        if (_settingDocumentTypes)
+        {
+            return;
+        }
+
+        var types = DocumentTypes;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        DocumentTypesSettled = Task.Run(() => types.Set(program, value)).ContinueWith(
+            done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (done.IsFaulted)
+                {
+                    _settingDocumentTypes = true;
+                    OpensDocuments = !value;
+                    _settingDocumentTypes = false;
+                    Report("That could not be changed: DA Drive could not write to your data folder (" + types.HandlerFile + ").");
+                }
+                else if (done.Result.Count > 0 && value)
+                {
+                    Report("Done. Your desktop takes it up when you next log in: its tool for that (" + string.Join(", ", done.Result) + ") could not be run now.");
+                }
+            }),
+            TaskScheduler.Default);
+    }
+
+    /// <summary>The last change of <see cref="OpensDocuments"/> under way: a test waits for it.</summary>
+    internal Task DocumentTypesSettled { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// At start: if the file types are on and the entry runs another program than this one (the AppImage was moved or
+    /// replaced under another name), it is written again. Off the window's thread, and nothing is said if it fails:
+    /// the switch in Settings does the same on the user's word.
+    /// </summary>
+    public Task KeepDocumentTypesCurrentAsync() => Task.Run(() =>
+    {
+        try
+        {
+            var types = DocumentTypes;
+            var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+            if (program is not null && types.IsOn && !types.PointsAt(program))
+            {
+                types.Set(program, on: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    });
+
     public override string Icon => "SettingsIcon";
 
     [ObservableProperty]

@@ -30,6 +30,17 @@
         </Border>
 
         <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="4">
+              <TextBlock Classes="h2" Text="Open Proton Docs and Sheets in the browser" />
+              <TextBlock Classes="wrap muted"
+                         Text="A Proton Doc or Sheet shows in a sync folder as an empty file ending in .protondoc or .protonsheet. With this on, opening such a file in your file manager opens the document in your browser. It adds two small files to your own data folder and nothing else; turning it off removes them. With the AppImage, keep the file where it is: this points at it." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding OpensDocuments}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+          </Grid>
+        </Border>
+
+        <Border Classes="card">
           <StackPanel Spacing="12">
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Spacing="4">

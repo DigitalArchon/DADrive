@@ -49,6 +49,22 @@ with people.
 
 ## Part 1: Proton Docs and Sheets
 
+**Status: built on 2026-12-05, against the stand-in server; not yet tried with a real
+document.** What the trial of step 1 showed, on the stand-in server with DA Drive as it was:
+
+- Text written into a placeholder **was uploaded onto the document** as a new version.
+- **Renaming a placeholder sent the Drive "unknown type"** with the new name (the type is
+  worked out from the name, and no name gives a document's type), after which the item was
+  no longer a document. Proton's Windows app may be spared this by Windows knowing the
+  ending; on Linux nothing does.
+
+Both are closed by patch 20 to Proton's code. Built besides: the read-only placeholder, the
+Drive page's "Open in browser", `dadrive open <file>`, and the switch in Settings that
+registers the two file types. Left for a real account (the owner makes a Doc and a Sheet in
+the web app on the test account): that the address opens the right document, what Proton's
+server says to the rename, and what the desktop does with the placeholder on each lab
+machine once the build is on them.
+
 ### What happens today
 
 Read from the code, not yet tried: on the Drive a Doc or Sheet is a file with no content and

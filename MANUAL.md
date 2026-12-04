@@ -341,6 +341,42 @@ come, and the reading can be stopped.
 - What is in the trash, and when it went there, is Proton's word. Names are read and checked
   as everywhere else.
 
+### Proton Docs and Sheets
+
+A Proton Doc or Sheet is not a file with content: on your Drive it is an empty item of a type
+of its own, and the document itself is kept by Proton's Docs service and opens in the browser.
+
+- **On the Drive page** it says "Proton Doc" or "Proton Sheet" where a file's size would be.
+  Select it and choose **Open in browser**. There is nothing of it to download.
+- **In a sync folder** it is an empty file whose name ends in `.protondoc` or `.protonsheet`
+  (Proton's own apps name it so). It is a placeholder: it is made read-only, and **nothing
+  written into it is ever uploaded onto the document**. If a program writes into it all the
+  same, the upload is refused and listed under Activity; empty the file again and it is as it
+  was. Renaming or moving the placeholder renames or moves the document, and removing it
+  moves the document to Proton's trash, as for any file.
+- **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
+  browser**, registers the two file types for your user (two small files in
+  `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs
+  `dadrive open <file>`, which asks the running DA Drive which document the file stands for
+  and opens it. DA Drive must be running, and the file must be in a sync folder that is
+  syncing.
+- **What decides which page opens** is never the file. The sync engine says which item of
+  your Drive the file is, your Drive says whether that item is a Doc or Sheet, and the
+  address is put together from the Drive's IDs for it:
+  `https://docs.proton.me/doc?type=…&mode=open&volumeId=…&linkId=…`. A file with one of the
+  two endings that came from anywhere else (an email, a download), or a copy you made of a
+  placeholder, opens nothing, whatever is in it. The address goes to the browser through the
+  desktop portal where there is one, as the sign-in page does.
+- In an **encrypted folder** a Doc made in Proton's web app is an item DA Drive did not make
+  for the folder: it is shown on the Drive page and not synced, like anything else put there
+  on the web.
+
+**Not yet tried with a real document.** All of this has run against the stand-in for Proton's
+servers only, where a document is an empty item with the type. Whether Proton's servers would
+have taken content, or a new type, for a document is not known; DA Drive no longer sends
+either. That the browser opens the right document from the address above is still to be
+seen on a real account.
+
 ### Checking your Drive
 
 The Account page has **Check my Drive**. It reads every file and folder on your Drive the way
@@ -1059,8 +1095,10 @@ Drive's early days that were never signed (names before 2021, folder hash keys b
 account shows none, and neither did either of the accounts DA Drive was tested on, once DA
 Drive accepted folders signed the way Proton's older apps signed them.
 
-Other things not built yet: thumbnails, sharing, the Drive-copy check and the settings for
-the corruption check.
+Other things not built yet: thumbnails, sharing, file-manager integration, a drive with files
+on demand (these three are planned in
+[docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
+check and the settings for the corruption check.
 
 ## What no client can fix
 

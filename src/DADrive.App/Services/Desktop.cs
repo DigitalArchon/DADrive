@@ -18,20 +18,20 @@ public static class Desktop
     /// can read while the browser starts. Without a portal, xdg-open is used all the same. Never waits: the portal is
     /// asked off the window's thread, and given a few seconds.
     /// </summary>
-    public static void OpenPrivately(string url)
+    public static void OpenPrivately(string url) => _ = OpenPrivatelyAsync(url);
+
+    /// <summary>The same, for a caller that ends once the page is on its way (a command, which has nothing to stay for).</summary>
+    public static Task OpenPrivatelyAsync(string url) => Task.Run(async () =>
     {
-        _ = Task.Run(async () =>
+        try
         {
-            try
-            {
-                await OpenThroughPortalAsync(url).WaitAsync(PortalLimit).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                Open(url);
-            }
-        });
-    }
+            await OpenThroughPortalAsync(url).WaitAsync(PortalLimit).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            Open(url);
+        }
+    });
 
     private static async Task OpenThroughPortalAsync(string url)
     {

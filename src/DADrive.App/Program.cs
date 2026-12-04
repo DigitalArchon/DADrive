@@ -14,6 +14,12 @@ if (args is [DecryptCommand.Name, ..])
     return DecryptCommand.Run(args[1..]);
 }
 
+// "dadrive open <file>": opens the Proton Doc or Sheet a placeholder file stands for, without the window.
+if (args is [OpenCommand.Name, ..])
+{
+    return OpenCommand.Run(args[1..]);
+}
+
 // The window needs a desktop session. Without one (a plain SSH login, a service started before the desktop) there is
 // nothing to show it on: said in a line, instead of the stack trace the window toolkit ends with.
 const string NoDesktop = "DA Drive's window needs a desktop session, and none was found. Start it from the desktop's menu, or from a terminal inside the desktop session.";
