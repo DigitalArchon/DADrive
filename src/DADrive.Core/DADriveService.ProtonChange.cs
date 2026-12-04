@@ -152,16 +152,14 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>What is said of the hold, for the account's problem; called under the lock.</summary>
-    private string? ProtonChangeProblem() => _protonChange switch
-    {
-        null => null,
-        { SyncAnyway: true } => "Proton has changed something this version of DA Drive cannot follow, and you chose to sync on with it. Update DA Drive as soon as an update is out.",
-        { Kind: ProtonChangeKind.NewEncryption } =>
-            "Proton's Drive has started using a new kind of encryption that this version of DA Drive does not know, so syncing has stopped on this computer to keep your files safe. Nothing here was changed. Update DA Drive; syncing starts again by itself after the update.",
-        _ =>
-            "Proton says this version of DA Drive needs updating, so syncing has stopped on this computer to keep your files safe. Nothing here was changed. Update DA Drive; syncing starts again by itself after the update.",
-    };
+    /// <summary>
+    /// What is said of the hold among the account's problems; called under the lock. While syncing waits the app says it
+    /// in a banner of its own (from <see cref="ServiceState.ProtonChange"/>), with the way on; once the user chose to sync
+    /// on, it is a reminder here.
+    /// </summary>
+    private string? ProtonChangeProblem() => _protonChange is { SyncAnyway: true }
+        ? "Proton has changed something this version of DA Drive cannot follow, and you chose to sync on with it. Update DA Drive as soon as an update is out."
+        : null;
 
     /// <summary>The hold as the app shows it; called under the lock.</summary>
     private ProtonChangeInfo? DescribeProtonChange() =>

@@ -115,10 +115,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly IServiceClient _service;
     private readonly Action _exitApp;
 
-    public MainWindowViewModel(IServiceClient service, Action exitApp)
+    /// <param name="notify">Puts a notice on the desktop (summary, body); null for none (tests: never the real session bus).</param>
+    public MainWindowViewModel(IServiceClient service, Action exitApp, Func<string, string, Task>? notify = null)
     {
         _service = service;
         _exitApp = exitApp;
+        _notify = notify;
 
         Welcome = new WelcomeViewModel(service, ShowMessage);
         Overview = new OverviewViewModel(service, ShowMessage, page => SelectedPage = page);
@@ -463,9 +465,41 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         UpdateBanners(state);
     }
 
+    private readonly Func<string, string, Task>? _notify;
+
+    /// <summary>Whether the desktop was told, in this run, that syncing stopped for a change of Proton's.</summary>
+    private bool _protonChangeNotified;
+
+    /// <summary>Said in a banner and on the desktop: syncing stopped for a change of Proton's this build cannot follow.</summary>
+    internal static (string Message, string Detail) ProtonChangeWords(ProtonChangeInfo change) => (
+        change.Kind == "NewEncryption"
+            ? "Proton's Drive has started using a new kind of encryption. Update DA Drive."
+            : "Proton says this version of DA Drive needs updating.",
+        $"Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated; the Drive page still works. What was seen: {change.What}.");
+
     private void UpdateBanners(ServiceState state)
     {
         var wanted = new List<(string Key, string Message, string Detail, BannerAction? Primary, BannerAction? Secondary)>();
+
+        // First of all: until DA Drive is updated, nothing else that syncing would do matters much.
+        if (state.ProtonChange is { SyncAnyway: false } change)
+        {
+            var (message, detail) = ProtonChangeWords(change);
+            wanted.Add((
+                "proton-change",
+                message,
+                detail,
+                null,
+                new BannerAction(
+                    "Sync anyway",
+                    () => CallAsync(Methods.SyncDespiteProtonChange),
+                    "Sync with this version all the same, until DA Drive is updated? Only if you are sure this is a false alarm: what this version does with items it cannot read was never tried.")));
+            if (!_protonChangeNotified && _notify is not null)
+            {
+                _protonChangeNotified = true;
+                _ = _notify("DA Drive: " + message, "Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated.");
+            }
+        }
 
         // One banner each for the first few; the rest are counted in one more, so that they cannot fill the window.
         const int FolderBanners = 5;

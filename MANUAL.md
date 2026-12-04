@@ -1288,10 +1288,11 @@ older Drive library "will not interoperate" once the new model is in use. DA Dri
 every answer from Proton for signs of it: an item whose key is in the new model's form, a
 folder that holds items of both models, a field that names a newer crypto version, Proton's
 answer that this app must be updated, and the headers in which Proton asks for a newer Drive
-library. When it sees one, syncing stops on this computer, nothing here is changed, and the
-Overview says to update DA Drive (the Drive page keeps working). This lasts across restarts
-until DA Drive is updated; the updated build looks for itself. If you are sure it is a false
-alarm, **Sync anyway** goes on with this build until the next update. The signs are taken
+library. When it sees one, syncing stops on this computer, nothing here is changed, a
+banner at the top of the window says to update DA Drive, and the desktop shows a notice (the
+Drive page keeps working). This lasts across restarts until DA Drive is updated; the updated
+build looks for itself. If you are sure it is a false alarm, **Sync anyway** on the banner
+goes on with this build until the next update. The signs are taken
 from Proton's published code as of December 2026; what the change will really look like is
 not known yet, so an item DA Drive cannot read may still show up first as a held item
 (see [Held items](#held-items)): many of them at once are a reason to stop and update.

@@ -95,7 +95,7 @@ public sealed class ProtonChangeTests : IDisposable
             await _drive.WaitUntilAsync(() => service.GetState().ProtonChange is not null, "the change seen");
             var state = service.GetState();
             Assert.Equal(("NewEncryption", false), (state.ProtonChange!.Kind, state.ProtonChange.SyncAnyway));
-            Assert.Contains("new kind of encryption that this version of DA Drive does not know", state.Problem, StringComparison.Ordinal);
+            Assert.Contains("a key in a form this build does not know", state.ProtonChange.What, StringComparison.Ordinal);
             Assert.Equal(OverallStatus.NeedsAttention, state.Status);
             await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Paused, "syncing stopped");
 
@@ -151,8 +151,8 @@ public sealed class ProtonChangeTests : IDisposable
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "a change to send");
 
         await _drive.WaitUntilAsync(() => service.GetState().ProtonChange is { Kind: "UpdateRequired" }, "the change seen");
-        Assert.Contains("Proton says this version of DA Drive needs updating", service.GetState().Problem, StringComparison.Ordinal);
-        Assert.DoesNotContain("no longer supported", service.GetState().Problem, StringComparison.Ordinal);
+        Assert.Equal("Proton answered that this app must be updated (code 5003)", service.GetState().ProtonChange!.What);
+        Assert.Equal(OverallStatus.NeedsAttention, service.GetState().Status);
         await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Paused, "syncing stopped");
     }
 }

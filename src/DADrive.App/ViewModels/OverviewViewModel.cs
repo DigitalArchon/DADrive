@@ -130,6 +130,7 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             OverallStatus.UpToDate => ("Everything is up to date", "CheckIcon"),
             OverallStatus.Syncing => (leftText is null ? "Syncing…" : $"Syncing: {leftText}", "SyncIcon"),
             OverallStatus.Paused => ("Syncing is paused", "PauseIcon"),
+            OverallStatus.NeedsAttention when state.ProtonChange is { SyncAnyway: false } => ("Update DA Drive: syncing has stopped", "WarningIcon"),
             OverallStatus.NeedsAttention => ("Something needs your attention", "WarningIcon"),
             OverallStatus.Offline => ("Offline: changes will sync when the connection is back", "WarningIcon"),
             _ => ("Syncing has run into a problem", "WarningIcon"),
@@ -138,6 +139,7 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
         Detail = state.Status switch
         {
             OverallStatus.NotSyncing => "Add a folder to keep it in sync with your Drive.",
+            OverallStatus.NeedsAttention when state.ProtonChange is { SyncAnyway: false } change => MainWindowViewModel.ProtonChangeWords(change).Message + " Syncing has stopped on this computer, and nothing here was changed; see above.",
             OverallStatus.NeedsAttention when missing > 0 => "A sync folder is missing or has been replaced. See Folders.",
             OverallStatus.NeedsAttention when state.HeldFolderRemovals.Count + state.HeldMassRemovals.Count > 0 => "Sync is holding back changes until you say so; see above.",
             OverallStatus.NeedsAttention when state.DamagedFiles is { Count: > 0 } => "A file is damaged on this computer; see above.",

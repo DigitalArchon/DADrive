@@ -300,6 +300,45 @@ public sealed class ScreenTests
         Assert.Equal((Methods.ConfirmFolderRemoval, (object?)new RemoteIdRequest("taxes")), service.Calls[^1]);
     });
 
+    /// <summary>
+    /// Proton changed something this build cannot follow (its encryption, above all): the service stopped syncing. The
+    /// window says so first of all, the desktop is told once, and "Sync anyway" is asked about before it is sent.
+    /// </summary>
+    [Fact]
+    public Task A_change_of_Protons_says_update_and_sync_anyway_is_asked_first() => Headless.RunAsync(async () =>
+    {
+        var state = FakeService.NeedsAttention() with
+        {
+            ProtonChange = new ProtonChangeInfo("NewEncryption", "an item on the Drive has a key in a form this build does not know", DateTime.UtcNow, false),
+        };
+        var service = new FakeService { State = state };
+        var notices = new List<string>();
+        var (window, model) = Headless.Open(service, notify: (summary, _) =>
+        {
+            notices.Add(summary);
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal("Proton's Drive has started using a new kind of encryption. Update DA Drive.", model.Banners[0].Message);
+        Assert.Contains("an item on the Drive has a key in a form this build does not know", model.Banners[0].Detail);
+        Assert.Equal("Update DA Drive: syncing has stopped", model.Overview.Headline);
+        Assert.Equal("Proton's Drive has started using a new kind of encryption. Update DA Drive. Syncing has stopped on this computer, and nothing here was changed; see above.", model.Overview.Detail);
+        Assert.Equal(["DA Drive: Proton's Drive has started using a new kind of encryption. Update DA Drive."], notices);
+        Headless.Screenshot(window, "04c-proton-change");
+
+        // A new state of the same: the desktop is not told again.
+        service.Set(state with { Reminder = null });
+        Headless.Settle();
+        Assert.Single(notices);
+
+        await model.Banners[0].OtherAction.ExecuteAsync(null);
+        Assert.DoesNotContain(service.Calls, c => c.Method == Methods.SyncDespiteProtonChange);
+        Assert.Contains("Only if you are sure this is a false alarm", model.Banners[0].Question);
+        await model.Banners[0].Confirm.ExecuteAsync(null);
+        Assert.Equal(Methods.SyncDespiteProtonChange, service.Calls[^1].Method);
+    });
+
     [Fact]
     public Task Saying_no_to_a_held_removal_keeps_it_and_the_folder_says_so_until_asked_again() => Headless.RunAsync(async () =>
     {

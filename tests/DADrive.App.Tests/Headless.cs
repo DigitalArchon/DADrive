@@ -82,10 +82,10 @@ public static class Headless
         await body;
     }
 
-    internal static (MainWindow Window, MainWindowViewModel Model) Open(DADrive.App.Services.IServiceClient service, ThemeVariant? theme = null)
+    internal static (MainWindow Window, MainWindowViewModel Model) Open(DADrive.App.Services.IServiceClient service, ThemeVariant? theme = null, Func<string, string, Task>? notify = null)
     {
         Application.Current!.RequestedThemeVariant = theme ?? ThemeVariant.Light;
-        var model = new MainWindowViewModel(service, () => { });
+        var model = new MainWindowViewModel(service, () => { }, notify);
         var window = new MainWindow { DataContext = model, Width = 1040, Height = 700 };
         window.Show();
         Settle();

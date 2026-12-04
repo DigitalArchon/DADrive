@@ -64,7 +64,7 @@ public sealed class App : Application
             _instance?.Dispose();
         };
 
-        var model = new MainWindowViewModel(service, () => desktop.Shutdown());
+        var model = new MainWindowViewModel(service, () => desktop.Shutdown(), SessionDesktop.NotifyAsync);
         _ = model.Settings.KeepDocumentTypesCurrentAsync();
         _ = model.Settings.KeepNemoCurrentAsync();
         _ = model.Settings.KeepDolphinCurrentAsync();
