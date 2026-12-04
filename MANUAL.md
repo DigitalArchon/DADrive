@@ -348,19 +348,22 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
 
 - **On the Drive page** it says "Proton Doc" or "Proton Sheet" where a file's size would be.
   Select it and choose **Open in browser**. There is nothing of it to download.
-- **In a sync folder** it is an empty file whose name ends in `.protondoc` or `.protonsheet`
-  (Proton's own apps name it so). It is a placeholder: it is made read-only, and **nothing
-  written into it is ever uploaded onto the document**. If a program writes into it all the
-  same, the upload is refused and listed under Activity; empty the file again and it is as it
-  was. Renaming or moving the placeholder renames or moves the document, and removing it
-  moves the document to Proton's trash, as for any file.
+- **In a sync folder** it is a small file whose name ends in `.protondoc` or `.protonsheet`
+  (Proton's own apps name it so). It is a placeholder: it holds one line that says what it
+  is, it is made read-only, and **nothing written into it is ever uploaded onto the
+  document**. (The line is there because GNOME and Cinnamon take every empty file for "an
+  empty file", whatever its name, and would open it in a text editor.) Renaming or moving the
+  placeholder renames or moves the document, and removing it moves the document to Proton's
+  trash, as for any file. If a program writes into it all the same, the upload is refused and
+  stays listed under Activity. To have the placeholder back, move the file to the Trash on
+  your computer, then put the document back from the trash on the Drive page.
 - **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
   browser**, registers the two file types for your user (two small files in
   `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs
   `dadrive open <file>`, which asks the running DA Drive which document the file stands for
   and opens it. DA Drive must be running, and the file must be in a sync folder that is
   syncing.
-- **What decides which page opens** is never the file. The sync engine says which item of
+- **What decides which page opens** is never the file, its name or what it holds. The sync engine says which item of
   your Drive the file is, your Drive says whether that item is a Doc or Sheet, and the
   address is put together from the Drive's IDs for it:
   `https://docs.proton.me/doc?type=…&mode=open&volumeId=…&linkId=…`. A file with one of the

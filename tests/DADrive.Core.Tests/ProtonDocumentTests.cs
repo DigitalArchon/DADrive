@@ -17,18 +17,51 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
     public async Task A_documents_placeholder_is_read_only_nothing_written_into_it_is_uploaded_and_a_rename_leaves_it_a_document()
     {
         var (service, remote, doc, sheet) = await DriveWithDocumentsAsync();
-        await using var _ = service;
+        await using var closing = new Closing(() => service.DisposeAsync());
         var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
-        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var folder = await service.AddFolderAsync(local, remote, "Sync", Ct);
 
         // Each arrives as an empty file with the ending Proton's engine gives it, and cannot be written to.
         var placeholder = Path.Combine(local, "Meeting notes.protondoc");
         var sheetPlaceholder = Path.Combine(local, "Budget.protonsheet");
         await Drive.WaitUntilAsync(() => File.Exists(placeholder) && File.Exists(sheetPlaceholder) && service.GetState().Status == OverallStatus.UpToDate, "the placeholders");
-        Assert.Equal(0, new FileInfo(placeholder).Length);
         const UnixFileMode write = UnixFileMode.UserWrite | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
         Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(placeholder) & write);
         Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(sheetPlaceholder) & write);
+
+        // It holds a line that says what it is (an empty file is never handed to DA Drive by a GNOME or Cinnamon
+        // desktop, whatever its name). That line is the placeholder's, not the document's: the engine takes the file
+        // as synced, and nothing of it goes up. Shown by a file made beside it, which the engine does take up.
+        Assert.Equal(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note, await File.ReadAllTextAsync(placeholder, Ct));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "beside.txt"), "an ordinary file");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "beside.txt"), "the file beside it uploaded");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.DoesNotContain(service.GetState().Activity, a => a.Name.EndsWith(".protondoc", StringComparison.Ordinal) && a.Direction == TransferDirection.Upload);
+        Assert.Single(doc.Revisions);
+        Assert.Empty(doc.Active!.Blocks);
+
+        // The folder taken off the list and added again over the same files: the placeholder and its document are
+        // one item still. No second file for the placeholder appears on either side.
+        await service.RemoveFolderAsync(folder.Id, Ct);
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after adding again.txt"), "an ordinary file");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "after adding again.txt"), "a file uploaded after the folder was added again");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date after adding again");
+        Assert.Equal(["Budget.protonsheet", "Meeting notes.protondoc", "after adding again.txt", "beside.txt"], Directory.GetFiles(local).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(["Budget.protonsheet", "Meeting notes.protondoc", "after adding again.txt", "beside.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal));
+        Assert.Single(doc.Revisions);
+        Assert.Equal(DocType, doc.MediaType);
+
+        // DA Drive started again: the engine reads the folder afresh, and finds the placeholders as it left them.
+        await service.DisposeAsync();
+        service = await Drive.StartServiceAsync(signIn: false);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after a restart.txt"), "an ordinary file");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "after a restart.txt"), "a file uploaded after the restart");
+        await Drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date after the restart");
+        Assert.DoesNotContain(service.GetState().Activity, a => DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.HasEnding(a.Name));
+        Assert.Equal(5, Directory.GetFiles(local).Length);
+        Assert.Single(doc.Revisions);
+        Assert.Single(sheet.Revisions);
 
         // A program that writes into it all the same (the user let it): nothing goes up. The document on the Drive
         // has the one empty version it had, and is still a document; the app says the upload was refused.
@@ -42,9 +75,6 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal(DocType, doc.MediaType);
         Assert.Equal("typed into the placeholder", await File.ReadAllTextAsync(placeholder, Ct));
 
-        // Emptied again, it is what it was, and nothing stays wrong.
-        await File.WriteAllBytesAsync(placeholder, [], Ct);
-        await Drive.WaitUntilAsync(() => service.GetState() is { Status: OverallStatus.UpToDate } state && state.Folders.All(f => f.NotSynced is null), "up to date again");
         Assert.Single(doc.Revisions);
 
         // Renamed here: the document has the new name on the Drive, and is a document still. (The type went up with
@@ -99,6 +129,11 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal("sheet", ProtonDocuments.KindOf("Application/vnd.Proton.sheet"));
         Assert.Null(ProtonDocuments.KindOf("application/pdf"));
         Assert.Null(ProtonDocuments.KindOf(null));
+    }
+
+    private sealed class Closing(Func<ValueTask> close) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => close();
     }
 
     /// <summary>A Drive folder holding a Doc and a Sheet as Proton's web app makes them: files with no content, and the type.</summary>

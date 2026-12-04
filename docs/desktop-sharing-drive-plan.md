@@ -58,7 +58,15 @@ document.** What the trial of step 1 showed, on the stand-in server with DA Driv
   no longer a document. Proton's Windows app may be spared this by Windows knowing the
   ending; on Linux nothing does.
 
-Both are closed by patch 20 to Proton's code. Built besides: the read-only placeholder, the
+- On Mint, Fedora and Ubuntu (looked at on the lab machines) **an empty file is never handed
+  to the program registered for its ending**: GNOME's and Cinnamon's file handling calls every
+  empty file "an empty file". KDE goes by the name. So DA Drive's placeholder holds one line
+  of text, as the other client's does; unlike theirs, nothing reads it. The engine takes the
+  placeholder as synced all the same, also after a restart and when a folder is added again
+  over it (that last needed a rule of its own: without it the placeholder was kept beside the
+  document as a "Name clash" file).
+
+The first two are closed by patch 20 to Proton's code. Built besides: the read-only placeholder, the
 Drive page's "Open in browser", `dadrive open <file>`, and the switch in Settings that
 registers the two file types. Left for a real account (the owner makes a Doc and a Sheet in
 the web app on the test account): that the address opens the right document, what Proton's

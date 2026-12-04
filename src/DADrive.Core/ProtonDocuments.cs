@@ -6,8 +6,8 @@ namespace DADrive.Core;
 
 /// <summary>
 /// Proton Docs and Sheets. On the Drive each is a file with no content and a type of its own; the document itself is
-/// with Proton's Docs service and opens in the browser. In a sync folder Proton's engine shows one as an empty file
-/// whose name ends in <c>.protondoc</c> or <c>.protonsheet</c>.
+/// with Proton's Docs service and opens in the browser. In a sync folder Proton's engine shows one as a file whose
+/// name ends in <c>.protondoc</c> or <c>.protonsheet</c>: a placeholder, holding one line that says what it is.
 /// </summary>
 internal static partial class ProtonDocuments
 {

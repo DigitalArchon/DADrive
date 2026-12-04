@@ -261,6 +261,20 @@ internal sealed class Adoption
                     continue;
                 }
 
+                // A Proton Doc or Sheet's placeholder: an empty item on the Drive, and here the line DA Drive gives
+                // it (DocumentPlaceholders.Note). They are the same item, though their sizes are not: taken for one,
+                // or the placeholder would be kept beside the document as a file of its own.
+                if (encrypted is null && remote is { Size: 0, RevisionId: { Length: > 0 } documentRevision }
+                    && await Task.Run(() => IsDocumentPlaceholder(path, mine), cancellationToken).ConfigureAwait(false))
+                {
+                    compared++;
+                    adoption.Add(mine.Id, mine.Size, mine.LastWriteTimeUtc.Ticks, remoteId, documentRevision);
+                    progress?.Invoke(new AdoptionProgress(compared, adoption.Count));
+                    saveSoFar();
+
+                    continue;
+                }
+
                 if (remote.RevisionId is not { Length: > 0 } revision || remote.Size != mine.Size)
                 {
                     continue;
@@ -469,6 +483,28 @@ internal sealed class Adoption
         public long[][]? Here { get; set; }
 
         public string[][]? OnDrive { get; set; }
+    }
+
+    /// <summary>Whether a local file is a document's placeholder as DA Drive made it: the ending, and exactly the line it is given.</summary>
+    private static bool IsDocumentPlaceholder(string path, NodeInfo<long> file)
+    {
+        var note = System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note);
+        if (!DocumentPlaceholders.HasEnding(file.Name) || file.Size != note.Length)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var content = new byte[note.Length + 1];
+
+            return stream.ReadAtLeast(content, content.Length, throwOnEndOfStream: false) == note.Length && content.AsSpan(0, note.Length).SequenceEqual(note);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private sealed class Hinting<TId>(IFileSystemClient<TId> inner, Func<NodeInfo<TId>, long> hintFor) : FileSystemClientDecoratorBase<TId>(inner)

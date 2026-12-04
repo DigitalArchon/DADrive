@@ -3,14 +3,22 @@
 namespace DADrive.Sync.Linux.FileSystem;
 
 /// <summary>
-/// The empty files that stand for Proton Docs and Sheets in a sync folder: Proton's engine names them by adding one
-/// of two endings to the document's name. A file with such a name is only taken for a placeholder while it is empty,
-/// and what opens a document is decided by what the Drive says the item is, never by the file's name.
+/// The files that stand for Proton Docs and Sheets in a sync folder: Proton's engine names them by adding one of two
+/// endings to the document's name, and DA Drive gives each a line that says what it is. A file with such a name is
+/// only taken for a placeholder while it holds exactly that line, and what opens a document is decided by what the
+/// Drive says the item is, never by the file's name or content.
 /// </summary>
 public static class DocumentPlaceholders
 {
     public const string DocEnding = ".protondoc";
     public const string SheetEnding = ".protonsheet";
+
+    /// <summary>
+    /// What a placeholder holds on this computer: a line for whoever opens it in an editor. It is there because the
+    /// GNOME and Cinnamon desktops take every empty file for "an empty file" whatever its name, and would never hand
+    /// one to DA Drive to open; with something in it, the file is taken by its ending. Nothing reads it for anything.
+    /// </summary>
+    public const string Note = "This file stands for a Proton Doc or Sheet on your Drive. It holds nothing of the document: open it with DA Drive, or in Proton's web app. Nothing written here is uploaded.\n";
 
     /// <summary>Whether a file name is one the engine gives a document's placeholder.</summary>
     public static bool HasEnding(string name) =>

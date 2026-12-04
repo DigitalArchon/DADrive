@@ -1,7 +1,7 @@
 # Uploads nothing onto a Proton Doc or Sheet, and lets a rename leave it a document.
 #
 # On the Drive a Proton Doc or Sheet is a file with no content and a type of its own; the document itself lives with
-# Proton's Docs service. In a sync folder it shows as an empty file named ".protondoc" or ".protonsheet".
+# Proton's Docs service. In a sync folder it shows as a file named ".protondoc" or ".protonsheet", a placeholder.
 #
 # A program that wrote into that file had its content uploaded onto the document as a new version (seen against the
 # stand-in server: 19 bytes typed into the placeholder became version 2 of the document, which then no longer counted
