@@ -468,15 +468,16 @@ class Marks:
         for name, item in answer["items"].items():
             if isinstance(item, dict) and item.get("state") in EMBLEMS:
                 items[name] = (item["state"], item.get("why"))
-        before = self._folders.get(folder)
-        # Every item whose mark may differ now: those it had before and those it has.
-        names = sorted(set(before or {}) | set(items))
+        before = self._folders.get(folder) or {}
+        # Only the items whose mark is not what it was: handing on every one, while a large folder synced, kept Nemo's
+        # loop busy with lookups for as long as it went on. (Why an item is marked so is read when the menu opens.)
+        names = sorted(n for n in set(before) | set(items) if (before.get(n) or (None,))[0] != (items.get(n) or (None,))[0])
         self._folders[folder] = items
         self._folders.move_to_end(folder)
         while len(self._folders) > FOLDERS_REMEMBERED:
             gone, _ = self._folders.popitem(last=False)
             self._stale.discard(gone)
-        if before != items:
+        if names:
             self._ready(folder, names)
 
     def _look_later(self):
@@ -591,8 +592,9 @@ if Nemo is not None:
             top = Nemo.MenuItem(name="DADrive::Menu", label="DA Drive", tip="", icon=ICON)
             top.set_submenu(menu)
             if len(paths) == 1:
+                # Not looked at on the disk here, on Nemo's thread (the program may be on a share that has gone): one
+                # that cannot be started says so when chosen.
                 show = Nemo.MenuItem(name="DADrive::Show", label="Show in DA Drive", tip="Opens DA Drive at this item", icon=None)
-                show.set_property("sensitive", os.access(APP, os.X_OK))
                 show.connect("activate", lambda _item: self._run("show", paths[0]))
                 menu.append_item(show)
                 folder, name = os.path.split(paths[0])
@@ -605,7 +607,9 @@ if Nemo is not None:
 
         def _run(self, command, path):
             try:
-                subprocess.Popen([APP, command, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                child = subprocess.Popen([APP, command, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                # Reaped by Nemo's loop when it ends, not left until the next one is started.
+                GLib.child_watch_add(GLib.PRIORITY_DEFAULT, child.pid, lambda _pid, _status: None)
             except OSError:
                 self._say("DA Drive", "DA Drive could not be started from here. Is it where it was when its Nemo extension was set up? Settings, Desktop, in DA Drive, sets it up again.")
 

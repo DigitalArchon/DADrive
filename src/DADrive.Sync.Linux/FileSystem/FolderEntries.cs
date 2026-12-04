@@ -40,7 +40,12 @@ internal static class FolderEntries
     {
         using var root = LinuxFs.OpenPath(Libc.AT_FDCWD, syncRoot);
         var rootStat = LinuxFs.Describe(root);
-        using var directory = LinuxFs.OpenDirectory(Libc.AT_FDCWD, folder);
+
+        // Down from the sync folder, never through a link: a folder reached through one (left out of sync itself) was
+        // answered for by what the link leads to, while DA Drive's own lists were looked up under the link's path, so
+        // a damaged or failing file there read "synced".
+        using var below = LinuxFs.OpenDirectoryBelow(syncRoot, folder);
+        using var directory = LinuxFs.OpenDirectory(below.Value, ".");
         var here = LinuxFs.Describe(directory);
         if (here.Device != rootStat.Device)
         {

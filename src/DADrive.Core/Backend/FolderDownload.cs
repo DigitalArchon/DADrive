@@ -335,7 +335,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     // has no size known here), and its content would not have been fetched. Asked when its turn comes.
                     var looksLikeDocument = ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null;
                     plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, looksLikeDocument));
-                    plan.Bytes += size;
+                    plan.Bytes = Added(plan.Bytes, size);
                 }
                 else if (folder.Depth >= Deepest || !seen.Add(item.Id))
                 {
@@ -435,6 +435,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
+    /// <summary>
+    /// A sum of sizes that stops at the largest there is: sizes are the server's word, and ones that sum past it ended
+    /// the download in "It did not work (OverflowException)", after its folders were made. Too large is refused as that.
+    /// </summary>
+    private static long Added(long sum, long more) => sum > long.MaxValue - more ? long.MaxValue : sum + more;
+
     private static string Size(long bytes) => bytes switch
     {
         >= 1L << 30 => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):0.#} GB"),
@@ -451,7 +457,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <param name="notMade">The folders that could not be made on this computer, each with the reason: what is in them is not asked for.</param>
     private async Task<Failed> FetchAsync(Plan plan, string working, Dictionary<string, string> notMade, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        var meter = new Meter(plan.Files.Sum(f => Math.Max(1, f.Size)), progress);
+        var meter = new Meter(plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(1, f.Size))), progress);
         var failed = new List<(PlannedFile File, string Why)>();
         var noPlace = new List<(PlannedFile File, string Why)>();
         var files = plan.Files;

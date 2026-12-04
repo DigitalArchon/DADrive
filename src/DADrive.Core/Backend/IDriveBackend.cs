@@ -43,6 +43,29 @@ internal static class DownloadTemporary
 
         return Path.Combine(Path.GetDirectoryName(localFilePath)!, temporary);
     }
+
+    /// <summary>
+    /// Gives a finished download its name, in one step and never over something there. It was "look, then rename":
+    /// what appeared at the name in between was replaced. Where the file system has no such step, as before.
+    /// </summary>
+    /// <exception cref="IOException">Something has that name, or the rename failed.</exception>
+    public static void GiveName(string temporary, string localFilePath)
+    {
+        if (DADrive.Sync.Linux.Interop.Libc.RenameAt2(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, temporary, DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, localFilePath, DADrive.Sync.Linux.Interop.Libc.RENAME_NOREPLACE) == 0)
+        {
+            return;
+        }
+
+        var errno = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+        if (errno is DADrive.Sync.Linux.Interop.Libc.EINVAL or DADrive.Sync.Linux.Interop.Libc.ENOSYS)
+        {
+            File.Move(temporary, localFilePath, overwrite: false);
+
+            return;
+        }
+
+        throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(errno, "rename");
+    }
 }
 
 /// <summary>What the Drive browser can do. Everything is by ID: the Drive has no paths.</summary>

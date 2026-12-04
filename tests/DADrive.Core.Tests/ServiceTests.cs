@@ -345,23 +345,16 @@ public sealed class ServiceTests
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync<ListingPage>(Methods.ListingPage, new ListingPageRequest(listing, 0), cancellationToken: Ct));
 
         // Read only so far ahead of what the app has fetched: a folder that never ends cannot fill the service's memory.
-        var readAhead = DADriveService.ListingReadAhead;
-        DADriveService.ListingReadAhead = 100;
-        try
-        {
-            var bounded = f.Service.StartListing(big);
-            await Task.Delay(1000, Ct);
-            Assert.Equal(100, f.Service.ListingItemsRead(bounded));
+        // (This service's own setting: the classes running beside this one list folders too.)
+        f.Service.ListingReadAhead = 100;
+        var bounded = f.Service.StartListing(big);
+        await Task.Delay(1000, Ct);
+        Assert.Equal(100, f.Service.ListingItemsRead(bounded));
 
-            Assert.Equal(100, f.Service.ListingPage(bounded, 0).Items.Count);
-            await f.WaitUntilAsync(() => f.Service.ListingItemsRead(bounded) == 200, "the next hundred read");
-            await Task.Delay(500, Ct);
-            Assert.Equal(200, f.Service.ListingItemsRead(bounded));
-        }
-        finally
-        {
-            DADriveService.ListingReadAhead = readAhead;
-        }
+        Assert.Equal(100, f.Service.ListingPage(bounded, 0).Items.Count);
+        await f.WaitUntilAsync(() => f.Service.ListingItemsRead(bounded) == 200, "the next hundred read");
+        await Task.Delay(500, Ct);
+        Assert.Equal(200, f.Service.ListingItemsRead(bounded));
     }
 
     [Fact]

@@ -99,7 +99,9 @@ class MarksTests(unittest.TestCase):
         self.service.event(folders=[self.root, "/home/u/Elsewhere"])
         self.assertTrue(self.until(lambda: marks.state(self.root, "Papers") == ("Synced", None)))
         self.assertEqual(asked + 1, len(self.service.asked("itemStates")), "only the folder remembered is asked again")
-        self.assertIn((self.root, ["Papers", "notes.txt"]), self.ready)
+        # Only the item whose mark changed is handed on to Nemo: notes.txt was synced already.
+        self.assertIn((self.root, ["Papers"]), self.ready)
+        self.assertNotIn("notes.txt", [n for _, names in self.ready for n in names])
 
         # "Below": every remembered folder at or under it, and the sync folders again.
         roots = len(self.service.asked("syncRoots"))

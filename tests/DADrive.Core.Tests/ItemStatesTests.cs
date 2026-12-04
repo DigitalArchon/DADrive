@@ -243,14 +243,29 @@ public sealed class ItemStatesTests : IDisposable
         var folder = (await service.ItemStatesAsync(local, Ct)).Items["Papers"];
         Assert.Equal((ItemState.Problem, "An item in this folder is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed)."), (folder.State, folder.Why));
         Assert.Equal(ItemState.Synced, (await service.ItemStatesAsync(local, Ct)).Items["notes.txt"].State);
+
+        // The same folder reached through a link in the sync folder (left out itself): no marks there at all. Its
+        // items were marked as the engine has the folder the link leads to, and DA Drive's own lists were looked up
+        // under the link's path: the failing file read "synced".
+        var link = Path.Combine(local, "to papers");
+        File.CreateSymbolicLink(link, Path.Combine(local, "Papers"));
+        Assert.Empty((await service.ItemStatesAsync(link, Ct)).Items);
+        await _drive.WaitUntilAsync(async () => (await service.ItemStatesAsync(local, Ct)).Items.GetValueOrDefault("to papers")?.State == ItemState.NotSynced, "the link itself marked not synced");
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     [Fact]
     public async Task An_item_is_found_on_the_Drive_by_its_path_for_the_Drive_page_to_open_at()
     {
-        var (service, local) = await SyncedFolderAsync();
-        await using var _ = service;
+        var (first, local) = await SyncedFolderAsync();
+        await first.DisposeAsync();
+
+        // Asked the moment DA Drive is there (a file manager's "Show in DA Drive" starts it): its engine is waited for,
+        // not "not syncing just now".
+        var asked = Task.CompletedTask;
+        DriveItemOfPathInfo? atStart = null;
+        await using var service = await _drive.StartServiceAsync(signIn: false, before: started => asked = Task.Run(async () => atStart = await started.DriveItemOfPathAsync(Path.Combine(local, "notes.txt"), Ct)));
+        await asked.WaitAsync(TimeSpan.FromSeconds(60), Ct);
         var remote = service.GetState().Folders.Single().RemoteFolderId;
         var papers = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Papers");
         var tax = (await service.ListDriveAsync(papers.Id, Ct)).Single(i => i.Name == "tax.txt");
@@ -258,6 +273,7 @@ public sealed class ItemStatesTests : IDisposable
 
         Assert.Equal(new DriveItemOfPathInfo(papers.Id, tax.Id), await service.DriveItemOfPathAsync(Path.Combine(local, "Papers", "tax.txt"), Ct));
         Assert.Equal(new DriveItemOfPathInfo(remote, notes.Id), await service.DriveItemOfPathAsync(Path.Combine(local, "notes.txt"), Ct));
+        Assert.Equal(new DriveItemOfPathInfo(remote, notes.Id), atStart);
         Assert.Equal(new DriveItemOfPathInfo(remote, papers.Id), await service.DriveItemOfPathAsync(Path.Combine(local, "Papers"), Ct));
 
         // The sync folder itself opens as its own Drive folder; reached through a link to it, the same.
@@ -270,6 +286,11 @@ public sealed class ItemStatesTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(local, "draft.tmp"), "never synced", Ct);
         Assert.Equal("That is not on your Drive yet: it has not been synced.", (await Assert.ThrowsAsync<ServiceException>(() => service.DriveItemOfPathAsync(Path.Combine(local, "draft.tmp"), Ct))).Message);
         Assert.Equal("That is not in one of DA Drive's sync folders.", (await Assert.ThrowsAsync<ServiceException>(() => service.DriveItemOfPathAsync(_drive.Folder.Combine("elsewhere.txt"), Ct))).Message);
+
+        // Paused: said at once, not waited for.
+        await service.SetFolderPausedAsync(service.GetState().Folders.Single().Id, true, Ct);
+        var refused = Assert.ThrowsAsync<ServiceException>(() => service.DriveItemOfPathAsync(Path.Combine(local, "notes.txt"), Ct));
+        Assert.Contains("not syncing just now", (await refused.WaitAsync(TimeSpan.FromSeconds(5), Ct)).Message, StringComparison.Ordinal);
     }
 
     [Fact]

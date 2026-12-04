@@ -180,18 +180,34 @@ public sealed class App : Application
     /// </summary>
     private static async Task ShowOtherAsync(string appSocket, IClassicDesktopStyleApplicationLifetime desktop, string? path)
     {
-        try
+        // The other one may have only just started: it holds the lock a moment before its socket is open. Asked again
+        // for a while; it ended here without a word.
+        var asking = System.Diagnostics.Stopwatch.StartNew();
+        var shown = false;
+        while (!shown && asking.Elapsed < OtherInstanceWait)
         {
-            await using var other = await IpcClient.ConnectAsync(appSocket, TimeSpan.FromSeconds(3), CancellationToken.None);
-            await other.CallAsync("show", path is null ? null : new LocalPathRequest(path), timeout: TimeSpan.FromSeconds(3));
+            try
+            {
+                await using var other = await IpcClient.ConnectAsync(appSocket, TimeSpan.FromSeconds(3), CancellationToken.None);
+                await other.CallAsync("show", path is null ? null : new LocalPathRequest(path), timeout: TimeSpan.FromSeconds(3));
+                shown = true;
+            }
+            catch (Exception)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250));
+            }
         }
-        catch (Exception)
+
+        if (!shown)
         {
-            // The other one did not answer: nothing more to do here.
+            await SessionDesktop.NotifyAsync("DA Drive", "DA Drive is already running, but did not answer. Try again in a moment.");
         }
 
         Dispatcher.UIThread.Post(() => desktop.Shutdown());
     }
+
+    /// <summary>How long a second start asks the app that is running to show itself.</summary>
+    private static readonly TimeSpan OtherInstanceWait = TimeSpan.FromSeconds(10);
 
     private SingleInstanceLock? _instance;
     private IpcServer? _showServer;

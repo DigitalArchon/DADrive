@@ -65,6 +65,9 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     /// <summary>How long a service of another build is given to quit before it is ended. Shorter in tests.</summary>
     internal TimeSpan ReplaceWait { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>How long a call waits for the service's answer, unless it names its own limit. Shorter in tests.</summary>
+    internal TimeSpan AnswerLimit { get; set; } = IpcClient.DefaultTimeout;
+
     private readonly string _socketPath;
     private readonly DaemonCommand? _daemon;
     private readonly SemaphoreSlim _connecting = new(1, 1);
@@ -533,7 +536,10 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     {
         try
         {
-            return await IpcClient.ConnectAsync(_socketPath, ConnectTimeout, CancellationToken.None).ConfigureAwait(false);
+            var client = await IpcClient.ConnectAsync(_socketPath, ConnectTimeout, CancellationToken.None).ConfigureAwait(false);
+            client.AnswerLimit = AnswerLimit;
+
+            return client;
         }
         catch (ServiceUnavailableException)
         {

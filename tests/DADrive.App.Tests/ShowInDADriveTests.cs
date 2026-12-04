@@ -105,7 +105,7 @@ public sealed class ShowInDADriveTests
 
             var (window, model) = Headless.Open(new FakeService { State = FakeService.Busy() });
             var settings = model.Settings;
-            settings.Dolphin = new Services.DolphinExtension(home, Path.Combine(home, "data"), Path.Combine(home, "config"), plugin, [libraries]);
+            settings.Dolphin = new Services.DolphinExtension(home, Path.Combine(home, "data"), Path.Combine(home, "config"), plugin, [libraries], name => name == "XDG_CURRENT_DESKTOP" ? "KDE" : null);
             settings.DolphinAvailable = true;
             model.SelectedPage = settings;
             Headless.Settle();
@@ -133,7 +133,7 @@ public sealed class ShowInDADriveTests
             // A Qt older than the plugin's: the menu only, and why.
             File.Delete(Path.Combine(libraries, "libQt6Core.so.6.10.1"));
             File.WriteAllText(Path.Combine(libraries, "libQt6Core.so.6.7.3"), string.Empty);
-            settings.Dolphin = new Services.DolphinExtension(home, Path.Combine(home, "data"), Path.Combine(home, "config"), plugin, [libraries]);
+            settings.Dolphin = new Services.DolphinExtension(home, Path.Combine(home, "data"), Path.Combine(home, "config"), plugin, [libraries], name => name == "XDG_CURRENT_DESKTOP" ? "KDE" : null);
             Assert.Equal("Here, only the menu: the marks need Qt 6.8 or later, and this system has Qt 6.7.3.", settings.DolphinNote);
 
             // Where there is no Dolphin, nothing is offered for it.

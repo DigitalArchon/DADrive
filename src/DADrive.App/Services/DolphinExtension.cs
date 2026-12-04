@@ -25,8 +25,11 @@ namespace DADrive.App.Services;
 /// <param name="configHome"><c>$XDG_CONFIG_HOME</c>, by default <c>~/.config</c>.</param>
 /// <param name="pluginSource">The plugin as the AppImage carries it; null where there is none (a development build).</param>
 /// <param name="systemLibraries">The folders where the system's Qt and KDE libraries are looked for; a test gives its own.</param>
-public sealed partial class DolphinExtension(string home, string dataHome, string configHome, string? pluginSource, IReadOnlyList<string>? systemLibraries = null)
+/// <param name="environment">The session's environment; a test gives its own.</param>
+public sealed partial class DolphinExtension(string home, string dataHome, string configHome, string? pluginSource, IReadOnlyList<string>? systemLibraries = null, Func<string, string?>? environment = null)
 {
+    private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
+
     /// <summary>The Qt the plugin is built against (build/toolchain.lock): Qt loads it only into that one or a newer.</summary>
     public static readonly Version PluginQt = new(6, 8);
 
@@ -41,7 +44,7 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         var configHome = environment("XDG_CONFIG_HOME") is { Length: > 0 } config && Path.IsPathRooted(config) ? config : Path.Combine(home, ".config");
         var plugin = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "dolphin", PluginName));
 
-        return new DolphinExtension(home, DocumentFileTypes.DataHome(environment), configHome, File.Exists(plugin) ? plugin : null);
+        return new DolphinExtension(home, DocumentFileTypes.DataHome(environment), configHome, File.Exists(plugin) ? plugin : null, environment: environment);
     }
 
     public const string PluginName = "dadrive_overlay.so";
@@ -103,8 +106,15 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
     /// Whether Plasma has told this session of the plugin folder already (it was on at login): new Dolphin windows then
     /// have the marks at once; otherwise from the next login.
     /// </summary>
-    public bool SessionHasPlugins(Func<string, string?> environment) =>
-        (environment("QT_PLUGIN_PATH") ?? string.Empty).Split(':').Contains(PluginFolder, StringComparer.Ordinal);
+    public bool SessionHasPlugins() =>
+        (_environment("QT_PLUGIN_PATH") ?? string.Empty).Split(':').Contains(PluginFolder, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether this is a Plasma session: only Plasma runs the login script that tells Qt of the plugin folder. Dolphin
+    /// on another desktop shows the menu, not the marks.
+    /// </summary>
+    public bool IsPlasmaSession =>
+        (_environment("XDG_CURRENT_DESKTOP") ?? string.Empty).Split(':').Contains("KDE", StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The service menu: the program its entries run, and the app's icon file (<see cref="AppIcon"/>).</summary>
     public static string MenuText(string program, string icon) =>
@@ -131,8 +141,9 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         """;
 
     /// <summary>
-    /// The login script: the plugin folder put in front of Qt's plugin path, once, whatever else is there. Plasma runs
-    /// it with <c>sh</c> at login, and keeps what it exports for the whole session.
+    /// The login script: the plugin folder put at the end of Qt's plugin path, once, whatever else is there. Plasma
+    /// runs it with <c>sh</c> at login, and keeps what it exports for the whole session. At the end: Dolphin finds the
+    /// plugin there as well, and nothing in the user's folder is put before a plugin of the system's, for any Qt program.
     /// </summary>
     public static string LoginScriptText(string pluginFolder)
     {
@@ -144,7 +155,7 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
             dadrive_plugins={{quoted}}
             case ":$QT_PLUGIN_PATH:" in
                 *":$dadrive_plugins:"*) ;;
-                *) QT_PLUGIN_PATH="$dadrive_plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"; export QT_PLUGIN_PATH ;;
+                *) QT_PLUGIN_PATH="${QT_PLUGIN_PATH:+$QT_PLUGIN_PATH:}$dadrive_plugins"; export QT_PLUGIN_PATH ;;
             esac
             unset dadrive_plugins
 

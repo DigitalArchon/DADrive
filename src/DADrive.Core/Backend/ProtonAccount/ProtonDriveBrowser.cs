@@ -130,6 +130,7 @@ internal sealed class ProtonDriveBrowser(
 
         var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
+        var named = false;
         try
         {
             await using (var destination = new FileStream(temporary, new FileStreamOptions
@@ -171,11 +172,13 @@ internal sealed class ProtonDriveBrowser(
             cancellationToken.ThrowIfCancellationRequested();
 
             // Never over an existing file: the name must still be free when the download is complete.
-            File.Move(temporary, localFilePath, overwrite: false);
+            DownloadTemporary.GiveName(temporary, localFilePath);
+            named = true;
         }
         finally
         {
-            if (created)
+            // Only while it is still the temporary: once named, whatever has that name by now is not this download's.
+            if (created && !named)
             {
                 File.Delete(temporary);
             }
@@ -372,6 +375,7 @@ internal sealed class ProtonDriveBrowser(
     {
         var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
+        var named = false;
 
         try
         {
@@ -421,12 +425,14 @@ internal sealed class ProtonDriveBrowser(
             cancellationToken.ThrowIfCancellationRequested();
 
             // Never over an existing file: the name must still be free when the download is complete.
-            File.Move(temporary, localFilePath, overwrite: false);
+            DownloadTemporary.GiveName(temporary, localFilePath);
+            named = true;
         }
         finally
         {
-            // Only ever the file this download made: a file of that name that was there before is not touched.
-            if (created)
+            // Only ever the file this download made, and only while it is still the temporary: a file of that name that
+            // was there before is not touched, nor one that has the name once this download gave its file away.
+            if (created && !named)
             {
                 File.Delete(temporary);
             }

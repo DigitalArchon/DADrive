@@ -21,7 +21,7 @@ public sealed partial class DADriveService
     private const int ListingPageChars = 1_000_000;
 
     /// <summary>How many items are read ahead of what the app has fetched; the reading then waits for the app.</summary>
-    internal static int ListingReadAhead { get; set; } = 2_000;
+    internal int ListingReadAhead { get; set; } = 2_000;
 
     /// <summary>The most items of one folder kept; a folder with more is shown in part, and says so.</summary>
     private const int ListingMostItems = 100_000;

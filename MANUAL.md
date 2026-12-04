@@ -1321,6 +1321,10 @@ Only the requests the work needs, to Proton, over HTTPS:
 - **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files is
   damaged, it is set aside under a new name (never written over), and the app says so; if the
   disk will not give it, it is left as it is until a restart reads it.
+- **Before you remove DA Drive** (delete the AppImage), turn off in Settings starting at login,
+  opening Proton Docs and Sheets, and the Nemo and Dolphin menus: each takes out what it wrote
+  into your desktop's folders (the login entry, the file types, the extension, the plugin and
+  its login script, the service menu). Left behind, they point at a program that is gone.
 - All of these folders can be opened only by your user account. The sync service's memory is
   closed to other programs you run, and is never written to a crash dump. The app's window,
   which shows your DA Drive code when you ask for it, is kept out of crash dumps too; its

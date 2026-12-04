@@ -239,16 +239,8 @@ public sealed partial class DADriveService
             throw new ServiceException("That is not in one of DA Drive's sync folders.");
         }
 
-        Sync.FolderSync? engine;
-        lock (_lock)
-        {
-            engine = _engines.GetValueOrDefault(folder.Id);
-        }
-
-        if (engine is null)
-        {
-            throw new ServiceException("Its sync folder is not syncing just now (paused, or still starting). Try again once it is.");
-        }
+        var engine = await EngineOnceStartedAsync(folder, cancellationToken).ConfigureAwait(false)
+            ?? throw new ServiceException("Its sync folder is not syncing just now (paused, or still starting). Try again once it is.");
 
         try
         {
@@ -271,6 +263,50 @@ public sealed partial class DADriveService
         catch (TimeoutException)
         {
             throw new ServiceException("DA Drive could not find out in time where that is on your Drive. Try again in a moment.");
+        }
+    }
+
+    /// <summary>How long "Show in DA Drive" waits for its sync folder's engine to start (asked as DA Drive starts, say).</summary>
+    private static readonly TimeSpan EngineStartWait = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// The folder's engine; one that is on its way (DA Drive just started: "Show in DA Drive" from a file manager starts
+    /// it, and asks at once) is waited for, by the service's word that something changed, within
+    /// <see cref="EngineStartWait"/>. Null for a paused folder, and one whose engine did not start in that time.
+    /// </summary>
+    private async Task<Sync.FolderSync?> EngineOnceStartedAsync(SyncFolder folder, CancellationToken cancellationToken)
+    {
+        var started = new TaskCompletionSource<Sync.FolderSync?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Look(object? sender, EventArgs e)
+        {
+            lock (_lock)
+            {
+                if (_engines.GetValueOrDefault(folder.Id) is { } engine)
+                {
+                    started.TrySetResult(engine);
+                }
+                else if (FolderStatusOf(folder) is not (FolderStatus.Starting or FolderStatus.Stopped))
+                {
+                    // Paused, missing or failed: not on its way.
+                    started.TrySetResult(null);
+                }
+            }
+        }
+
+        Changed += Look;
+        try
+        {
+            Look(this, EventArgs.Empty);
+
+            return await started.Task.WaitAsync(EngineStartWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        finally
+        {
+            Changed -= Look;
         }
     }
 

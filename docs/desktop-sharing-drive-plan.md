@@ -1,7 +1,8 @@
 # Plan: desktop integration, Docs and Sheets, sharing, and a drive with files on demand
 
 Written 2026-12-04. Status: **agreed** (the owner answered its decisions the same day; they
-are under "Decisions" below, and worked into the parts). Part 1 is built; the rest is not. It
+are under "Decisions" below, and worked into the parts). Parts 1 and 2 are built (part 2 for
+Nemo and Dolphin: the marks, the menu and "Show in DA Drive"); parts 3 and 4 are not. It
 follows the owner's decision that these four are the main things DA Drive still needs, and
 that the other Linux client's code may be read and its good parts replicated.
 

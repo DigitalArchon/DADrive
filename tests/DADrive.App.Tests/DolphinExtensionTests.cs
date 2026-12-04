@@ -32,7 +32,7 @@ public sealed class DolphinExtensionTests : IDisposable
     }
 
     /// <summary>A system with Plasma 6's KIO and this Qt, and a build that carries the plugin.</summary>
-    private DolphinExtension With(string? qt = "6.10.1", bool kio = true, bool plugin = true)
+    private DolphinExtension With(string? qt = "6.10.1", bool kio = true, bool plugin = true, Func<string, string?>? environment = null)
     {
         Directory.CreateDirectory(SystemLibraries);
         if (qt is not null)
@@ -51,7 +51,7 @@ public sealed class DolphinExtensionTests : IDisposable
             File.WriteAllText(PluginSource, "the plugin, as this build has it");
         }
 
-        return new DolphinExtension(_home, DataHome, ConfigHome, plugin ? PluginSource : null, [SystemLibraries]);
+        return new DolphinExtension(_home, DataHome, ConfigHome, plugin ? PluginSource : null, [SystemLibraries], environment ?? (_ => null));
     }
 
     [Fact]
@@ -151,7 +151,7 @@ public sealed class DolphinExtensionTests : IDisposable
     [Theory]
     [InlineData(null, "{plugins}")]
     [InlineData("", "{plugins}")]
-    [InlineData("/usr/lib/qt6/plugins", "{plugins}:/usr/lib/qt6/plugins")]
+    [InlineData("/usr/lib/qt6/plugins", "/usr/lib/qt6/plugins:{plugins}")]
     [InlineData("/opt/a:{plugins}:/opt/b", "/opt/a:{plugins}:/opt/b")]
     public void The_login_script_puts_the_plugin_folder_on_Qt_s_path_once_whatever_is_there(string? before, string after)
     {
@@ -182,10 +182,15 @@ public sealed class DolphinExtensionTests : IDisposable
     [Fact]
     public void The_session_has_the_plugins_once_Plasma_has_run_the_script()
     {
-        var dolphin = With();
-        Assert.False(dolphin.SessionHasPlugins(_ => null));
-        Assert.False(dolphin.SessionHasPlugins(_ => "/usr/lib/qt6/plugins"));
-        Assert.True(dolphin.SessionHasPlugins(name => name == "QT_PLUGIN_PATH" ? dolphin.PluginFolder + ":/usr/lib/qt6/plugins" : null));
+        Assert.False(With().SessionHasPlugins());
+        Assert.False(With(environment: _ => "/usr/lib/qt6/plugins").SessionHasPlugins());
+        var told = With(environment: name => name == "QT_PLUGIN_PATH" ? Path.Combine(_home, ".local", "lib", "qt6", "plugins") + ":/usr/lib/qt6/plugins" : null);
+        Assert.True(told.SessionHasPlugins());
+
+        // Only Plasma runs the script: Dolphin on another desktop has the menu, not the marks.
+        Assert.True(With(environment: name => name == "XDG_CURRENT_DESKTOP" ? "KDE" : null).IsPlasmaSession);
+        Assert.False(With(environment: name => name == "XDG_CURRENT_DESKTOP" ? "X-Cinnamon" : null).IsPlasmaSession);
+        Assert.False(With().IsPlasmaSession);
     }
 
     [Fact]

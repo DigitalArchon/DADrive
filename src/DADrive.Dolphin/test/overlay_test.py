@@ -130,9 +130,12 @@ class PluginTests(unittest.TestCase):
     def test_what_the_service_says_changed_is_asked_again_and_dolphin_told(self):
         self.host.get(self.root + "/Papers")
         self.assertTrue(until(lambda: self.has_changed(self.root + "/Papers", [self.emblem("syncing")])))
+        self.host.changed.clear()
         self.service.items[self.root]["Papers"] = {"state": "Synced", "why": None}
         self.service.event(folders=[self.root])
         self.assertTrue(until(lambda: self.has_changed(self.root + "/Papers", [self.emblem("synced")])), self.host.changed)
+        # Only the item whose mark changed: Dolphin is not told of the others again.
+        self.assertEqual([self.root + "/Papers"], [path for path, _ in self.host.changed])
 
     def test_a_service_that_does_not_answer_never_keeps_dolphin_waiting_and_its_marks_go(self):
         self.host.get(self.root + "/notes.txt")

@@ -23,6 +23,9 @@ public sealed class IpcClient : IAsyncDisposable
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>How long a call waits for its answer when it names no limit of its own: <see cref="DefaultTimeout"/>.</summary>
+    public TimeSpan AnswerLimit { get; set; } = DefaultTimeout;
+
     private readonly NetworkStream _stream;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly SemaphoreSlim _sending = new(1, 1);
@@ -129,7 +132,7 @@ public sealed class IpcClient : IAsyncDisposable
             };
 
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(timeout ?? DefaultTimeout);
+            limit.CancelAfter(timeout ?? AnswerLimit);
 
             try
             {

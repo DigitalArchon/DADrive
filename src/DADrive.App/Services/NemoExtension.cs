@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using DADrive.Ipc;
 
@@ -40,9 +42,34 @@ public sealed class NemoExtension(string dataHome)
     /// </summary>
     public static string Text(string program, string folderName, string icon) =>
         Resource("dadrive-nemo.py")
-            .Replace("\"@DADRIVE_APP@\"", JsonSerializer.Serialize(program), StringComparison.Ordinal)
-            .Replace("\"@DADRIVE_FOLDER_NAME@\"", JsonSerializer.Serialize(folderName), StringComparison.Ordinal)
-            .Replace("\"@DADRIVE_ICON@\"", JsonSerializer.Serialize(icon), StringComparison.Ordinal);
+            .Replace("\"@DADRIVE_APP@\"", PythonString(program), StringComparison.Ordinal)
+            .Replace("\"@DADRIVE_FOLDER_NAME@\"", PythonString(folderName), StringComparison.Ordinal)
+            .Replace("\"@DADRIVE_ICON@\"", PythonString(icon), StringComparison.Ordinal);
+
+    /// <summary>
+    /// A text as a Python string literal reads it back. Not as JSON writes it: JSON gives a character beyond the Basic
+    /// Multilingual Plane (an emoji in a folder's name) as two halves, which Python reads as two characters that are not
+    /// one, and the program's path was then one that is not there. Characters as they are (the file is UTF-8), but
+    /// the quote, the backslash, and anything that would end or hide a line, which are escaped.
+    /// </summary>
+    internal static string PythonString(string text)
+    {
+        var literal = new StringBuilder("\"");
+        foreach (var rune in text.EnumerateRunes())
+        {
+            literal.Append(rune.Value switch
+            {
+                '\\' => "\\\\",
+                '"' => "\\\"",
+                < 0x20 or 0x7f => $"\\x{rune.Value:x2}",
+                _ when Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator =>
+                    rune.Value <= 0xFFFF ? $"\\u{rune.Value:x4}" : $"\\U{rune.Value:x8}",
+                _ => rune.ToString(),
+            });
+        }
+
+        return literal.Append('"').ToString();
+    }
 
     /// <summary>
     /// Whether the extension runs this program, with its icon there: after the AppImage was moved it does not, and is

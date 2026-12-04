@@ -272,9 +272,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
                 : "Here, only the menu: the marks need KDE Plasma 6, and a build of DA Drive that has them.";
         }
 
-        return on && !dolphin.SessionHasPlugins(Environment.GetEnvironmentVariable)
-            ? "The marks show in Dolphin from your next login."
-            : null;
+        return !on || dolphin.SessionHasPlugins() ? null
+            : dolphin.IsPlasmaSession ? "The marks show in Dolphin from your next login."
+            : "The marks show in Dolphin in a Plasma session, from your next login to one: here, only the menu.";
     }
 
     partial void OnDolphinOnChanged(bool value)

@@ -585,10 +585,18 @@ private:
             }
         }
         const auto before = m_folders.value(folder);
-        // Every item whose mark may differ now: those it had before and those it has.
-        QSet<QString> names(before.keyBegin(), before.keyEnd());
+        // Only the items whose mark is not what it was: a signal for every one, while a large folder synced, kept
+        // Dolphin busy for as long as it went on.
+        QSet<QString> names;
+        for (auto it = before.cbegin(); it != before.cend(); ++it) {
+            if (states.value(it.key()) != it.value()) {
+                names.insert(it.key());
+            }
+        }
         for (auto it = states.cbegin(); it != states.cend(); ++it) {
-            names.insert(it.key());
+            if (before.value(it.key()) != it.value()) {
+                names.insert(it.key());
+            }
         }
         m_folders.insert(folder, states);
         touch(folder);
@@ -597,7 +605,7 @@ private:
             m_folders.remove(gone);
             m_stale.remove(gone);
         }
-        if (before != states) {
+        if (!names.isEmpty()) {
             ready(folder, QStringList(names.cbegin(), names.cend()));
         }
     }

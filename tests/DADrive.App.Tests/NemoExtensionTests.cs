@@ -27,6 +27,28 @@ public sealed class NemoExtensionTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Each value is read back by Python as it was: a character beyond the Basic Multilingual Plane was written as JSON
+    /// writes it, two halves that Python takes for two characters, and the menu's program was a path that is not there.
+    /// </summary>
+    [Theory]
+    [InlineData("/home/jamie/Apps \U0001F600/DADrive.AppImage")]
+    [InlineData("/home/jamie/a\"b\\c $1 Ünïcode/dadrive")]
+    [InlineData("/home/jamie/two\nlines\u2028and a tab\t/dadrive")]
+    public async Task A_value_written_into_the_extension_reads_back_in_Python_as_it_was(string value)
+    {
+        Directory.CreateDirectory(_dataHome);
+        var script = Path.Combine(_dataHome, "literal.py");
+        await File.WriteAllTextAsync(script, "import sys\nvalue = " + NemoExtension.PythonString(value) + "\nsys.stdout.buffer.write(value.encode('utf-8'))\n", Ct);
+        var start = new ProcessStartInfo("python3", ["-I", script]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        using var python = Process.Start(start)!;
+        using var read = new MemoryStream();
+        await python.StandardOutput.BaseStream.CopyToAsync(read, Ct);
+        await python.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(0, python.ExitCode);
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(value), read.ToArray());
+    }
+
     [Fact]
     public async Task Turned_on_it_writes_the_extension_for_this_program_with_its_emblems_and_off_removes_them()
     {

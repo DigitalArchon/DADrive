@@ -47,7 +47,8 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
             return null;
         });
 
-        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null };
+        // Its own answer limit: the service's fifteen seconds, waited out twice, were most of this suite's time.
+        var connection = new ServiceConnection(SocketPath, daemon: null, onUiThread: Inline) { RetryAfter = null, AnswerLimit = TimeSpan.FromSeconds(1) };
         await connection.ConnectAsync();
         Assert.Equal(ConnectionStatus.Unavailable, connection.Status);
         Assert.NotNull(connection.Problem);
