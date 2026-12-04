@@ -22,7 +22,11 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
 
     public string Icon => Info.IsFolder ? "FolderIcon" : "FileIcon";
 
-    public string SizeText => Info.IsFolder ? (Info.Encrypted ? "Encrypted" : string.Empty) : Desktop.Bytes(Info.Size);
+    /// <summary>A Proton Doc or Sheet: it has no content to download, and opens in the browser.</summary>
+    public bool IsDocument => Info.Document is not null;
+
+    public string SizeText => Info.IsFolder ? (Info.Encrypted ? "Encrypted" : string.Empty)
+        : Info.Document switch { "doc" => "Proton Doc", "sheet" => "Proton Sheet", _ => Desktop.Bytes(Info.Size) };
 
     public string ModifiedText => InTrash
         ? Info.Held
@@ -64,7 +68,7 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
     /// A file, or a folder that can be downloaded with everything in it: not one that cannot be read here, and not one
     /// DA Drive did not make for its encrypted folder (whose items are downloaded one by one, as Proton has them).
     /// </summary>
-    public bool CanBeDownloaded => !IsFolder || !IsMarked;
+    public bool CanBeDownloaded => (!IsFolder || !IsMarked) && !IsDocument;
 
     public bool ShowsFolderIcon => IsFolder && !IsMarked;
 
@@ -181,7 +185,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -212,7 +216,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument)])
         {
             OnPropertyChanged(name);
         }
@@ -484,6 +488,31 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>There is something to download in what is selected: a file, or a folder that can be read here.</summary>
     public bool CanDownload => !InTrash && Selection.Any(item => item.CanBeDownloaded);
 
+    /// <summary>The one item selected is a Proton Doc or Sheet: it can be opened in the browser.</summary>
+    public bool SelectedIsDocument => !InTrash && Selected is { IsDocument: true, IsHeld: false };
+
+    /// <summary>
+    /// Opens the selected Proton Doc or Sheet in the browser, at the address the service gives for it. The address
+    /// carries the Drive's IDs for the item, so it goes the way the sign-in page does: not on a command line.
+    /// </summary>
+    [RelayCommand]
+    private async Task OpenDocumentAsync()
+    {
+        if (!SelectedIsDocument || Selected is not { } item)
+        {
+            return;
+        }
+
+        string? address = null;
+        if (await TryAsync(async () => address = await Service.CallAsync<string>(Methods.DocumentAddress, new RemoteIdRequest(item.Info.Id), TimeSpan.FromSeconds(70))) && address is not null)
+        {
+            OpenAddress(address);
+        }
+    }
+
+    /// <summary>How an address is opened in the browser; a test sees what would be opened instead.</summary>
+    internal Action<string> OpenAddress { get; set; } = Desktop.OpenPrivately;
+
     /// <summary>The selected item is in an encrypted folder and was not made by DA Drive for it.</summary>
     public bool SelectedIsNotEncrypted => Selected is { IsNotEncrypted: true };
 
@@ -491,7 +520,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool SelectedIsOwn => Selected is { IsNotOurs: false };
 
     /// <summary>A file like any other: one whose versions DA Drive can read.</summary>
-    public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotOurs: false };
+    public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotOurs: false, IsDocument: false };
 
     /// <summary>Anything but an item with one of the user's own names and something else under it: that one stays where it is.</summary>
     public bool SelectedCanMove => Selection.Count > 0 && Selection.All(item => !item.IsContentNotOurs);
@@ -812,7 +841,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task StartVersionsAsync()
     {
-        if (Selected is not { IsFolder: false, IsNotOurs: false } item || InTrash)
+        if (Selected is not { IsFolder: false, IsNotOurs: false, IsDocument: false } item || InTrash)
         {
             return;
         }

@@ -17,6 +17,18 @@ internal static partial class ProtonDocuments
     public const string Doc = "doc";
     public const string Sheet = "sheet";
 
+    /// <summary>
+    /// "doc" or "sheet" for an item of the Drive that looks like a document as the engine's client lists it: a file
+    /// with no content whose name has one of the two endings. For show only (the Drive page); what is opened is
+    /// decided by <see cref="KindOf"/> on the Drive's own word. An empty file the user named so looks the same here,
+    /// and is told apart when it is opened.
+    /// </summary>
+    public static string? LooksLike(string name, long? size, bool isFolder) =>
+        isFolder || size is not 0 ? null
+        : name.EndsWith(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.DocEnding, StringComparison.OrdinalIgnoreCase) ? Doc
+        : name.EndsWith(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.SheetEnding, StringComparison.OrdinalIgnoreCase) ? Sheet
+        : null;
+
     /// <summary>"doc" or "sheet" for the two types Proton gives its documents on the Drive; null for any other.</summary>
     public static string? KindOf(string? mediaType) => mediaType?.Trim().ToLowerInvariant() switch
     {

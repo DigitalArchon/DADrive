@@ -38,6 +38,7 @@
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
+        <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" />
         <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" />
         <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" />

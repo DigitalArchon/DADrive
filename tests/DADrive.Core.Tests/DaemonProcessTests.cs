@@ -105,9 +105,10 @@ public sealed class DaemonProcessTests : IDisposable
     }
 
     [Fact]
-    public async Task With_Proton_and_no_keyring_it_starts_signed_out_and_refuses_to_sign_in()
+    public async Task With_Proton_and_no_keyring_it_starts_signed_out_and_says_there_is_no_signing_in_without_one()
     {
-        // Nothing here asks Proton for anything: signing in is refused before it starts.
+        // Nothing here asks Proton for anything: signing in is not asked for. (That it is refused is shown against
+        // the stand-in server, in ProtonDriveTests: were the refusal ever lost, asking here would reach Proton.)
         Start(backend: "proton");
         await using var client = await ConnectAsync();
 
@@ -117,13 +118,7 @@ public sealed class DaemonProcessTests : IDisposable
         Assert.False(state.Account.SignInInProgress);
         Assert.Contains("keyring", state.Problem, StringComparison.Ordinal);
         Assert.True(state.Account.KeyringUnavailable);
-
-        // Asked over its socket, as the app would: refused with the reason, and no sign-in is under way after it.
-        var refused = await Assert.ThrowsAsync<ServiceException>(() => client.CallAsync(Methods.SignIn, cancellationToken: Ct));
-        Assert.Contains("DA Drive does not sign in without it", refused.Message, StringComparison.Ordinal);
-        var after = (await client.CallAsync<ServiceState>(Methods.GetState, cancellationToken: Ct))!;
-        Assert.False(after.Account.SignInInProgress);
-        Assert.Null(after.Account.SignInUrl);
+        Assert.Contains("DA Drive does not sign in without it", state.Problem, StringComparison.Ordinal);
 
         try
         {

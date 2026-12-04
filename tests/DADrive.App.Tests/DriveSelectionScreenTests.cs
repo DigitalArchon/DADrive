@@ -215,6 +215,57 @@ public sealed class DriveSelectionScreenTests
     });
 
     [Fact]
+    public Task A_proton_doc_is_shown_as_one_and_opens_in_the_browser_and_is_not_offered_for_download() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive["root"].Add(new DriveItemInfo("d1", "root", "Meeting notes.protondoc", false, 0, null, Document: "doc"));
+        service.Drive["root"].Add(new DriveItemInfo("s1", "root", "Budget.protonsheet", false, 0, null, Document: "sheet"));
+        service.Drive["root"].Add(new DriveItemInfo("e1", "root", "Mine.protondoc", false, 0, null, Document: "doc"));
+        service.DocumentAddresses["d1"] = "https://docs.proton.me/doc?type=doc&mode=open&volumeId=v1&linkId=d1";
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        var opened = new List<string>();
+        drive.OpenAddress = opened.Add;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        DriveItemViewModel Item(string name) => drive.Items.Single(i => i.Name == name);
+        Button? Named(string text) => window.GetVisualDescendants().OfType<Button>().SingleOrDefault(b => b.IsEffectivelyVisible
+            && (Equals(b.Content, text) || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == text)));
+
+        // Said to be what it is where a file's size would be, and nothing to open while a folder or a file is selected.
+        Assert.Equal(("Proton Doc", "Proton Sheet"), (Item("Meeting notes.protondoc").SizeText, Item("Budget.protonsheet").SizeText));
+        drive.Selected = Item("Photos");
+        Headless.Settle();
+        Assert.Null(Named("Open in browser"));
+
+        // Selected: it opens in the browser; there is nothing of it to download, and no versions to list.
+        drive.Selected = Item("Meeting notes.protondoc");
+        Headless.Settle();
+        Assert.NotNull(Named("Open in browser"));
+        Assert.False(Named("Download…")!.IsEffectivelyEnabled);
+        Assert.False(Named("Versions…")!.IsEffectivelyEnabled);
+        Headless.Screenshot(window, "10l-drive-proton-doc");
+        await drive.OpenDocumentCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.DocumentAddress, (object?)new RemoteIdRequest("d1")), service.Calls[^1]);
+        Assert.Equal(["https://docs.proton.me/doc?type=doc&mode=open&volumeId=v1&linkId=d1"], opened);
+
+        // Among several: left out of a download, which takes the rest.
+        drive.SetSelection([Item("Meeting notes.protondoc"), Item("Photos")]);
+        Assert.True(drive.CanDownload);
+        Assert.False(drive.SelectedIsDocument);
+        var before = service.Calls.Count;
+        await drive.DownloadManyAsync([.. drive.Selection], "/home/jamie/Downloads");
+        Assert.Equal([Methods.DownloadFolder], service.Calls.Skip(before).Select(call => call.Method));
+
+        // An empty file of the user's own with the ending looks the same in the list. The service says it is not a
+        // document when it is asked to open it: that is said, and nothing is opened.
+        drive.Selected = Item("Mine.protondoc");
+        await drive.OpenDocumentCommand.ExecuteAsync(null);
+        Assert.Single(opened);
+        Assert.Contains("not a Proton Doc or Sheet", model.Message, StringComparison.Ordinal);
+    });
+
+    [Fact]
     public Task A_folder_is_downloaded_with_everything_in_it_and_one_that_cannot_be_read_here_is_not_offered() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

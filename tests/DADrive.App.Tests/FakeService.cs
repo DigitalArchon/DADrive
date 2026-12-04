@@ -128,6 +128,7 @@ internal sealed class FakeService : IServiceClient
             Methods.RestoreFromTrash or Methods.DeleteFromTrash => OutOfTrash((RemoteIdsRequest)parameters!),
             Methods.ListingPage => Page((ListingPageRequest)parameters!),
             Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
+            Methods.DocumentAddress => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.EncryptIntoFolder => 41,
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? new EncryptedFolderPreview("K7QP", null),
@@ -153,6 +154,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>The versions the Drive keeps of a file, by the file's ID, the newest first.</summary>
     public Dictionary<string, List<DriveVersionInfo>> Versions { get; } = [];
+
+    /// <summary>Where each Proton Doc or Sheet opens, by item; an item not here is refused as not being one.</summary>
+    public Dictionary<string, string> DocumentAddresses { get; } = [];
 
     private readonly List<string> _listings = [];
 
