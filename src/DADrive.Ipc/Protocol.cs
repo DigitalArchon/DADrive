@@ -20,7 +20,8 @@ public sealed class ServiceException : Exception
 /// <list type="bullet">
 /// <item>request: <c>{"id":1,"method":"addFolder","params":{...}}</c></item>
 /// <item>reply: <c>{"id":1,"result":...}</c> or <c>{"id":1,"error":"message for the user"}</c></item>
-/// <item>event, from the service unasked: <c>{"event":"state","data":{...}}</c></item>
+/// <item>event, from the service unasked: <c>{"event":"state","data":{...}}</c>; a connection that asked with
+/// <c>{"id":1,"method":"watchItems"}</c> is sent <c>{"event":"items","data":{...}}</c> instead</item>
 /// </list>
 /// </summary>
 public static class Protocol
@@ -29,6 +30,15 @@ public static class Protocol
     public const int MaxLineBytes = 8 * 1024 * 1024;
 
     public const string StateEvent = "state";
+
+    /// <summary>
+    /// What a file manager's extension is sent (<see cref="ItemsChangedInfo"/>), once it has asked for it with
+    /// <see cref="WatchItems"/>. A connection that has is sent nothing else unasked: not the state the app is sent.
+    /// </summary>
+    public const string ItemsEvent = "items";
+
+    /// <summary>The request, answered by the socket itself, with which a connection asks for <see cref="ItemsEvent"/> and no other events.</summary>
+    public const string WatchItems = "watchItems";
 
     /// <summary>
     /// A line from the app holding only this, with a request's ID: the app no longer waits for that request (its time

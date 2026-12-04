@@ -4903,6 +4903,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
 
         var heldBack = IsHeldBack(item);
+        NoteItemChanged(folderId, item.RelativeParentFolderPath ?? string.Empty);
         var path = item.RelativeParentFolderPath is { Length: > 0 } below ? Path.Combine(below, item.Name) : item.Name;
         _failing.Record(
             folderId,
@@ -5001,5 +5002,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         return _heldBack.Keys.Any(k => k.FolderId == folderId);
     }
 
-    private void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);
+    private void OnChanged()
+    {
+        Changed?.Invoke(this, EventArgs.Empty);
+
+        // A folder's state, or what is held or failing in it, may have changed with it: looked at when what changed is told.
+        NoteItemsChanged([], lookAtFolders: true);
+    }
 }

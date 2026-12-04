@@ -278,6 +278,12 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.DocumentAddressOfPath:
                 return JsonValue.Create(await service.DocumentAddressOfPathAsync(Params<LocalPathRequest>().Path, ct));
 
+            case Methods.SyncRoots:
+                return Protocol.ToNode(await service.SyncRootsAsync(ct));
+
+            case Methods.ItemStates:
+                return Protocol.ToNode(await service.ItemStatesAsync(Params<LocalPathRequest>().Path, ct));
+
             case Methods.ListVersions:
                 return Protocol.ToNode(await service.ListDriveVersionsAsync(Params<RemoteIdRequest>().Id, ct));
 

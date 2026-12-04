@@ -1306,6 +1306,9 @@ to anyone.
   19. holding a file whose signed details (time, size, checksum) were seen before when they
       are missing or unreadable, so that an earlier version cannot be passed off as the
       current one by leaving them out;
+  20. uploading nothing onto a Proton Doc or Sheet: its placeholder file stays a placeholder;
+  21. saying, for the items of one folder, which are synced, for the marks a file manager
+      shows (read from the engine's own records; nothing the engine does is changed);
   and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full. One to its cryptography library binds the signature details (their
   times) its native code already gives.

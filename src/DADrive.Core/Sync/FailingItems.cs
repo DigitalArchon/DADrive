@@ -76,6 +76,32 @@ internal sealed class FailingItems(TimeProvider? clock = null)
         }
     }
 
+    /// <summary>
+    /// Why an item is failing, in words for the user; for a folder, why something in it is. Null if it is not.
+    /// </summary>
+    /// <param name="path">The item's path in its sync folder.</param>
+    public string? WhyFailing(int folderId, string path, bool isFolder)
+    {
+        lock (_lock)
+        {
+            var now = _clock.GetUtcNow();
+            if (!isFolder)
+            {
+                return _items.TryGetValue((folderId, path), out var item) && now - item.Last <= ForgottenAfter ? $"Not synced: {item.Why}. It is tried again every minute or so." : null;
+            }
+
+            var below = path + "/";
+            var inside = _items.Where(i => i.Key.FolderId == folderId && i.Key.Path.StartsWith(below, StringComparison.Ordinal) && now - i.Value.Last <= ForgottenAfter).ToList();
+
+            return inside.Count switch
+            {
+                0 => null,
+                1 => $"An item in this folder is not synced: {inside[0].Key.Path} ({inside[0].Value.Why}).",
+                _ => $"{inside.Count} items in this folder are not synced.",
+            };
+        }
+    }
+
     /// <summary>What in a sync folder is not synced, in words for the user; null if nothing.</summary>
     public string? Describe(int folderId)
     {

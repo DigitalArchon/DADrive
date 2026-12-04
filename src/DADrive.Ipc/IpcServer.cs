@@ -51,15 +51,19 @@ public sealed partial class IpcServer : IAsyncDisposable
         _acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
-    /// <summary>Sends an event to every connected app. Never waits on a slow one for long.</summary>
+    /// <summary>
+    /// Sends an event to every connected app; <see cref="Protocol.ItemsEvent"/> only to the connections that asked for
+    /// it (file managers' extensions), and every other event only to those that did not. Never waits on a slow one for long.
+    /// </summary>
     public void Broadcast(string eventName, JsonNode? data)
     {
         var line = Protocol.Encode(new JsonObject { ["event"] = eventName, ["data"] = data });
+        var items = eventName == Protocol.ItemsEvent;
 
         Connection[] connections;
         lock (_lock)
         {
-            connections = [.. _connections];
+            connections = [.. _connections.Where(c => c.WatchesItems == items)];
         }
 
         foreach (var connection in connections)
@@ -160,6 +164,9 @@ public sealed partial class IpcServer : IAsyncDisposable
 
         private readonly NetworkStream _stream = new(socket, ownsSocket: true);
         private readonly SemaphoreSlim _sending = new(1, 1);
+
+        /// <summary>Whether it asked for <see cref="Protocol.ItemsEvent"/> (and so is sent no other event).</summary>
+        public bool WatchesItems { get; private set; }
 
         /// <summary>The requests being handled, by ID, each with what gives it up.</summary>
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource> _handling = new(StringComparer.Ordinal);
@@ -289,6 +296,15 @@ public sealed partial class IpcServer : IAsyncDisposable
             catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException or FormatException)
             {
                 await SendAsync(Protocol.Encode(new JsonObject { ["id"] = id, ["error"] = "The request was not understood" })).ConfigureAwait(false);
+
+                return;
+            }
+
+            if (method == Protocol.WatchItems)
+            {
+                // Answered here: it is about this connection, not a request to the service.
+                WatchesItems = true;
+                await SendAsync(Protocol.Encode(new JsonObject { ["id"] = id, ["result"] = null })).ConfigureAwait(false);
 
                 return;
             }

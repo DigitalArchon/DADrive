@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using DADrive.Ipc;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// What a file manager marks each item of a sync folder with, as the service answers it: synced only when the engine
+/// has the item synced; syncing while a change to it, or below it, is still to go; not synced, with why, for what is
+/// left out on purpose; a problem for what keeps failing. What the service cannot say gets no mark.
+/// </summary>
+public sealed class ItemStatesTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    private static bool MakesAFile(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/files", StringComparison.Ordinal);
+
+    private static HttpResponseMessage Refusal() => new(System.Net.HttpStatusCode.UnprocessableEntity)
+    {
+        Content = new StringContent(new JsonObject { ["Code"] = 2001, ["Error"] = "Not now" }.ToJsonString(), Encoding.UTF8, "application/json"),
+    };
+
+    private static async Task<Dictionary<string, ItemState>> StatesAsync(DADriveService service, string folder) =>
+        (await service.ItemStatesAsync(folder, Ct)).Items.ToDictionary(i => i.Key, i => i.Value.State, StringComparer.Ordinal);
+
+    private async Task<(DADriveService Service, string Local)> SyncedFolderAsync()
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        Directory.CreateDirectory(Path.Combine(local, "Papers"));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "notes");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Papers", "tax.txt"), "the tax return");
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        return (service, local);
+    }
+
+    [Fact]
+    public async Task Items_are_synced_only_once_the_engine_has_them_so_and_syncing_while_a_change_is_still_to_go()
+    {
+        var (service, local) = await SyncedFolderAsync();
+        await using var _ = service;
+        var changed = new ConcurrentQueue<ItemsChangedInfo>();
+        service.ItemsChanged += (_, info) => changed.Enqueue(info);
+
+        // Everything synced: each item, a folder by what is in it, and the sync folder itself in the folder it is in.
+        await _drive.WaitUntilAsync(
+            async () => (await StatesAsync(service, local)) is { Count: 2 } top && top["notes.txt"] == ItemState.Synced && top["Papers"] == ItemState.Synced,
+            "the items marked synced");
+        Assert.Equal(new Dictionary<string, ItemState> { ["tax.txt"] = ItemState.Synced }, await StatesAsync(service, Path.Combine(local, "Papers")));
+        Assert.Equal(ItemState.Synced, (await StatesAsync(service, Path.GetDirectoryName(local)!))["Sync here"]);
+        Assert.Contains(await service.SyncRootsAsync(Ct), r => r.LocalPath == local && r.State == ItemState.Synced);
+
+        // A new file the Drive does not take yet: it, the folder it is in and the sync folder are syncing, and the rest stays synced.
+        _drive.Proton.AnswerWith = request => MakesAFile(request) ? Refusal() : null;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Papers", "new.txt"), "a new paper");
+        var seen = string.Empty;
+        await _drive.WaitUntilAsync(
+            async () =>
+            {
+                var (file, folder, root) = ((await StatesAsync(service, Path.Combine(local, "Papers"))).GetValueOrDefault("new.txt", (ItemState)(-1)), (await StatesAsync(service, local)).GetValueOrDefault("Papers", (ItemState)(-1)), (await StatesAsync(service, Path.GetDirectoryName(local)!)).GetValueOrDefault("Sync here", (ItemState)(-1)));
+                seen = $"file {file}, folder {folder}, sync folder {root}, status {service.GetState().Folders.Single().Status}";
+
+                return (file, folder, root) == (ItemState.Syncing, ItemState.Syncing, ItemState.Syncing);
+            },
+            () => "the new file, its folder and the sync folder marked syncing; last seen: " + seen);
+        Assert.Equal(ItemState.Synced, (await StatesAsync(service, Path.Combine(local, "Papers")))["tax.txt"]);
+        Assert.Equal(ItemState.Synced, (await StatesAsync(service, local))["notes.txt"]);
+
+        // The file managers are told which folders to ask again: the file's, every one above it, and the one the sync folder is in.
+        await _drive.WaitUntilAsync(
+            () => changed.Any(c => c.Folders.Contains(Path.Combine(local, "Papers")) && c.Folders.Contains(local) && c.Folders.Contains(Path.GetDirectoryName(local)!)),
+            "told what to ask again");
+
+        // Taken: synced, all of it.
+        _drive.Proton.AnswerWith = null;
+        await _drive.WaitUntilAsync(
+            async () => (await StatesAsync(service, Path.Combine(local, "Papers"))).GetValueOrDefault("new.txt") == ItemState.Synced
+                && (await StatesAsync(service, local)).GetValueOrDefault("Papers") == ItemState.Synced
+                && (await StatesAsync(service, Path.GetDirectoryName(local)!)).GetValueOrDefault("Sync here") == ItemState.Synced,
+            "all synced again");
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task What_is_left_out_on_purpose_is_marked_not_synced_and_what_the_engine_has_not_seen_gets_no_mark()
+    {
+        var (service, local) = await SyncedFolderAsync();
+        await using var _ = service;
+
+        File.CreateSymbolicLink(Path.Combine(local, "to notes"), Path.Combine(local, "notes.txt"));
+        await File.WriteAllTextAsync(Path.Combine(local, "draft.tmp"), "a temporary file", Ct);
+        var states = (await service.ItemStatesAsync(local, Ct)).Items;
+        Assert.Equal(ItemState.NotSynced, states["to notes"].State);
+        Assert.Contains("link", states["to notes"].Why, StringComparison.Ordinal);
+        Assert.Equal(ItemState.NotSynced, states["draft.tmp"].State);
+        Assert.Contains("temporary", states["draft.tmp"].Why, StringComparison.Ordinal);
+
+        // Paused, nothing in it is certain: no marks at all, and none for the sync folder as a whole.
+        await service.SetFolderPausedAsync(service.GetState().Folders.Single().Id, true, Ct);
+        Assert.Empty((await service.ItemStatesAsync(local, Ct)).Items);
+        Assert.DoesNotContain("Sync here", (await service.ItemStatesAsync(Path.GetDirectoryName(local)!, Ct)).Items.Keys);
+        Assert.Null(Assert.Single(await service.SyncRootsAsync(Ct)).State);
+
+        // A folder in no sync folder, with none in it: nothing.
+        Assert.Empty((await service.ItemStatesAsync(_drive.Folder.Combine("elsewhere"), Ct)).Items);
+    }
+
+    [Fact]
+    public async Task A_file_the_engine_fails_to_sync_is_marked_a_problem_with_why_and_so_is_its_folder()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every file");
+        var (service, local) = await SyncedFolderAsync();
+        await using var _ = service;
+
+        var path = Path.Combine(local, "Papers", "sealed.pdf");
+        await File.WriteAllTextAsync(path, "copied from elsewhere, with nobody allowed to read it", Ct);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
+        await _drive.WaitUntilAsync(
+            async () => (await service.ItemStatesAsync(Path.Combine(local, "Papers"), Ct)).Items.GetValueOrDefault("sealed.pdf")?.State == ItemState.Problem,
+            "the file marked a problem");
+        var file = (await service.ItemStatesAsync(Path.Combine(local, "Papers"), Ct)).Items["sealed.pdf"];
+        Assert.Equal("Not synced: this computer does not allow it to be read or changed. It is tried again every minute or so.", file.Why);
+        var folder = (await service.ItemStatesAsync(local, Ct)).Items["Papers"];
+        Assert.Equal((ItemState.Problem, "An item in this folder is not synced: Papers/sealed.pdf (this computer does not allow it to be read or changed)."), (folder.State, folder.Why));
+        Assert.Equal(ItemState.Synced, (await service.ItemStatesAsync(local, Ct)).Items["notes.txt"].State);
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    [Fact]
+    public async Task A_connection_that_watches_items_is_sent_their_changes_and_not_the_apps_state()
+    {
+        // Where a socket's path fits (a test folder's path can be longer than a socket's may be).
+        var socket = Path.Combine(Path.GetTempPath(), "dad-watch-" + Guid.NewGuid().ToString("N")[..10] + ".sock");
+        await using var server = new IpcServer(socket, (_, _, _) => Task.FromResult<JsonNode?>(null), NullLogger.Instance);
+        server.Start();
+        using var watcher = await ConnectAsync(socket);
+        using var app = await ConnectAsync(socket);
+        var watching = new StreamReader(new NetworkStream(watcher));
+        var asApp = new StreamReader(new NetworkStream(app));
+
+        await watcher.SendAsync(Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"watchItems\"}\n"), Ct);
+        Assert.Equal("{\"id\":1,\"result\":null}", await watching.ReadLineAsync(Ct));
+
+        server.Broadcast(Protocol.StateEvent, new JsonObject { ["status"] = "UpToDate" });
+        server.Broadcast(Protocol.ItemsEvent, Protocol.ToNode(new ItemsChangedInfo(["/home/u/Sync"], [])));
+        Assert.Equal("""{"event":"items","data":{"folders":["/home/u/Sync"],"below":[]}}""", await watching.ReadLineAsync(Ct));
+        Assert.Equal("""{"event":"state","data":{"status":"UpToDate"}}""", await asApp.ReadLineAsync(Ct));
+
+        // Each was sent the one only: the next line either reads is the next event of its own kind.
+        server.Broadcast(Protocol.StateEvent, new JsonObject { ["status"] = "Syncing" });
+        server.Broadcast(Protocol.ItemsEvent, Protocol.ToNode(new ItemsChangedInfo([], ["/home/u/Sync"])));
+        Assert.Equal("""{"event":"items","data":{"folders":[],"below":["/home/u/Sync"]}}""", await watching.ReadLineAsync(Ct));
+        Assert.Equal("""{"event":"state","data":{"status":"Syncing"}}""", await asApp.ReadLineAsync(Ct));
+
+        static async Task<Socket> ConnectAsync(string path)
+        {
+            var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            await client.ConnectAsync(new UnixDomainSocketEndPoint(path), TestContext.Current.CancellationToken);
+
+            return client;
+        }
+    }
+}

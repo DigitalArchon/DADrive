@@ -573,6 +573,43 @@ public sealed class FolderSync : IAsyncDisposable
         },
         cancellationToken);
 
+    /// <summary>
+    /// The items of a folder in this sync folder as the engine has them, each synced or not (a DA Drive patch lets it be
+    /// asked). Null when the engine is not running, does not know the folder (it is not synced yet), or the folder
+    /// cannot be looked at. Off the caller's thread: the folder may be on a disk that is slow to answer.
+    /// </summary>
+    public Task<IReadOnlyList<ItemSyncState>?> ItemStatesAsync(string folderPath, CancellationToken cancellationToken) => Task.Run(
+        async () =>
+        {
+            if (_agent is not { } agent)
+            {
+                return null;
+            }
+
+            long id;
+            try
+            {
+                // Known by its ID on the sync folder's own file system, as every item the engine has is.
+                using var root = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, _folder.LocalPath);
+                var device = LinuxFs.Describe(root).Device;
+                using var folder = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, folderPath);
+                var stat = LinuxFs.Describe(folder.Value, idOnlyOnDevice: device);
+                if (stat.Kind != NodeKind.Directory || stat.Device != device || stat.Id == 0)
+                {
+                    return null;
+                }
+
+                id = stat.Id;
+            }
+            catch (LinuxIoException)
+            {
+                return null;
+            }
+
+            return await agent.GetItemStatesOrDefaultAsync((LocalVolumeId, id), cancellationToken).ConfigureAwait(false);
+        },
+        cancellationToken);
+
     /// <summary>The least time between two readings of the Drive's change feed, as this engine is set up.</summary>
     public TimeSpan EventsThrottle => _options.EventsThrottleInterval ?? ProtonEventsThrottle;
 

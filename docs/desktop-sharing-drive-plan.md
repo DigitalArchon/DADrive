@@ -162,6 +162,19 @@ file types; the command line and "Settings, Desktop" below are to grow from thos
    service knows.** What it cannot say gets no emblem, never a tick. Where the per-file answer
    comes from (the engine's own record of each item, without getting in the engine's way) is
    the one thing here to work out first.
+   *Worked out and built (2026-12-04):* the engine shows a file's state only to Windows'
+   on-demand placeholders, so a patch (0021) asks it, read-only, between two of its steps:
+   the local adapter's tree says whether each item of a folder is as last synced, the synced
+   tree whether it was synced at all, and the two trees of detected updates whether a change
+   to it or below it is still to go on either side (as the agent's own lookup of a Drive ID
+   does, one scheduler after the other). DA Drive adds what it knows itself: what is left out
+   on purpose (by the same rule as the watcher), what keeps failing, damaged files, files
+   held back moments after a write. A sync folder as a whole is synced only when the
+   engine's count of changes left is nought: between two tries at a refused file the engine
+   is idle and the folder's status says up to date. Requests: `syncRoots`, `itemStates`
+   (answered within 1.5 s with what is known by then), and `watchItems`, after which the
+   connection is sent `items` events (folders to ask again, merged over 250 ms; past 2,000,
+   their sync folders as a whole) and not the app's state.
 2. **A command line**, the AppImage with arguments: `status`, `pause`, `resume`,
    `state <path>`, `open <path>`, later `share <path>`. Each gives up after a few seconds if
    the service does not answer.

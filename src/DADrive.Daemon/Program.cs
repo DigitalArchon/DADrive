@@ -73,6 +73,9 @@ service.Changed += (_, _) =>
     }
 };
 
+// What file managers' extensions are to ask again; the service gathers it over a quarter of a second.
+service.ItemsChanged += (_, changed) => server.Broadcast(Protocol.ItemsEvent, Protocol.ToNode(changed));
+
 using var onTerminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
 {
     context.Cancel = true;

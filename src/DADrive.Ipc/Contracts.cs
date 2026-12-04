@@ -355,6 +355,15 @@ public static class Methods
     /// </summary>
     public const string DocumentAddressOfPath = "documentAddressOfPath";
 
+    /// <summary>The sync folders, for a file manager's extension: an array of <see cref="SyncRootInfo"/>.</summary>
+    public const string SyncRoots = "syncRoots";
+
+    /// <summary>
+    /// What each item in a folder is, for a file manager to mark it (<see cref="LocalPathRequest"/>, the folder): an
+    /// <see cref="ItemStatesInfo"/>. Answered within a few seconds, with what is known by then.
+    /// </summary>
+    public const string ItemStates = "itemStates";
+
     /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
     public const string RetryKeyring = "retryKeyring";
 
@@ -579,3 +588,42 @@ public sealed record VersionDownloadRequest(string Id, string VersionId, string 
 /// <summary>An older version of a file to make its newest again.</summary>
 /// <param name="Name">The file's name, for showing what is being restored.</param>
 public sealed record VersionRestoreRequest(string Id, string VersionId, string Name);
+
+/// <summary>What an item in a sync folder is, as a file manager marks it.</summary>
+public enum ItemState
+{
+    /// <summary>Synced: the engine has it as it is here and on the Drive, with nothing about it (or below it) still to do.</summary>
+    Synced,
+
+    /// <summary>A change to it, or to something below it, is still to be synced, on one side or the other.</summary>
+    Syncing,
+
+    /// <summary>Held for the user's answer (a damaged file, a change from the Drive that is held), or in a folder below that has one.</summary>
+    Held,
+
+    /// <summary>Never synced, on purpose: a link, another disk, a temporary file's name, a folder that cannot be read.</summary>
+    NotSynced,
+
+    /// <summary>The engine fails to sync it, and tries again.</summary>
+    Problem,
+}
+
+/// <param name="Why">Why, in words for the user, where the state needs it (not synced, a problem, held).</param>
+public sealed record ItemStateInfo(ItemState State, string? Why = null);
+
+/// <summary>The items of one folder.</summary>
+/// <param name="Folder">The folder, as asked.</param>
+/// <param name="Items">
+/// By name. An item the service can say nothing certain of (the engine has not seen it yet, the folder is paused or
+/// still being compared) is left out: it gets no mark, never "synced".
+/// </param>
+public sealed record ItemStatesInfo(string Folder, IReadOnlyDictionary<string, ItemStateInfo> Items);
+
+/// <summary>A sync folder, for a file manager's extension.</summary>
+/// <param name="State">The folder as a whole; null where nothing certain can be said (paused, starting, missing).</param>
+public sealed record SyncRootInfo(int Id, string LocalPath, string Name, bool Encrypted, ItemState? State);
+
+/// <summary>The event that tells a file manager's extension what to ask again (<see cref="Protocol.ItemsEvent"/>).</summary>
+/// <param name="Folders">Folders whose items may have changed state.</param>
+/// <param name="Below">Folders below which anything may have: whatever was asked of them, or of any folder in them, is to be asked again.</param>
+public sealed record ItemsChangedInfo(IReadOnlyList<string> Folders, IReadOnlyList<string> Below);

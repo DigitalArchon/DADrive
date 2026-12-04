@@ -1,0 +1,146 @@
+# Lets DA Drive ask the engine, for the items of one local folder, which of them are synced: so that a file manager can
+# mark a file as synced only when the engine itself has it so.
+#
+# The engine shows a file's state to Windows through its on-demand placeholders, which a Linux folder of real files
+# does not have; for such a folder it tells no one which items are synced. What it goes by itself is in its trees: the
+# local adapter's tree says of each item whether it is as the engine last synced it, with no change found on it or
+# below it still to be read; the synced tree says whether the engine has synced it at all, and pairs it with the
+# Drive's item; the two trees of detected updates hold every change, on either side, still to be synced (patch 0018
+# counts them). The query reads the first on the local adapter's scheduler and the others on the engine's, each
+# between two of their steps, as the agent's own lookup of a Drive ID from a local one does, and changes nothing: no
+# timing, no request and no decision of the engine's is touched.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/AdapterItemState.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/AdapterItemState.cs
+new file mode 100644
+index 0000000..add619e
+--- /dev/null
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/AdapterItemState.cs
+@@ -0,0 +1,8 @@
++namespace Proton.Drive.Sdk.Sync.Adapter;
++
++/// <summary>DA Drive: an item of a folder as an adapter knows it.</summary>
++/// <param name="Id">The engine's ID of it on this side.</param>
++/// <param name="Name">Its name on this side.</param>
++/// <param name="IsDirectory">Whether it is a folder.</param>
++/// <param name="Synced">Whether it is as the engine last synced it, with no change found on it or below it still to be read.</param>
++public sealed record AdapterItemState<TId>(TId Id, string Name, bool IsDirectory, bool Synced);
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+index ca27cbf..8313b35 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
+@@ -553,6 +553,32 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+         return SyncScheduler.Schedule(() => _adapterTreeRepository.NodeByAltId(altId)?.Id, cancellationToken);
+     }
+ 
++    /// <summary>
++    /// DA Drive: the items in a folder as this adapter knows them, read on its scheduler between two of its steps;
++    /// null if it does not know the folder. Each item says whether it is as the engine last synced it, with no change
++    /// found on it, or below it, that is still to be read. Nothing is changed by it.
++    /// </summary>
++    public Task<IReadOnlyList<AdapterItemState<TId>>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<TAltId> folderAltId, CancellationToken cancellationToken)
++    {
++        return SyncScheduler.Schedule<IReadOnlyList<AdapterItemState<TId>>?>(
++            () =>
++            {
++                if (_adapterTreeRepository.NodeByAltId(folderAltId) is not { } folder)
++                {
++                    return null;
++                }
++
++                return _adapterTreeRepository.Children(folder)
++                    .Select(item => new AdapterItemState<TId>(
++                        item.Id,
++                        item.Name,
++                        item.Type == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory,
++                        item.Status.HasFlag(AdapterNodeStatus.Synced) && (item.Status & AdapterNodeStatus.DirtyMask) == AdapterNodeStatus.None))
++                    .ToList();
++            },
++            cancellationToken);
++    }
++
+     private async Task SaveStateAsync()
+     {
+         try
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/ItemSyncState.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/ItemSyncState.cs
+new file mode 100644
+index 0000000..7f8d472
+--- /dev/null
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/ItemSyncState.cs
+@@ -0,0 +1,10 @@
++namespace Proton.Drive.Sdk.Sync.Agent;
++
++/// <summary>DA Drive: an item of a local folder as the engine has it.</summary>
++/// <param name="Name">Its name in the folder.</param>
++/// <param name="IsDirectory">Whether it is a folder.</param>
++/// <param name="Synced">
++/// Whether it is synced: the engine has synced it, it is as it was then, and nothing about it (or, for a folder,
++/// anything below it) is still to be synced on either side. False while anything is, and for an item not synced yet.
++/// </param>
++public sealed record ItemSyncState(string Name, bool IsDirectory, bool Synced);
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+index 204c976..04df27e 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
+@@ -313,6 +313,24 @@ internal class SyncAgent : IDisposable
+         }
+     }
+ 
++    /// <summary>
++    /// DA Drive: the items of a local folder as the engine has them: for each, whether it is synced, with nothing about
++    /// it, or below it, still to be synced on either side. Null if the folder is not known. Read on the local adapter's
++    /// scheduler and then on the engine's, each between two of its steps; nothing is changed by it.
++    /// </summary>
++    public async Task<IReadOnlyList<ItemSyncState>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<long> folderAltId, CancellationToken cancellationToken)
++    {
++        var items = await _localAdapter.GetItemStatesOrDefaultAsync(folderAltId, cancellationToken).ConfigureAwait(false);
++        if (items is null)
++        {
++            return null;
++        }
++
++        var states = await _syncEngine.GetSyncStatesAsync(Replica.Local, [.. items.Select(item => item.Id)], cancellationToken).ConfigureAwait(false);
++
++        return [.. items.Select((item, i) => new ItemSyncState(item.Name, item.IsDirectory, item.Synced && states[i].Synced && !states[i].Pending))];
++    }
++
+     /// <summary>DA Drive: how many items still have a change to be synced, counted up to <paramref name="most"/> (see the engine's own method).</summary>
+     public Task<int> CountChangesToSyncAsync(int most, CancellationToken cancellationToken)
+     {
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
+index 79f5ebe..498b269 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
+@@ -293,6 +293,33 @@ public class SyncEngine<TId> : IInitializable, IExecutionStatisticsProvider
+             cancellationToken);
+     }
+ 
++    /// <summary>
++    /// DA Drive: for each item of one side, whether the engine has synced it (it is in the synced tree) and whether a
++    /// change found to it, or to anything below it, on either side, is still to be synced (it is in either tree of
++    /// detected updates, which is what the engine goes by itself). On the engine's scheduler between two of its steps;
++    /// nothing is changed by it.
++    /// </summary>
++    public Task<(bool Synced, bool Pending)[]> GetSyncStatesAsync(Replica replica, IReadOnlyList<TId> ids, CancellationToken cancellationToken)
++    {
++        return Schedule(
++            () =>
++            {
++                var own = replica == Replica.Local ? LocalUpdateTree : RemoteUpdateTree;
++                var other = replica == Replica.Local ? RemoteUpdateTree : LocalUpdateTree;
++                var states = new (bool Synced, bool Pending)[ids.Count];
++                for (var i = 0; i < ids.Count; i++)
++                {
++                    var synced = SyncedTree.NodeByOwnIdOrDefault(ids[i], replica);
++                    var pending = own.NodeByIdOrDefault(ids[i]) is not null
++                        || (synced is not null && other.NodeByIdOrDefault(synced.Model.OtherId(replica)) is not null);
++                    states[i] = (synced is not null, pending);
++                }
++
++                return states;
++            },
++            cancellationToken);
++    }
++
+     private static int CountChanged(UpdateTreeNode<TId> root, int most)
+     {
+         var count = 0;
