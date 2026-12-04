@@ -7,4 +7,16 @@
   <ItemGroup>
     <TestingPlatformBuilderHook Remove="98058041-B5B6-4A75-9834-58E6DF796A22" />
   </ItemGroup>
+
+  <!--
+    The tests mostly wait (measured: a median of 3 to 30 per cent of the CPUs busy over a whole run), many classes at
+    once, and some of what they run blocks a thread while it waits. With as many threads as CPUs to begin with (four
+    on the lab's smaller machines), the rest are added one by one while work queues for them. More threads from the
+    start, as the tests' own rule says ("more threads than CPUs when the tests mostly wait"). It does not help where
+    the CPUs themselves are all busy, which the smallest lab machine is in bursts. The program DA Drive ships is not
+    changed by this.
+  -->
+  <PropertyGroup>
+    <ThreadPoolMinThreads>64</ThreadPoolMinThreads>
+  </PropertyGroup>
 </Project>

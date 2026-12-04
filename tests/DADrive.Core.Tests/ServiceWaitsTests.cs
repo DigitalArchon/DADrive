@@ -193,31 +193,34 @@ public sealed class ServiceWaitsTests
     public async Task A_request_the_app_gives_up_on_is_given_up_by_the_service_too()
     {
         var socket = Path.Combine(Path.GetTempPath(), "dad-" + Guid.NewGuid().ToString("N")[..10] + ".sock");
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var givenUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var carriedOut = false;
+        // Each request that waits by its own name, so that one that begins late is not taken for the next.
+        var started = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
+        var givenUp = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
+        TaskCompletionSource Of(System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource> which, string method) =>
+            which.GetOrAdd(method, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var carriedOut = 0;
         await using var server = new IpcServer(
             socket,
             async (method, _, cancellationToken) =>
             {
-                if (method != "waits")
+                if (!method.StartsWith("waits", StringComparison.Ordinal))
                 {
                     return JsonValue.Create(method);
                 }
 
                 // Held up, as a change is that waits for another to finish.
-                started.TrySetResult();
+                Of(started, method).TrySetResult();
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(20), cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
-                    givenUp.TrySetResult();
+                    Of(givenUp, method).TrySetResult();
                     throw;
                 }
 
-                carriedOut = true;
+                Interlocked.Increment(ref carriedOut);
 
                 return null;
             },
@@ -229,15 +232,27 @@ public sealed class ServiceWaitsTests
 
             // The app's limit passes, and the user is told it did not work...
             await Assert.ThrowsAsync<ServiceUnavailableException>(() => client.CallAsync("waits", timeout: TimeSpan.FromMilliseconds(300), cancellationToken: Ct));
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
 
-            // ...so the service must not carry it out later after all.
-            await givenUp.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
-            Assert.False(carriedOut);
+            // ...so the service must not carry it out later after all. On a busy machine the request may not have begun
+            // within the app's limit: given up before it began, it never begins in earnest. A request made after it on
+            // the same connection is answered only once the service has read both, and the giving up between them.
+            Assert.Equal("quick", (await client.CallAsync<string>("quick", cancellationToken: Ct))!);
+            if (Of(started, "waits").Task.IsCompleted)
+            {
+                await Of(givenUp, "waits").Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            }
 
-            // The same when the user cancels, and the connection is as good as before.
-            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.CallAsync("waits", timeout: TimeSpan.FromSeconds(30), cancellationToken: cancel.Token));
+            Assert.Equal(0, Volatile.Read(ref carriedOut));
+
+            // The same when the user cancels, here once it has begun (shown by the service, not assumed after a time),
+            // and the connection is as good as before.
+            using var cancel = new CancellationTokenSource();
+            var call = client.CallAsync("waits, then cancelled", timeout: TimeSpan.FromSeconds(30), cancellationToken: cancel.Token);
+            await Of(started, "waits, then cancelled").Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+            await Of(givenUp, "waits, then cancelled").Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            Assert.Equal(0, Volatile.Read(ref carriedOut));
             Assert.Equal("quick", (await client.CallAsync<string>("quick", cancellationToken: Ct))!);
         }
         finally

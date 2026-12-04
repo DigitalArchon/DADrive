@@ -533,7 +533,6 @@ public sealed class FolderDownloadTests : IDisposable
                 await before(id, cancellationToken);
             }
 
-            await Task.Yield();
             cancellationToken.ThrowIfCancellationRequested();
             if (FailuresLeft.TryGetValue(id, out var left) && left > 0)
             {
@@ -551,6 +550,11 @@ public sealed class FolderDownloadTests : IDisposable
             }
 
             progress?.Report(1);
+
+            // Asynchronous after the content, not before it: the content comes the moment it is asked for, without
+            // waiting for a turn of the thread pool, which on a lab machine whose CPUs were all busy came only after
+            // a test's two-second limit had passed.
+            await Task.Yield();
             if (AfterContent is { } after)
             {
                 await after(id, cancellationToken);
