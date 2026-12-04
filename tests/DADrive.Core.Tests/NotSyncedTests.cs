@@ -52,6 +52,36 @@ public sealed class NotSyncedTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    [Fact]
+    public async Task A_folder_is_not_up_to_date_while_a_file_the_Drive_refused_waits_to_be_tried_again()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+
+        // The Drive turns the new file down for now: the engine leaves it until its next try, a minute or more away,
+        // and is idle meanwhile. Seen in a test of the file manager's marks: the folder said "up to date" all along.
+        _drive.Proton.AnswerWith = request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/files", StringComparison.Ordinal)
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                Content = new StringContent("""{"Code":2001,"Error":"Not now"}""", System.Text.Encoding.UTF8, "application/json"),
+            }
+            : null;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "new.txt"), "a new paper");
+        await _drive.WaitUntilAsync(() => service.GetState().Activity.Any(a => a.Name == "new.txt" && a.Status == ActivityStatus.Failed), "the file turned down");
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Syncing, "the folder saying it is not done");
+        Assert.NotEqual(OverallStatus.UpToDate, service.GetState().Status);
+        Assert.Null(service.GetState().Folders.Single().NotSynced);
+
+        // Taken at the next try (asked for now, as "Sync now" does): up to date.
+        _drive.Proton.AnswerWith = null;
+        service.SyncNow();
+        await _drive.WaitUntilAsync(() => service.GetState() is { Status: OverallStatus.UpToDate } state && state.Folders.Single().Status == FolderStatus.UpToDate, "up to date again");
+        Assert.Single(await service.ListDriveAsync(remote, Ct), f => f.Name == "new.txt");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

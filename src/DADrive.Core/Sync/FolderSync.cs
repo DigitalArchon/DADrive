@@ -426,10 +426,16 @@ public sealed class FolderSync : IAsyncDisposable
         var agent = await factory.GetSyncAgentAsync([mapping], cancellationToken).ConfigureAwait(false);
         agent.StatusChanged += (_, status) =>
         {
-            StatusChanged?.Invoke(this, status);
-            if (status == SyncStatus.Idle && !_hasBeenInSync)
+            if (status == SyncStatus.Idle)
             {
-                _ = NoteInSyncAsync(agent);
+                // Taken to have something left until the engine says otherwise: never "up to date" before it has.
+                _leftWhenIdle = true;
+                StatusChanged?.Invoke(this, status);
+                _ = NoteIdleAsync(agent);
+            }
+            else
+            {
+                StatusChanged?.Invoke(this, status);
             }
         };
         agent.SyncActivityChanged += (_, args) => ActivityChanged?.Invoke(this, args.Item);
@@ -514,20 +520,52 @@ public sealed class FolderSync : IAsyncDisposable
 
     private volatile bool _hasBeenInSync;
 
-    /// <summary>The engine is idle: if it has nothing left to sync, that is marked, once, for the starts to come.</summary>
-    private async Task NoteInSyncAsync(SyncAgent agent)
+    private volatile bool _leftWhenIdle;
+
+    /// <summary>
+    /// Whether the engine, idle, still has changes to sync (by its own count): it is idle between two tries at an item
+    /// that failed for a while (the Drive refused it, say), and up to half an hour may pass before the next. The folder
+    /// is not up to date meanwhile. True from the moment the engine is idle until it has said.
+    /// </summary>
+    public bool LeftWhenIdle => _leftWhenIdle;
+
+    /// <summary>Raised when <see cref="LeftWhenIdle"/> has been found out.</summary>
+    public event EventHandler? LeftWhenIdleChanged;
+
+    /// <summary>
+    /// The engine is idle: whether it has anything left to sync is asked; if not, that is marked, once, for the
+    /// starts to come.
+    /// </summary>
+    private async Task NoteIdleAsync(SyncAgent agent)
     {
+        int left;
         try
         {
-            if (_hasBeenInSync || await agent.CountChangesToSyncAsync(1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false) != 0)
-            {
-                return;
-            }
+            left = await agent.CountChangesToSyncAsync(1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            // Not known: the folder says what its engine says, as it did before this was asked.
+            left = 0;
+        }
 
+        if (agent.Status == SyncStatus.Idle)
+        {
+            _leftWhenIdle = left != 0;
+            LeftWhenIdleChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        if (_hasBeenInSync || left != 0)
+        {
+            return;
+        }
+
+        try
+        {
             _hasBeenInSync = true;
             await File.WriteAllBytesAsync(Path.Combine(_stateDirectory, InSyncOnceName), []).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException or ObjectDisposedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Not marked: asked again the next time the engine is idle, or after the next start.
             _hasBeenInSync = false;

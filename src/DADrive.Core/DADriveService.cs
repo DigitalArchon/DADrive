@@ -2021,7 +2021,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         return engine.Status switch
         {
-            SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing : IsIncomplete(folder.Id) ? FolderStatus.Incomplete : FolderStatus.UpToDate,
+            // Idle, with changes left: between two of the engine's tries at an item (never "up to date" while one is left).
+            SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing
+                : IsIncomplete(folder.Id) ? FolderStatus.Incomplete
+                : engine.LeftWhenIdle ? FolderStatus.Syncing
+                : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,
             SyncStatus.Paused => FolderStatus.Paused,
             SyncStatus.Failed => FolderStatus.Failed,
@@ -3421,6 +3425,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         engine.EncryptedInsideChanged += (_, _) => OnChanged();
 
         engine.StatusChanged += (_, _) => OnChanged();
+        engine.LeftWhenIdleChanged += (_, _) => OnChanged();
         engine.SkippedChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
         engine.WatchingProblem += (_, problem) =>
