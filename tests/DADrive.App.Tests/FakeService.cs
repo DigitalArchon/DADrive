@@ -130,6 +130,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.DocumentAddress => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
+            Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
@@ -148,6 +149,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>What a folder DA Drive did not make holds, by the folder's ID.</summary>
     public Dictionary<string, NotEncryptedSurvey> Surveys { get; } = [];
+
+    /// <summary>Where an item of a sync folder is on the Drive, by its path here; a path not here is in no sync folder.</summary>
+    public Dictionary<string, DriveItemOfPathInfo> DriveItems { get; } = [];
 
     /// <summary>The folders from "My files" down to a folder, by the folder's ID.</summary>
     public Dictionary<string, DrivePathInfo> Paths { get; } = [];

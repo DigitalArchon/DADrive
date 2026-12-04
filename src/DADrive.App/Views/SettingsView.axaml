@@ -40,6 +40,17 @@
           </Grid>
         </Border>
 
+        <Border Classes="card" IsVisible="{Binding NemoAvailable}">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="4">
+              <TextBlock Classes="h2" Text="Marks and a DA Drive menu in Nemo" />
+              <TextBlock Classes="wrap muted"
+                         Text="Marks each file and folder in your sync folders in Nemo, the file manager: synced, syncing, waiting for your answer, not synced, or a problem. A file is marked synced only when DA Drive knows it is. Its right-click menu gets a DA Drive part, to show an item in DA Drive or say why it is marked so. Nemo windows opened after you turn it on have it; close Nemo's windows first. It adds an extension and five small icons to your own data folder; turning it off removes them. With the AppImage, keep the file where it is: this points at it." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+          </Grid>
+        </Border>
+
         <Border Classes="card">
           <StackPanel Spacing="12">
             <Grid ColumnDefinitions="*,Auto">

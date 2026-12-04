@@ -43,10 +43,13 @@ public sealed class App : Application
         Directory.CreateDirectory(runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         _instance = ServiceOverride is null ? SingleInstanceLock.TryAcquire(Path.Combine(runtime, "app.lock")) : null;
         var appSocket = Path.Combine(runtime, "app.sock");
+
+        // "dadrive show <path>" (a file manager's "Show in DA Drive") starts it with this: the Drive page, at that item.
+        var showPath = desktop.Args is { } given && Array.IndexOf(given, ShowCommand.Option) is var at and >= 0 && at + 1 < given.Length ? given[at + 1] : null;
         if (ServiceOverride is null && _instance is null)
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            _ = ShowOtherAsync(appSocket, desktop);
+            _ = ShowOtherAsync(appSocket, desktop, showPath);
 
             return;
         }
@@ -63,6 +66,7 @@ public sealed class App : Application
 
         var model = new MainWindowViewModel(service, () => desktop.Shutdown());
         _ = model.Settings.KeepDocumentTypesCurrentAsync();
+        _ = model.Settings.KeepNemoCurrentAsync();
         MainWindow? window = null;
 
         void Open()
@@ -105,11 +109,20 @@ public sealed class App : Application
 
         if (ServiceOverride is null)
         {
-            _showServer = new IpcServer(appSocket, (method, _, _) =>
+            _showServer = new IpcServer(appSocket, (method, parameters, _unused) =>
             {
                 if (method == "show")
                 {
-                    Dispatcher.UIThread.Post(Open);
+                    // Only a path, and only shown: whatever another program of the user's sends here, it opens a page.
+                    var path = parameters?["path"]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? parameters["path"]!.GetValue<string>() : null;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        Open();
+                        if (path is not null)
+                        {
+                            _ = model.ShowLocalPathAsync(path);
+                        }
+                    });
                 }
 
                 return Task.FromResult<System.Text.Json.Nodes.JsonNode?>(null);
@@ -118,6 +131,20 @@ public sealed class App : Application
         }
 
         var connecting = service.ConnectAsync();
+        if (showPath is not null)
+        {
+            _ = ShowWhenConnectedAsync();
+        }
+
+        async Task ShowWhenConnectedAsync()
+        {
+            await connecting;
+            Dispatcher.UIThread.Post(() =>
+            {
+                Open();
+                _ = model.ShowLocalPathAsync(showPath);
+            });
+        }
         _ = SetUpTrayAsync();
 
         async Task SetUpTrayAsync()
@@ -146,13 +173,16 @@ public sealed class App : Application
         }
     }
 
-    /// <summary>Asks the app already running to show its window, and leaves; within a few seconds whatever happens.</summary>
-    private static async Task ShowOtherAsync(string appSocket, IClassicDesktopStyleApplicationLifetime desktop)
+    /// <summary>
+    /// Asks the app already running to show its window (at an item of a sync folder, if one is given), and leaves;
+    /// within a few seconds whatever happens.
+    /// </summary>
+    private static async Task ShowOtherAsync(string appSocket, IClassicDesktopStyleApplicationLifetime desktop, string? path)
     {
         try
         {
             await using var other = await IpcClient.ConnectAsync(appSocket, TimeSpan.FromSeconds(3), CancellationToken.None);
-            await other.CallAsync("show", timeout: TimeSpan.FromSeconds(3));
+            await other.CallAsync("show", path is null ? null : new LocalPathRequest(path), timeout: TimeSpan.FromSeconds(3));
         }
         catch (Exception)
         {

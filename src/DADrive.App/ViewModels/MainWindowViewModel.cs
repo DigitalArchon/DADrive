@@ -140,6 +140,39 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Refresh();
     }
 
+    /// <summary>
+    /// Opens the Drive page at an item of a sync folder, given by its path here: what "Show in DA Drive" in a file
+    /// manager asks for (<c>dadrive show</c>).
+    /// </summary>
+    public async Task ShowLocalPathAsync(string path)
+    {
+        DriveItemOfPathInfo? where;
+        try
+        {
+            where = await _service.CallAsync<DriveItemOfPathInfo>(Methods.DriveItemOfPath, new LocalPathRequest(path), TimeSpan.FromSeconds(20));
+        }
+        catch (ServiceException ex)
+        {
+            ShowMessage(ex.Message);
+
+            return;
+        }
+        catch (ServiceUnavailableException)
+        {
+            ShowMessage("DA Drive's sync service did not answer where that is on your Drive. Try again in a moment.");
+
+            return;
+        }
+
+        if (where is null)
+        {
+            return;
+        }
+
+        SelectedPage = Drive;
+        await Drive.ShowAsync(where.FolderId, where.ItemId);
+    }
+
     public WelcomeViewModel Welcome { get; }
 
     public OverviewViewModel Overview { get; }

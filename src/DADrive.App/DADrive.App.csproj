@@ -46,6 +46,11 @@
     <AvaloniaResource Include="Assets/**" />
   </ItemGroup>
 
+  <!-- What DA Drive writes into the user's data folder for a file manager (Settings, Desktop): the extension, its emblems. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Desktop/**/*.py;Desktop/**/*.svg" LogicalName="DADrive.Desktop.%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="DADrive.App.Tests" />
   </ItemGroup>

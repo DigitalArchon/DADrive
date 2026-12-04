@@ -69,6 +69,16 @@ public static class Headless
     public static async Task RunAsync(Func<Task> action)
     {
         var body = await Session.Value.Dispatch(action, TestContext.Current.CancellationToken);
+
+        // The body goes on, after an await of work done elsewhere, only when the UI thread next runs what was posted
+        // to it; the session does that only when asked. Without this, a test that waited for such work ran on only
+        // while other tests happened to ask, and alone it never ended (the settings switches' tests).
+        while (!body.IsCompleted)
+        {
+            await Session.Value.Dispatch(() => Dispatcher.UIThread.RunJobs(), TestContext.Current.CancellationToken);
+            await Task.WhenAny(body, Task.Delay(5, TestContext.Current.CancellationToken));
+        }
+
         await body;
     }
 

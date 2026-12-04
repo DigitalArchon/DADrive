@@ -364,6 +364,12 @@ public static class Methods
     /// </summary>
     public const string ItemStates = "itemStates";
 
+    /// <summary>
+    /// Where an item in a sync folder is on the Drive (<see cref="LocalPathRequest"/>): a <see cref="DriveItemOfPathInfo"/>,
+    /// for the Drive page to open at.
+    /// </summary>
+    public const string DriveItemOfPath = "driveItemOfPath";
+
     /// <summary>Tries the desktop keyring again, when it could not be used at the start (<see cref="AccountInfo.KeyringUnavailable"/>); answers at once.</summary>
     public const string RetryKeyring = "retryKeyring";
 
@@ -627,3 +633,8 @@ public sealed record SyncRootInfo(int Id, string LocalPath, string Name, bool En
 /// <param name="Folders">Folders whose items may have changed state.</param>
 /// <param name="Below">Folders below which anything may have: whatever was asked of them, or of any folder in them, is to be asked again.</param>
 public sealed record ItemsChangedInfo(IReadOnlyList<string> Folders, IReadOnlyList<string> Below);
+
+/// <summary>Where an item in a sync folder is on the Drive.</summary>
+/// <param name="FolderId">The Drive folder to open: the one the item is in, or the folder itself for a sync folder.</param>
+/// <param name="ItemId">The item to select in it; null where the folder itself was asked for.</param>
+public sealed record DriveItemOfPathInfo(string FolderId, string? ItemId);

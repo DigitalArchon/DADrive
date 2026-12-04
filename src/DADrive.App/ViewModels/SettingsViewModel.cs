@@ -135,6 +135,83 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         }
     });
 
+    private bool _settingNemo;
+
+    /// <summary>What writes Nemo's extension; a test gives one that writes somewhere of its own.</summary>
+    internal NemoExtension Nemo
+    {
+        get;
+        set
+        {
+            field = value;
+            _settingNemo = true;
+            NemoMarks = value.IsOn;
+            _settingNemo = false;
+        }
+    } = new(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable));
+
+    /// <summary>Whether Nemo can run DA Drive's extension here (its Python support is installed): the switch shows only then.</summary>
+    [ObservableProperty]
+    public partial bool NemoAvailable { get; set; } = NemoExtension.IsAvailable();
+
+    /// <summary>Marks and a DA Drive menu in Nemo. The app's own setting, applied at once: files in the user's data folder.</summary>
+    [ObservableProperty]
+    public partial bool NemoMarks { get; set; } = new NemoExtension(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable)).IsOn;
+
+    partial void OnNemoMarksChanged(bool value)
+    {
+        if (_settingNemo)
+        {
+            return;
+        }
+
+        var nemo = Nemo;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        var asked = ++_nemoAsked;
+
+        // One at a time, in the order asked for: two switches in quick succession write the same files.
+        NemoSettled = NemoSettled.ContinueWith(_ => nemo.Set(program, value), TaskScheduler.Default).ContinueWith(
+            done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (asked != _nemoAsked || !done.IsFaulted)
+                {
+                    return;
+                }
+
+                _settingNemo = true;
+                NemoMarks = nemo.IsOn;
+                _settingNemo = false;
+                Report("That could not be changed: DA Drive could not write to your data folder (" + nemo.ExtensionFile + ").");
+            }),
+            TaskScheduler.Default);
+    }
+
+    private int _nemoAsked;
+
+    /// <summary>The last change of <see cref="NemoMarks"/> under way: a test waits for it.</summary>
+    internal Task NemoSettled { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// At start: if Nemo's extension is on and runs another program than this one (the AppImage was moved or replaced
+    /// under another name), or is of another version of DA Drive, it is written again. Off the window's thread, and
+    /// nothing is said if it fails: the switch in Settings does the same on the user's word.
+    /// </summary>
+    public Task KeepNemoCurrentAsync() => Task.Run(() =>
+    {
+        try
+        {
+            var nemo = Nemo;
+            var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+            if (program is not null && nemo.IsOn && !nemo.PointsAt(program))
+            {
+                nemo.Set(program, on: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    });
+
     public override string Icon => "SettingsIcon";
 
     [ObservableProperty]

@@ -30,4 +30,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- The tests of the Nemo extension's core, in Python, run by NemoExtensionTests where the tests are. -->
+  <ItemGroup>
+    <None Include="Desktop/*.py" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

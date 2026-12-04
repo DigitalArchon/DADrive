@@ -284,6 +284,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.ItemStates:
                 return Protocol.ToNode(await service.ItemStatesAsync(Params<LocalPathRequest>().Path, ct));
 
+            case Methods.DriveItemOfPath:
+                return Protocol.ToNode(await service.DriveItemOfPathAsync(Params<LocalPathRequest>().Path, ct));
+
             case Methods.ListVersions:
                 return Protocol.ToNode(await service.ListDriveVersionsAsync(Params<RemoteIdRequest>().Id, ct));
 

@@ -150,6 +150,81 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
+    /// Where an item in a sync folder is on the Drive: the Drive folder it is in and its own ID, for the Drive page to
+    /// open at. Found as the document's address is (<see cref="DocumentAddressOfPathAsync"/>): the sync folder by what
+    /// the item's folders are, the item by the engine's own pairing of it.
+    /// </summary>
+    public async Task<DriveItemOfPathInfo> DriveItemOfPathAsync(string path, CancellationToken cancellationToken)
+    {
+        string full;
+        try
+        {
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ServiceException("That is not a path DA Drive can use.");
+        }
+
+        List<SyncFolder> folders;
+        lock (_lock)
+        {
+            folders = [.. _folders.Folders];
+        }
+
+        SyncFolder? folder;
+        try
+        {
+            // Climbed from a folder: the item's own, or the one it is in.
+            folder = await Task.Run(() => (Directory.Exists(full) ? full : Path.GetDirectoryName(full)) is { } start ? folders.FirstOrDefault(f => IsInsideByIdentity(start, f.LocalPath)) : null, CancellationToken.None)
+                .WaitAsync(PathLookupLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new ServiceException("DA Drive could not find out in time which sync folder that is in. Try again in a moment.");
+        }
+
+        if (folder is null)
+        {
+            throw new ServiceException("That is not in one of DA Drive's sync folders.");
+        }
+
+        Sync.FolderSync? engine;
+        lock (_lock)
+        {
+            engine = _engines.GetValueOrDefault(folder.Id);
+        }
+
+        if (engine is null)
+        {
+            throw new ServiceException("Its sync folder is not syncing just now (paused, or still starting). Try again once it is.");
+        }
+
+        try
+        {
+            var itemId = await engine.RemoteIdOfPathAsync(full, cancellationToken).WaitAsync(PathLookupLimit, cancellationToken).ConfigureAwait(false);
+            if (itemId == folder.RemoteFolderId || string.Equals(full, folder.LocalPath, StringComparison.Ordinal))
+            {
+                // The sync folder itself: opened.
+                return new DriveItemOfPathInfo(folder.RemoteFolderId, null);
+            }
+
+            var parent = Path.GetDirectoryName(full);
+            var parentId = string.Equals(parent, folder.LocalPath, StringComparison.Ordinal) || parent is null
+                ? folder.RemoteFolderId
+                : await engine.RemoteIdOfPathAsync(parent, cancellationToken).WaitAsync(PathLookupLimit, cancellationToken).ConfigureAwait(false);
+
+            return itemId is not null && parentId is not null
+                ? new DriveItemOfPathInfo(parentId, itemId)
+                : throw new ServiceException("That is not on your Drive yet: it has not been synced.");
+        }
+        catch (TimeoutException)
+        {
+            throw new ServiceException("DA Drive could not find out in time where that is on your Drive. Try again in a moment.");
+        }
+    }
+
+    /// <summary>
     /// One item's mark, most telling first: left out on purpose; held for an answer; failing; waiting to go up;
     /// then as the engine has it. A folder is held or failing when something in it is. Null for an item the engine
     /// does not know (not seen yet). Called under the lock.

@@ -20,6 +20,19 @@ if (args is [OpenCommand.Name, ..])
     return OpenCommand.Run(args[1..]);
 }
 
+// "dadrive show <path>": the window, on the Drive page at an item of a sync folder (a file manager's "Show in DA Drive").
+if (args is [ShowCommand.Name, ..])
+{
+    if (ShowCommand.WindowArguments(args) is not { } shown)
+    {
+        Console.Error.WriteLine(ShowCommand.Usage);
+
+        return 2;
+    }
+
+    args = shown;
+}
+
 // The window needs a desktop session. Without one (a plain SSH login, a service started before the desktop) there is
 // nothing to show it on: said in a line, instead of the stack trace the window toolkit ends with.
 const string NoDesktop = "DA Drive's window needs a desktop session, and none was found. Start it from the desktop's menu, or from a terminal inside the desktop session.";

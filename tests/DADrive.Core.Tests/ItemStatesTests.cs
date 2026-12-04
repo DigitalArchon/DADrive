@@ -141,6 +141,32 @@ public sealed class ItemStatesTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_is_found_on_the_Drive_by_its_path_for_the_Drive_page_to_open_at()
+    {
+        var (service, local) = await SyncedFolderAsync();
+        await using var _ = service;
+        var remote = service.GetState().Folders.Single().RemoteFolderId;
+        var papers = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Papers");
+        var tax = (await service.ListDriveAsync(papers.Id, Ct)).Single(i => i.Name == "tax.txt");
+        var notes = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "notes.txt");
+
+        Assert.Equal(new DriveItemOfPathInfo(papers.Id, tax.Id), await service.DriveItemOfPathAsync(Path.Combine(local, "Papers", "tax.txt"), Ct));
+        Assert.Equal(new DriveItemOfPathInfo(remote, notes.Id), await service.DriveItemOfPathAsync(Path.Combine(local, "notes.txt"), Ct));
+        Assert.Equal(new DriveItemOfPathInfo(remote, papers.Id), await service.DriveItemOfPathAsync(Path.Combine(local, "Papers"), Ct));
+
+        // The sync folder itself opens as its own Drive folder; reached through a link to it, the same.
+        Assert.Equal(new DriveItemOfPathInfo(remote, null), await service.DriveItemOfPathAsync(local, Ct));
+        var link = _drive.Folder.Combine("link to sync");
+        Directory.CreateSymbolicLink(link, local);
+        Assert.Equal(new DriveItemOfPathInfo(papers.Id, tax.Id), await service.DriveItemOfPathAsync(Path.Combine(link, "Papers", "tax.txt"), Ct));
+
+        // Not synced yet, or in no sync folder: said.
+        await File.WriteAllTextAsync(Path.Combine(local, "draft.tmp"), "never synced", Ct);
+        Assert.Equal("That is not on your Drive yet: it has not been synced.", (await Assert.ThrowsAsync<ServiceException>(() => service.DriveItemOfPathAsync(Path.Combine(local, "draft.tmp"), Ct))).Message);
+        Assert.Equal("That is not in one of DA Drive's sync folders.", (await Assert.ThrowsAsync<ServiceException>(() => service.DriveItemOfPathAsync(_drive.Folder.Combine("elsewhere.txt"), Ct))).Message);
+    }
+
+    [Fact]
     public async Task A_connection_that_watches_items_is_sent_their_changes_and_not_the_apps_state()
     {
         // Where a socket's path fits (a test folder's path can be longer than a socket's may be).

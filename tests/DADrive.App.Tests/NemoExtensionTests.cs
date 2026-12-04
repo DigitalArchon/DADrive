@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using DADrive.App.Services;
+using DADrive.Ipc;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DADrive.App.Tests;
+
+/// <summary>
+/// DA Drive's extension for Nemo: written into the user's data folder from Settings with its emblems, and its core (the
+/// link to the service, what it remembers) against stand-ins of the service. Nemo itself is looked at on a lab
+/// machine; here, the extension runs without it.
+/// </summary>
+public sealed class NemoExtensionTests : IDisposable
+{
+    private readonly string _dataHome = Path.Combine(Path.GetTempPath(), "dad-nemo-" + Guid.NewGuid().ToString("N")[..10]);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dataHome))
+        {
+            Directory.Delete(_dataHome, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Turned_on_it_writes_the_extension_for_this_program_with_its_emblems_and_off_removes_them()
+    {
+        var nemo = new NemoExtension(_dataHome);
+        Assert.False(nemo.IsOn);
+
+        // A path that Python must read back as it is: a quote, a backslash, a dollar and letters outside ASCII.
+        const string program = "/home/jamie/Apps/DA \"Drive\" \\ $1 Ünïcode.AppImage";
+        nemo.Set(program, on: true);
+        Assert.True(nemo.IsOn);
+        Assert.Equal(Path.Combine(_dataHome, "nemo-python", "extensions", "dadrive-nemo.py"), nemo.ExtensionFile);
+        Assert.Equal(
+            NemoExtension.Emblems.Select(e => e + ".svg").Order(StringComparer.Ordinal),
+            Directory.EnumerateFiles(nemo.EmblemFolder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(nemo.PointsAt(program));
+        Assert.False(nemo.PointsAt(program + " moved"));
+
+        if (Python() is { } python)
+        {
+            var (code, output) = await RunAsync(python, ["-I", "-c", "import importlib.util,sys,json; s=importlib.util.spec_from_file_location('x', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps([m.APP, m.FOLDER_NAME]))", nemo.ExtensionFile]);
+            Assert.True(code == 0, output);
+            var read = JsonNode.Parse(output)!.AsArray();
+            Assert.Equal((program, AppFolders.Name), (read[0]!.GetValue<string>(), read[1]!.GetValue<string>()));
+        }
+
+        nemo.Set(program, on: false);
+        Assert.False(nemo.IsOn);
+        Assert.Empty(Directory.EnumerateFiles(nemo.EmblemFolder));
+        nemo.Set(program, on: false);
+    }
+
+    [Fact]
+    public void It_is_offered_only_where_Nemo_can_run_it()
+    {
+        Assert.True(NemoExtension.IsAvailable(path => path == "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so"));
+        Assert.True(NemoExtension.IsAvailable(path => path == "/usr/lib64/nemo/extensions-3.0/libnemo-python.so"));
+        Assert.False(NemoExtension.IsAvailable(_ => false));
+    }
+
+    [Fact]
+    public async Task Its_core_passes_its_own_tests_against_a_stand_in_service()
+    {
+        var python = Python();
+        Assert.SkipWhen(python is null, "python3 is not here");
+        var extension = Path.Combine(_dataHome, "dadrive-nemo.py");
+        Directory.CreateDirectory(_dataHome);
+        await File.WriteAllTextAsync(extension, NemoExtension.Text("/opt/dadrive", "dadrive"), Ct);
+
+        var (code, output) = await RunAsync(python!, ["-I", Path.Combine(AppContext.BaseDirectory, "Desktop", "nemo_core_test.py"), extension]);
+        Assert.True(code == 0, output);
+        Assert.Contains("OK", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task It_speaks_the_service_s_own_socket_as_the_service_answers()
+    {
+        var python = Python();
+        Assert.SkipWhen(python is null, "python3 is not here");
+        var run = Path.Combine(Path.GetTempPath(), "dad-nr-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(run, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var socket = Path.Combine(run, "daemon.sock");
+            var states = new ItemStatesInfo("/home/u/Sync", new Dictionary<string, ItemStateInfo> { ["tax.txt"] = new(ItemState.Problem, "Not synced: why") });
+            await using var server = new IpcServer(socket, (method, _, _) => Task.FromResult(method switch
+            {
+                Methods.SyncRoots => Protocol.ToNode(new[] { new SyncRootInfo(1, "/home/u/Sync", "Sync", false, ItemState.Synced) }),
+                Methods.ItemStates => Protocol.ToNode(states),
+                _ => (JsonNode?)null,
+            }), NullLogger.Instance);
+            server.Start();
+
+            var extension = Path.Combine(run, "dadrive-nemo.py");
+            await File.WriteAllTextAsync(extension, NemoExtension.Text("/opt/dadrive", "dadrive"), Ct);
+            const string Script = """
+                import importlib.util, sys, time, json
+                s = importlib.util.spec_from_file_location("x", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+                events = []
+                link = m.Link(path_of=lambda: sys.argv[2], on_items=events.append)
+                roots = link.request("syncRoots")
+                states = link.request("itemStates", {"path": "/home/u/Sync"})
+                print(json.dumps([roots, states]), flush=True)
+                sys.stdin.readline()
+                end = time.monotonic() + 5
+                while not events and time.monotonic() < end:
+                    time.sleep(0.01)
+                print(json.dumps(events), flush=True)
+                """;
+            using var process = Process.Start(new ProcessStartInfo(python!, ["-I", "-c", Script, extension, socket]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+            var first = JsonNode.Parse(await process.StandardOutput.ReadLineAsync(Ct) ?? "null")!.AsArray();
+            Assert.Equal("/home/u/Sync", first[0]![0]!["localPath"]!.GetValue<string>());
+            Assert.Equal("Synced", first[0]![0]!["state"]!.GetValue<string>());
+            Assert.Equal("Problem", first[1]!["items"]!["tax.txt"]!["state"]!.GetValue<string>());
+            Assert.Equal("Not synced: why", first[1]!["items"]!["tax.txt"]!["why"]!.GetValue<string>());
+
+            // Only the items event reaches it: the connection asked for it, and so is sent no app state.
+            server.Broadcast(Protocol.StateEvent, new JsonObject { ["status"] = "UpToDate" });
+            server.Broadcast(Protocol.ItemsEvent, Protocol.ToNode(new ItemsChangedInfo(["/home/u/Sync"], [])));
+            await process.StandardInput.WriteLineAsync("go");
+            await process.StandardInput.FlushAsync(Ct);
+            var events = JsonNode.Parse(await process.StandardOutput.ReadLineAsync(Ct) ?? "null")!.AsArray();
+            Assert.Equal("""[{"folders":["/home/u/Sync"],"below":[]}]""", events.ToJsonString());
+            await process.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        }
+        finally
+        {
+            Directory.Delete(run, recursive: true);
+        }
+    }
+
+    private static string? Python() =>
+        Environment.GetEnvironmentVariable("PATH")?.Split(':').Select(dir => Path.Combine(dir, "python3")).FirstOrDefault(File.Exists);
+
+    private static async Task<(int Code, string Output)> RunAsync(string program, string[] arguments)
+    {
+        using var process = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+        var output = process.StandardOutput.ReadToEndAsync(Ct);
+        var error = process.StandardError.ReadToEndAsync(Ct);
+        await process.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(120), Ct);
+
+        return (process.ExitCode, await output + await error);
+    }
+}

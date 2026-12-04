@@ -662,9 +662,9 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>
     /// Opens the page at a folder on the Drive, with an item in it selected: where a sync folder's card sends the user
-    /// to see an item it tells of.
+    /// to see an item it tells of, and where "Show in DA Drive" in a file manager does. With no item, the folder alone.
     /// </summary>
-    public async Task ShowAsync(string folderId, string itemId)
+    public async Task ShowAsync(string folderId, string? itemId)
     {
         DrivePathInfo? path = null;
         if (!await TryAsync(async () => path = await Service.CallAsync<DrivePathInfo>(Methods.DrivePath, new RemoteIdRequest(folderId), ChangeLimit)) || path is not { Folders.Count: > 0 })
@@ -680,7 +680,7 @@ public sealed partial class DriveViewModel : PageViewModel
             Path.Add(new Crumb(place.Id, place.Name));
         }
 
-        if (await LoadAsync() && CurrentId == folderId)
+        if (await LoadAsync() && CurrentId == folderId && itemId is not null)
         {
             Selected = Items.FirstOrDefault(i => i.Info.Id == itemId);
             if (Selected is null)
