@@ -141,6 +141,9 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
     /// <summary>The most items a folder to be moved out is looked through for the header's name.</summary>
     private const int MostChildrenLookedAt = 10_000;
 
+    /// <summary>The deepest a folder is looked through before it is moved out: far deeper than a real one goes.</summary>
+    private const int MostDepthLookedAt = 100;
+
     /// <summary>Moves the item, as it is, to a folder that is not encrypted.</summary>
     public async Task<ForeignItem> MoveOutAsync(string id, string newParentId, CancellationToken cancellationToken)
     {
@@ -158,21 +161,36 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
             throw new ServiceException($"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder: moved out under it, this file would make the folder it lands in look like one. Download it if you want what is in it, or move it to the trash.");
         }
 
-        // The same for a folder with such a file at its top: moved out, it would be an encrypted folder below the top
-        // of a plain one, for every computer.
+        // The same for a folder with such a file anywhere in it: moved out, the folder it is in would be an encrypted
+        // folder inside a plain one, for every computer. Looked for at every depth (only its top was: one in a folder
+        // below went through).
         if (item.IsFolder)
         {
             var looked = 0;
-            await foreach (var child in drive.EnumerateAsync(item.OnDrive, cancellationToken).ConfigureAwait(false))
+            var folders = new Queue<(NodeInfo<string> Folder, int Depth)>([(item.OnDrive, 0)]);
+            while (folders.TryDequeue(out var next))
             {
-                if (string.Equals(child.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+                await foreach (var child in drive.EnumerateAsync(next.Folder, cancellationToken).ConfigureAwait(false))
                 {
-                    throw new ServiceException($"This folder holds a file called \"{DADrive.Encryption.FolderHeader.FileName}\", the name of the file that marks an encrypted folder: moved out, the folder would look like one. Move that file to the trash first, or download what you want of the folder.");
-                }
+                    if (string.Equals(child.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+                    {
+                        throw new ServiceException($"This folder, or a folder in it, holds a file called \"{DADrive.Encryption.FolderHeader.FileName}\", the name of the file that marks an encrypted folder: moved out, the folder it is in would look like one. Move that file to the trash first, or download what you want of the folder.");
+                    }
 
-                if (++looked > MostChildrenLookedAt)
-                {
-                    throw new ServiceException("This folder holds too many items to be looked through before it is moved out. Move what is in it out in parts.");
+                    if (++looked > MostChildrenLookedAt)
+                    {
+                        throw new ServiceException("This folder holds too many items to be looked through before it is moved out. Move what is in it out in parts.");
+                    }
+
+                    if (child.Attributes.HasFlag(FileAttributes.Directory))
+                    {
+                        if (next.Depth + 1 > MostDepthLookedAt)
+                        {
+                            throw new ServiceException("This folder holds folders too deep to be looked through before it is moved out. Move what is in it out in parts.");
+                        }
+
+                        folders.Enqueue((child, next.Depth + 1));
+                    }
                 }
             }
         }

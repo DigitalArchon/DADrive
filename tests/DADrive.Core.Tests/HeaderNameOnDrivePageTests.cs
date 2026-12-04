@@ -75,7 +75,15 @@ public sealed class HeaderNameOnDrivePageTests : EncryptedFolderSyncBase
         // that looks encrypted, inside a plain one.
         var webFolder = ServerCrypto.PlantFolder(A.Proton.Drive, below, "From the web", key, FakeProton.Email, out _);
         ServerCrypto.PlantFile(A.Proton.Drive, webFolder.Id, FolderHeader.FileName, Encoding.UTF8.GetBytes("not a header"), key, FakeProton.Email);
-        Assert.Contains("This folder holds a file called", (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(webFolder.Id, other, Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("holds a file called", (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(webFolder.Id, other, Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(await a.ListDriveAsync(other, Ct));
+
+        // Nor one with such a file in a folder below its top: only the top was looked through, and the folder below
+        // would have been the one that looks encrypted.
+        var deeper = ServerCrypto.PlantFolder(A.Proton.Drive, below, "Deeper", key, FakeProton.Email, out _);
+        var sub = ServerCrypto.PlantFolder(A.Proton.Drive, deeper.Id, "sub", key, FakeProton.Email, out _);
+        ServerCrypto.PlantFile(A.Proton.Drive, sub.Id, FolderHeader.FileName, Encoding.UTF8.GetBytes("not a header"), key, FakeProton.Email);
+        Assert.Contains("or a folder in it, holds a file called", (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(deeper.Id, other, Ct))).Message, StringComparison.Ordinal);
         Assert.Empty(await a.ListDriveAsync(other, Ct));
 
         // And one in the Drive's trash that was in a plain folder is not put back there. (The real header of an
