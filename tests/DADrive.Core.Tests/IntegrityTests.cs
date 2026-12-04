@@ -409,6 +409,36 @@ public sealed class IntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task Stop_after_a_restores_last_check_is_too_late_and_its_line_says_it_went_through()
+    {
+        _drive.Integrity = Quick();
+        var (service, local, _) = await SyncedFolderAsync(("Thesis.odt", 3000));
+        await using var _ = service;
+        var thesis = Path.Combine(local, "Thesis.odt");
+        await DamageAsync(service, thesis);
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+
+        // Stop pressed once the file is being put right: too late, and it goes through. The line said "Stopped".
+        var past = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var goOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.PastRestoreStopPoint = async () =>
+        {
+            past.TrySetResult();
+            await goOn.Task;
+        };
+        var id = service.StartRestoreDamagedFile(folderId, thesis);
+        await past.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        service.CancelTransfer(id);
+        goOn.SetResult();
+
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Transfers.Single(t => t.Id == id).Status == ActivityStatus.Done,
+            () => "the line saying it went through; it says " + service.GetState().Transfers.Single(t => t.Id == id).Status);
+        Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
+        Assert.Empty(service.GetState().DamagedFiles ?? []);
+    }
+
+    [Fact]
     public async Task A_download_a_restore_left_behind_is_removed_at_the_next_start()
     {
         Directory.CreateDirectory(_drive.Paths.RestoreDirectory);

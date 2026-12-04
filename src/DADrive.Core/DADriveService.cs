@@ -8,6 +8,7 @@ using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Core.Configuration;
 using DADrive.Core.Encrypted;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using DADrive.Core.Integrity;
 using DADrive.Sync.Linux.FileSystem;
@@ -307,6 +308,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
     internal TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>For tests: run once a restore is past the point where Stop can end it, before the file is put right.</summary>
+    internal Func<Task>? PastRestoreStopPoint { get; set; }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -2338,7 +2342,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     /// <param name="stoppedNote">Asked when the transfer was stopped: what to say beside that it was (where what had arrived is), or null.</param>
     /// <param name="letGo">Called when the transfer was stopped and did not end in time: it holds nothing of what others wait for from then on.</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null)
+    /// <param name="pastStopping">
+    /// Whether the transfer has gone past the point where Stop can still end it (a restore that is putting the file
+    /// right): it is then waited for to its end, and its line says how it ended, not "Stopped".
+    /// </param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null)
     {
         int id;
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
@@ -2368,6 +2376,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     await running.WaitAsync(cancel.Token).ConfigureAwait(false);
                 }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested && !running.IsCompleted && pastStopping?.Invoke() == true)
+                {
+                    // Too late to stop: waited for to its end, and said as it ended. It said "Stopped" while the
+                    // damaged file went to the Trash and the Drive's copy took its place.
+                    await running.ConfigureAwait(false);
+                }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested && !running.IsCompleted)
                 {
                     // Given a moment to end by itself, then let go of: what it does later is neither shown nor waited for.
@@ -2382,7 +2396,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     throw;
                 }
 
-                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Done, Progress = 1 } : t);
+                // Done, also where Stop came as it ended: it did go through.
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Done, Progress = 1, Error = null } : t);
                 if (direction == TransferDirection.Upload && _backend is { } used)
                 {
                     // What was put on the Drive from the Drive page shows in how much of it is used.
@@ -2398,7 +2413,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
-                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }) } : t);
+                var tooLate = pastStopping?.Invoke() == true;
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }) } : t);
             }
             finally
             {
@@ -4368,11 +4384,13 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         OnChanged();
 
+        var pastStopping = new StrongBox<bool>();
+
         return StartTransfer(Path.GetFileName(path), TransferDirection.Download, async (progress, stop) =>
         {
             try
             {
-                await RestoreAsync(backend, folder, path, finding, record, progress, stop).ConfigureAwait(false);
+                await RestoreAsync(backend, folder, path, finding, record, progress, stop, pastStopping).ConfigureAwait(false);
             }
             finally
             {
@@ -4383,15 +4401,16 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 OnChanged();
             }
-        });
+        }, pastStopping: () => Volatile.Read(ref pastStopping.Value));
     }
 
+    /// <param name="pastStopping">Set once Stop can no longer end it: from there it goes on to its end.</param>
     /// <param name="stop">
     /// Stop on the transfer's line. Up to the moment the file here is touched it ends the restore, and nothing is
     /// changed. (It was not looked at: the line said "Stopped", the download went on, and minutes later the damaged
     /// file went to the Trash and the Drive's copy was written in all the same.)
     /// </param>
-    private async Task RestoreAsync(IDriveBackend backend, SyncFolder folder, string path, IntegrityFinding finding, ContentRecord record, IProgress<double> progress, CancellationToken stop)
+    private async Task RestoreAsync(IDriveBackend backend, SyncFolder folder, string path, IntegrityFinding finding, ContentRecord record, IProgress<double> progress, CancellationToken stop, StrongBox<bool> pastStopping)
     {
         // Given up when nothing comes for a while, not after a fixed time: a large file takes as long as it takes.
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, stop);
@@ -4418,6 +4437,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 // The last moment at which Stop still means "leave the file as it is".
                 stop.ThrowIfCancellationRequested();
+                Volatile.Write(ref pastStopping.Value, true);
+                if (PastRestoreStopPoint is { } past)
+                {
+                    await past().ConfigureAwait(false);
+                }
                 lock (_lock)
                 {
                     if (!_damaged.TryGetValue((folder.Id, finding.FileId), out var current) || current.SavedOverBy != finding.SavedOverBy)
