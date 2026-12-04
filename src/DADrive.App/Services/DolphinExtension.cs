@@ -17,7 +17,8 @@ namespace DADrive.App.Services;
 /// emblems they show are written beside DA Drive's own data, where the plugin looks for them.</item>
 /// </list>
 /// The marks are offered only where Plasma 6's KIO is installed with a Qt at least as new as the one the plugin was
-/// built against; elsewhere, and in a build without the plugin, the switch writes the menu only.
+/// built against; elsewhere, and in a build without the plugin, the switch writes the menu only (and takes out a plugin
+/// an earlier build wrote). Turned off, all of it is taken out.
 /// </summary>
 /// <param name="home">The user's home folder: the plugin goes in <c>~/.local/lib/qt6/plugins</c>.</param>
 /// <param name="dataHome"><c>$XDG_DATA_HOME</c>, by default <c>~/.local/share</c>.</param>
@@ -166,7 +167,8 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
 
             if (!MarksAvailable)
             {
-                return true;
+                // The menu only: a plugin or script an earlier build wrote is out of date here, and is to be taken out.
+                return !File.Exists(PluginFile) && !File.Exists(LoginScript);
             }
 
             return File.Exists(PluginFile) && File.ReadAllBytes(PluginFile).AsSpan().SequenceEqual(File.ReadAllBytes(pluginSource!))
@@ -190,6 +192,10 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
                 Remove(MenuFile);
                 Remove(PluginFile);
                 Remove(LoginScript);
+                foreach (var emblem in NemoExtension.Emblems)
+                {
+                    Remove(Path.Combine(EmblemFolder, emblem + ".svg"));
+                }
 
                 return;
             }

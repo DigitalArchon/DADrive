@@ -27,7 +27,7 @@ public sealed partial class DADriveService
     private readonly Lock _itemsChangedLock = new();
     private readonly HashSet<string> _itemsChangedFolders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _itemsChangedBelow = new(StringComparer.Ordinal);
-    private readonly Dictionary<int, string> _itemsSeenAs = [];
+    private readonly Dictionary<int, (string Root, string Seen)> _itemsSeenAs = [];
     private bool _itemsChangedDue;
     private bool _itemsLookAtFolders;
 
@@ -390,20 +390,22 @@ public sealed partial class DADriveService
             {
                 foreach (var (id, root, seen) in now)
                 {
-                    if (!_itemsSeenAs.TryGetValue(id, out var was) || was != seen)
+                    if (!_itemsSeenAs.TryGetValue(id, out var was) || was != (root, seen))
                     {
-                        _itemsSeenAs[id] = seen;
-                        _itemsChangedBelow.Add(root);
-                        if (Path.GetDirectoryName(root) is { } above)
+                        _itemsSeenAs[id] = (root, seen);
+                        NoteRootChanged(root);
+                        if (was.Root is { } before && before != root)
                         {
-                            _itemsChangedFolders.Add(above);
+                            NoteRootChanged(before);
                         }
                     }
                 }
 
-                foreach (var gone in _itemsSeenAs.Keys.Where(id => !now.Any(f => f.Id == id)).ToList())
+                // A sync folder taken off the list: what was marked in it, and its own mark, are to go.
+                foreach (var gone in _itemsSeenAs.Where(seen => !now.Any(f => f.Id == seen.Key)).ToList())
                 {
-                    _itemsSeenAs.Remove(gone);
+                    _itemsSeenAs.Remove(gone.Key);
+                    NoteRootChanged(gone.Value.Root);
                 }
             }
         }
@@ -415,10 +417,13 @@ public sealed partial class DADriveService
             roots = [.. _folders.Folders.Select(f => f.LocalPath)];
         }
 
-        ItemsChangedInfo info;
+        ItemsChangedInfo? info = null;
+        bool again;
         lock (_itemsChangedLock)
         {
-            _itemsChangedDue = false;
+            // Asked to look at the sync folders again while this was being worked out: that is not lost, but told next.
+            again = _itemsLookAtFolders;
+            _itemsChangedDue = again;
             if (_itemsChangedFolders.Count > ItemsChangedFoldersAtMost)
             {
                 // Too many to name: their sync folders as a whole.
@@ -433,16 +438,32 @@ public sealed partial class DADriveService
                 _itemsChangedFolders.RemoveWhere(f => _itemsChangedBelow.Any(r => IsAtOrBelow(f, r)));
             }
 
-            if (_itemsChangedFolders.Count == 0 && _itemsChangedBelow.Count == 0)
+            if (_itemsChangedFolders.Count > 0 || _itemsChangedBelow.Count > 0)
             {
-                return;
+                info = new ItemsChangedInfo([.. _itemsChangedFolders.Order(StringComparer.Ordinal)], [.. _itemsChangedBelow.Order(StringComparer.Ordinal)]);
+                _itemsChangedFolders.Clear();
+                _itemsChangedBelow.Clear();
             }
-
-            info = new ItemsChangedInfo([.. _itemsChangedFolders.Order(StringComparer.Ordinal)], [.. _itemsChangedBelow.Order(StringComparer.Ordinal)]);
-            _itemsChangedFolders.Clear();
-            _itemsChangedBelow.Clear();
         }
 
-        ItemsChanged?.Invoke(this, info);
+        if (info is not null)
+        {
+            ItemsChanged?.Invoke(this, info);
+        }
+
+        if (again)
+        {
+            _ = Task.Delay(ItemsChangedEvery, CancellationToken.None).ContinueWith(_ => TellItemsChanged(), TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>A sync folder as a whole, and its own mark in the folder above it, to be asked for again. Called holding <see cref="_itemsChangedLock"/>.</summary>
+    private void NoteRootChanged(string root)
+    {
+        _itemsChangedBelow.Add(root);
+        if (Path.GetDirectoryName(root) is { } above)
+        {
+            _itemsChangedFolders.Add(above);
+        }
     }
 }

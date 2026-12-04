@@ -494,8 +494,8 @@ when you log in, so **the marks show from your next login**. The switch writes:
   `~/.config/plasma-workspace/env/dadrive-qt-plugins.sh`;
 - the marks' five icons, beside DA Drive's own data (`~/.local/share/dadrive/emblems`).
 
-Turning it off removes the first three; the session keeps the plugin folder on its path until
-you log out.
+Turning it off removes them all; the session keeps the plugin folder on its path until you
+log out.
 
 The same answer is there on the command line: `dadrive state <path>` prints what DA Drive
 knows of a file or folder, and why (with `--notify`, in a notification too). It asks the

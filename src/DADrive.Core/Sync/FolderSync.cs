@@ -348,11 +348,21 @@ public sealed class FolderSync : IAsyncDisposable
         // needed any more, and one that can no longer be read (an earlier build wrote it without making sure it
         // reached the disk) is no reason to compare a folder again that has synced for months, with nothing synced
         // meanwhile.
-        // Never for an encrypted folder: it is added only with one side empty, and nothing of it is compared.
+        // An encrypted folder is never compared: it is added only with one side empty. One that an earlier build of
+        // DA Drive added over a copy of its files may have been, before its first sync was done: what that found is
+        // used still. One that cannot be read, or was not finished, cannot be made again, and without it the engine
+        // would take every file on both sides for two: the folder does not start, and says why.
         var firstStart = !Directory.EnumerateFiles(_stateDirectory, "*.sqlite").Any();
         Adoption? adoption = null;
         _hasBeenInSync = !firstStart && File.Exists(Path.Combine(_stateDirectory, InSyncOnceName));
-        if (Encrypted is null && !_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart))
+        if (Encrypted is not null)
+        {
+            if (!_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : Adoption.WasStarted(_stateDirectory)))
+            {
+                throw new FolderStartRefusedException(EncryptedComparisonLost);
+            }
+        }
+        else if (!_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart))
         {
             adoption = await CompareUntilDoneAsync(localFiles, guardedRemote, wanted.Token).ConfigureAwait(false);
         }
@@ -429,9 +439,10 @@ public sealed class FolderSync : IAsyncDisposable
             if (status == SyncStatus.Idle)
             {
                 // Taken to have something left until the engine says otherwise: never "up to date" before it has.
+                var idle = Interlocked.Increment(ref _idleSeen);
                 _leftWhenIdle = true;
                 StatusChanged?.Invoke(this, status);
-                _ = NoteIdleAsync(agent);
+                _ = NoteIdleAsync(agent, idle);
             }
             else
             {
@@ -520,7 +531,14 @@ public sealed class FolderSync : IAsyncDisposable
 
     private volatile bool _hasBeenInSync;
 
+    /// <summary>Said on the card of an encrypted folder whose comparison by an earlier build is lost (see <see cref="StartAsync"/>).</summary>
+    internal const string EncryptedComparisonLost =
+        "This encrypted folder was added over a copy of its files by an earlier version of DA Drive, which compared the two sides before the first sync, and what it found can no longer be read. This version does not compare encrypted folders again, and without that every file would be kept twice, so the folder is not synced. Stop syncing it, and add it again into an empty folder: its files are then downloaded.";
+
     private volatile bool _leftWhenIdle;
+
+    /// <summary>How many times the engine has been idle: an answer about an earlier time is not taken for the latest.</summary>
+    private int _idleSeen;
 
     /// <summary>
     /// Whether the engine, idle, still has changes to sync (by its own count): it is idle between two tries at an item
@@ -533,26 +551,39 @@ public sealed class FolderSync : IAsyncDisposable
     public event EventHandler? LeftWhenIdleChanged;
 
     /// <summary>
-    /// The engine is idle: whether it has anything left to sync is asked; if not, that is marked, once, for the
-    /// starts to come.
+    /// The engine is idle (for the <paramref name="idle"/>th time): whether it has anything left to sync is asked; if
+    /// not, that is marked, once, for the starts to come. Marked only on the engine's own answer of nothing left.
     /// </summary>
-    private async Task NoteIdleAsync(SyncAgent agent)
+    private async Task NoteIdleAsync(SyncAgent agent, int idle)
     {
-        int left;
+        int? left;
         try
         {
             left = await agent.CountChangesToSyncAsync(1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        catch (Exception ex)
         {
-            // Not known: the folder says what its engine says, as it did before this was asked.
-            left = 0;
+            if (ex is not (TimeoutException or OperationCanceledException or ObjectDisposedException or InvalidOperationException))
+            {
+                _logger.LogWarning(ex, "The sync engine of sync folder {FolderId} could not say whether it has changes left", _folder.Id);
+            }
+
+            // Not known: the folder says what its engine says, as it did before this was asked; nothing is marked.
+            left = null;
         }
 
-        if (agent.Status == SyncStatus.Idle)
+        // Only the answer about the engine's latest idle: one about an earlier time may come after it.
+        if (idle == Volatile.Read(ref _idleSeen) && agent.Status == SyncStatus.Idle)
         {
-            _leftWhenIdle = left != 0;
-            LeftWhenIdleChanged?.Invoke(this, EventArgs.Empty);
+            _leftWhenIdle = left is > 0;
+            try
+            {
+                LeftWhenIdleChanged?.Invoke(this, EventArgs.Empty);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Telling of sync folder {FolderId}'s changes left failed", _folder.Id);
+            }
         }
 
         if (_hasBeenInSync || left != 0)

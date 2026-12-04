@@ -95,6 +95,31 @@ public sealed class ItemStatesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_sync_folder_taken_off_the_list_is_told_so_that_the_file_managers_let_go_of_its_marks()
+    {
+        // Listened to from the start, as the service's socket does.
+        await using var service = await _drive.StartServiceAsync();
+        var changed = new ConcurrentQueue<ItemsChangedInfo>();
+        service.ItemsChanged += (_, info) => changed.Enqueue(info);
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), "notes");
+        var folder = await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await _drive.WaitUntilAsync(() => changed.Any(c => c.Below.Contains(local)), "the sync folder told as it was first seen");
+
+        // Off the list: the file managers are told to ask again about it as a whole, and the folder it is in, where its
+        // own mark was. They then find it in no sync folder, and mark nothing.
+        changed.Clear();
+        await service.RemoveFolderAsync(folder.Id, Ct);
+        await _drive.WaitUntilAsync(
+            () => changed.Any(c => c.Below.Contains(local)) && changed.Any(c => c.Folders.Contains(Path.GetDirectoryName(local)!)),
+            "told that the sync folder is gone");
+        Assert.Empty((await service.ItemStatesAsync(local, Ct)).Items);
+        Assert.DoesNotContain(await service.SyncRootsAsync(Ct), r => r.LocalPath == local);
+    }
+
+    [Fact]
     public async Task What_is_left_out_on_purpose_is_marked_not_synced_and_what_the_engine_has_not_seen_gets_no_mark()
     {
         var (service, local) = await SyncedFolderAsync();

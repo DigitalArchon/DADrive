@@ -123,21 +123,30 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// replaced under another name), it is written again. Off the window's thread, and nothing is said if it fails:
     /// the switch in Settings does the same on the user's word.
     /// </summary>
-    public Task KeepDocumentTypesCurrentAsync() => Task.Run(() =>
+    public Task KeepDocumentTypesCurrentAsync()
     {
-        try
-        {
-            var types = DocumentTypes;
-            var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
-            if (program is not null && types.IsOn && !types.PointsAt(program))
+        var target = DocumentTypes;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+
+        // In the same queue as the switch's own changes: one the user makes meanwhile is never undone by this.
+        DocumentTypesSettled = DocumentTypesSettled.ContinueWith(
+            _ =>
             {
-                types.Set(program, on: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-    });
+                try
+                {
+                    if (program is not null && target.IsOn && !target.PointsAt(program))
+                    {
+                        target.Set(program, on: true);
+                    }
+                }
+                catch (IOException)
+                {
+                }
+            },
+            TaskScheduler.Default);
+
+        return DocumentTypesSettled;
+    }
 
     private bool _settingNemo;
 
@@ -200,21 +209,30 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// under another name), or is of another version of DA Drive, it is written again. Off the window's thread, and
     /// nothing is said if it fails: the switch in Settings does the same on the user's word.
     /// </summary>
-    public Task KeepNemoCurrentAsync() => Task.Run(() =>
+    public Task KeepNemoCurrentAsync()
     {
-        try
-        {
-            var nemo = Nemo;
-            var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
-            if (program is not null && nemo.IsOn && !nemo.PointsAt(program))
+        var target = Nemo;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+
+        // In the same queue as the switch's own changes: one the user makes meanwhile is never undone by this.
+        NemoSettled = NemoSettled.ContinueWith(
+            _ =>
             {
-                nemo.Set(program, on: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-    });
+                try
+                {
+                    if (program is not null && target.IsOn && !target.PointsAt(program))
+                    {
+                        target.Set(program, on: true);
+                    }
+                }
+                catch (IOException)
+                {
+                }
+            },
+            TaskScheduler.Default);
+
+        return NemoSettled;
+    }
 
     private bool _settingDolphin;
 
@@ -228,7 +246,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             _settingDolphin = true;
             DolphinOn = value.IsOn;
             _settingDolphin = false;
-            DolphinNote = NoteOf(value);
+            DolphinNote = NoteOf(value, value.IsOn);
         }
     } = DolphinExtension.ForThisUser(Environment.GetEnvironmentVariable);
 
@@ -244,7 +262,8 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     [ObservableProperty]
     public partial string? DolphinNote { get; set; }
 
-    private string? NoteOf(DolphinExtension dolphin)
+    /// <summary>The note for the switch, from the system's libraries: off the window's thread, but where a test sets it.</summary>
+    private static string? NoteOf(DolphinExtension dolphin, bool on)
     {
         if (!dolphin.MarksAvailable)
         {
@@ -253,7 +272,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
                 : "Here, only the menu: the marks need KDE Plasma 6, and a build of DA Drive that has them.";
         }
 
-        return DolphinOn && !dolphin.SessionHasPlugins(Environment.GetEnvironmentVariable)
+        return on && !dolphin.SessionHasPlugins(Environment.GetEnvironmentVariable)
             ? "The marks show in Dolphin from your next login."
             : null;
     }
@@ -271,23 +290,29 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
         // One at a time, in the order asked for: two switches in quick succession write the same files.
         DolphinSettled = DolphinSettled.ContinueWith(_ => dolphin.Set(program, value), TaskScheduler.Default).ContinueWith(
-            done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            done =>
             {
-                if (asked != _dolphinAsked)
+                // The note looks at the system's libraries: worked out here, off the window's thread.
+                var on = dolphin.IsOn;
+                var note = NoteOf(dolphin, on);
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
-                    return;
-                }
+                    if (asked != _dolphinAsked)
+                    {
+                        return;
+                    }
 
-                if (done.IsFaulted)
-                {
-                    _settingDolphin = true;
-                    DolphinOn = dolphin.IsOn;
-                    _settingDolphin = false;
-                    Report("That could not be changed: DA Drive could not write to your own folders (" + dolphin.MenuFile + ").");
-                }
+                    if (done.IsFaulted)
+                    {
+                        _settingDolphin = true;
+                        DolphinOn = on;
+                        _settingDolphin = false;
+                        Report("That could not be changed: DA Drive could not write to your own folders (" + dolphin.MenuFile + ").");
+                    }
 
-                DolphinNote = NoteOf(dolphin);
-            }),
+                    DolphinNote = note;
+                });
+            },
             TaskScheduler.Default);
     }
 
@@ -300,27 +325,34 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// At start, as <see cref="KeepNemoCurrentAsync"/> does for Nemo: what is written is written again if it runs another
     /// program, or is another build's plugin.
     /// </summary>
-    public Task KeepDolphinCurrentAsync() => Task.Run(() =>
+    public Task KeepDolphinCurrentAsync()
     {
-        try
-        {
-            var dolphin = Dolphin;
-            var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
-            if (program is not null && dolphin.IsOn && !dolphin.PointsAt(program))
+        var dolphin = Dolphin;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+
+        // In the same queue as the switch's own changes: one the user makes meanwhile is never undone by this.
+        DolphinSettled = DolphinSettled.ContinueWith(
+            _ =>
             {
-                dolphin.Set(program, on: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        finally
-        {
-            // The note looks at the system's libraries: worked out here, off the window's thread.
-            var note = NoteOf(Dolphin);
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => DolphinNote = note);
-        }
-    });
+                try
+                {
+                    if (program is not null && dolphin.IsOn && !dolphin.PointsAt(program))
+                    {
+                        dolphin.Set(program, on: true);
+                    }
+                }
+                catch (IOException)
+                {
+                }
+
+                // The note looks at the system's libraries: worked out here, off the window's thread.
+                var note = NoteOf(dolphin, dolphin.IsOn);
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => DolphinNote = note);
+            },
+            TaskScheduler.Default);
+
+        return DolphinSettled;
+    }
 
     public override string Icon => "SettingsIcon";
 

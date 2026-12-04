@@ -24,6 +24,22 @@ links=(-Wl,-z,relro -Wl,-z,now -Wl,--as-needed -Wl,--build-id=sha1 $(pkg-config 
 g++ "${flags[@]}" -shared dadrive_overlay.cpp -o dadrive_overlay.so "${links[@]}"
 strip --strip-unneeded --remove-section=.comment dadrive_overlay.so
 
+# What it needs of the system, no more than any Plasma 6 has: Qt 6.8, glibc 2.33, and a C++ runtime as old as GCC's
+# 4.5. A newer toolchain that asks more fails the build, rather than a plugin that Dolphin quietly does not load.
+needs() { objdump -T dadrive_overlay.so | grep -oE "\b$1_[0-9.]+" | sed "s/^$1_//" | sort -V | tail -1; }
+at_most() {
+    local found
+    found=$(needs "$1")
+    if [ "$(printf '%s\n%s\n' "$found" "$2" | sort -V | tail -1)" != "$2" ]; then
+        echo "error: the plugin needs $1 $found, more than the $2 it may" >&2
+        exit 1
+    fi
+}
+at_most GLIBC 2.33
+at_most GLIBCXX 3.4.14
+at_most CXXABI 1.3.9
+at_most Qt 6.8
+
 g++ "${flags[@]}" overlay_host.cpp -o overlay_host "${links[@]}"
 
 # The plugin as Dolphin loads it, against a stand-in service: it must pass before it is handed out.

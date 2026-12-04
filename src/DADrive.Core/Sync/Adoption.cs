@@ -78,6 +78,9 @@ internal sealed class Adoption
     /// <summary>Whether a sync folder's first comparison has been made (its result is in the folder's records).</summary>
     public static bool WasMade(string stateDirectory) => File.Exists(Path.Combine(stateDirectory, FileName));
 
+    /// <summary>Whether a comparison was under way and not finished: what it had found so far was kept.</summary>
+    public static bool WasStarted(string stateDirectory) => File.Exists(Path.Combine(stateDirectory, SoFarName));
+
     /// <summary>
     /// What an earlier comparison found. False if it was made and what it found cannot be read (the file is damaged):
     /// the comparison is then to be made again, as nothing says which files are the same.

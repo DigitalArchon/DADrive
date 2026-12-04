@@ -3491,7 +3491,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             _logger.LogWarning(ex, "The sync engine for sync folder {FolderId} failed to start", folder.Id);
             started = false;
-            if (IsDamagedRecord(ex))
+            if (ex is Sync.FolderStartRefusedException refused)
+            {
+                startProblem = refused.Message;
+            }
+            else if (IsDamagedRecord(ex))
             {
                 startProblem = RecordDamagedText;
             }

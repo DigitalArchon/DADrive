@@ -55,7 +55,7 @@ public sealed class DolphinExtensionTests : IDisposable
     }
 
     [Fact]
-    public void Turned_on_it_writes_the_menu_the_plugin_the_login_script_and_the_emblems_and_off_removes_all_but_the_emblems()
+    public void Turned_on_it_writes_the_menu_the_plugin_the_login_script_and_the_emblems_and_off_removes_them_all()
     {
         var dolphin = With();
         Assert.True(dolphin.MarksAvailable);
@@ -88,6 +88,7 @@ public sealed class DolphinExtensionTests : IDisposable
         dolphin.Set(Program, on: false);
         Assert.False(dolphin.IsOn);
         Assert.False(File.Exists(dolphin.MenuFile) || File.Exists(dolphin.PluginFile) || File.Exists(dolphin.LoginScript));
+        Assert.Empty(Directory.EnumerateFiles(dolphin.EmblemFolder));
         dolphin.Set(Program, on: false);
     }
 
@@ -115,10 +116,19 @@ public sealed class DolphinExtensionTests : IDisposable
     [InlineData(null, true, true, "no Qt 6")]
     [InlineData("6.10.1", false, true, "no Plasma 6 KIO")]
     [InlineData("6.10.1", true, false, "a build without the plugin")]
-    public void Where_the_marks_cannot_load_only_the_menu_is_written(string? qt, bool kio, bool plugin, string why)
+    public void Where_the_marks_cannot_load_only_the_menu_is_written_and_an_earlier_build_s_plugin_taken_out(string? qt, bool kio, bool plugin, string why)
     {
         var dolphin = With(qt, kio, plugin);
         Assert.False(dolphin.MarksAvailable, why);
+
+        // What a build that could load the marks wrote here before: out of date, and taken out at the next start.
+        Directory.CreateDirectory(Path.GetDirectoryName(dolphin.PluginFile)!);
+        File.WriteAllText(dolphin.PluginFile, "an earlier build's plugin");
+        Directory.CreateDirectory(Path.GetDirectoryName(dolphin.LoginScript)!);
+        File.WriteAllText(dolphin.LoginScript, DolphinExtension.LoginScriptText(dolphin.PluginFolder));
+        dolphin.Set(Program, on: true);
+        File.WriteAllText(dolphin.PluginFile, "an earlier build's plugin");
+        Assert.False(dolphin.PointsAt(Program), why);
 
         dolphin.Set(Program, on: true);
         Assert.True(dolphin.IsOn);

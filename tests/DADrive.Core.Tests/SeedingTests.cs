@@ -197,6 +197,45 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
         Assert.Equal(upBefore, Transfers(B, "/storage/blocks"));
     }
 
+    /// <summary>
+    /// An earlier build added encrypted folders over a copy of their files, comparing the two sides first. One whose first
+    /// sync was not done yet when this build came, and whose comparison is lost (or was not finished), cannot be
+    /// compared again: it does not start (the engine would take every file for two), and its card says what to do.
+    /// </summary>
+    [Theory]
+    [InlineData("same-on-both-sides.json")]
+    [InlineData("same-on-both-sides.json.so-far")]
+    public async Task An_encrypted_folder_whose_comparison_by_an_earlier_build_is_lost_does_not_start_and_says_why(string left)
+    {
+        var (a, _, folder, code) = await FirstComputerAsync(("will.txt", Secret + "the will"));
+        await using var _a = a;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Private")).FullName;
+        string[] Marked() => Directory.GetFiles(B.Paths.EngineStateDirectory, "in-sync-once", SearchOption.AllDirectories);
+        string state;
+        await using (var b = await B.StartServiceAsync())
+        {
+            await b.EnterCodeAsync(code, Ct);
+            await b.AddExistingEncryptedFolderAsync(local, folder.RemoteFolderId, "Private", Ct);
+            await B.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && File.Exists(Path.Combine(local, "will.txt")) && Marked().Length == 1, "in sync on the second computer");
+            state = Path.GetDirectoryName(Marked()[0])!;
+        }
+
+        // As the earlier build left it before its first sync was done: no record of the engine's yet, and the
+        // comparison's file there but unreadable, or one under way.
+        foreach (var file in Directory.GetFiles(state))
+        {
+            File.Delete(file);
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(state, left), "{ damaged", Ct);
+        var before = Snapshot(local);
+
+        await using var again = await B.StartServiceAsync(signIn: false);
+        await B.WaitUntilAsync(() => again.GetState().Folders is [{ Problem: Sync.FolderSync.EncryptedComparisonLost }], "the folder says why it is not synced");
+        Assert.NotEqual(FolderStatus.UpToDate, again.GetState().Folders[0].Status);
+        Assert.Equal(before, Snapshot(local));
+    }
+
     [Fact]
     public async Task An_encrypted_folder_that_holds_nothing_yet_is_added_over_a_local_folder_with_files_which_go_up()
     {
