@@ -75,6 +75,7 @@ public sealed partial class DADriveService
 
             // What can be deleted for good is what the newest look at the trash showed.
             _listedInTrash.Clear();
+            _headerNamedInTrash.Clear();
         }
 
         _ = Task.Run(() => ReadListingAsync(browser, token => TrashInPlainAsync(browser.EnumerateTrashAsync(token), token), atTop: false, inTrash: true, listing));
@@ -260,6 +261,10 @@ public sealed partial class DADriveService
                     lock (_lock)
                     {
                         _listedInTrash.Add(item.Id);
+                        if (string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+                        {
+                            _headerNamedInTrash[item.Id] = item.ParentId;
+                        }
                     }
                 }
 

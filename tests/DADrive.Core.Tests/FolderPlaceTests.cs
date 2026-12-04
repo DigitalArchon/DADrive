@@ -74,6 +74,13 @@ public sealed class FolderPlaceTests : IDisposable
         Assert.Contains("is a link to a folder", await RefusedAsync(service, Path.Combine(home, "disk"), other), StringComparison.Ordinal);
         Assert.Single(service.GetState().Folders);
 
+        // A link that leads to a folder inside the synced one, and a folder below that link: none of the folders
+        // above the path as it is written is the synced folder, yet the folder itself lies in it.
+        var inside = Directory.CreateDirectory(Path.Combine(data, "Work", "Reports")).Parent!.FullName;
+        Directory.CreateSymbolicLink(Path.Combine(home, "Work"), inside);
+        Assert.Contains(Overlaps, await RefusedAsync(service, Path.Combine(home, "Work", "Reports"), other), StringComparison.Ordinal);
+        Assert.Single(service.GetState().Folders);
+
         // A folder beside it is as free as ever, also when it is named through the link.
         Directory.CreateDirectory(_drive.Folder.Combine("data disk", "Photos"));
         var added = await service.AddFolderAsync(Path.Combine(home, "disk", "Photos"), other, "Other", Ct);

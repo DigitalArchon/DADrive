@@ -125,6 +125,42 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task A_folder_that_has_been_in_sync_is_not_compared_again_because_its_comparisons_result_can_no_longer_be_read()
+    {
+        var a = await A.StartServiceAsync();
+        var remote = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Papers", Ct);
+        var local = Directory.CreateDirectory(A.Folder.Combine("Papers")).FullName;
+        for (var i = 0; i < 6; i++)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"paper {i}.txt"), $"paper {i}");
+        }
+
+        // Added, synced, taken off the list and added again over the same files: the second time a comparison is made,
+        // and its result kept. The folder is then in sync.
+        var folder = await a.AddFolderAsync(local, remote, "Papers", Ct);
+        await A.WaitUntilAsync(async () => a.GetState().Status == OverallStatus.UpToDate && (await a.ListDriveAsync(remote, Ct)).Count == 6, "all of it up");
+        await a.RemoveFolderAsync(folder.Id, Ct);
+        await a.AddFolderAsync(local, remote, "Papers", Ct);
+        string[] Results() => Directory.GetFiles(A.Paths.EngineStateDirectory, "same-on-both-sides.json", SearchOption.AllDirectories);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate && Results().Length == 1, "in sync again");
+        await A.WaitUntilAsync(() => Directory.GetFiles(Path.GetDirectoryName(Results()[0])!, "in-sync-once").Length == 1, "the folder marked as having been in sync");
+        const string Compared = "files are on both sides already and the same";
+        var comparisons = A.Log.Lines.Count(line => line.Contains(Compared, StringComparison.Ordinal));
+        await a.DisposeAsync();
+
+        // The result is empty on the disk (a power cut, after a build that did not make sure it was written).
+        await File.WriteAllBytesAsync(Results()[0], [], Ct);
+
+        // Started again: the folder syncs as before, a new file goes up, and no comparison was made. (It compared the
+        // whole folder again first, with nothing synced meanwhile: hours, for a large folder.)
+        await using var again = await A.StartServiceAsync(signIn: false);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "made after.txt"), "made after the restart");
+        await A.WaitUntilAsync(async () => again.GetState().Status == OverallStatus.UpToDate && (await again.ListDriveAsync(remote, Ct)).Count == 7, "the new file up");
+        Assert.Equal(comparisons, A.Log.Lines.Count(line => line.Contains(Compared, StringComparison.Ordinal)));
+        Assert.DoesNotContain(Directory.EnumerateFiles(local), path => path.Contains("Name clash", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task An_encrypted_folder_seeded_by_hand_takes_for_the_same_only_files_whose_content_is_the_same_for_sure()
     {
         var (a, aLocal, folder, code) = await FirstComputerAsync(

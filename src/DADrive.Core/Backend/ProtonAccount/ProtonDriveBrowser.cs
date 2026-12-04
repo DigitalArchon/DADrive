@@ -391,7 +391,7 @@ internal sealed class ProtonDriveBrowser(
                 // name. (In an encrypted folder the layer below does it, on the encrypted content: this one is given
                 // no digest there.)
                 var signed = await source.GetContentChecksumAsync(cancellationToken).ConfigureAwait(false);
-                using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size));
+                using var written = new Sha1WriteStream(new ProgressStream(destination, source.Size, progress), Sha1WriteStream.AtMostFor(source.Size, temporary));
                 await source.CopyContentToAsync(written, cancellationToken).ConfigureAwait(false);
                 if (!written.Matches(signed.Sha1))
                 {

@@ -339,9 +339,14 @@ public sealed class FolderSync : IAsyncDisposable
         // the folder's records and used again should the first sync be interrupted.
         // A comparison that was made and whose result cannot be read (a damaged file) is made again: nothing else says
         // which files the engine may take for one.
+        // Once the folder has been in sync, the engine knows every pair itself: the comparison's result is not
+        // needed any more, and one that can no longer be read (an earlier build wrote it without making sure it
+        // reached the disk) is no reason to compare a folder again that has synced for months, with nothing synced
+        // meanwhile.
         var firstStart = !Directory.EnumerateFiles(_stateDirectory, "*.sqlite").Any();
         Adoption? adoption = null;
-        if (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart)
+        _hasBeenInSync = !firstStart && File.Exists(Path.Combine(_stateDirectory, InSyncOnceName));
+        if (!_hasBeenInSync && (Adoption.WasMade(_stateDirectory) ? !Adoption.TryLoad(_stateDirectory, out adoption) : firstStart))
         {
             adoption = await CompareUntilDoneAsync(localFiles, guardedRemote, wanted.Token).ConfigureAwait(false);
         }
@@ -413,7 +418,14 @@ public sealed class FolderSync : IAsyncDisposable
         };
 
         var agent = await factory.GetSyncAgentAsync([mapping], cancellationToken).ConfigureAwait(false);
-        agent.StatusChanged += (_, status) => StatusChanged?.Invoke(this, status);
+        agent.StatusChanged += (_, status) =>
+        {
+            StatusChanged?.Invoke(this, status);
+            if (status == SyncStatus.Idle && !_hasBeenInSync)
+            {
+                _ = NoteInSyncAsync(agent);
+            }
+        };
         agent.SyncActivityChanged += (_, args) => ActivityChanged?.Invoke(this, args.Item);
 
         if (!await agent.StartAsync(cancellationToken).ConfigureAwait(false))
@@ -490,6 +502,31 @@ public sealed class FolderSync : IAsyncDisposable
     /// the last <see cref="EventsThrottle"/>. For after DA Drive itself changed something on the Drive.
     /// </summary>
     public void LookNow() => _agent?.Synchronize();
+
+    /// <summary>In the folder's state: a mark that the engine has once had nothing left to sync (see <see cref="StartAsync"/>).</summary>
+    private const string InSyncOnceName = "in-sync-once";
+
+    private volatile bool _hasBeenInSync;
+
+    /// <summary>The engine is idle: if it has nothing left to sync, that is marked, once, for the starts to come.</summary>
+    private async Task NoteInSyncAsync(SyncAgent agent)
+    {
+        try
+        {
+            if (_hasBeenInSync || await agent.CountChangesToSyncAsync(1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false) != 0)
+            {
+                return;
+            }
+
+            _hasBeenInSync = true;
+            await File.WriteAllBytesAsync(Path.Combine(_stateDirectory, InSyncOnceName), []).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException or ObjectDisposedException)
+        {
+            // Not marked: asked again the next time the engine is idle, or after the next start.
+            _hasBeenInSync = false;
+        }
+    }
 
     /// <summary>
     /// The Drive item that a file or folder inside this sync folder is synced with, as the engine has it. Null when

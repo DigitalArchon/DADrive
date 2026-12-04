@@ -62,6 +62,25 @@ public sealed class HeaderNameOnDrivePageTests : EncryptedFolderSyncBase
         Assert.Contains(Own, (await Assert.ThrowsAsync<ServiceException>(() => a.TrashNotEncryptedAsync(header.Id, Ct))).Message, StringComparison.Ordinal);
         Assert.Contains(Own, (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(header.Id, documents, Ct))).Message, StringComparison.Ordinal);
         Assert.Contains(A.Proton.Drive.All, n => n.Id == header.Id && n.ParentId == folder.RemoteFolderId);
+
+        // A file with the header's name put into a folder below the top of the encrypted folder (in the web app) is an
+        // item DA Drive did not make, like any other there. It is not moved out under that name: the plain folder it
+        // landed in would be an encrypted folder for every computer.
+        var below = await a.CreateDriveFolderAsync(folder.RemoteFolderId, "Papers", Ct);
+        var inBelow = ServerCrypto.PlantFile(A.Proton.Drive, below, FolderHeader.FileName, Encoding.UTF8.GetBytes("not a header either"), key, FakeProton.Email);
+        Assert.Contains(Marks, (await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(inBelow.Id, other, Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(await a.ListDriveAsync(other, Ct));
+
+        // And one in the Drive's trash that was in a plain folder is not put back there. (The real header of an
+        // encrypted folder, trashed in the web app, is: that is how the folder is put right.)
+        planted.State = FakeDrive.LinkState.Trashed;
+        planted.TrashTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        A.Proton.Drive.Changed(planted, FakeDrive.EventType.Delete);
+        Assert.Contains(await TrashListing.ReadAsync(a, Ct), item => item.Id == planted.Id);
+        var restore = await a.RestoreFromTrashAsync([planted.Id], Ct);
+        Assert.Equal(0, restore.Done);
+        Assert.Contains("stays in the trash", Assert.Single(restore.Failed).Problem, StringComparison.Ordinal);
+        Assert.Equal(FakeDrive.LinkState.Trashed, A.Proton.Drive.Find(planted.Id)!.State);
         Assert.Empty(A.Proton.Unexpected);
     }
 }

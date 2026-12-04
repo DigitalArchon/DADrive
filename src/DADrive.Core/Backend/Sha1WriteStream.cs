@@ -20,8 +20,38 @@ internal sealed class Sha1WriteStream(Stream inner, long? atMost = null) : Strea
     /// <summary>What a download may bring beyond the size its file is said to have: sizes on the Drive are those of the encrypted blocks.</summary>
     public const long Allowance = 16 * 1024 * 1024;
 
-    /// <summary>The most a file said to be of this size may bring.</summary>
+    /// <summary>What a download leaves free on the disk it is written to, whatever its file is said to hold.</summary>
+    public const long LeftFree = 512L * 1024 * 1024;
+
+    /// <summary>The most a file said to be of this size may bring; no limit from the size where none is said.</summary>
     public static long? AtMostFor(long saidSize) => saidSize < 0 ? null : saidSize + (saidSize / 16) + Allowance;
+
+    /// <summary>
+    /// The most a download written to a place on this computer may bring: what its file is said to hold, and never
+    /// more than the disk has room for with something left over. The said size is the server's word where the file
+    /// has no signed details: left out, or made huge, it put no limit on what was written, and a download of a file
+    /// only just listed could fill the disk. Where the disk cannot be asked, the said size alone.
+    /// </summary>
+    public static long? AtMostFor(long saidSize, string writtenTo)
+    {
+        long? room = null;
+        try
+        {
+            if (Path.GetDirectoryName(Path.GetFullPath(writtenTo)) is { Length: > 0 } folder)
+            {
+                room = Math.Max(0, new DriveInfo(folder).AvailableFreeSpace - LeftFree);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+
+        return (AtMostFor(saidSize), room) switch
+        {
+            ({ } said, { } free) => Math.Min(said, free),
+            var (said, free) => said ?? free,
+        };
+    }
 
     private void ThrowIfTooMuch(int more)
     {

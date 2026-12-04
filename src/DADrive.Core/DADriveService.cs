@@ -1012,6 +1012,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _backendReady = false;
                 _storage = null;
                 _listedInTrash.Clear();
+                _headerNamedInTrash.Clear();
                 _accountNotice = null;
                 _folderProblems.Clear();
                 _signInError = kept == 0 ? null : (kept == 1
@@ -2149,6 +2150,9 @@ public sealed partial class DADriveService : IAsyncDisposable
             IsSameOrInside(one, other) || IsSameOrInside(other, one) || IsInsideByIdentity(one, other) || IsInsideByIdentity(other, one);
 
         // Whether a folder is the other, or lies in it, going up from it folder by folder and asking each what it is.
+        // Up means the folder each one is really in ("..", which the kernel resolves from where the folder is), not
+        // the path's text shortened by a name: for a link that leads into another sync folder ("~/Docs" to
+        // "/data/Sync/Docs"), the text's parents are the link's, and none of them is the folder the target lies in.
         static bool IsInsideByIdentity(string inner, string outer)
         {
             if (!LinuxRootInspector.TryIdentify(outer, out var target))
@@ -2156,12 +2160,27 @@ public sealed partial class DADriveService : IAsyncDisposable
                 return false;
             }
 
-            for (var at = Path.TrimEndingDirectorySeparator(inner); !string.IsNullOrEmpty(at) && at != "/"; at = Path.GetDirectoryName(at))
+            var at = Path.TrimEndingDirectorySeparator(inner);
+            (long Folder, ulong FileSystem)? below = null;
+            for (var depth = 0; depth < 200; depth++, at += "/..")
             {
-                if (LinuxRootInspector.TryIdentify(at, out var here) && here.FolderId == target.FolderId && here.FileSystemId == target.FileSystemId)
+                if (!LinuxRootInspector.TryIdentify(at, out var here))
+                {
+                    return false;
+                }
+
+                if (here.FolderId == target.FolderId && here.FileSystemId == target.FileSystemId)
                 {
                     return true;
                 }
+
+                // The top: the folder above it is itself.
+                if (below == (here.FolderId, here.FileSystemId))
+                {
+                    return false;
+                }
+
+                below = (here.FolderId, here.FileSystemId);
             }
 
             return false;
@@ -3042,6 +3061,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _backendReady = false;
                     _storage = null;
                     _listedInTrash.Clear();
+                    _headerNamedInTrash.Clear();
                     _signInError = reason;
 
                     // The session is over: nothing more goes to or comes from the Drive under it. (The transfers stay

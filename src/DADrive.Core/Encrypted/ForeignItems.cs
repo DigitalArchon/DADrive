@@ -147,6 +147,14 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
             throw new ServiceException(OwnNameText);
         }
 
+        // A file with the header's name, put into a folder below the top of an encrypted folder in the web app, is an
+        // item DA Drive did not make like any other. Moved out as it is, it would mark the plain folder it lands in as
+        // an encrypted one for every computer.
+        if (string.Equals(item.OnDrive.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+        {
+            throw new ServiceException($"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder: moved out under it, this file would make the folder it lands in look like one. Download it if you want what is in it, or move it to the trash.");
+        }
+
         if (newParentId != driveRootId && await folders.OfChildrenAsync(newParentId, toChange: true, cancellationToken).ConfigureAwait(false) is not null)
         {
             throw new ServiceException("Choose a folder that is not encrypted. Inside an encrypted folder this item would still be one DA Drive did not make; to have it encrypted there, choose Encrypt into this folder.");

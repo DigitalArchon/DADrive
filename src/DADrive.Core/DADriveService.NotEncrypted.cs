@@ -54,6 +54,7 @@ public sealed partial class DADriveService
     {
         // A move signs the name anew, under the new folder.
         ThrowIfClockHeld();
+
         var foreign = await ForeignAsync(cancellationToken).ConfigureAwait(false);
         NoLongerNotOurs(await Changing(_ => foreign.MoveOutAsync(id, newParentId, cancellationToken), cancellationToken).ConfigureAwait(false));
     }

@@ -18,6 +18,9 @@ public sealed partial class DADriveService
     /// <summary>The items the newest look at the trash showed. Guarded by <see cref="_lock"/>.</summary>
     private readonly HashSet<string> _listedInTrash = new(StringComparer.Ordinal);
 
+    /// <summary>Of those, the items that have the header's name, each with the folder it was in and goes back to.</summary>
+    private readonly Dictionary<string, string> _headerNamedInTrash = new(StringComparer.Ordinal);
+
     /// <summary>
     /// The trash's items with the names of those from an encrypted folder in plain, where this computer has the folder's
     /// key at hand: the folders it syncs, and those the Drive page has opened since DA Drive started. A name is taken
@@ -62,10 +65,32 @@ public sealed partial class DADriveService
     public async Task<TrashActionResult> RestoreFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
         var asked = ListedInTrash(ids);
-        var failed = await Changing(browser => browser.RestoreFromTrashAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false);
-        NoLongerInTrash(asked, failed);
 
-        return new TrashActionResult(asked.Count - failed.Count, [.. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
+        // A file with the header's name goes back only to the top of an encrypted folder that is set up on this
+        // computer, where it is that folder's header. Put back anywhere else, it would mark a plain folder as an
+        // encrypted one for every computer. (A folder merely taken for encrypted because such a file lay in it does
+        // not count: that is the state this is to keep from coming back.)
+        var kept = new List<TrashFailureInfo>();
+        lock (_lock)
+        {
+            foreach (var id in asked.Where(_headerNamedInTrash.ContainsKey).ToList())
+            {
+                if (!_encrypted.ContainsKey(_headerNamedInTrash[id]))
+                {
+                    asked.Remove(id);
+                    kept.Add(new TrashFailureInfo(id, $"\"{DADrive.Encryption.FolderHeader.FileName}\" is the name of the file that marks an encrypted folder, and the folder this one was in is not an encrypted folder set up on this computer: put back there, it could make a plain folder look like an encrypted one. It stays in the trash. (If it is the header of an encrypted folder of yours, put it back on a computer where that folder is synced.)"));
+                }
+            }
+        }
+
+        IReadOnlyList<TrashFailure> failed = [];
+        if (asked.Count > 0)
+        {
+            failed = await Changing(browser => browser.RestoreFromTrashAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false);
+            NoLongerInTrash(asked, failed);
+        }
+
+        return new TrashActionResult(asked.Count - failed.Count, [.. kept, .. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
     }
 
     /// <summary>Deletes items in the Drive's trash for good.</summary>

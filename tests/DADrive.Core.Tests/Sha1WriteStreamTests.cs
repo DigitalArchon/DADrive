@@ -58,4 +58,24 @@ public sealed class Sha1WriteStreamTests
         // A size that is not known gives no limit, as before.
         Assert.Null(Sha1WriteStream.AtMostFor(-1));
     }
+
+    [Fact]
+    public void A_download_to_a_disk_is_capped_by_the_room_on_it_when_no_size_is_said_or_a_huge_one()
+    {
+        var here = Path.Combine(Path.GetTempPath(), "dad-cap-file.tmp");
+        var room = new DriveInfo(Path.GetTempPath()).AvailableFreeSpace;
+
+        // No size said (a file with no signed details): there was no limit at all.
+        var unsaid = Sha1WriteStream.AtMostFor(-1, here);
+        Assert.NotNull(unsaid);
+        Assert.InRange(unsaid.Value, 0, room);
+
+        // A size larger than the disk: the disk's room, with something left over.
+        var huge = Sha1WriteStream.AtMostFor(long.MaxValue / 4, here);
+        Assert.NotNull(huge);
+        Assert.InRange(huge.Value, 0, room);
+
+        // An ordinary file: its size and the allowance, as before.
+        Assert.Equal(Sha1WriteStream.AtMostFor(1000), Sha1WriteStream.AtMostFor(1000, here));
+    }
 }
