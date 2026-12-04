@@ -703,6 +703,49 @@ public sealed class ProtonDriveTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Third review, S42: watching has failed (the limit on watched folders), a file is made deep in a folder, and the
+    /// folder is removed on the Drive. The engine was never told of the file, and the folder's own time sees only what
+    /// is directly in it: the folder went to the Trash with the file, unsaid. It now stays until changes are noticed.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_removed_on_the_Drive_while_watching_has_failed_stays_with_what_was_made_meanwhile()
+    {
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        Directory.CreateDirectory(Path.Combine(local, "Projects", "a", "b"));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Projects", "a", "b", "old.txt"), "synced");
+        var delays = DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays;
+        DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = root => root == local ? 28 /* ENOSPC */ : null;
+        DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = [TimeSpan.FromHours(1)];
+        try
+        {
+            await using var service = await _drive.StartServiceAsync();
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+            await _drive.WaitUntilAsync(
+                async () => service.GetState().Folders.Single().Problem?.Contains("limit on watched folders", StringComparison.Ordinal) == true
+                    && (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Projects"),
+                () => $"the folder synced, and watching it failed ({service.GetState().Folders.Single()})");
+            var projects = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Projects");
+
+            var made = Path.Combine(local, "Projects", "a", "b", "new.odt");
+            await ProtonDriveHarness.WriteOldAsync(made, "never seen by the engine");
+            await service.TrashDriveItemAsync(projects.Id, Ct);
+
+            // The engine had its chance: the removal was refused, and the folder says so.
+            await _drive.WaitUntilAsync(
+                () => service.GetState().Folders.Single().NotSynced?.Contains("not being noticed", StringComparison.Ordinal) == true,
+                () => $"the removal refused and said (not synced: {service.GetState().Folders.Single().NotSynced})");
+            Assert.Equal("never seen by the engine", await File.ReadAllTextAsync(made, Ct));
+            Assert.False(Directory.Exists(Path.Combine(_drive.TrashPath, "files", "Projects")));
+        }
+        finally
+        {
+            DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = null;
+            DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = delays;
+        }
+    }
+
     [Fact]
     public async Task A_drive_folder_inside_or_around_a_synced_one_is_refused()
     {

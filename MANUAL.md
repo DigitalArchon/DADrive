@@ -239,6 +239,9 @@ off the list again), and nothing is synced. Some details:
   If watching a sync folder fails, on that limit or otherwise, the folder says so, and DA
   Drive tries again after 10 seconds, then less and less often, up to every 15 minutes. When
   it is watching again, it reads the whole folder, so nothing changed meanwhile is missed.
+  Meanwhile a folder removed on the Drive is not removed here: what you made in it would go
+  to the Trash with it, unseen. It goes once changes are noticed again, unless something new
+  is in it by then, and the folder's card names it until then.
 
 ### The Drive page
 

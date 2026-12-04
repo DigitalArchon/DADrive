@@ -875,6 +875,44 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     /// <summary>
+    /// Third review, S42: while changes here are not noticed (watching failed), or a new file is still held back, what
+    /// the engine was never told of would go to the Trash with a folder removed on the Drive. Such a removal waits; a
+    /// file's does not (its own size and time are checked).
+    /// </summary>
+    [Fact]
+    public async Task A_folder_removed_on_the_Drive_stays_while_changes_here_are_not_noticed()
+    {
+        Directory.CreateDirectory(In("Projects", "a", "b"));
+        File.WriteAllText(In("Projects", "a", "b", "new.odt"), "never seen by the engine");
+        File.WriteAllText(In("loose.txt"), "x");
+        var watching = new WatchingState();
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root, watchingState: watching);
+        var projects = Known(await client.GetInfoAsync(Folder(In("Projects")), Ct), In("Projects"));
+
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => client.DeleteAsync(projects, Ct));
+        Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, refused.ErrorCode);
+        Assert.Contains(WatchingState.NotWatchingRefusal, refused.Message, StringComparison.Ordinal);
+
+        var newFileHeld = true;
+        watching.Watching(() => newFileHeld);
+        refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => client.DeleteAsync(projects, Ct));
+        Assert.Contains(WatchingState.NewFileRefusal, refused.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(In("Projects", "a", "b", "new.odt")));
+
+        // A file goes as before, whatever the watcher's state.
+        watching.NotWatching();
+        await client.DeleteAsync(Known(await client.GetInfoAsync(FileAt(In("loose.txt")), Ct), In("loose.txt")), Ct);
+        Assert.False(File.Exists(In("loose.txt")));
+
+        newFileHeld = false;
+        watching.Watching(() => newFileHeld);
+        await client.DeleteAsync(projects, Ct);
+        Assert.False(Directory.Exists(In("Projects")));
+        Assert.True(File.Exists(Path.Combine(_trash, "files", "Projects", "a", "b", "new.odt")));
+    }
+
+    /// <summary>
     /// A folder removed from the Drive goes to the Trash whole, and the Trash is emptied one day: what was never on the
     /// Drive must not go along unseen. The folder stays until that is moved out, and then goes as usual.
     /// </summary>

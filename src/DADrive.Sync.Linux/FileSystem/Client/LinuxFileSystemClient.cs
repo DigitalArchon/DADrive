@@ -49,12 +49,17 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly string? _syncRootPath;
     private readonly FurtherNames? _furtherNames;
     private readonly SkippedEntries? _skipped;
+    private readonly WatchingState? _watchingState;
 
     /// <param name="contentWitness">Told the hashes of every file read for an upload or written from a download.</param>
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only. 0 if not known.</param>
     /// <param name="furtherNames">The sync folder's further names (hard links), kept by its watcher: left out of listings.</param>
     /// <param name="skipped">Told what each listing leaves out that the user would expect synced.</param>
     /// <param name="syncRootPath">The sync folder's path: every path is then followed from it down, never through a link.</param>
+    /// <param name="watchingState">
+    /// Whether the folder's changes are noticed just now: a folder is removed only while they are (see
+    /// <see cref="WatchingState"/>). Null where nothing watches (tests of the client alone).
+    /// </param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
         IFileMetadataGenerator fileMetadataGenerator,
@@ -65,8 +70,10 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         long syncRootId = 0,
         FurtherNames? furtherNames = null,
         SkippedEntries? skipped = null,
-        string? syncRootPath = null)
+        string? syncRootPath = null,
+        WatchingState? watchingState = null)
     {
+        _watchingState = watchingState;
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
         _syncRootPath = syncRootPath is null ? null : Path.TrimEndingDirectorySeparator(syncRootPath);
@@ -376,6 +383,14 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         // A folder goes to the Trash whole: nothing in it that was never on the Drive may go along unseen.
         if (stat.Kind == NodeKind.Directory)
         {
+            if (_watchingState?.WhyFoldersStay() is { } why)
+            {
+                _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here for now: {Why}", why);
+
+                // As below: the engine leaves its records alone and tries again later.
+                throw DADrive.Sync.Safety.Refusal.Of(why, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
             if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken), info.Id) is { } found)
             {

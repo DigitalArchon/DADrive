@@ -161,10 +161,27 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     public int WatchedDirectoryCount => _directories.Count;
 
     /// <summary>
+    /// Whether a newly created file is held back just now (see the remarks). Goes up as soon as one is held, and down
+    /// only once the batch that reports it has been handed on. Asked from any thread.
+    /// </summary>
+    public bool HoldsNewFiles => Volatile.Read(ref _newFilesHeld) > 0;
+
+    private int _newFilesHeld;
+
+    /// <summary>
     /// Why watching failed (see <see cref="WatcherChange.Failed"/>): the error number, or 0 for another cause. Set
     /// before the failure is reported.
     /// </summary>
     public int FailureErrno { get; private set; }
+
+    /// <summary>Watching failed after it had started; set before the failure is reported.</summary>
+    public bool HasFailed
+    {
+        get => Volatile.Read(ref _hasFailed);
+        private set => Volatile.Write(ref _hasFailed, value);
+    }
+
+    private bool _hasFailed;
 
     /// <summary>Watching ended because the folder is no longer at its path; set before the events that say so are handed on.</summary>
     public bool RootIsGone { get; private set; }
@@ -344,6 +361,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
             _logger.LogError("The folder watcher failed: {ExceptionType} {ErrorCode}", ex.GetType().Name, (ex as LinuxIoException)?.Errno);
             FailureErrno = (ex as LinuxIoException)?.Errno ?? 0;
+            HasFailed = true;
             _furtherNames.ScanFinished();
             _ready.TrySetException(ex);
             _batch.Clear();
@@ -393,6 +411,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 ReportSettledNewFiles();
                 FlushTrailingChanges();
                 Flush();
+                Volatile.Write(ref _newFilesHeld, _newFiles.Count);
 
                 if (Stopwatch.GetElapsedTime(_lastRootCheck) >= RootCheckInterval && !CheckRootIsInPlace())
                 {
@@ -989,6 +1008,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         var now = Stopwatch.GetTimestamp();
         directory.Children[name] = new Child(id, IsDirectory: false);
         _newFiles[id] = new NewFile(directory.Id, name, FirstSeen: now, LastActivity: now);
+        Volatile.Write(ref _newFilesHeld, _newFiles.Count);
         _touchedDirectories.Add(directory.Id);
     }
 

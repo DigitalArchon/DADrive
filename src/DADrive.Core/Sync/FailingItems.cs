@@ -213,6 +213,10 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? "it is in an encrypted folder that this computer cannot open"
         : message.Contains(ProtonDocuments.TakesNoContentText, StringComparison.Ordinal)
             ? "the Drive has it as a Proton Doc or Sheet, which is changed in the browser, so what is in its file here is not uploaded. If the file holds something you want, copy it somewhere else first. To have the document's placeholder back, move the file to the Trash here, then put the document back from the trash on the Drive page"
+        : message.Contains(DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal, StringComparison.Ordinal)
+            ? "it was removed on the Drive, and stays here because it holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, or a temporary file). Once they are moved out, it goes to the Trash"
+        : message.Contains(DADrive.Sync.Linux.FileSystem.WatchingState.NotWatchingRefusal, StringComparison.Ordinal)
+            ? "it was removed on the Drive while changes here were not being noticed, and stays until they are, so that nothing new in it goes along unseen"
         : message.Contains(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.BecomesDocumentRefusal, StringComparison.Ordinal)
             ? "the Drive now calls it a Proton Doc or Sheet, which a file of yours never becomes, so it keeps its name on this computer and is left as it is"
         : null;

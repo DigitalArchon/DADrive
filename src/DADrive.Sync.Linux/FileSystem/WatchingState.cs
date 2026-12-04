@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace DADrive.Sync.Linux.FileSystem;
+
+/// <summary>
+/// Whether a sync folder's changes are being noticed just now, shared by its watcher's feed and its file client.
+/// </summary>
+/// <remarks>
+/// A folder removed on the Drive goes to the Trash here whole. What the engine was never told of would go with it
+/// unseen: a file made while watching had failed (the system's limit on watched folders, most often), or one still held
+/// back as new. The folder's own time sees only what is directly in it, and the walk for what sync leaves out
+/// (<see cref="NeverSynced"/>) passes an ordinary file. So such a removal waits until changes are being noticed again
+/// and nothing new is held back, and the engine, refused, tries again later (third review, S42).
+/// </remarks>
+internal sealed class WatchingState
+{
+    /// <summary>The words for a removal refused while watching does not run; DA Drive shows them as they are.</summary>
+    public const string NotWatchingRefusal =
+        "This folder was removed on the Drive while changes here were not being noticed; it stays until they are, so that nothing new in it goes along unseen";
+
+    /// <summary>The words for a removal refused while a new file is still held back.</summary>
+    public const string NewFileRefusal =
+        "This folder was removed on the Drive while a new file here was still being written; it is removed once that file has been looked at";
+
+    private volatile Func<bool>? _holdsNewFiles;
+
+    /// <summary>Changes are noticed from now on; <paramref name="holdsNewFiles"/> says whether a new file is still held back.</summary>
+    public void Watching(Func<bool> holdsNewFiles) => _holdsNewFiles = holdsNewFiles;
+
+    /// <summary>Changes are not noticed from now on (watching failed, or has not started yet, or has ended).</summary>
+    public void NotWatching() => _holdsNewFiles = null;
+
+    /// <summary>Why a folder may not be removed just now, in words for the user; null when it may.</summary>
+    public string? WhyFoldersStay() => _holdsNewFiles switch
+    {
+        null => NotWatchingRefusal,
+        { } holds when holds() => NewFileRefusal,
+        _ => null,
+    };
+}

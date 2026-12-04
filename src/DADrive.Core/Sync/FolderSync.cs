@@ -333,11 +333,14 @@ public sealed class FolderSync : IAsyncDisposable
         // Which names of files with several (hard links) are left out: decided by the watcher, used by the file client.
         var nothing = new NoFileExtras();
         var furtherNames = new FurtherNames(Path.Combine(_stateDirectory, "own-names.json"));
+
+        // Whether changes here are noticed just now: decided by the watcher, used by the file client before it removes a folder.
+        var watching = new WatchingState();
         _skipped = new SkippedEntries(_folder.LocalPath);
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(
-            new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath),
+            new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching),
             _gate,
             _folder.Id,
             LocalTreeCounter.Count,
@@ -416,7 +419,7 @@ public sealed class FolderSync : IAsyncDisposable
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
             localFiles,
             // Unfinished downloads from before this moment were left by an earlier run (one that was killed): removed.
-            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow),
+            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching),
             rootDeletion,
             new NoFolderProtection(),
             new NoFileConsistencyGuard(),

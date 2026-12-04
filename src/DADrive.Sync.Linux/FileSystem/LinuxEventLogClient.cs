@@ -19,6 +19,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private readonly FurtherNames? _furtherNames;
     private readonly IWatchingObserver? _watchingObserver;
     private readonly DateTime? _staleTemporariesBefore;
+    private readonly WatchingState? _watchingState;
     private readonly Lock _lock = new();
     private DirectoryTreeWatcher? _watcher;
     private IRootDirectory<long>? _rootDirectory;
@@ -29,14 +30,17 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
 
     /// <param name="furtherNames">Shared with the folder's file client, which leaves further names out of its listings.</param>
     /// <param name="watchingObserver">Told when watching stops and when it starts again.</param>
+    /// <param name="watchingState">Shared with the folder's file client: whether changes are noticed just now.</param>
     public LinuxEventLogClient(
         ILoggerFactory loggerFactory,
         ILocalFolderRemovalWitness? removalWitness = null,
         FurtherNames? furtherNames = null,
         IWatchingObserver? watchingObserver = null,
-        DateTime? staleTemporariesBefore = null)
+        DateTime? staleTemporariesBefore = null,
+        WatchingState? watchingState = null)
     {
         _staleTemporariesBefore = staleTemporariesBefore;
+        _watchingState = watchingState;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<LinuxEventLogClient>();
         _removalWitness = removalWitness;
@@ -64,7 +68,34 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
             _failures = 0;
             _rootGoneSaid = false;
             _watcher = StartWatcher(rootDirectory);
+            NoteWhenReady(_watcher);
         }
+    }
+
+    /// <summary>Once the watcher has looked over the whole folder, changes are noticed: if it is still the one in use.</summary>
+    private void NoteWhenReady(DirectoryTreeWatcher watcher)
+    {
+        if (_watchingState is null)
+        {
+            return;
+        }
+
+        _ = watcher.Ready.ContinueWith(
+            ready =>
+            {
+                lock (_lock)
+                {
+                    // A failure is marked on the watcher before it is reported, and its report takes this lock: either this sees
+                    // it, or the report comes after and says "not watching" again.
+                    if (ready.IsCompletedSuccessfully && _watcher == watcher && !watcher.HasFailed && !watcher.RootIsGone)
+                    {
+                        _watchingState.Watching(() => watcher.HoldsNewFiles);
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     public void Disable()
@@ -78,6 +109,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
 
     private void StopUnderLock()
     {
+        _watchingState?.NotWatching();
         _enabled.Cancel();
         _watcher?.Stop();
         _watcher = null;
@@ -125,6 +157,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
                 return;
             }
 
+            _watchingState?.NotWatching();
             delay = RetryDelays[Math.Min(_failures, RetryDelays.Length - 1)];
             _failures++;
             enabled = _enabled.Token;
@@ -189,6 +222,11 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
                 if (_watcher == restarted)
                 {
                     _failures = 0;
+                    if (!restarted.HasFailed && !restarted.RootIsGone)
+                    {
+                        var watching = restarted;
+                        _watchingState?.Watching(() => watching.HoldsNewFiles);
+                    }
                 }
             }
 
@@ -261,6 +299,10 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
             {
                 current = _watcher == watcher && !_rootGoneSaid;
                 _rootGoneSaid |= current;
+                if (_watcher == watcher)
+                {
+                    _watchingState?.NotWatching();
+                }
             }
 
             if (current)
