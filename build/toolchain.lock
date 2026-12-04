@@ -13,3 +13,17 @@ RUNTIME_PACKS="
 microsoft.netcore.app.runtime.linux-x64/10.0.15=Ak6y3EEqwNT/ZL5WEAoGbjxju8MisXpnRxYRynRifotaKEadhhWk5/z2KTvNbnRyAvMqrbN21TSnJY4NxZShxQ==
 microsoft.aspnetcore.app.runtime.linux-x64/10.0.15=OY9hawrAFEnh1F0lbKMAcXRATMTPOoMDWwa2S23E0MPptyLgGcBVQeFEh3Xa2B3SMHlBDYpjKJAbokrJXamfow==
 "
+
+# The Dolphin plugin (build/build-dolphin-plugin.sh) is built in a container: Debian 13's image by digest, and its
+# packages as Debian's archive had them on this date (snapshot.debian.org), each at the version given.
+DOLPHIN_IMAGE=docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+DOLPHIN_SNAPSHOT=20261201T000000Z
+DOLPHIN_PACKAGES="
+g++=4:14.2.0-1
+g++-14=14.2.0-19
+pkg-config=1.8.1-4
+qt6-base-dev=6.8.2+dfsg-9+deb13u2
+qt6-base-dev-tools=6.8.2+dfsg-9+deb13u2
+libkf6kio-dev=6.13.0-6
+python3=3.13.5-1
+"

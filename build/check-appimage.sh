@@ -27,7 +27,16 @@ fi
 first=$(mktemp -d)
 second=$(mktemp -d)
 elsewhere=$(mktemp -d)
-trap 'rm -rf "$first" "$second" "$elsewhere"' EXIT
+cleanup() {
+    # The clone's podman store (the Dolphin plugin's builder) holds files owned by the user's sub-IDs, which only
+    # podman's own user namespace can remove; and its run folder is named after it (see build/build-dolphin-plugin.sh).
+    if command -v podman >/dev/null; then
+        local store="$elsewhere/another place/DADrive/build/cache/podman"
+        podman unshare rm -rf "$elsewhere" "/tmp/dadrive-podrun-$(printf '%s' "$store" | sha256sum | cut -c1-12)" 2>/dev/null || true
+    fi
+    rm -rf "$first" "$second" "$elsewhere"
+}
+trap cleanup EXIT
 
 "$root/build/build-appimage.sh" --clean "$@" "$first" >/dev/null
 
@@ -40,9 +49,10 @@ else
     git clone --quiet --no-local "$root" "$clone"
     git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
     ln -s "$root/.dotnet" "$clone/.dotnet"
-    if [ -d "$root/build/cache" ]; then
-        cp -r "$root/build/cache" "$clone/build/cache"
-    fi
+    # The AppImage runtime already downloaded (checked against its pin all the same); not podman's store, so that the
+    # Dolphin plugin's builder is made again from its pins.
+    mkdir -p "$clone/build/cache"
+    find "$root/build/cache" -maxdepth 1 -type f -name 'appimage-runtime-*' -exec cp {} "$clone/build/cache/" \;
 
     rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
     (

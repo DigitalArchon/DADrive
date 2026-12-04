@@ -90,41 +90,62 @@ public sealed class ShowInDADriveTests
     });
 
     [Fact]
-    public Task Settings_offers_a_Dolphin_menu_only_where_Dolphin_is_and_writes_it_when_turned_on() => Headless.RunAsync(async () =>
+    public Task Settings_offers_Dolphin_s_marks_and_menu_only_where_Dolphin_is_and_says_when_the_marks_show() => Headless.RunAsync(async () =>
     {
-        var dataHome = Path.Combine(Path.GetTempPath(), "dad-dolphin-settings-" + Guid.NewGuid().ToString("N")[..10]);
+        var home = Path.Combine(Path.GetTempPath(), "dad-dolphin-settings-" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
+            // Plasma 6 with a new enough Qt, and a build that carries the plugin.
+            var libraries = Path.Combine(home, "usr-lib");
+            Directory.CreateDirectory(libraries);
+            File.WriteAllText(Path.Combine(libraries, "libQt6Core.so.6.10.1"), string.Empty);
+            File.WriteAllText(Path.Combine(libraries, "libKF6KIOCore.so.6"), string.Empty);
+            var plugin = Path.Combine(home, "dadrive_overlay.so");
+            File.WriteAllText(plugin, "the plugin");
+
             var (window, model) = Headless.Open(new FakeService { State = FakeService.Busy() });
             var settings = model.Settings;
-            settings.Dolphin = new Services.DolphinMenu(dataHome);
+            settings.Dolphin = new Services.DolphinExtension(home, Path.Combine(home, "data"), Path.Combine(home, "config"), plugin, [libraries]);
             settings.DolphinAvailable = true;
             model.SelectedPage = settings;
             Headless.Settle();
-            Assert.False(settings.DolphinMenuOn);
-            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "A DA Drive menu in Dolphin");
-            Headless.Screenshot(window, "11d-settings-dolphin");
+            Assert.False(settings.DolphinOn);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "Marks and a DA Drive menu in Dolphin");
 
-            settings.DolphinMenuOn = true;
+            settings.DolphinOn = true;
             await settings.DolphinSettled;
             Headless.Settle();
             Assert.True(settings.Dolphin.IsOn);
+            Assert.True(File.Exists(settings.Dolphin.PluginFile));
             Assert.Null(model.Message);
-            settings.DolphinMenuOn = false;
+
+            // This session was not told of the plugin folder at login: the marks come with the next one, and it says so.
+            Assert.Equal("The marks show in Dolphin from your next login.", settings.DolphinNote);
+            Headless.Screenshot(window, "11d-settings-dolphin");
+
+            settings.DolphinOn = false;
             await settings.DolphinSettled;
             Headless.Settle();
             Assert.False(settings.Dolphin.IsOn);
+            Assert.False(File.Exists(settings.Dolphin.PluginFile));
+            Assert.Null(settings.DolphinNote);
+
+            // A Qt older than the plugin's: the menu only, and why.
+            File.Delete(Path.Combine(libraries, "libQt6Core.so.6.10.1"));
+            File.WriteAllText(Path.Combine(libraries, "libQt6Core.so.6.7.3"), string.Empty);
+            settings.Dolphin = new Services.DolphinExtension(home, Path.Combine(home, "data"), Path.Combine(home, "config"), plugin, [libraries]);
+            Assert.Equal("Here, only the menu: the marks need Qt 6.8 or later, and this system has Qt 6.7.3.", settings.DolphinNote);
 
             // Where there is no Dolphin, nothing is offered for it.
             settings.DolphinAvailable = false;
             Headless.Settle();
-            Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "A DA Drive menu in Dolphin");
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == "Marks and a DA Drive menu in Dolphin");
         }
         finally
         {
-            if (Directory.Exists(dataHome))
+            if (Directory.Exists(home))
             {
-                Directory.Delete(dataHome, recursive: true);
+                Directory.Delete(home, recursive: true);
             }
         }
     });

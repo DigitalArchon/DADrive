@@ -17,7 +17,8 @@
 #   - the build folder is mapped away (PathMap, ContinuousIntegrationBuild) and no debug files are shipped.
 # build/check-appimage.sh builds twice from clean and compares the results.
 #
-# Needs: the upstream chain built (build/build-upstream.sh), mksquashfs, and curl and sha256sum for the runtime.
+# Needs: the upstream chain built (build/build-upstream.sh), mksquashfs, curl and sha256sum for the runtime, and
+# podman for the Dolphin plugin (build/build-dolphin-plugin.sh).
 
 set -euo pipefail
 
@@ -126,6 +127,10 @@ done
 
 # Not needed to run: the crypto library's static copy (the shared one is used) and .NET's crash dump writer.
 rm -f "$lib"/*/libproton_crypto.a "$lib"/*/createdump
+
+# Dolphin's marks: a compiled plugin, built and tested in its own pinned container. The app copies it into the user's
+# plugin folder when they turn the marks on.
+"$root/build/build-dolphin-plugin.sh" "$lib/dolphin" >&2
 
 # Every other component's licence and notices, from what was published and what went into the crypto library.
 "$dotnet" run "$root/build/notices.cs" -- "$work/THIRD-PARTY-NOTICES.txt" "$root/upstream/proton-crypto-ffi.metadata.json" \

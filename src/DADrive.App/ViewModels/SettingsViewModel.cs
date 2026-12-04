@@ -218,28 +218,47 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     private bool _settingDolphin;
 
-    /// <summary>What writes Dolphin's menu; a test gives one that writes somewhere of its own.</summary>
-    internal DolphinMenu Dolphin
+    /// <summary>What writes Dolphin's menu and marks; a test gives one that writes somewhere of its own.</summary>
+    internal DolphinExtension Dolphin
     {
         get;
         set
         {
             field = value;
             _settingDolphin = true;
-            DolphinMenuOn = value.IsOn;
+            DolphinOn = value.IsOn;
             _settingDolphin = false;
+            DolphinNote = NoteOf(value);
         }
-    } = new(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable));
+    } = DolphinExtension.ForThisUser(Environment.GetEnvironmentVariable);
 
     /// <summary>Whether Dolphin is here: the switch shows only then.</summary>
     [ObservableProperty]
-    public partial bool DolphinAvailable { get; set; } = DolphinMenu.IsAvailable();
+    public partial bool DolphinAvailable { get; set; } = DolphinExtension.IsAvailable();
 
-    /// <summary>A DA Drive menu in Dolphin. The app's own setting, applied at once: a file in the user's data folder.</summary>
+    /// <summary>Marks and a DA Drive menu in Dolphin. The app's own setting, applied at once: files in the user's own folders.</summary>
     [ObservableProperty]
-    public partial bool DolphinMenuOn { get; set; } = new DolphinMenu(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable)).IsOn;
+    public partial bool DolphinOn { get; set; } = DolphinExtension.ForThisUser(Environment.GetEnvironmentVariable).IsOn;
 
-    partial void OnDolphinMenuOnChanged(bool value)
+    /// <summary>What the switch does here, beyond its description: the menu only, or when the marks show.</summary>
+    [ObservableProperty]
+    public partial string? DolphinNote { get; set; }
+
+    private string? NoteOf(DolphinExtension dolphin)
+    {
+        if (!dolphin.MarksAvailable)
+        {
+            return dolphin.SystemQt() is { } qt && qt < DolphinExtension.PluginQt
+                ? $"Here, only the menu: the marks need Qt {DolphinExtension.PluginQt} or later, and this system has Qt {qt}."
+                : "Here, only the menu: the marks need KDE Plasma 6, and a build of DA Drive that has them.";
+        }
+
+        return DolphinOn && !dolphin.SessionHasPlugins(Environment.GetEnvironmentVariable)
+            ? "The marks show in Dolphin from your next login."
+            : null;
+    }
+
+    partial void OnDolphinOnChanged(bool value)
     {
         if (_settingDolphin)
         {
@@ -250,29 +269,37 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
         var asked = ++_dolphinAsked;
 
-        // One at a time, in the order asked for: two switches in quick succession write the same file.
+        // One at a time, in the order asked for: two switches in quick succession write the same files.
         DolphinSettled = DolphinSettled.ContinueWith(_ => dolphin.Set(program, value), TaskScheduler.Default).ContinueWith(
             done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                if (asked != _dolphinAsked || !done.IsFaulted)
+                if (asked != _dolphinAsked)
                 {
                     return;
                 }
 
-                _settingDolphin = true;
-                DolphinMenuOn = dolphin.IsOn;
-                _settingDolphin = false;
-                Report("That could not be changed: DA Drive could not write to your data folder (" + dolphin.MenuFile + ").");
+                if (done.IsFaulted)
+                {
+                    _settingDolphin = true;
+                    DolphinOn = dolphin.IsOn;
+                    _settingDolphin = false;
+                    Report("That could not be changed: DA Drive could not write to your own folders (" + dolphin.MenuFile + ").");
+                }
+
+                DolphinNote = NoteOf(dolphin);
             }),
             TaskScheduler.Default);
     }
 
     private int _dolphinAsked;
 
-    /// <summary>The last change of <see cref="DolphinMenuOn"/> under way: a test waits for it.</summary>
+    /// <summary>The last change of <see cref="DolphinOn"/> under way: a test waits for it.</summary>
     internal Task DolphinSettled { get; private set; } = Task.CompletedTask;
 
-    /// <summary>At start, as <see cref="KeepNemoCurrentAsync"/> does for Nemo: the menu is written again if it runs another program.</summary>
+    /// <summary>
+    /// At start, as <see cref="KeepNemoCurrentAsync"/> does for Nemo: what is written is written again if it runs another
+    /// program, or is another build's plugin.
+    /// </summary>
     public Task KeepDolphinCurrentAsync() => Task.Run(() =>
     {
         try
@@ -286,6 +313,12 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         }
         catch (IOException)
         {
+        }
+        finally
+        {
+            // The note looks at the system's libraries: worked out here, off the window's thread.
+            var note = NoteOf(Dolphin);
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => DolphinNote = note);
         }
     });
 

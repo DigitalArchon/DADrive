@@ -90,7 +90,7 @@ public sealed class NemoExtension(string dataHome)
         }
     }
 
-    private static string Resource(string name)
+    internal static string Resource(string name)
     {
         using var stream = typeof(NemoExtension).Assembly.GetManifestResourceStream("DADrive.Desktop." + name)
             ?? throw new InvalidOperationException("The build left out " + name);

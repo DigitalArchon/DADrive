@@ -52,11 +52,12 @@
             <Border Classes="divider" IsVisible="{Binding DolphinAvailable}" />
             <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding DolphinAvailable}">
               <StackPanel Spacing="3">
-                <TextBlock Classes="h3" Text="A DA Drive menu in Dolphin" />
+                <TextBlock Classes="h3" Text="Marks and a DA Drive menu in Dolphin" />
                 <TextBlock Classes="desc"
-                           Text="Dolphin, KDE's file manager, gets a DA Drive part in its right-click menu: to show an item in DA Drive, or to say whether it is synced and why. Dolphin shows it on every file and folder, not only in your sync folders. It adds one small file to your own data folder; turning it off removes it." />
+                           Text="Marks each file and folder in your sync folders in Dolphin, KDE's file manager, as in Nemo, and adds a DA Drive part to its right-click menu: to show an item in DA Drive, or to say whether it is synced and why. Dolphin shows that menu on every file and folder, not only in your sync folders. It adds a plugin, a script Plasma runs at login and a menu file to your own folders; turning it off removes them." />
+                <TextBlock Classes="small wrap" Text="{Binding DolphinNote}" IsVisible="{Binding DolphinNote, Converter={x:Static ObjectConverters.IsNotNull}}" Margin="0,4,0,0" />
               </StackPanel>
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding DolphinMenuOn}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding DolphinOn}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
             <Border Classes="divider" />

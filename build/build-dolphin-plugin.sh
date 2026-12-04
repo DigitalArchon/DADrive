@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds DA Drive's Dolphin plugin (src/DADrive.Dolphin: the marks on the items of the sync folders), reproducibly, and
+# tests it. Dolphin loads only compiled plugins, so this is the build's one piece of C++. It is built against an old,
+# pinned Debian (Qt and KDE Frameworks as that Debian has them): Qt loads a plugin built against its own version or an
+# older one, so the plugin works with every Plasma 6 whose Qt is at least that version.
+#
+#   build/build-dolphin-plugin.sh <output folder>
+#
+# In a container (podman), with everything pinned in build/toolchain.lock: the base image by digest, and Debian's
+# packages by a date of snapshot.debian.org, fetched over HTTPS only. A builder image is made from those once per pin
+# (with network); the plugin is then built and tested in it without network. Podman keeps its own store under
+# build/cache, not the user's.
+
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+out=${1:?usage: build/build-dolphin-plugin.sh <output folder>}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+# shellcheck source=toolchain.lock
+. "$root/build/toolchain.lock"
+
+command -v podman >/dev/null || { echo "error: the Dolphin plugin is built with podman, which is not installed" >&2; exit 1; }
+
+store="$root/build/cache/podman"
+# Podman refuses a long run folder, and its store remembers the one it was made with: a short one, the same for a store
+# every time (named after it), and another for another store (a second clone's, in build/check-appimage.sh).
+runroot="/tmp/dadrive-podrun-$(printf '%s' "$store" | sha256sum | cut -c1-12)"
+podman=(podman --root "$store" --runroot "$runroot")
+
+# The system's certificates, for apt's HTTPS in a base image that has none yet. Never fetched over plain HTTP.
+ca=""
+for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [ -f "$candidate" ]; then
+        ca=$candidate
+        break
+    fi
+done
+[ -n "$ca" ] || { echo "error: no CA certificate bundle found for the builder's HTTPS" >&2; exit 1; }
+
+builder="localhost/dadrive-dolphin-builder:$(printf '%s\n' "$DOLPHIN_IMAGE" "$DOLPHIN_SNAPSHOT" "$DOLPHIN_PACKAGES" | sha256sum | cut -c1-16)"
+if ! "${podman[@]}" image exists "$builder"; then
+    setup='set -euo pipefail
+rm -f /etc/apt/sources.list.d/debian.sources
+echo "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/'"$DOLPHIN_SNAPSHOT"'/ trixie main" > /etc/apt/sources.list
+printf "%s\n" "Acquire::https::CaInfo \"/etc/ssl/certs/dadrive-ca.crt\";" "Acquire::Retries \"3\";" "APT::Install-Recommends \"false\";" > /etc/apt/apt.conf.d/90dadrive
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq '"$(printf '%s ' $DOLPHIN_PACKAGES)"' >/dev/null
+apt-get clean
+rm -rf /var/lib/apt/lists/*'
+    "${podman[@]}" pull -q "$DOLPHIN_IMAGE" >/dev/null
+    container=$("${podman[@]}" create -v "$ca:/etc/ssl/certs/dadrive-ca.crt:ro" "$DOLPHIN_IMAGE" bash -c "$setup")
+    if ! "${podman[@]}" start -a "$container"; then
+        "${podman[@]}" rm -f "$container" >/dev/null
+        echo "error: the Dolphin plugin's builder could not be made (Debian's snapshot, or the pinned packages)" >&2
+        exit 1
+    fi
+    "${podman[@]}" commit -q "$container" "$builder" >/dev/null
+    "${podman[@]}" rm -f "$container" >/dev/null
+fi
+
+"${podman[@]}" run --rm --network=none \
+    -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" -e TZ=UTC -e LC_ALL=C.UTF-8 \
+    -v "$root/src/DADrive.Dolphin:/src:ro" \
+    -v "$root/tests/DADrive.App.Tests/Desktop:/standin:ro" \
+    -v "$out:/out" \
+    "$builder" bash /src/build-in-container.sh
