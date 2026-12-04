@@ -143,7 +143,8 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note, await File.ReadAllTextAsync(downloaded, Ct));
         Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(downloaded) & write);
 
-        // A copy of a placeholder is an empty file of the user's own: it goes up as one, and opens nothing.
+        // A file of the user's own named like a placeholder (an empty one here; a copy of a placeholder holds its
+        // line): it goes up as an ordinary file, and opens nothing.
         var copy = Path.Combine(local, "Copy of plan.protondoc");
         await ProtonDriveHarness.WriteOldAsync(copy, Array.Empty<byte>());
         await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Copy of plan.protondoc"), "the copy on the Drive");

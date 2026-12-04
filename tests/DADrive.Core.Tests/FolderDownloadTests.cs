@@ -393,6 +393,39 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal("a large film", await File.ReadAllTextAsync(Path.Combine(into, "Films", "large.mkv"), Ct));
     }
 
+    [Fact]
+    public async Task A_file_that_may_be_a_document_is_failed_not_fetched_as_empty_when_the_Drive_cannot_say_what_it_is()
+    {
+        // The question had no limit, and any failure was taken for "an ordinary file": a real document then came down
+        // as an empty, writable file, and the download said Done.
+        var top = _drive.Folder("root", "Notes");
+        var refused = _drive.File(top, "Plan.protondoc", string.Empty);
+        var stalls = _drive.File(top, "Budget.protonsheet", string.Empty);
+        _drive.File(top, "readme.txt", "read me");
+        _drive.KindOf = async (id, ct) =>
+        {
+            if (id == refused)
+            {
+                throw new HttpRequestException("no route to host");
+            }
+
+            if (id == stalls)
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+
+            return null;
+        };
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download(downloadStallLimit: TimeSpan.FromSeconds(1)).RunAsync(top, "Notes", into, null, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.StartsWith("2 files of 3 could not be downloaded", said.Message, StringComparison.Ordinal);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["readme.txt"] = "read me" }, Tree(Path.Combine(into, "Notes.part")));
+        Assert.DoesNotContain(refused, _drive.Asked);
+        Assert.DoesNotContain(stalls, _drive.Asked);
+    }
+
     /// <summary>A file's download as the real one is while it runs: its temporary file beside the name it will get.</summary>
     private static string TemporaryFor(string localFilePath) =>
         Path.Combine(Path.GetDirectoryName(localFilePath)!, ".~" + Path.GetFileName(localFilePath) + "-download.tmp");
@@ -565,6 +598,12 @@ public sealed class FolderDownloadTests : IDisposable
         public ConcurrentDictionary<string, int> FailuresLeft { get; } = new(StringComparer.Ordinal);
 
         public Func<string, CancellationToken, Task>? BeforeDownload { get; set; }
+
+        /// <summary>What the Drive says a file is (a Proton Doc or Sheet: its kind); null for an ordinary file.</summary>
+        public Func<string, CancellationToken, Task<string?>>? KindOf { get; set; }
+
+        public Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) =>
+            KindOf?.Invoke(id, cancellationToken) ?? Task.FromResult<string?>(null);
 
         /// <summary>Runs once all of a file's content has come and been said to have, before the download ends: the disk taking its time.</summary>
         public Func<string, CancellationToken, Task>? AfterContent { get; set; }

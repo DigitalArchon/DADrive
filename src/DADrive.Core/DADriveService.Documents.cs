@@ -9,7 +9,7 @@ namespace DADrive.Core;
 public sealed partial class DADriveService
 {
     private const string NotADocumentText =
-        "That is not a Proton Doc or Sheet on your Drive. (A copy of a document's file is only an empty file: the document is the one in your Drive.)";
+        "That is not a Proton Doc or Sheet on your Drive. (A copy of a document's file is a file of its own, holding the placeholder's line: the document is the one on your Drive.)";
 
     /// <summary>How long the engine and the disk are given to say which Drive item a local file is.</summary>
     private static readonly TimeSpan PathLookupLimit = TimeSpan.FromSeconds(10);

@@ -381,11 +381,13 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
 - **Placeholders made by builds before 4 December 2026** are empty and writable. Such a file
   gets the line and is made read-only when its document next changes, and a sync folder
   added again over it takes it for the document, as it does a placeholder with the line.
-- **An empty file of your own whose name ends in `.protondoc`** (a copy of a placeholder,
-  say) arrives on your other computers as a placeholder would: with the line, read-only. The
-  sync engine is not told which files are documents, only what they are called. Such a file
-  opens nothing: what opens a document is decided by what the Drive says the item is. If it is
-  changed there (even only its time), the line goes up as its content.
+- **A copy of a placeholder** holds its line, and goes up as an ordinary file of yours: it is
+  not a document, opens nothing (what opens a document is decided by what the Drive says the
+  item is), and what you write into it is uploaded as into any file. An empty file of your own
+  whose name ends in `.protondoc` arrives on your other computers as a placeholder would: with
+  the line, read-only, since the sync engine is not told which files are documents, only what
+  they are called. If it is changed there (even only its time), the line goes up as its
+  content.
 - **What the Drive calls a document is the server's word.** A file of yours on this computer
   is never renamed into a placeholder's name because the Drive now calls it a Doc or Sheet,
   even an empty one (`__init__.py`, `.gitkeep`): it keeps its name and its content here, and

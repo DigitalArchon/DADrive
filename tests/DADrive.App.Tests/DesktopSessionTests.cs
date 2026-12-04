@@ -52,6 +52,7 @@ public sealed class DesktopSessionTests
     [InlineData("/home/me/a\"b/dadrive", "\"/home/me/a\\\\\"b/dadrive\"")]
     [InlineData("/home/me/$HOME/dadrive", "\"/home/me/\\\\$HOME/dadrive\"")]
     [InlineData("/home/me/back\\slash/dadrive", "\"/home/me/back\\\\\\\\slash/dadrive\"")]
+    [InlineData("/home/me/two\nlines/dadrive", "\"/home/me/two\\nlines/dadrive\"")]
     public void A_path_with_spaces_or_special_characters_is_quoted_as_a_desktop_entry_wants(string path, string quoted)
     {
         Assert.Equal(quoted, Autostart.Quote(path));

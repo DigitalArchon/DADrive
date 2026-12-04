@@ -281,7 +281,10 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         public long Bytes { get; set; }
     }
 
-    /// <param name="IsDocument">A Proton Doc or Sheet, as the Drive page marks one: there is nothing of it to fetch, and its placeholder is written.</param>
+    /// <param name="LooksLikeDocument">
+    /// Named and sized as a Proton Doc or Sheet is: whether it is one is asked of the Drive when its turn comes (a
+    /// document has nothing to fetch, and its placeholder is written).
+    /// </param>
     private static void WritePlaceholder(string path)
     {
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -292,25 +295,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
     }
 
-    private sealed record PlannedFile(string Id, string Relative, long Size, bool IsDocument = false);
+    private sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false);
 
     private sealed record Failed(List<(string Relative, string Why)> Files, bool GaveUp);
 
     private async Task<Plan> ReadAsync(string folderId, CancellationToken cancellationToken)
     {
-        // Where the Drive cannot be asked, the file is fetched as any other: a document then fails as one with no content.
-        async Task<bool> IsDocumentAsync(string id)
-        {
-            try
-            {
-                return await browser.DocumentKindAsync(id, cancellationToken).ConfigureAwait(false) is not null;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return false;
-            }
-        }
-
         var plan = new Plan();
         var seen = new HashSet<string>(StringComparer.Ordinal) { folderId };
         var folders = new Queue<(string Id, string Relative, int Depth)>();
@@ -342,10 +332,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
                     // A placeholder only for what the Drive itself calls a Proton Doc or Sheet. The name and an empty
                     // or unknown size are not enough: a file of the user's can have both (one with no signed details
-                    // has no size known here), and its content would not have been fetched.
-                    var isDocument = ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null
-                        && await IsDocumentAsync(item.Id).ConfigureAwait(false);
-                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, isDocument));
+                    // has no size known here), and its content would not have been fetched. Asked when its turn comes.
+                    var looksLikeDocument = ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null;
+                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, looksLikeDocument));
                     plan.Bytes += size;
                 }
                 else if (folder.Depth >= Deepest || !seen.Add(item.Id))
@@ -497,7 +486,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 try
                 {
-                    if (file.IsDocument)
+                    if (file.LooksLikeDocument && await IsDocumentAsync(file, stalled.Token).ConfigureAwait(false))
                     {
                         // A Proton Doc or Sheet has no content on the Drive: what a sync folder holds for one is
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
@@ -579,6 +568,34 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
 
         return new Failed([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
+    }
+
+    /// <summary>The most files one download asks the Drive about, whether each is a Proton Doc or Sheet.</summary>
+    internal const int MostDocumentQuestions = 1000;
+
+    private int _documentQuestions;
+
+    /// <summary>
+    /// Whether a file that looks like a Proton Doc or Sheet is one, by the Drive's word: within the file's own limit
+    /// (the question had none, and one answer that stalled left the download at nought until Stop). A question that
+    /// fails fails the file: taken for "no", a real document came down as an empty, writable file, and the download
+    /// said Done. A server can have many such questions asked; past <see cref="MostDocumentQuestions"/> none is.
+    /// </summary>
+    private async Task<bool> IsDocumentAsync(PlannedFile file, CancellationToken cancellationToken)
+    {
+        if (Interlocked.Increment(ref _documentQuestions) > MostDocumentQuestions)
+        {
+            throw new ServiceException("This folder holds more items that look like Proton Docs or Sheets than DA Drive asks the Drive about in one download.");
+        }
+
+        try
+        {
+            return await browser.DocumentKindAsync(file.Id, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false) is not null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new ServiceException("The Drive could not be asked whether it is a Proton Doc or Sheet.");
+        }
     }
 
     /// <summary>Why the folder keeps its working name: what is missing from it, in words for the user.</summary>

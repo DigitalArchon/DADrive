@@ -175,8 +175,8 @@ public static class Autostart
 
     /// <summary>
     /// A program path as an Exec line reads it back: in double quotes, with <c>"</c>, <c>`</c>, <c>$</c> and <c>\</c>
-    /// escaped by a backslash, which a desktop entry's own escaping doubles; and <c>%</c> written as <c>%%</c>, since
-    /// a single one would be taken for a field code.
+    /// escaped by a backslash, which a desktop entry's own escaping doubles; <c>%</c> written as <c>%%</c>, since a
+    /// single one would be taken for a field code; and a line break, tab or carriage return by its escape.
     /// </summary>
     public static string Quote(string program)
     {
@@ -188,6 +188,11 @@ public static class Autostart
                 '"' or '`' or '$' => "\\\\" + c,
                 '\\' => "\\\\\\\\",
                 '%' => "%%",
+
+                // As any value is: a line break would end the line, the rest of the path read as another key.
+                '\n' => "\\n",
+                '\t' => "\\t",
+                '\r' => "\\r",
                 _ => c.ToString(),
             });
         }
