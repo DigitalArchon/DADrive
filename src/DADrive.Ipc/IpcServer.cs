@@ -309,6 +309,13 @@ public sealed partial class IpcServer : IAsyncDisposable
                 return;
             }
 
+            if (WatchesItems && !Protocol.AllowedWhileWatchingItems.Contains(method))
+            {
+                await SendAsync(Protocol.Encode(new JsonObject { ["id"] = id, ["error"] = Protocol.NotForFileManagersText })).ConfigureAwait(false);
+
+                return;
+            }
+
             try
             {
                 var result = await server._handler(method, parameters, cancellationToken).ConfigureAwait(false);

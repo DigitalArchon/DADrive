@@ -318,13 +318,54 @@ public sealed class ItemStatesTests : IDisposable
         server.Broadcast(Protocol.ItemsEvent, Protocol.ToNode(new ItemsChangedInfo([], ["/home/u/Sync"])));
         Assert.Equal("""{"event":"items","data":{"folders":[],"below":["/home/u/Sync"]}}""", await watching.ReadLineAsync(Ct));
         Assert.Equal("""{"event":"state","data":{"status":"Syncing"}}""", await asApp.ReadLineAsync(Ct));
+    }
 
-        static async Task<Socket> ConnectAsync(string path)
+    /// <summary>
+    /// A file manager's extension lives in the file manager's process. Its connection could make every request the app
+    /// may, quit and sign-out included; once it has asked to watch items, it may ask only how items stand.
+    /// </summary>
+    [Fact]
+    public async Task A_connection_that_watches_items_may_only_ask_how_items_stand()
+    {
+        var socket = Path.Combine(Path.GetTempPath(), "dad-watch-" + Guid.NewGuid().ToString("N")[..10] + ".sock");
+        var handled = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var server = new IpcServer(socket, (method, _, _) =>
         {
-            var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            await client.ConnectAsync(new UnixDomainSocketEndPoint(path), TestContext.Current.CancellationToken);
+            handled.Enqueue(method);
 
-            return client;
+            return Task.FromResult<JsonNode?>(null);
+        }, NullLogger.Instance);
+        server.Start();
+        using var watcher = await ConnectAsync(socket);
+        using var app = await ConnectAsync(socket);
+        var watching = new StreamReader(new NetworkStream(watcher));
+        var asApp = new StreamReader(new NetworkStream(app));
+
+        await watcher.SendAsync(Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"watchItems\"}\n"), Ct);
+        Assert.Equal("{\"id\":1,\"result\":null}", await watching.ReadLineAsync(Ct));
+
+        // One request at a time, so that the answers come in order.
+        foreach (var (id, method) in new[] { (2, Methods.Quit), (3, Methods.SignOut), (4, Methods.ItemStates), (5, Methods.SyncRoots), (6, Methods.Ping) })
+        {
+            await watcher.SendAsync(Encoding.UTF8.GetBytes($"{{\"id\":{id},\"method\":\"{method}\"}}\n"), Ct);
+            var answer = JsonNode.Parse((await watching.ReadLineAsync(Ct))!)!.AsObject();
+            Assert.Equal(id, answer["id"]!.GetValue<int>());
+            Assert.Equal(method is Methods.Quit or Methods.SignOut ? Protocol.NotForFileManagersText : null, answer["error"]?.GetValue<string>());
         }
+
+        Assert.Equal([Methods.ItemStates, Methods.SyncRoots, Methods.Ping], handled);
+
+        // The app's own connection is not narrowed.
+        await app.SendAsync(Encoding.UTF8.GetBytes($"{{\"id\":7,\"method\":\"{Methods.Quit}\"}}\n"), Ct);
+        Assert.Equal("{\"id\":7,\"result\":null}", await asApp.ReadLineAsync(Ct));
+        Assert.Equal([Methods.ItemStates, Methods.SyncRoots, Methods.Ping, Methods.Quit], handled);
+    }
+
+    private static async Task<Socket> ConnectAsync(string path)
+    {
+        var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        await client.ConnectAsync(new UnixDomainSocketEndPoint(path), TestContext.Current.CancellationToken);
+
+        return client;
     }
 }

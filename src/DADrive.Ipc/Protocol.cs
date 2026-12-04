@@ -41,6 +41,21 @@ public static class Protocol
     public const string WatchItems = "watchItems";
 
     /// <summary>
+    /// What a connection that asked for <see cref="WatchItems"/> (a file manager's extension, living in the file
+    /// manager's process) may ask: where the sync folders are and how items stand, nothing that changes anything. It
+    /// could make every request the app may, quit and sign-out included.
+    /// </summary>
+    public static readonly IReadOnlySet<string> AllowedWhileWatchingItems = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Methods.SyncRoots,
+        Methods.ItemStates,
+        Methods.Ping,
+    };
+
+    /// <summary>What a file manager's connection is answered when it asks for anything else.</summary>
+    public const string NotForFileManagersText = "A file manager's connection may only ask how items stand.";
+
+    /// <summary>
     /// A line from the app holding only this, with a request's ID: the app no longer waits for that request (its time
     /// limit passed, or the user cancelled), and the service is to give it up if it has not been carried out yet.
     /// </summary>
