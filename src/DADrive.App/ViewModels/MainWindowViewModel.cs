@@ -130,6 +130,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             return Drive.ShowAsync(item.ParentId, item.Id);
         });
         Settings = new SettingsViewModel(service, ShowMessage);
+
+        // What the switches of this computer show is read from the user's folders: never on the window's thread.
+        _ = Settings.LoadDesktopSettingsAsync();
         Account = new AccountViewModel(service, ShowMessage);
         About = new AboutViewModel(service, ShowMessage);
         Pages = [Overview, Folders, Drive, Settings, Account, About];

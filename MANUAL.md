@@ -402,7 +402,10 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs
   `dadrive open <file>`, which asks the running DA Drive which document the file stands for
   and opens it. DA Drive must be running, and the file must be in a sync folder that is
-  syncing.
+  syncing. Your desktop takes the two types up once its tools have read the folders again
+  (`update-mime-database` and `update-desktop-database`, which most desktops have); DA Drive
+  runs them as you turn it on, and if they could not be run then, it says so and runs them
+  again each time it starts, until they have.
 - **What decides which page opens** is never the file, its name or what it holds. The sync engine says which item of
   your Drive the file is, your Drive says whether that item is a Doc or Sheet, and the
   address is put together from the Drive's IDs for it:

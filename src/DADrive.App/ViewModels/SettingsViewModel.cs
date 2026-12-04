@@ -25,8 +25,12 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// Whether DA Drive starts, in the tray, when the user logs in. The app's own setting, not the service's: it is
     /// applied at once, as an entry in the desktop's autostart folder.
     /// </summary>
+    /// <remarks>
+    /// Read with the other switches of this computer by <see cref="LoadDesktopSettingsAsync"/>, off the window's thread:
+    /// it is a file in the user's home folder, which may be on a share that has stopped answering.
+    /// </remarks>
     [ObservableProperty]
-    public partial bool StartAtLogin { get; set; } = Autostart.IsOn(AutostartEntry);
+    public partial bool StartAtLogin { get; set; }
 
     partial void OnStartAtLoginChanged(bool value)
     {
@@ -37,7 +41,10 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
         var dataHome = DesktopDataHome;
-        _ = Task.Run(() => Autostart.Set(AutostartEntry, program, value, dataHome)).ContinueWith(
+        var entry = AutostartEntry;
+        var setting = Task.Run(() => Autostart.Set(entry, program, value, dataHome));
+        SayIfNotDone(setting, "Starting at login");
+        _ = setting.ContinueWith(
             done =>
             {
                 if (done.IsFaulted)
@@ -74,7 +81,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// manager. The app's own setting, applied at once: two small files in the user's data folder.
     /// </summary>
     [ObservableProperty]
-    public partial bool OpensDocuments { get; set; } = new DocumentFileTypes(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable)).IsOn;
+    public partial bool OpensDocuments { get; set; }
 
     partial void OnOpensDocumentsChanged(bool value)
     {
@@ -88,7 +95,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         var asked = ++_documentTypesAsked;
 
         // One at a time, in the order asked for: two switches in quick succession write the same files.
-        DocumentTypesSettled = DocumentTypesSettled.ContinueWith(_ => types.Set(program, value), TaskScheduler.Default).ContinueWith(
+        var setting = DocumentTypesSettled.ContinueWith(_ => types.Set(program, value), TaskScheduler.Default);
+        SayIfNotDone(setting, "Opening Docs and Sheets in the browser");
+        DocumentTypesSettled = setting.ContinueWith(
             done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 // Not the last word any more: the change asked for after this one says how it ended.
@@ -107,7 +116,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
                 }
                 else if (done.Result.Count > 0 && value)
                 {
-                    Report("Done. Your desktop takes it up when you next log in: its tool for that (" + string.Join(", ", done.Result) + ") could not be run now.");
+                    // Nothing else runs the tool for the user's own folder (not at login either), and without it the
+                    // desktop does not know the two types: tried again at each start of the app, until it has run.
+                    Report("Done, but your desktop has not taken it up yet: its tool for that (" + string.Join(", ", done.Result) + ") could not be run now. DA Drive runs it again each time it starts.");
                 }
             }),
             TaskScheduler.Default);
@@ -138,6 +149,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
                     {
                         target.Set(program, on: true);
                     }
+                    else if (target.IsOn)
+                    {
+                        // Written, but the desktop's tools could not be run then: run now, as was said.
+                        target.RefreshIfStale();
+                    }
                 }
                 catch (IOException)
                 {
@@ -165,11 +181,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     /// <summary>Whether Nemo can run DA Drive's extension here (its Python support is installed): the switch shows only then.</summary>
     [ObservableProperty]
-    public partial bool NemoAvailable { get; set; } = NemoExtension.IsAvailable();
+    public partial bool NemoAvailable { get; set; }
 
     /// <summary>Marks and a DA Drive menu in Nemo. The app's own setting, applied at once: files in the user's data folder.</summary>
     [ObservableProperty]
-    public partial bool NemoMarks { get; set; } = new NemoExtension(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable)).IsOn;
+    public partial bool NemoMarks { get; set; }
 
     partial void OnNemoMarksChanged(bool value)
     {
@@ -183,7 +199,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         var asked = ++_nemoAsked;
 
         // One at a time, in the order asked for: two switches in quick succession write the same files.
-        NemoSettled = NemoSettled.ContinueWith(_ => nemo.Set(program, value), TaskScheduler.Default).ContinueWith(
+        var setting = NemoSettled.ContinueWith(_ => nemo.Set(program, value), TaskScheduler.Default);
+        SayIfNotDone(setting, "Nemo's marks and menu");
+        NemoSettled = setting.ContinueWith(
             done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 if (asked != _nemoAsked || !done.IsFaulted)
@@ -252,11 +270,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     /// <summary>Whether Dolphin is here: the switch shows only then.</summary>
     [ObservableProperty]
-    public partial bool DolphinAvailable { get; set; } = DolphinExtension.IsAvailable();
+    public partial bool DolphinAvailable { get; set; }
 
     /// <summary>Marks and a DA Drive menu in Dolphin. The app's own setting, applied at once: files in the user's own folders.</summary>
     [ObservableProperty]
-    public partial bool DolphinOn { get; set; } = DolphinExtension.ForThisUser(Environment.GetEnvironmentVariable).IsOn;
+    public partial bool DolphinOn { get; set; }
 
     /// <summary>What the switch does here, beyond its description: the menu only, or when the marks show.</summary>
     [ObservableProperty]
@@ -289,7 +307,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         var asked = ++_dolphinAsked;
 
         // One at a time, in the order asked for: two switches in quick succession write the same files.
-        DolphinSettled = DolphinSettled.ContinueWith(_ => dolphin.Set(program, value), TaskScheduler.Default).ContinueWith(
+        var setting = DolphinSettled.ContinueWith(_ => dolphin.Set(program, value), TaskScheduler.Default);
+        SayIfNotDone(setting, "Dolphin's marks and menu");
+        DolphinSettled = setting.ContinueWith(
             done =>
             {
                 // The note looks at the system's libraries: worked out here, off the window's thread.
@@ -352,6 +372,126 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             TaskScheduler.Default);
 
         return DolphinSettled;
+    }
+
+    /// <summary>
+    /// How long the user's own folders are given to answer, for the switches of this computer: one on a share that has
+    /// stopped answering is not waited on by the window. Shorter in tests.
+    /// </summary>
+    internal TimeSpan DiskLimit { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Whether the switches of this computer show what is there: until then (or when the home folder did not answer)
+    /// they cannot be changed, as a change made then would be undone by what is read.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool DesktopSettingsKnown { get; private set; }
+
+    /// <summary>Why the switches of this computer cannot be shown, when they cannot.</summary>
+    [ObservableProperty]
+    public partial string? DesktopSettingsNote { get; private set; }
+
+    /// <summary>What <see cref="LoadDesktopSettingsAsync"/> reads; a test gives one that does not answer.</summary>
+    internal Func<DesktopSettingsFound>? ReadDesktopSettings { get; set; }
+
+    /// <summary>What was found of the switches of this computer.</summary>
+    internal sealed record DesktopSettingsFound(bool StartAtLogin, bool OpensDocuments, bool NemoAvailable, bool NemoOn, bool DolphinAvailable, bool DolphinOn);
+
+    private Task? _desktopLoad;
+
+    /// <summary>
+    /// Reads what the switches of this computer are to show: whether Nemo and Dolphin are here, and which of DA Drive's
+    /// files are in the user's folders. They were read on the window's thread as the page was made: a home folder on a
+    /// share that had stopped answering kept the window from coming up. Read on a thread of their own now, within
+    /// <see cref="DiskLimit"/>; one that does not answer is said, and read again when the page is next shown.
+    /// </summary>
+    public Task LoadDesktopSettingsAsync()
+    {
+        if (_desktopLoad is { IsCompleted: false } running)
+        {
+            return running;
+        }
+
+        return _desktopLoad = LoadAsync();
+
+        async Task LoadAsync()
+        {
+            // The objects as they are now: one a test puts in place meanwhile is not overwritten by what was read of these.
+            var types = DocumentTypes;
+            var nemo = Nemo;
+            var dolphin = Dolphin;
+            var entry = AutostartEntry;
+            var read = ReadDesktopSettings ?? (() => new DesktopSettingsFound(
+                Autostart.IsOn(entry), types.IsOn, NemoExtension.IsAvailable(), nemo.IsOn, DolphinExtension.IsAvailable(), dolphin.IsOn));
+
+            DesktopSettingsFound found;
+            try
+            {
+                found = await Task.Run(read).WaitAsync(DiskLimit).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+            {
+                var note = ex is TimeoutException
+                    ? $"Your home folder has not answered for {DiskLimit.TotalSeconds:N0} seconds, so these cannot be shown or changed now. They are read again when you open Settings again."
+                    : "These cannot be shown: your home folder could not be read.";
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => DesktopSettingsNote = note);
+
+                return;
+            }
+
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                _settingAutostart = true;
+                StartAtLogin = found.StartAtLogin;
+                _settingAutostart = false;
+                if (ReferenceEquals(DocumentTypes, types))
+                {
+                    _settingDocumentTypes = true;
+                    OpensDocuments = found.OpensDocuments;
+                    _settingDocumentTypes = false;
+                }
+
+                if (ReferenceEquals(Nemo, nemo))
+                {
+                    NemoAvailable = found.NemoAvailable;
+                    _settingNemo = true;
+                    NemoMarks = found.NemoOn;
+                    _settingNemo = false;
+                }
+
+                if (ReferenceEquals(Dolphin, dolphin))
+                {
+                    DolphinAvailable = found.DolphinAvailable;
+                    _settingDolphin = true;
+                    DolphinOn = found.DolphinOn;
+                    _settingDolphin = false;
+                }
+
+                DesktopSettingsNote = null;
+                DesktopSettingsKnown = true;
+            });
+        }
+    }
+
+    /// <summary>Shown: what could not be read before is read again.</summary>
+    public override Task ShownAsync() => DesktopSettingsKnown ? Task.CompletedTask : LoadDesktopSettingsAsync();
+
+    /// <summary>
+    /// Says when a switch's change has not finished within <see cref="DiskLimit"/>: written into the user's own folders,
+    /// it waited without end on a home folder that had stopped answering, and the switch showed its new value with
+    /// nothing said. The change goes on when the folder answers; later changes of the same switch queue behind it.
+    /// </summary>
+    private void SayIfNotDone(Task work, string what)
+    {
+        var limit = DiskLimit;
+        _ = Task.Run(async () =>
+        {
+            if (await Task.WhenAny(work, Task.Delay(limit)).ConfigureAwait(false) != work)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => Report(
+                    $"{what} has not been changed yet: your home folder has not answered for {limit.TotalSeconds:N0} seconds. It is done when the folder answers again."));
+            }
+        });
     }
 
     public override string Icon => "SettingsIcon";

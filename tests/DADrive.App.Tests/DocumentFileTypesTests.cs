@@ -73,6 +73,112 @@ public sealed class DocumentFileTypesTests : IDisposable
         Assert.True(types.IsOn);
     }
 
+    /// <summary>
+    /// The app said "your desktop takes it up when you next log in" where its tools could not be run; nothing runs them
+    /// for the user's own folder at login, and without the type database made anew GNOME's and Cinnamon's file managers
+    /// never know the two types. They are run again where what was written is newer than what they made.
+    /// </summary>
+    [Fact]
+    public void Tools_that_could_not_be_run_are_run_again_until_they_have_been()
+    {
+        var works = false;
+        var types = new DocumentFileTypes(_dataHome, (tool, folder) =>
+        {
+            _refreshed.Add((tool, folder));
+            if (works)
+            {
+                // What the real tools make, after what they read.
+                File.WriteAllText(Path.Combine(folder, tool == "update-mime-database" ? "mime.cache" : "mimeinfo.cache"), "made");
+            }
+
+            return works;
+        });
+        Assert.Equal(2, types.Set("/opt/dadrive", on: true).Count);
+
+        _refreshed.Clear();
+        Assert.Equal(["update-mime-database", "update-desktop-database"], types.RefreshIfStale());
+        Assert.Equal(2, _refreshed.Count);
+
+        works = true;
+        Assert.Empty(types.RefreshIfStale());
+
+        // Once they have run, not again; nor where it is off.
+        _refreshed.Clear();
+        Assert.Empty(types.RefreshIfStale());
+        Assert.Empty(_refreshed);
+        works = false;
+        types.Set("/opt/dadrive", on: false);
+        _refreshed.Clear();
+        Assert.Empty(types.RefreshIfStale());
+        Assert.Empty(_refreshed);
+    }
+
+    /// <summary>
+    /// Settings read the user's folders as the window was made (whether Nemo and Dolphin are here, and which of DA
+    /// Drive's files are there), on the window's thread: a home folder on a share that had stopped answering kept the
+    /// window from coming up. They are read on a thread of their own, within a limit, and a folder that does not answer
+    /// is said, with the switches left unchangeable until they are known.
+    /// </summary>
+    [Fact]
+    public Task Settings_reads_the_users_folders_off_the_windows_thread_and_says_when_they_do_not_answer() => Headless.RunAsync(async () =>
+    {
+        string? said = null;
+        var settings = new ViewModels.SettingsViewModel(new FakeService { State = FakeService.Busy() }, message => said = message) { DiskLimit = TimeSpan.FromMilliseconds(200) };
+        using var answer = new ManualResetEventSlim();
+        settings.ReadDesktopSettings = () =>
+        {
+            answer.Wait(TimeSpan.FromSeconds(30));
+
+            return new(StartAtLogin: true, OpensDocuments: true, NemoAvailable: true, NemoOn: false, DolphinAvailable: false, DolphinOn: false);
+        };
+
+        var reading = System.Diagnostics.Stopwatch.StartNew();
+        await settings.LoadDesktopSettingsAsync();
+        Assert.True(reading.Elapsed < TimeSpan.FromSeconds(5), $"waited {reading.Elapsed}");
+        Headless.Settle();
+        Assert.False(settings.DesktopSettingsKnown);
+        Assert.Contains("has not answered", settings.DesktopSettingsNote, StringComparison.Ordinal);
+        Assert.False(settings.StartAtLogin);
+
+        // It answers again: read when the page is next shown.
+        answer.Set();
+        await settings.ShownAsync();
+        Headless.Settle();
+        Assert.True(settings.DesktopSettingsKnown);
+        Assert.Null(settings.DesktopSettingsNote);
+        Assert.True(settings.StartAtLogin && settings.OpensDocuments && settings.NemoAvailable);
+        Assert.Null(said);
+    });
+
+    /// <summary>
+    /// A switch's change waited on the home folder without a limit: on one that had stopped answering, the switch showed
+    /// its new value and nothing was said. Now it is said when it has not finished within the limit.
+    /// </summary>
+    [Fact]
+    public Task A_switch_whose_change_does_not_finish_in_time_says_so() => Headless.RunAsync(async () =>
+    {
+        string? said = null;
+        var settings = new ViewModels.SettingsViewModel(new FakeService { State = FakeService.Busy() }, message => said = message) { DiskLimit = TimeSpan.FromMilliseconds(200) };
+        using var answer = new ManualResetEventSlim();
+        settings.DocumentTypes = new DocumentFileTypes(_dataHome, (tool, folder) => answer.Wait(TimeSpan.FromSeconds(30)));
+
+        settings.OpensDocuments = true;
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (said is null)
+        {
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "nothing was said");
+            await Task.Delay(20);
+            Headless.Settle();
+        }
+
+        Assert.Contains("Opening Docs and Sheets in the browser has not been changed yet", said, StringComparison.Ordinal);
+
+        // It finishes when the folder answers.
+        answer.Set();
+        await settings.DocumentTypesSettled;
+        Assert.True(settings.DocumentTypes.IsOn);
+    });
+
     [Fact]
     public void The_real_tools_are_given_a_limit_and_one_that_is_not_there_is_not_waited_for()
     {
@@ -159,7 +265,7 @@ public sealed class DocumentFileTypesTests : IDisposable
         await model.Settings.DocumentTypesSettled;
         Headless.Settle();
         Assert.True(model.Settings.DocumentTypes.IsOn);
-        Assert.Contains("when you next log in", model.Message, StringComparison.Ordinal);
+        Assert.Contains("runs it again each time it starts", model.Message, StringComparison.Ordinal);
 
         // The data folder cannot be written: the switch goes back, and that is said.
         model.Settings.OpensDocuments = false;

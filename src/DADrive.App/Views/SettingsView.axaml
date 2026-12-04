@@ -21,12 +21,14 @@
         <TextBlock Classes="section" Text="THIS COMPUTER" />
         <Border Classes="card">
           <StackPanel Spacing="14">
+            <!-- The home folder did not answer when these were read: said, rather than switches showing what may not be so. -->
+            <TextBlock Classes="small wrap" Text="{Binding DesktopSettingsNote}" IsVisible="{Binding DesktopSettingsNote, Converter={x:Static ObjectConverters.IsNotNull}}" />
             <Grid ColumnDefinitions="*,Auto">
               <StackPanel Spacing="3">
                 <TextBlock Classes="h3" Text="Start at login" />
                 <TextBlock Classes="desc" Text="Starts DA Drive in the system tray when you log in, and with it syncing." />
               </StackPanel>
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding StartAtLogin}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding StartAtLogin}" IsEnabled="{Binding DesktopSettingsKnown}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
             <Border Classes="divider" />
@@ -36,7 +38,7 @@
                 <TextBlock Classes="desc"
                            Text="A Proton Doc or Sheet shows in a sync folder as a small file ending in .protondoc or .protonsheet. With this on, opening such a file in your file manager opens the document in your browser. It adds two small files to your own data folder and nothing else; turning it off removes them." />
               </StackPanel>
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding OpensDocuments}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding OpensDocuments}" IsEnabled="{Binding DesktopSettingsKnown}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
             <Border Classes="divider" IsVisible="{Binding NemoAvailable}" />
@@ -46,7 +48,7 @@
                 <TextBlock Classes="desc"
                            Text="Marks each file and folder in your sync folders in Nemo, the file manager: synced, syncing, waiting for your answer, not synced, or a problem. A file is marked synced only when DA Drive knows it is. Its right-click menu gets a DA Drive part, to show an item in DA Drive or say why it is marked so. Nemo windows opened after you turn it on have it; close Nemo's windows first. It adds an extension and five small icons to your own data folder; turning it off removes them." />
               </StackPanel>
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" IsEnabled="{Binding DesktopSettingsKnown}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
             <Border Classes="divider" IsVisible="{Binding DolphinAvailable}" />
@@ -57,7 +59,7 @@
                            Text="Marks each file and folder in your sync folders in Dolphin, KDE's file manager, as in Nemo, and adds a DA Drive part to its right-click menu: to show an item in DA Drive, or to say whether it is synced and why. Dolphin shows that menu on every file and folder, not only in your sync folders. It adds a plugin, a script Plasma runs at login and a menu file to your own folders; turning it off removes them." />
                 <TextBlock Classes="small wrap" Text="{Binding DolphinNote}" IsVisible="{Binding DolphinNote, Converter={x:Static ObjectConverters.IsNotNull}}" Margin="0,4,0,0" />
               </StackPanel>
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding DolphinOn}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding DolphinOn}" IsEnabled="{Binding DesktopSettingsKnown}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
             <Border Classes="divider" />

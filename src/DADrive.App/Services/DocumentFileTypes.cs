@@ -91,7 +91,8 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
 
     /// <summary>
     /// Writes the two files, or removes them, and has the desktop read its folders again. Returns the desktop's tools
-    /// that could not be run: without them the change is taken up when the user next logs in.
+    /// that could not be run: without them the desktop does not take the change up (<see cref="RefreshIfStale"/> runs
+    /// them later).
     /// </summary>
     /// <exception cref="IOException">The files could not be written.</exception>
     public IReadOnlyList<string> Set(string? program, bool on)
@@ -117,6 +118,32 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
         foreach (var (tool, folder) in new[] { (MimeTool, Path.Combine(dataHome, "mime")), (DesktopTool, Path.Combine(dataHome, "applications")) })
         {
             if (Directory.Exists(folder) && !_refresh(tool, folder))
+            {
+                missing.Add(tool);
+            }
+        }
+
+        return missing;
+    }
+
+    /// <summary>
+    /// Has the desktop read its folders again where it has not since the files were written: the tools could not be run
+    /// when the switch was turned on, and nothing else runs them for the user's own folder, at login or later. Without
+    /// the type database's cache made anew, GNOME's and Cinnamon's file managers do not know the two types at all.
+    /// Returns the tools that still could not be run.
+    /// </summary>
+    public IReadOnlyList<string> RefreshIfStale()
+    {
+        var missing = new List<string>();
+        foreach (var (tool, folder, cache, written) in new[]
+        {
+            (MimeTool, Path.Combine(dataHome, "mime"), "mime.cache", TypesFile),
+            (DesktopTool, Path.Combine(dataHome, "applications"), "mimeinfo.cache", HandlerFile),
+        })
+        {
+            var cacheFile = Path.Combine(folder, cache);
+            if (File.Exists(written) && (!File.Exists(cacheFile) || File.GetLastWriteTimeUtc(cacheFile) < File.GetLastWriteTimeUtc(written))
+                && !_refresh(tool, folder))
             {
                 missing.Add(tool);
             }
