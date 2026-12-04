@@ -875,6 +875,34 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     /// <summary>
+    /// Third review, S45: a file removed on the Drive was checked here, then moved to the Trash by its name. A program
+    /// that saved over it in between (a new file renamed over the old) had the new file go to the Trash. What was moved
+    /// is now looked at, and what is not the file checked is put back.
+    /// </summary>
+    [Fact]
+    public async Task A_file_saved_over_while_it_goes_to_the_Trash_is_put_back()
+    {
+        File.WriteAllText(In("Notes.odt"), "as the engine knows it");
+        var trash = new DesktopTrash(_trash);
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, trash, NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root);
+        var known = Known(await client.GetInfoAsync(FileAt(In("Notes.odt")), Ct), In("Notes.odt"));
+
+        trash.BeforeMove = () =>
+        {
+            trash.BeforeMove = null;
+            File.WriteAllText(In(".Notes.odt.saving"), "saved just now");
+            File.Move(In(".Notes.odt.saving"), In("Notes.odt"), overwrite: true);
+        };
+
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => client.DeleteAsync(known, Ct));
+        Assert.Equal(FileSystemErrorCode.IdentityMismatch, refused.ErrorCode);
+        Assert.Equal("saved just now", File.ReadAllText(In("Notes.odt")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(_trash, "files")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(_trash, "info")));
+    }
+
+    /// <summary>
     /// Fifth review, D10: a document's placeholder whose time alone changed is seen with the time it was given, and has
     /// it again; one that holds anything else, or was never a placeholder, is left as it is.
     /// </summary>

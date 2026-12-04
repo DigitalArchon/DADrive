@@ -31,6 +31,7 @@ internal static class Errors
             Libc.ENAMETOOLONG => FileSystemErrorCode.InvalidName,
             Libc.EBUSY or Libc.ETXTBSY => FileSystemErrorCode.SharingViolation,
             Libc.EISDIR => FileSystemErrorCode.MetadataMismatch,
+            Libc.ESTALE => FileSystemErrorCode.IdentityMismatch,
             Libc.EIO => FileSystemErrorCode.LocalStorageError,
             _ => FileSystemErrorCode.Unknown,
         };

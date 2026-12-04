@@ -404,7 +404,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             }
         }
 
-        Errors.Mapped(() => _trash.MoveToTrash(parent, name, info.Path, stat.Device), info.Id);
+        Errors.Mapped(() => _trash.MoveToTrash(parent, name, info.Path, stat.Device, expectedId: stat.Id), info.Id);
         WriteThrough(parent);
 
         return Task.CompletedTask;

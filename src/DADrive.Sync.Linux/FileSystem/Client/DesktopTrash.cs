@@ -64,14 +64,22 @@ public sealed unsafe class DesktopTrash
     /// <summary>Called between copying an item into the Trash and removing the original; for tests.</summary>
     internal Action? AfterCopy { get; set; }
 
+    /// <summary>Called once the Trash is ready, before the item is moved or copied into it; for tests.</summary>
+    internal Action? BeforeMove { get; set; }
+
     /// <summary>
     /// Moves the entry <paramref name="name"/> of the open folder <paramref name="parent"/> to the Trash.
     /// </summary>
     /// <param name="originalPath">The entry's full path, recorded so the file manager can put it back.</param>
     /// <param name="device">The device number of the entry.</param>
     /// <param name="trashedAs">The name to give it in the Trash, when not its own (a file replaced by a download is under a temporary name by then).</param>
+    /// <param name="expectedId">
+    /// The file ID of what was looked at before: what is moved is looked at once it is in the Trash, and something else
+    /// that took the name in between (a program saving by writing a new file and renaming it over the old one) is put
+    /// back where it was, and the move fails with ESTALE (third review, S45). Null where the name is the caller's own.
+    /// </param>
     /// <exception cref="LinuxIoException">No usable Trash, or the move failed. The entry is then still in place.</exception>
-    internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device, string? trashedAs = null)
+    internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device, string? trashedAs = null, long? expectedId = null)
     {
         using var trash = OpenTrashFor(parent, device, out var topDirectoryPath, out var byCopy);
         using var files = LinuxFs.Open(trash.Value, "files", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
@@ -112,15 +120,27 @@ public sealed unsafe class DesktopTrash
                     WriteAll(infoFile, record);
                 }
 
+                BeforeMove?.Invoke();
                 if (byCopy)
                 {
-                    CopyThenRemove(parent, name, files, trashedName, ref copyIsNeeded);
+                    CopyThenRemove(parent, name, files, trashedName, ref copyIsNeeded, expectedId);
 
                     return;
                 }
 
                 if (Libc.RenameAt2(parent.Value, name, files.Value, trashedName, Libc.RENAME_NOREPLACE) == 0)
                 {
+                    if (expectedId is { } id && !(LinuxFs.TryDescribeAt(files.Value, trashedName, out var moved) && moved.Id == id))
+                    {
+                        // Not what was looked at: back where it was (the name was free a moment ago), and the record goes.
+                        if (Libc.RenameAt2(files.Value, trashedName, parent.Value, name, Libc.RENAME_NOREPLACE) == 0)
+                        {
+                            _ = Libc.UnlinkAt(info.Value, infoName, 0);
+                        }
+
+                        throw new LinuxIoException(Libc.ESTALE, "trash");
+                    }
+
                     return;
                 }
 
@@ -157,12 +177,18 @@ public sealed unsafe class DesktopTrash
     /// again later). A copy that fails is removed again too.
     /// </summary>
     /// <param name="copyIsNeeded">Set once removing has begun: from then on the copy must stay in the Trash.</param>
-    private void CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName, ref bool copyIsNeeded)
+    private void CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
     {
         Copied copied;
         try
         {
             copied = Copy(parent, name, files, trashedName);
+            if (expectedId is { } id && copied.Stat.Id != id)
+            {
+                // Something else took the name since it was looked at: nothing of it is removed.
+                throw new LinuxIoException(Libc.ESTALE, "trash");
+            }
+
             AfterCopy?.Invoke();
             CheckUnchanged(parent, copied);
         }

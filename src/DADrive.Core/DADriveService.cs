@@ -2040,11 +2040,16 @@ public sealed partial class DADriveService : IAsyncDisposable
         return folders.All(f => f.Status is FolderStatus.Paused) ? OverallStatus.Paused : OverallStatus.UpToDate;
     }
 
+    /// <summary>
+    /// The sync folders whose being in place the removal gate checks: those not paused, and those paused whose engine has
+    /// not stopped yet (it is taken off the list when its stop has ended, or let go of: third review, S45). Pausing saves
+    /// the folder as paused before its engine is stopped, and an engine that overran its stop may still ask.
+    /// </summary>
     private IReadOnlyCollection<SyncRootIdentity> SyncRootIdentities()
     {
         lock (_lock)
         {
-            return [.. _folders.Folders.Where(f => !f.Paused).Select(f => f.Root)];
+            return [.. _folders.Folders.Where(f => !f.Paused || _engines.ContainsKey(f.Id) || _stillStopping.ContainsKey(f.Id)).Select(f => f.Root)];
         }
     }
 
