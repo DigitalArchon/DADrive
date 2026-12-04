@@ -3697,12 +3697,81 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             else if (inPlace)
             {
-                _folderProblems[folder.Id] = (prepared.Problem ?? "Syncing could not start for this folder.", Missing: false);
+                _folderProblems[folder.Id] = (prepared.Problem ?? "Syncing could not start for this folder. DA Drive tries again from time to time.", Missing: false);
+
+                // Tried again by itself: it waited for a pause and resume, or a restart (third review, S45).
+                if (_startRetried.Add(folder.Id))
+                {
+                    _ = Task.Run(() => StartAgainAsync(folder.Id));
+                }
             }
             else
             {
                 SayMissing(folder.Id);
             }
+        }
+    }
+
+    /// <summary>The sync folders whose engine failed to start while the folder was in place, and is tried again. Under <see cref="_lock"/>.</summary>
+    private readonly HashSet<int> _startRetried = [];
+
+    /// <summary>How long after an engine failed to start it is tried again, one after the other; the last is kept to.</summary>
+    private static readonly TimeSpan[] StartAgainAfter = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromHours(1)];
+
+    /// <summary>
+    /// A sync folder in place whose engine failed to start is started again now and then, for as long as it is wanted,
+    /// not syncing, and not said to be missing (which has a look of its own).
+    /// </summary>
+    private async Task StartAgainAsync(int folderId)
+    {
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                await Task.Delay(_folderOptions.StartAgainAfter ?? StartAgainAfter[Math.Min(attempt, StartAgainAfter.Length - 1)], _stopping.Token).ConfigureAwait(false);
+                await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                try
+                {
+                    SyncFolder? folder;
+                    lock (_lock)
+                    {
+                        folder = _folders.Folders.SingleOrDefault(f => f.Id == folderId);
+                        if (folder is null || folder.Paused || _engines.ContainsKey(folderId) || _awaitedBack.Contains(folderId))
+                        {
+                            return;
+                        }
+                    }
+
+                    _logger.LogInformation("Starting sync folder {FolderId} again after its start failed", folderId);
+                    await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+                    lock (_lock)
+                    {
+                        if (_engines.ContainsKey(folderId))
+                        {
+                            return;
+                        }
+                    }
+                }
+                finally
+                {
+                    _changes.Release();
+                }
+
+                OnChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _startRetried.Remove(folderId);
+            }
+
+            OnChanged();
         }
     }
 

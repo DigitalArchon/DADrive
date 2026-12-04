@@ -228,6 +228,44 @@ public sealed class SafetyStateTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Third review, S45: an engine that failed to start while its folder was in place was not tried again until the
+    /// folder was paused and resumed, or DA Drive restarted. It is now tried again by itself.
+    /// </summary>
+    [Fact]
+    public async Task A_sync_folder_whose_engine_could_not_start_is_started_again_by_itself()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every file");
+        using var drive = new ProtonDriveHarness { Options = options => options with { StartAgainAfter = TimeSpan.FromMilliseconds(500) } };
+        var local = Directory.CreateDirectory(drive.Folder.Combine("Sync here")).FullName;
+        string remote;
+        int id;
+        await using (var service = await drive.StartServiceAsync())
+        {
+            remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "paper.txt"), "paper");
+            id = (await service.AddFolderAsync(local, remote, "Sync", Ct)).Id;
+            await drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1 && service.GetState().Status == OverallStatus.UpToDate, "the file up");
+        }
+
+        // The engine's own records cannot be opened for now.
+        var state = Path.Combine(drive.Paths.EngineStateDirectory, id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        File.SetUnixFileMode(state, UnixFileMode.None);
+        try
+        {
+            await using var service = await drive.StartServiceAsync(signIn: false);
+            await drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Failed, () => $"the start failed ({service.GetState().Folders.Single()})");
+
+            File.SetUnixFileMode(state, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "later.txt"), "later");
+            await drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 2, () => $"started again by itself ({service.GetState().Folders.Single()})");
+        }
+        finally
+        {
+            File.SetUnixFileMode(state, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     [Fact]
     public async Task A_folder_list_that_cannot_be_read_is_set_aside_and_said_and_its_numbers_are_not_given_out_again()
     {

@@ -69,6 +69,12 @@ public sealed record FolderSyncOptions
     public TimeSpan? MissingLookEvery { get; init; }
 
     /// <summary>
+    /// How long after a sync folder's engine failed to start, with the folder in place, it is tried again: every time,
+    /// if given (tests shorten it); else a minute, then five, a quarter of an hour, and every hour.
+    /// </summary>
+    public TimeSpan? StartAgainAfter { get; init; }
+
+    /// <summary>
     /// How long a first comparison that could not be finished waits before it goes on, the first time; twice as long
     /// each time after, up to five minutes. Ten seconds if not given (tests shorten it).
     /// </summary>
