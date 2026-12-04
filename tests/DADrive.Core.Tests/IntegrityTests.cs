@@ -241,11 +241,11 @@ public sealed class IntegrityTests : IDisposable
         var file = DriveFile(remote, "Thesis.odt");
         await DamageAsync(service, thesis);
 
-        // An edit of a held file is not uploaded over the Drive's good copy.
+        // An edit of a held file is not uploaded over the Drive's good copy: the engine tries, and is refused.
         var edited = RandomNumberGenerator.GetBytes(1_000);
         await File.WriteAllBytesAsync(thesis, edited, Ct);
         File.SetLastWriteTimeUtc(thesis, DateTime.UtcNow.AddSeconds(-30));
-        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        await UploadRefusedAsync(service, "Thesis.odt");
         Assert.Single(_drive.Proton.Drive.Find(file.Id)!.Revisions);
 
         var folderId = Assert.Single(service.GetState().Folders).Id;
@@ -289,10 +289,10 @@ public sealed class IntegrityTests : IDisposable
         await using var restarted = await _drive.StartServiceAsync(signIn: false);
         Assert.Equal(thesis, Assert.Single(restarted.GetState().DamagedFiles!).Path);
 
-        // So an edit is not uploaded over the Drive's good copy.
+        // So an edit is not uploaded over the Drive's good copy: the engine tries, and is refused.
         await File.WriteAllBytesAsync(thesis, RandomNumberGenerator.GetBytes(1_000), Ct);
         File.SetLastWriteTimeUtc(thesis, DateTime.UtcNow.AddSeconds(-30));
-        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        await UploadRefusedAsync(restarted, "Thesis.odt");
         Assert.Single(_drive.Proton.Drive.Find(file.Id)!.Revisions);
         Assert.Single(restarted.GetState().DamagedFiles!);
     }
@@ -330,8 +330,9 @@ public sealed class IntegrityTests : IDisposable
         var saved = await SaveByRenameAsync(thesis);
         Assert.NotEqual(saved.OldId, TestFolder.IdOf(thesis));
 
-        // Not uploaded over the Drive's good copy, through more than one pass of the check; shown as saved over.
-        await Task.Delay(TimeSpan.FromSeconds(8), Ct);
+        // Not uploaded over the Drive's good copy: the engine tries, and is refused, with passes of the check (one every
+        // half second here) in between; shown as saved over.
+        await UploadRefusedAsync(service, "Thesis.odt");
         Assert.Single(_drive.Proton.Drive.Find(file.Id)!.Revisions);
         var damaged = Assert.Single(service.GetState().DamagedFiles!);
         Assert.Equal(thesis, damaged.Path);
@@ -448,6 +449,14 @@ public sealed class IntegrityTests : IDisposable
 
         Assert.False(Directory.Exists(_drive.Paths.RestoreDirectory));
     }
+
+    /// <summary>
+    /// Waits for the engine to have tried to upload the file and been refused: what shows that it had its chance, where
+    /// a fixed wait of eight seconds stood for that.
+    /// </summary>
+    private Task UploadRefusedAsync(DADriveService service, string name) => _drive.WaitUntilAsync(
+        () => service.GetState().Activity.Any(a => a.Name == name && a.Direction == TransferDirection.Upload && a.Status == ActivityStatus.Failed),
+        "the upload of " + name + " tried, and refused");
 
     /// <summary>Restores a damaged file, waits for the restore to end, and returns how it ended.</summary>
     private async Task<TransferInfo> RestoreAsync(DADriveService service, int folderId, string path)

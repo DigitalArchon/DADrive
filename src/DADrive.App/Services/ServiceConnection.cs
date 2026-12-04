@@ -108,6 +108,9 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
     private int _retries;
     private int _retrying;
 
+    /// <summary>How many tries were made by themselves since the user last asked (for tests: that they went on).</summary>
+    internal int Retries => Volatile.Read(ref _retries);
+
     /// <summary>
     /// The service stopped more often than it may be started again by itself (<see cref="RestartsAllowed"/>): from
     /// then on a service that is there is still found, but none is started until the user asks ("Try again"). The

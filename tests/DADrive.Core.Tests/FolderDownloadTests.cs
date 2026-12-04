@@ -372,7 +372,7 @@ public sealed class FolderDownloadTests : IDisposable
 
         // The share answers after all: what comes back from it is not kept.
         share.SetResult();
-        await Task.Delay(300, Ct);
+        await WaitForAsync(() => _drive.Ended == _drive.Asked.Count, "the stuck downloads returned");
         Assert.False(File.Exists(Path.Combine(into, "Films.part", "to a dead share.mkv")));
         Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
     }
@@ -552,6 +552,7 @@ public sealed class FolderDownloadTests : IDisposable
 
         // Another folder download, to a disk that answers, runs as if the first had never been.
         _drive.BeforeDownload = null;
+        var askedOfTheShare = _drive.Asked.Count;
         _drive.Asked.Clear();
         var elsewhere = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
         await Download().RunAsync(top, "Films", elsewhere, null, Ct);
@@ -559,7 +560,7 @@ public sealed class FolderDownloadTests : IDisposable
 
         // The share answers after all: what comes back from it is not used, and no place is given back twice.
         share.SetResult();
-        await Task.Delay(200, Ct);
+        await WaitForAsync(() => _drive.Ended == askedOfTheShare + _drive.Asked.Count, "the stuck downloads returned");
         Assert.Empty(Directory.EnumerateFiles(into, "*", SearchOption.AllDirectories));
         Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
     }
@@ -590,6 +591,11 @@ public sealed class FolderDownloadTests : IDisposable
 
         /// <summary>The files asked for, in the order they were, one entry for each time.</summary>
         public ConcurrentQueue<string> Asked { get; } = [];
+
+        private int _ended;
+
+        /// <summary>How many downloads have returned, whichever way.</summary>
+        public int Ended => Volatile.Read(ref _ended);
 
         /// <summary>Where each file asked for is to be written.</summary>
         public ConcurrentDictionary<string, string> WrittenTo { get; } = new(StringComparer.Ordinal);
@@ -654,44 +660,52 @@ public sealed class FolderDownloadTests : IDisposable
 
         public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
         {
-            if (ListedBeforeTheFirstDownload < 0)
+            try
             {
-                ListedBeforeTheFirstDownload = Listed;
-            }
+                if (ListedBeforeTheFirstDownload < 0)
+                {
+                    ListedBeforeTheFirstDownload = Listed;
+                }
 
-            WrittenTo[id] = localFilePath;
-            Asked.Enqueue(id);
-            if (BeforeDownload is { } before)
-            {
-                await before(id, cancellationToken);
-            }
+                WrittenTo[id] = localFilePath;
+                Asked.Enqueue(id);
+                if (BeforeDownload is { } before)
+                {
+                    await before(id, cancellationToken);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            if (FailuresLeft.TryGetValue(id, out var left) && left > 0)
-            {
-                FailuresLeft[id] = left == int.MaxValue ? left : left - 1;
-
-                throw new HttpRequestException("no route to host");
-            }
-
-            progress?.Report(0.5);
-
-            // As the real one does: only ever a new file, and all of it or none.
-            using (var file = new FileStream(localFilePath, FileMode.CreateNew, FileAccess.Write))
-            {
-                file.Write(Encoding.UTF8.GetBytes(_files[id].Content));
-            }
-
-            progress?.Report(1);
-
-            // Asynchronous after the content, not before it: the content comes the moment it is asked for, without
-            // waiting for a turn of the thread pool, which on a lab machine whose CPUs were all busy came only after
-            // a test's two-second limit had passed.
-            await Task.Yield();
-            if (AfterContent is { } after)
-            {
-                await after(id, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
+                if (FailuresLeft.TryGetValue(id, out var left) && left > 0)
+                {
+                    FailuresLeft[id] = left == int.MaxValue ? left : left - 1;
+
+                    throw new HttpRequestException("no route to host");
+                }
+
+                progress?.Report(0.5);
+
+                // As the real one does: only ever a new file, and all of it or none.
+                using (var file = new FileStream(localFilePath, FileMode.CreateNew, FileAccess.Write))
+                {
+                    file.Write(Encoding.UTF8.GetBytes(_files[id].Content));
+                }
+
+                progress?.Report(1);
+
+                // Asynchronous after the content, not before it: the content comes the moment it is asked for, without
+                // waiting for a turn of the thread pool, which on a lab machine whose CPUs were all busy came only after
+                // a test's two-second limit had passed.
+                await Task.Yield();
+                if (AfterContent is { } after)
+                {
+                    await after(id, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+            }
+            finally
+            {
+                // Returned, however: what a stuck download does once its disk answers has happened by then.
+                Interlocked.Increment(ref _ended);
             }
         }
 

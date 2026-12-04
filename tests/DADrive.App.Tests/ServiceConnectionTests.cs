@@ -328,7 +328,8 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
 
         // Those tries still find a service that is there (started by hand, or by another window of the app): found
         // within a few of them, and in all that time none was started from here.
-        await Task.Delay(500, Ct);
+        var tried = connection.Retries;
+        await Until(() => connection.Retries >= tried + 3, "a few tries made with no service there");
         Serve((method, _) => Task.FromResult(Answer(method)));
         await Until(() => connection.Status == ConnectionStatus.Connected, "a service that is there found again");
         Assert.Equal(3, Starts());
