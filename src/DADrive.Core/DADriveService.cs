@@ -99,6 +99,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Engines that did not stop within the limit and are still stopping, by sync folder.</summary>
     private readonly Dictionary<int, FolderSync> _stillStopping = [];
 
+    /// <summary>
+    /// Folders whose adding was given up ("Cancel" in the wizard) while their engine had not stopped yet: not started
+    /// again, and taken off the list once it has (<see cref="ForgetWhenStoppedAsync"/>). They stayed, and were started
+    /// again, though the wizard had said the folder was not added.
+    /// </summary>
+    private readonly HashSet<int> _removeWhenStopped = [];
+
+    internal const string RemovedWhenStoppedText = "Adding this folder was cancelled: it is taken off the list as soon as its sync has stopped.";
+
     /// <summary>Engine starts that overran their time and have not come back from the disk yet, by sync folder.</summary>
     private readonly Dictionary<int, Task<PreparedEngine>> _stillStarting = [];
 
@@ -1338,7 +1347,14 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
             catch (ServiceException)
             {
-                // Its engine has not stopped yet: the folder stays on the list, where it can be removed in a moment.
+                // Its engine has not stopped yet: taken off the list once it has, and not started again meanwhile.
+                lock (_lock)
+                {
+                    _removeWhenStopped.Add(folder.Id);
+                    _folderProblems[folder.Id] = (RemovedWhenStoppedText, Missing: false);
+                }
+
+                _logger.LogInformation("Sync folder {FolderId} is taken off the list once its engine has stopped", folder.Id);
             }
 
             OnChanged();
@@ -1378,6 +1394,10 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             var removed = _folders.Folders.SingleOrDefault(f => f.Id == folderId);
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Where(f => f.Id != folderId)] });
+            lock (_lock)
+            {
+                _removeWhenStopped.Remove(folderId);
+            }
 
             // A folder whose engine start has not come back from its disk can be removed all the same (the disk may
             // never answer). Its records are then deleted when the start does come back, not under it.
@@ -3253,6 +3273,12 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         lock (_lock)
         {
+            if (_removeWhenStopped.Contains(folder.Id))
+            {
+                // Its adding was cancelled: it goes, it does not start.
+                return;
+            }
+
             if (IsStillStopping(folder.Id))
             {
                 // Two engines on one folder's records would each act on what the other did: started once the old one has
@@ -3368,6 +3394,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             return new PreparedEngine(folder, null, null, Started: false, InPlace: false, null);
         }
 
+        // Each step from here looks whether the folder is still to be started (a Cancel in the wizard, a Remove): they
+        // did not, and a removed folder's state folder was made again, and its content record opened again.
+        whileWanted.ThrowIfCancellationRequested();
+
         // Proton's engine starts on a folder that is in the Drive's trash as on any other, and then says nothing and
         // syncs nothing: asked first, and said.
         if (await DriveFolderStateAsync(folder.RemoteFolderId, backend, cancellationToken).ConfigureAwait(false) == DriveFolderState.Gone)
@@ -3378,6 +3408,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         // A sync folder set up as encrypted is never synced as a plain one: without its key, or away from the top of
         // the Drive, it is not synced at all, and its card says why.
         EncryptedFolder? encrypted = null;
+        whileWanted.ThrowIfCancellationRequested();
         if (folder.Encrypted)
         {
             (encrypted, var keyProblem) = await KeyForAsync(folder, backend, cancellationToken).ConfigureAwait(false);
@@ -3388,6 +3419,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             var stateDirectory = Path.Combine(_paths.EngineStateDirectory, folder.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            whileWanted.ThrowIfCancellationRequested();
             TakeUpNotOurs(folder, syncedBefore: Directory.Exists(stateDirectory) && Directory.EnumerateFileSystemEntries(stateDirectory).Any(entry => !entry.StartsWith(NotOursFile(folder.Id), StringComparison.Ordinal)));
         }
 
@@ -3399,6 +3431,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _content.TryGetValue(folder.Id, out content);
         }
 
+        whileWanted.ThrowIfCancellationRequested();
         if (content is null)
         {
             var opened = ContentRecords.Open(_vault, folder.Id, _loggerFactory.CreateLogger<ContentRecords>(), _folderOptions.ContentRecordsSaveDelay);
@@ -4135,7 +4168,39 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         try
         {
-            if (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is { Paused: false } folder && !_engines.ContainsKey(folderId))
+            bool remove;
+            lock (_lock)
+            {
+                remove = _removeWhenStopped.Contains(folderId);
+            }
+
+            if (remove)
+            {
+                // Its adding was cancelled while it had not stopped: it goes now, as the Cancel said.
+                try
+                {
+                    await RemoveFolderHeldAsync(folderId).ConfigureAwait(false);
+                    lock (_lock)
+                    {
+                        _removeWhenStopped.Remove(folderId);
+                        _folderProblems.Remove(folderId);
+                    }
+                }
+                catch (ServiceException)
+                {
+                    // Not stopped after all (another engine of it is stopping): taken off when that one has. Or gone
+                    // from the list already: nothing left to do.
+                    lock (_lock)
+                    {
+                        if (!_folders.Folders.Any(f => f.Id == folderId))
+                        {
+                            _removeWhenStopped.Remove(folderId);
+                            _folderProblems.Remove(folderId);
+                        }
+                    }
+                }
+            }
+            else if (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is { Paused: false } folder && !_engines.ContainsKey(folderId))
             {
                 await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
             }

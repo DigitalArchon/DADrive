@@ -288,6 +288,8 @@ public sealed class FolderSync : IAsyncDisposable
 
         using var wanted = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, whileWanted);
 
+        // Not made again for a folder no longer wanted (removed meanwhile, its state folder with it).
+        wanted.Token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(_stateDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
         var (appConfig, driveApiConfig) = LoadEngineConfiguration(_stateDirectory, _options.MinDelayBeforeFileUpload, _options.EventsPollingInterval, _options.EventsThrottleInterval);
