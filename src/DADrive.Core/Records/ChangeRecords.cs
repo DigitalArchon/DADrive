@@ -630,8 +630,12 @@ internal sealed class ChangeRecords
         }
     }
 
-    /// <summary>A version the user accepted here was downloaded and checked: its content is recorded for the other computers.</summary>
-    public void AcceptedContentArrived(string id, byte[] sha256)
+    /// <summary>
+    /// A version the user accepted here was downloaded and checked: its content is recorded for the other computers.
+    /// Only if it is the version accepted now: a download of one accepted before, ending after a later one was, had
+    /// its content recorded for the later, which then failed as "content differs" everywhere.
+    /// </summary>
+    public void AcceptedContentArrived(string id, UInt128 revision, byte[] sha256)
     {
         var item = IdKey.Of(id);
         ObservedItem? accepted;
@@ -640,7 +644,7 @@ internal sealed class ChangeRecords
             accepted = _accepted.GetValueOrDefault(item);
         }
 
-        if (accepted is { Removed: false })
+        if (accepted is { Removed: false } && accepted.Revision == revision)
         {
             RecordOwn(id, accepted, sha256);
         }

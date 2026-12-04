@@ -871,9 +871,10 @@ public sealed partial class DADriveService
                     return false;
                 }
 
-                if (asked < _recordsSaveDone)
+                if (asked <= _recordsSaveDone)
                 {
-                    // A save asked for later has already written what there was.
+                    // A save that began after this one was asked for has already written what there was (each writes
+                    // the records as they are when it begins, and notes the latest ask it covers).
                     return true;
                 }
 

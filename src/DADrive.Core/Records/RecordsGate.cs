@@ -154,6 +154,13 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     /// </summary>
     private NodeInfo<string> GateInfo(ChangeRecords target, NodeInfo<string> asked, NodeInfo<string> fresh)
     {
+        // An answer about another item than the one asked for is not judged by the item it names: a server answering a
+        // read of one item with another, vouched for, from the same folder, passed. (The releases check the same.)
+        if (asked.Id is { Length: > 0 } askedId && fresh.Id is { Length: > 0 } answeredId && !string.Equals(askedId, answeredId, StringComparison.Ordinal))
+        {
+            throw Unrecorded(askedId);
+        }
+
         var id = fresh.Id is { Length: > 0 } ? fresh.Id : asked.Id;
         if (id is not { Length: > 0 } || fresh.IsHeld)
         {
@@ -259,6 +266,10 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     private static FileSystemClientException<string> Unrecorded(string? id) =>
         new("The Drive's answer is not what a DA Drive recorded for this item", FileSystemErrorCode.IntegrityFailure, id);
 
+    /// <summary>Whether a change from the feed is to the folder of record files, or a file in it: left out, never held.</summary>
+    private static bool IsInRecordsFolder(ChangeRecords target, EventLogEntry<string> entry) =>
+        target.RecordsFolderId is { } recordsFolder && entry.Id is { Length: > 0 } id && (id == recordsFolder || entry.ParentId == recordsFolder);
+
     /// <summary>Whether a change from the feed goes on to the engine; one that does not is held.</summary>
     private bool Passes(ChangeRecords target, EventLogEntry<string> entry)
     {
@@ -267,9 +278,9 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             return true;
         }
 
-        if (target.RecordsFolderId is { } recordsFolder && (id == recordsFolder || entry.ParentId == recordsFolder))
+        if (IsInRecordsFolder(target, entry))
         {
-            if (entry.ParentId == recordsFolder)
+            if (entry.ParentId == target.RecordsFolderId)
             {
                 _recordsChanged();
             }
@@ -399,7 +410,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
 
                 if (expected.RecordAfter)
                 {
-                    target.AcceptedContentArrived(id, sha256);
+                    target.AcceptedContentArrived(id, seen.Revision, sha256);
                 }
 
                 return true;
@@ -572,7 +583,9 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             {
                 if (target is not null && !_gate.Passes(target, entry))
                 {
-                    heldSomething = true;
+                    // A record file written is left out, not held: nothing to save for it. Counted, every write of any
+                    // computer's record files ran a save (up to ten seconds) in each engine's acknowledgement.
+                    heldSomething |= !IsInRecordsFolder(target, entry);
 
                     return false;
                 }
@@ -590,7 +603,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             // once the hold is saved. If it cannot be saved, the batch is not acknowledged, and comes again.
             LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<string>(kept, () =>
             {
-                // (A batch that only lost entries of the records' own folder has nothing to save.)
+                // (A batch that only lost entries of the records' own folder, or record files, has nothing to save.)
                 if (!heldSomething || _gate._saveHolds?.Invoke() != false)
                 {
                     args.ConsiderEventsProcessed();

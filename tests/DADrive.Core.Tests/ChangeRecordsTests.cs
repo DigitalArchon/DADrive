@@ -328,7 +328,11 @@ public sealed class ChangeRecordsTests
         Assert.Equal(new ContentExpectation(true, null, true), expected);
         Assert.DoesNotContain(records.NextFiles().SelectMany(f => f.Entries), e => e.Item == IdKey.Of("file"));
 
-        records.AcceptedContentArrived("file", ContentB);
+        // A download of another version (one accepted before, ending late) records nothing for this one.
+        records.AcceptedContentArrived("file", IdKey.Of("v1"), ContentA);
+        Assert.DoesNotContain(records.NextFiles().SelectMany(f => f.Entries), e => e.Item == IdKey.Of("file"));
+
+        records.AcceptedContentArrived("file", IdKey.Of("v2"), ContentB);
         Assert.Contains(records.NextFiles().SelectMany(f => f.Entries), e => e.Item == IdKey.Of("file") && e.Sha256!.SequenceEqual(ContentB));
         Assert.Empty(records.Held);
     }
