@@ -30,7 +30,11 @@ public static class SessionDesktop
         }
     }
 
-    /// <summary>Shows a passing notification; nothing happens if the desktop has no notifications.</summary>
+    /// <summary>
+    /// Shows a passing notification; nothing happens if the desktop has no notifications. The body is shown as the text
+    /// it is: where the desktop reads it as markup (most do), it is escaped, as it may hold what came from the Drive's
+    /// server (a reason it gave), which must never become a link, or an image fetched from somewhere.
+    /// </summary>
     public static async Task NotifyAsync(string summary, string body)
     {
         try
@@ -38,7 +42,10 @@ public static class SessionDesktop
             await Task.Run(async () =>
             {
                 using var connection = await ConnectAsync().ConfigureAwait(false);
-                await connection.CallMethodAsync(NotifyMessage(connection, summary, body)).ConfigureAwait(false);
+                var markup = await connection.CallMethodAsync(
+                    CapabilitiesMessage(connection),
+                    static (message, _) => message.GetBodyReader().ReadArrayOfString().Contains("body-markup", StringComparer.Ordinal)).ConfigureAwait(false);
+                await connection.CallMethodAsync(NotifyMessage(connection, summary, markup ? EscapeMarkup(body) : body)).ConfigureAwait(false);
             }).WaitAsync(CallLimit).ConfigureAwait(false);
         }
         catch (Exception)
@@ -84,6 +91,19 @@ public static class SessionDesktop
         writer.WriteMethodCallHeader(destination, path, "org.freedesktop.DBus.Properties", "Get", "ss");
         writer.WriteString(@interface);
         writer.WriteString(property);
+
+        return writer.CreateMessage();
+    }
+
+    /// <summary>Text as a notification's body in markup shows it, and nothing else: no tag, link or entity of its own.</summary>
+    internal static string EscapeMarkup(string text) =>
+        text.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
+
+    /// <summary><c>org.freedesktop.Notifications.GetCapabilities</c>: whether the desktop reads a body as markup, among others.</summary>
+    private static MessageBuffer CapabilitiesMessage(Connection connection)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "GetCapabilities");
 
         return writer.CreateMessage();
     }

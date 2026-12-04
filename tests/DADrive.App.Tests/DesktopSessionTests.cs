@@ -22,6 +22,20 @@ public sealed class DesktopSessionTests
         Assert.Contains("Exec=\"/home/someone/Applications/DADrive.AppImage\" --tray\n", Autostart.Entry(program!, "/home/someone/.local/share/dadrive/dadrive.png"), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A notification's body may hold what the Drive's server said (a reason it gave for refusing a file): where the
+    /// desktop reads the body as markup, none of it may become a link, an image to fetch, or other formatting.
+    /// </summary>
+    [Theory]
+    [InlineData("Not synced: refused.", "Not synced: refused.")]
+    [InlineData("<a href=\"https://example.invalid/\">Sign in again here</a>", "&lt;a href=\"https://example.invalid/\"&gt;Sign in again here&lt;/a&gt;")]
+    [InlineData("<img src=\"https://example.invalid/pixel\"/>", "&lt;img src=\"https://example.invalid/pixel\"/&gt;")]
+    [InlineData("Tom & Jerry &amp; co", "Tom &amp; Jerry &amp;amp; co")]
+    public void Text_in_a_notification_s_body_is_never_read_as_markup(string text, string escaped)
+    {
+        Assert.Equal(escaped, SessionDesktop.EscapeMarkup(text));
+    }
+
     [Fact]
     public void Outside_an_AppImage_the_entry_starts_the_apps_own_program()
     {
