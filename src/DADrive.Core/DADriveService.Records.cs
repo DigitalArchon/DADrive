@@ -78,6 +78,12 @@ public sealed partial class DADriveService
 
     /// <summary>Other computers' record files in a format newer than this version reads. Under the lock.</summary>
     private readonly HashSet<string> _recordsNewer = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Said of a record file that says it is of a newer format. A server can set that number as well as a newer DA
+    /// Drive can, so tampering is not ruled out: what the user knows of their own computers settles it.
+    /// </summary>
+    internal const string RecordsNewerText = "One of the record files on the Drive says it was written by a newer DA Drive, which this version cannot read. If one of your other computers runs a newer DA Drive, update DA Drive here too; if none does, the file was changed by something other than DA Drive. Changes that computer makes are held here meanwhile.";
     private readonly Dictionary<string, (int Answered, long Since, long LastAsked)> _releaseAttempts = new(StringComparer.Ordinal);
     private readonly Lock _recordsSaveOrder = new();
     private long _recordsSaveAsked;
@@ -1213,6 +1219,21 @@ public sealed partial class DADriveService
 
             if (!RecordsFormat.IsOfGroup(records.Code, data))
             {
+                // Under the name of a computer whose files this code has read: one of them, with its first bytes changed
+                // or cut short. It was passed over as some other code's, with nothing said, and fetched at every reading.
+                if (records.OtherComputers.Any(o => o.Id == computer))
+                {
+                    _logger.LogWarning("A record file on the Drive under a known computer's name is not of its group");
+                    ours++;
+                    lock (_lock)
+                    {
+                        _recordsAltered.Add(file.Name);
+                        _recordsRead[file.Name] = version;
+                    }
+
+                    continue;
+                }
+
                 others++;
                 continue;
             }
@@ -1292,7 +1313,7 @@ public sealed partial class DADriveService
             {
                 SetOrClear("altered", _recordsAltered.Count > 0, "One of your other computers' record files on the Drive has been changed by something other than DA Drive, so it is not used. Changes that computer made are held for you to look at.");
                 SetOrClear("replayed", _recordsReplayed.Count > 0, "An older copy of one of your other computers' record files was put back on the Drive, by something other than DA Drive. It is not used: DA Drive keeps to the newer one it had read.");
-                SetOrClear("newer", _recordsNewer.Count > 0, "One of your other computers runs a newer DA Drive, whose change records this version cannot read. Changes that computer makes are held here until DA Drive is updated on this computer too.");
+                SetOrClear("newer", _recordsNewer.Count > 0, RecordsNewerText);
                 SetOrClear("unread", _recordsUnread.Values.Any(times => times >= RecordsUnreadSaidAfter), "A record file of one of your other computers could not be fetched from the Drive (it does not come, or is larger than DA Drive reads). Changes that computer made since are held here until it can be read; the other computers' records are read as usual. DA Drive keeps trying.");
             }
         }

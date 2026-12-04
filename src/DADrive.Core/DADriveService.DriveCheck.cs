@@ -98,7 +98,9 @@ public sealed partial class DADriveService
     private HeldDriveItemInfo DescribeHeldItem(HeldDriveItem item)
     {
         var place = _heldPlaces.TryGetValue(item.Id, out var known) ? known : ((string Location, bool IsFolder)?)null;
-        return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, DescribeHeld(item.Reason), place?.Location, place?.IsFolder);
+        var problem = item.SaidGoneUtc is null ? DescribeHeld(item.Reason) : $"{DescribeHeld(item.Reason)} {Backend.ProtonAccount.HeldDriveItems.SaidGoneNote}";
+
+        return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, problem, place?.Location, place?.IsFolder);
     }
 
     /// <summary>The most folders one check reads, and the longest path it follows: far beyond any real Drive.</summary>

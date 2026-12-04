@@ -386,10 +386,10 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   sync engine is not told which files are documents, only what they are called. Such a file
   opens nothing: what opens a document is decided by what the Drive says the item is. If it is
   changed there (even only its time), the line goes up as its content.
-- **What the Drive calls a document is the server's word.** A file of yours that holds
-  content on this computer is never renamed into a placeholder's name because the Drive now
-  calls it a Doc or Sheet: it keeps its name and its content here, and the folder's card
-  says so. Its later edits are then not uploaded, which a server can bring about in other
+- **What the Drive calls a document is the server's word.** A file of yours on this computer
+  is never renamed into a placeholder's name because the Drive now calls it a Doc or Sheet,
+  even an empty one (`__init__.py`, `.gitkeep`): it keeps its name and its content here, and
+  the folder's card says so. Its later edits are then not uploaded, which a server can bring about in other
   ways too; nothing of yours is replaced.
 - **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
   browser**, registers the two file types for your user (two small files in

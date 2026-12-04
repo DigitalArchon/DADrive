@@ -19,7 +19,8 @@ public sealed record DriveItem(string Id, string ParentId, string Name, bool IsF
 public sealed record TrashFailure(string Id, string Problem);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
-public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc);
+/// <param name="SaidGoneUtc">When the Drive answered, as it was read again, that it is not there (it stays held: see <see cref="ProtonAccount.HeldDriveItems.SaidGone"/>).</param>
+public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc, DateTime? SaidGoneUtc = null);
 
 /// <summary>The file a download from the Drive page is written to until it is complete and has its name.</summary>
 internal static class DownloadTemporary

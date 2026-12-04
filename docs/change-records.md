@@ -41,11 +41,14 @@ the server never sees, so they can tell their own changes from anyone else's.
   entries hold names in plain, and compress the better the more alike the names are; without
   the padding a file's length on the Drive gave that away. Anything but zeros after the
   content is refused. Format 1 (the compressed content as it is, written before the padding)
-  is still read. A file with a higher format number is one a newer DA Drive wrote, and is
-  said as "update DA Drive here", not as tampering. The number is read before anything
-  vouches for it, so a server can raise it on a genuine file: such a file checks out once the
-  number is put back, which a truly newer file does not, and is then said as altered. A
-  file already reported as altered stays reported until that file reads right again.
+  is still read. A file with a higher format number may be one a newer DA Drive wrote: it
+  is said as "update DA Drive here if another computer runs a newer one; if none does, it
+  was changed". The number is read before anything vouches for it, so a server can raise it
+  on a genuine file: such a file checks out once the number is put back, which a truly newer
+  file does not, and is then said as altered. A file under the name of a computer whose
+  files were read before that is not of this code's group at all (its first bytes changed,
+  or cut short) is said as altered too, not passed over as another code's. A file already
+  reported as altered stays reported until that file reads right again.
   A file of changes read while the file of all entries it follows is not in (it did not come)
   is not marked as read, and is read again at the next reading.
 - **Entry** (`RecordEntry`): item, parent and version as 128-bit truncated SHA-256 of their

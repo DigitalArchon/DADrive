@@ -546,7 +546,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (record.HeldItemsAccountId is { } account)
             {
                 var items = record.HeldDriveItems ?? [];
-                _heldItems = (account, [.. items.Select(h => new HeldDriveItem(h.Id, h.ParentId, h.Reason, h.SinceUtc))]);
+                _heldItems = (account, [.. items.Select(h => new HeldDriveItem(h.Id, h.ParentId, h.Reason, h.SinceUtc, h.SaidGoneUtc))]);
                 foreach (var held in items.Where(h => h.Location is not null))
                 {
                     _heldPlaces[held.Id] = (held.Location!, held.IsFolder ?? false);
@@ -671,8 +671,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 HeldItemsAccountId = _heldItems?.AccountId,
                 HeldDriveItems = _heldItems is { } held
                     ? [.. held.Items.Select(h => _heldPlaces.TryGetValue(h.Id, out var place)
-                        ? new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, place.Location, place.IsFolder)
-                        : new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc))]
+                        ? new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, place.Location, place.IsFolder, h.SaidGoneUtc)
+                        : new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, SaidGoneUtc: h.SaidGoneUtc))]
                     : [],
             };
         }

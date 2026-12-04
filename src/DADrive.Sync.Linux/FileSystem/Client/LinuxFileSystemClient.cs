@@ -315,11 +315,13 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         ThrowIfIdentityMismatch(stat.Id, info.Id);
         ThrowIfMetadataMismatch(stat, info);
 
-        // A file with content is not given a document's ending because the Drive now calls it one (the type is the
-        // server's word, unsigned): under that name its edits would be refused as a placeholder's are.
-        if (stat.Kind == NodeKind.File && DocumentPlaceholders.HasEnding(newName) && !DocumentPlaceholders.HasEnding(name) && !HoldsNoContent(parent, name, stat.Size))
+        // A file here is never given a document's ending because the Drive now calls it one (the type is the server's
+        // word, unsigned): under that name its edits would be refused as a placeholder's are. Whatever it holds: an
+        // empty file is often rightly so (__init__.py, .gitkeep), and no real document ever comes to this, since a
+        // document's placeholder arrives with its ending.
+        if (stat.Kind == NodeKind.File && DocumentPlaceholders.HasEnding(newName) && !DocumentPlaceholders.HasEnding(name))
         {
-            throw DADrive.Sync.Safety.Refusal.Of(DocumentPlaceholders.HoldsContentRefusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            throw DADrive.Sync.Safety.Refusal.Of(DocumentPlaceholders.BecomesDocumentRefusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
         }
 
         using var newParent = isRename ? null : OpenParent(destinationInfo, out _);
@@ -710,36 +712,6 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             _ = Libc.UnlinkAt(parent.Value, tempName, 0);
             file.Dispose();
             throw;
-        }
-    }
-
-    /// <summary>
-    /// Whether a file holds nothing of its own: it is empty, or holds the placeholder's line and nothing else. Its
-    /// content, not only its size: a file of the user's can be of the line's length.
-    /// </summary>
-    private static bool HoldsNoContent(SafeFd parent, string name, long size)
-    {
-        if (size == 0)
-        {
-            return true;
-        }
-
-        var note = System.Text.Encoding.UTF8.GetBytes(DocumentPlaceholders.Note);
-        if (size != note.Length)
-        {
-            return false;
-        }
-
-        try
-        {
-            using var file = new FdStream(LinuxFs.Open(parent.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW, "open"), writable: false, fileId: 0);
-            var content = new byte[note.Length + 1];
-
-            return file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false) == note.Length && content.AsSpan(0, note.Length).SequenceEqual(note);
-        }
-        catch (LinuxIoException)
-        {
-            return false;
         }
     }
 }

@@ -249,6 +249,36 @@ public sealed class ChangeRecordsFilesSyncTests : ChangeRecordsSyncBase
 
     [Fact]
     [Trait("Attack", "Records")]
+    public async Task A_known_computers_record_file_whose_header_was_changed_is_reported_not_passed_over_as_another_codes()
+    {
+        var (a, _, remote) = await FirstComputerAsync();
+        var code = DADriveCode.Parse(a.ShowCode())!;
+        var aFiles = await RecordFilesAsync(a);
+        var nameOfBase = aFiles.Single(f => f.Name.EndsWith(".base", StringComparison.Ordinal)).Name;
+        var computerA = Guid.ParseExact(nameOfBase[..32], "N");
+        var aBase = Server.Find(aFiles.Single(f => f.Name == nameOfBase).Id)!;
+        var (b, _) = await SecondComputerAsync(a, remote);
+        await using var __ = b;
+        await A.WaitUntilAsync(() => b.GetState().Records!.OtherComputers.Count == 1, "A's records read on B");
+        using var key = A.Proton.UnlockedAddressKey();
+        await a.DisposeAsync();
+
+        // One byte changed where the header says which code's group the file is of: it then looked like a file of
+        // another code's, and was passed over at every reading with nothing said.
+        var altered = RecordsFormat.Write(code, new RecordsFile(RecordsFileKind.Base, computerA, "A", 1_000, 1_000, []));
+        altered[8] ^= 1;
+        Assert.False(RecordsFormat.IsOfGroup(code, altered));
+        aBase.State = FakeDrive.LinkState.Trashed;
+        Server.Changed(aBase, FakeDrive.EventType.UpdateMetadata);
+        ServerCrypto.PlantFile(Server, aBase.ParentId!, nameOfBase, altered, key, FakeProton.Email);
+
+        await A.WaitUntilAsync(
+            () => b.GetState().Records!.Problem?.Contains("changed by something other than DA Drive", StringComparison.Ordinal) == true,
+            () => "the altered file reported; the records say: " + b.GetState().Records!.Problem);
+    }
+
+    [Fact]
+    [Trait("Attack", "Records")]
     public async Task A_record_file_that_does_not_check_out_stays_reported_whatever_else_reads_right_and_so_does_an_older_one_put_back()
     {
         var (a, aLocal, remote) = await FirstComputerAsync();

@@ -198,9 +198,35 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
 
         // The file here is not renamed into a placeholder's name, and keeps what it holds; the folder says why.
         await Drive.WaitUntilAsync(() => restarted.GetState().Folders.Single().NotSynced is not null, "the folder saying it");
-        Assert.Contains("the Drive now calls it a Proton Doc or Sheet, but it holds content here", restarted.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+        Assert.Contains("the Drive now calls it a Proton Doc or Sheet, which a file of yours never becomes", restarted.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
         Assert.Equal(["Accounts.ods"], Directory.GetFiles(local).Select(Path.GetFileName));
         Assert.Equal(content, await File.ReadAllBytesAsync(here, Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "D8")]
+    public async Task An_empty_file_of_the_users_that_the_server_then_calls_a_document_keeps_its_name_here()
+    {
+        // Rightly empty, and uploaded from here with its signed size of nought: a document's look, so the server's
+        // "it is a Proton Doc" got it renamed "__init__.py.protondoc", with nothing said, and what was written into it
+        // afterwards was refused upload.
+        await using var service = await Drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var here = Path.Combine(local, "__init__.py");
+        await File.WriteAllBytesAsync(here, [], Ct);
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "__init__.py") && service.GetState().Status == OverallStatus.UpToDate, "the empty file uploaded");
+        var file = Server.Find((await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "__init__.py").Id)!;
+
+        await service.DisposeAsync();
+        file.MediaType = DocType;
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await using var restarted = await Drive.StartServiceAsync(signIn: false);
+
+        await Drive.WaitUntilAsync(() => restarted.GetState().Folders.Single().NotSynced is not null, "the folder saying it");
+        Assert.Contains("the Drive now calls it a Proton Doc or Sheet, which a file of yours never becomes", restarted.GetState().Folders.Single().NotSynced, StringComparison.Ordinal);
+        Assert.Equal(["__init__.py"], Directory.GetFiles(local).Select(Path.GetFileName));
     }
 
     [Fact]

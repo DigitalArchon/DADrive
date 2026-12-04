@@ -24,7 +24,7 @@ public static class DocumentPlaceholders
     /// Said when the Drive calls a file a document that holds content here: what a file is called on the Drive is the
     /// server's word, and a file of the user's is not made to look like a placeholder on it.
     /// </summary>
-    public const string HoldsContentRefusal = "The Drive now calls this file a Proton Doc or Sheet, but it holds content here: it keeps its name on this computer and is left as it is";
+    public const string BecomesDocumentRefusal = "The Drive now calls this file a Proton Doc or Sheet, which a file of yours never becomes: it keeps its name on this computer and is left as it is";
 
     /// <summary>Whether a file name is one the engine gives a document's placeholder.</summary>
     public static bool HasEnding(string name) =>

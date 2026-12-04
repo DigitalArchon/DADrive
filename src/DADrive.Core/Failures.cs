@@ -26,7 +26,7 @@ internal static class Failures
         "Could not tell how much the removal would take away; it is tried again later",
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
         ProtonDocuments.TakesNoContentText,
-        DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.HoldsContentRefusal,
+        DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.BecomesDocumentRefusal,
         Backend.DiskRoom.NoRoomText,
 
         // Encrypted folders (the layer and the guard): what the user can do something about.

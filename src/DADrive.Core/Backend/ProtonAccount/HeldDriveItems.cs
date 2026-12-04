@@ -39,7 +39,7 @@ internal sealed class HeldDriveItems : IHeldItems
         }
     }
 
-    /// <summary>The item was read again and passed every check, or is gone: it is held no longer.</summary>
+    /// <summary>The item was read again and passed every check, or the change feed says it was removed: it is held no longer.</summary>
     public void Passed(string linkId)
     {
         lock (_lock)
@@ -48,6 +48,29 @@ internal sealed class HeldDriveItems : IHeldItems
             {
                 return;
             }
+        }
+
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Said after what is wrong with a held item, once the Drive has answered that it is not there.</summary>
+    internal const string SaidGoneNote = "When it was read again, the Drive said it is not there. It stays on this list until the Drive's own record of its removal comes.";
+
+    /// <summary>
+    /// The Drive answered, when the item was read again, that it is not there. It stays held, and says so: that
+    /// answer is the server's word alone, and taking the item off the list on it let a server switch the warning
+    /// off. The change feed's removal, which the engine takes in like any other change, is what clears it.
+    /// </summary>
+    public void SaidGone(string linkId)
+    {
+        lock (_lock)
+        {
+            if (!_items.TryGetValue(linkId, out var item) || item.SaidGoneUtc is not null)
+            {
+                return;
+            }
+
+            _items[linkId] = item with { SaidGoneUtc = DateTime.UtcNow };
         }
 
         Changed?.Invoke(this, EventArgs.Empty);

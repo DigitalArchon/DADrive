@@ -1052,6 +1052,35 @@ public sealed class HostileServerPlantedTests : HostileServerTestsBase
     }
 
     [Fact]
+    [Trait("Attack", "H20")]
+    public async Task H20_a_held_item_the_server_says_is_not_there_when_read_again_stays_listed_until_its_removal_comes()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var (fileId, _) = await UploadAsync(service, remote, "Plan.ods", blocks: 1);
+        await UploadAsync(service, remote, "Other.ods", blocks: 1);
+
+        using var serverKey = ServerCrypto.NewKey("server@proton.invalid");
+        var file = Server.Find(fileId)!;
+        file.NodePassphrase = ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("not the right passphrase"));
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await Drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Other.ods")), "the good file synced");
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the item held");
+
+        // The server answers "not found" when the item is read again, and sends no removal: the warning used to go.
+        Server.SaidGone.Add(fileId);
+        service.RecheckHeldItems();
+        await Drive.WaitUntilAsync(
+            () => service.GetState().HeldDriveItems?.SingleOrDefault(i => i.Id == fileId)?.Problem?.EndsWith(Backend.ProtonAccount.HeldDriveItems.SaidGoneNote, StringComparison.Ordinal) == true,
+            "the held item still listed, said to be gone");
+
+        // Its removal through the change feed takes it off the list.
+        Server.Changed(file, FakeDrive.EventType.Delete);
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems is null or { Count: 0 }, "the held list empty");
+    }
+
+    [Fact]
     [Trait("Attack", "R1")]
     public async Task R1_one_change_that_cannot_be_read_does_not_stop_the_change_feed()
     {

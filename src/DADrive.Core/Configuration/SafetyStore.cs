@@ -12,7 +12,7 @@ namespace DADrive.Core.Configuration;
 public sealed record DamagedFileRecord(int FolderId, long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc, long? SavedOverBy = null);
 
 /// <summary>An item on the Drive that could not be read or verified and is held, with where it is when that is known.</summary>
-public sealed record HeldItemRecord(string Id, string? ParentId, string Reason, DateTime SinceUtc, string? Location = null, bool? IsFolder = null);
+public sealed record HeldItemRecord(string Id, string? ParentId, string Reason, DateTime SinceUtc, string? Location = null, bool? IsFolder = null, DateTime? SaidGoneUtc = null);
 
 /// <summary>
 /// Everything DA Drive holds for the user's answer, kept so that a restart never lets it through: removals held by the

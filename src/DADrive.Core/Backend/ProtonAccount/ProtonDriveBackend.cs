@@ -166,7 +166,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// Has the held items read again, with every check, in case what held them has passed: the account's addresses and
     /// keys are listed afresh (a key made on another device since), then each item, as it is now, goes into the change
     /// feed as changed. One that passes leaves the list, and the engine takes it up as any change; one that does not
-    /// stays held. One no longer on the Drive leaves the list.
+    /// stays held. One the Drive says is not there stays too, saying so, until the feed's removal of it comes.
     /// </summary>
     public async Task RecheckHeldItemsAsync(CancellationToken cancellationToken)
     {
@@ -184,11 +184,12 @@ internal sealed class ProtonDriveBackend : IDriveBackend
             try
             {
                 // Read for its code: Proton says "not found" with an error status, which the client otherwise throws as
-                // an exception of its own, and an item gone from the Drive stayed on the list for good.
+                // an exception of its own. That is the server's word alone, and taking the item off the list on it let
+                // a server switch the warning off: it stays, said to be gone, until the feed's removal of it comes.
                 var response = await links.GetLinkAsync(ShareId, item.Id, cancellationToken).Safe().ConfigureAwait(false);
                 if (response.Code == ResponseCode.DoesNotExist)
                 {
-                    _api.HeldItems.Passed(item.Id);
+                    _api.HeldItems.SaidGone(item.Id);
 
                     continue;
                 }
