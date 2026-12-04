@@ -341,7 +341,9 @@ public sealed class FolderDownloadTests : IDisposable
         _drive.BeforeDownload = (id, ct) => id == stuck ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask;
         var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
 
-        var said = await Assert.ThrowsAsync<ServiceException>(() => Download(downloadStallLimit: TimeSpan.FromMilliseconds(200)).RunAsync(top, "Films", into, null, Ct));
+        // The limit is the same for the file that does come: long enough for it to arrive on a machine busy with
+        // every other test at once. (At a fifth of a second it was once counted as stuck too, on a lab machine.)
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download(downloadStallLimit: TimeSpan.FromSeconds(2)).RunAsync(top, "Films", into, null, Ct));
 
         Assert.StartsWith("1 file of 2 could not be downloaded: \"never comes.mkv\" (The Drive did not answer in time).", said.Message, StringComparison.Ordinal);
         Assert.Equal("a film", await File.ReadAllTextAsync(Path.Combine(into, "Films.part", "comes.mkv"), Ct));
