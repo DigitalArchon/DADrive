@@ -178,6 +178,30 @@ internal static class RecordsFormat
     public static bool IsOfGroup(DADriveCode code, ReadOnlySpan<byte> data) =>
         data.Length >= HeaderSize && data[..5].SequenceEqual(Magic) && data.Slice(7, 16).SequenceEqual(code.RecordsGroup.AsSpan(0, 16));
 
+    /// <summary>Whether the file checks out once its format number is set to one this version writes.</summary>
+    private static bool ChecksOutUnderAKnownFormat(DADriveCode code, ReadOnlySpan<byte> data)
+    {
+        var copy = data.ToArray();
+        var plaintext = new byte[copy.Length - HeaderSize - NonceSize - TagSize];
+        foreach (var known in (byte[])[FormatVersion, UnpaddedFormat])
+        {
+            copy[5] = known;
+            try
+            {
+                using var aes = new AesGcm(code.RecordsKey, TagSize);
+                aes.Decrypt(copy.AsSpan(HeaderSize, NonceSize), copy.AsSpan(HeaderSize + NonceSize, plaintext.Length), copy.AsSpan(copy.Length - TagSize), plaintext, copy.AsSpan(0, HeaderSize));
+                CryptographicOperations.ZeroMemory(plaintext);
+
+                return true;
+            }
+            catch (AuthenticationTagMismatchException)
+            {
+            }
+        }
+
+        return false;
+    }
+
     /// <exception cref="RecordsFileException">The file is not this group's, or does not check out.</exception>
     public static RecordsFile Read(DADriveCode code, ReadOnlySpan<byte> data)
     {
@@ -188,6 +212,15 @@ internal static class RecordsFormat
 
         if (data[5] is not (FormatVersion or UnpaddedFormat))
         {
+            // The format number is read before anything vouches for it, and a server can change it. A file of a format
+            // this version writes, with only its number raised, is not a newer file: put back to a number this
+            // version knows, it checks out, which a file of a truly newer format never does. Such a file is what
+            // tampering looks like, and is said as that, not as "update DA Drive".
+            if (data[5] > FormatVersion && IsOfGroup(code, data) && ChecksOutUnderAKnownFormat(code, data))
+            {
+                throw new RecordsFileException("A record file whose format number was changed");
+            }
+
             throw data[5] > FormatVersion ? new RecordsFormatNewerException() : new RecordsFileException("A record file of a format this version does not know");
         }
 

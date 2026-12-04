@@ -13,7 +13,7 @@ namespace DADrive.Core.Tests;
 /// </summary>
 public abstract class ChangeRecordsSyncBase : IDisposable
 {
-    private static readonly Sync.RecordsTimings Quick = new()
+    private protected static readonly Sync.RecordsTimings Quick = new()
     {
         WriteDelay = TimeSpan.FromMilliseconds(200),
         ReadDelay = TimeSpan.FromMilliseconds(100),
@@ -23,9 +23,12 @@ public abstract class ChangeRecordsSyncBase : IDisposable
 
     private protected ChangeRecordsSyncBase()
     {
-        A = new ProtonDriveHarness { Records = Quick };
-        B = new ProtonDriveHarness(A.Proton) { Records = Quick };
+        A = new ProtonDriveHarness { Records = Timings };
+        B = new ProtonDriveHarness(A.Proton) { Records = Timings };
     }
+
+    /// <summary>The records' timings for both computers; a class of tests may want its own.</summary>
+    private protected virtual Sync.RecordsTimings Timings => Quick;
 
     private protected static CancellationToken Ct => TestContext.Current.CancellationToken;
 

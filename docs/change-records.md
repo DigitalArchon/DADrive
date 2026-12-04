@@ -41,7 +41,13 @@ the server never sees, so they can tell their own changes from anyone else's.
   entries hold names in plain, and compress the better the more alike the names are; without
   the padding a file's length on the Drive gave that away. Anything but zeros after the
   content is refused. Format 1 (the compressed content as it is, written before the padding)
-  is still read.
+  is still read. A file with a higher format number is one a newer DA Drive wrote, and is
+  said as "update DA Drive here", not as tampering. The number is read before anything
+  vouches for it, so a server can raise it on a genuine file: such a file checks out once the
+  number is put back, which a truly newer file does not, and is then said as altered. A
+  file already reported as altered stays reported until that file reads right again.
+  A file of changes read while the file of all entries it follows is not in (it did not come)
+  is not marked as read, and is read again at the next reading.
 - **Entry** (`RecordEntry`): item, parent and version as 128-bit truncated SHA-256 of their
   Drive IDs (only equality is asked of them); name; folder or file; removed; SHA-256 of the
   content (when known); change count; time recorded (informational only).
@@ -121,7 +127,10 @@ A removal's entry cannot be kept for ever, and dropping it must not bring an old
   every five minutes and at start until then. It is given up only after it was put before
   the engine twelve times and an hour has passed since the first: a go in which the Drive
   could not be asked about the item is not counted, so an hour offline, a fetch that fails,
-  or a stop before the next poll does not lose it. A change made on this computer's own Drive
+  or a stop before the next poll does not lose it. One go at passing on has two minutes and
+  asks the Drive about each item in turn; a list too long for that is passed on over several
+  goes, each beginning with the items not yet tried and following the one before at once, and
+  only one go runs at a time, however many were asked for. A change made on this computer's own Drive
   page that the change feed told of before it was recorded (and that was held for that
   moment) is put on the same list when it is recorded.
 - **A newly held change** has the other computers' records read again some seconds later (twice

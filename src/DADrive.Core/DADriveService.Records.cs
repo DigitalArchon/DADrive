@@ -1117,7 +1117,18 @@ public sealed partial class DADriveService
                 var result = records.Received(parsed);
                 lock (_lock)
                 {
-                    _recordsRead[file.Name] = version;
+                    // One that waits for its file of all entries is not marked as read: read again next time, when
+                    // that file may be in. (Marked, it was passed over until that computer wrote anew, and its latest
+                    // changes stayed held with nothing said.)
+                    if (result == ReceivedFile.Waiting)
+                    {
+                        _recordsRead.Remove(file.Name);
+                    }
+                    else
+                    {
+                        _recordsRead[file.Name] = version;
+                    }
+
                     _recordsAltered.Remove(file.Name);
                     _recordsNewer.Remove(file.Name);
                     if (result == ReceivedFile.Older)
@@ -1143,8 +1154,9 @@ public sealed partial class DADriveService
                 _logger.LogWarning("A record file on the Drive is in a newer format than this version reads");
                 lock (_lock)
                 {
+                    // A file reported as altered stays so: only that file reading right takes the warning away, and a
+                    // format number is not something a server cannot set.
                     _recordsNewer.Add(file.Name);
-                    _recordsAltered.Remove(file.Name);
                     _recordsRead[file.Name] = version;
                 }
             }
@@ -1216,7 +1228,99 @@ public sealed partial class DADriveService
     /// </summary>
     private async Task ReleasePendingAsync(ChangeRecords records, CancellationToken cancellationToken)
     {
-        var pending = records.PendingReleases;
+        // One go at a time. A go asked for while one is under way is made right after it, once, however often it was
+        // asked for: each item recorded after a move of many asked for its own go over the whole list, all at once.
+        lock (_releaseGate)
+        {
+            if (_releasing)
+            {
+                _releaseWantedAgain = true;
+
+                return;
+            }
+
+            _releasing = true;
+        }
+
+        // The caller waits for this one go. What follows (a list too long for one go, a go asked for meanwhile) goes
+        // on without it: a request of the user's is not kept waiting for go after go.
+        bool again;
+        try
+        {
+            again = await ReleaseOnceAsync(records, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            EndReleasing();
+            throw;
+        }
+
+        if (!GoesOn(again))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (GoesOn(await ReleaseOnceAsync(records, _stopping.Token).ConfigureAwait(false)))
+                {
+                }
+            }
+            catch (Exception ex)
+            {
+                // Stopping, or the Drive could not be asked: what is left is passed on at the next regular go.
+                EndReleasing();
+                if (ex is not OperationCanceledException)
+                {
+                    _logger.LogInformation("Held changes could not all be passed on: {ExceptionType}", ex.GetType().Name);
+                }
+            }
+        });
+
+        bool GoesOn(bool moreToTry)
+        {
+            lock (_releaseGate)
+            {
+                if ((moreToTry || _releaseWantedAgain) && records == _records)
+                {
+                    _releaseWantedAgain = false;
+
+                    return true;
+                }
+
+                _releasing = false;
+                _releaseWantedAgain = false;
+
+                return false;
+            }
+        }
+
+        void EndReleasing()
+        {
+            lock (_releaseGate)
+            {
+                _releasing = false;
+                _releaseWantedAgain = false;
+            }
+        }
+    }
+
+    private readonly Lock _releaseGate = new();
+    private bool _releasing;
+    private bool _releaseWantedAgain;
+
+    /// <returns>Whether this go passed something on and its time ended before it had got to every item: the next go follows at once.</returns>
+    private async Task<bool> ReleaseOnceAsync(ChangeRecords records, CancellationToken cancellationToken)
+    {
+        // Those tried least first: where a go ends before the end of a long list, the next begins with what it left.
+        IReadOnlyList<(string Id, bool Removed)> pending;
+        lock (_lock)
+        {
+            pending = [.. records.PendingReleases.OrderBy(item => _releaseAttempts.TryGetValue(item.Id, out var tried) ? tried.Answered : 0)];
+        }
+
         var passedOn = await ReleaseAsync(pending, cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
@@ -1236,6 +1340,8 @@ public sealed partial class DADriveService
                     _releaseAttempts.Remove(id);
                 }
             }
+
+            return passedOn.Count > 0 && pending.Any(item => !_releaseAttempts.ContainsKey(item.Id));
         }
     }
 
@@ -1250,8 +1356,9 @@ public sealed partial class DADriveService
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(RecordsTransferLimit);
+            limit.CancelAfter(RecordsTiming.ReleaseLimit);
             var passedOn = await backend.ReleaseAsync(items, limit.Token).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             SyncNow();
 
             return passedOn;

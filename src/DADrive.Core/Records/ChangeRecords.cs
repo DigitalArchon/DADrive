@@ -47,6 +47,12 @@ internal enum ReceivedFile
 
     /// <summary>Older than one already read from that computer: an earlier file put back. Never used.</summary>
     Older,
+
+    /// <summary>
+    /// A file of changes on top of a file of all entries that has not been read (it could not be fetched, or the
+    /// computer was between writing the two): not used yet, and to be read again once that file is in.
+    /// </summary>
+    Waiting,
 }
 
 internal enum HeldChangeKind
@@ -917,9 +923,14 @@ internal sealed class ChangeRecords
 
                 // A file of changes counts only on top of the file of all entries it follows. One on top of another (the
                 // computer was between writing the two, or its file of all entries was not read) is left for next time.
-                if (file.Sequence <= other.RecentSequence || file.BaseSequence != other.BaseSequence)
+                if (file.Sequence <= other.RecentSequence)
                 {
                     return ReceivedFile.Nothing;
+                }
+
+                if (file.BaseSequence != other.BaseSequence)
+                {
+                    return ReceivedFile.Waiting;
                 }
 
                 other.RecentSequence = file.Sequence;

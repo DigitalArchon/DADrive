@@ -89,3 +89,35 @@ public sealed class ChangeRecordsPassedOnTests : ChangeRecordsSyncBase
         Assert.Equal("scan 0", await File.ReadAllTextAsync(Path.Combine(local, "scan 00.pdf"), Ct));
     }
 }
+
+/// <summary>A list of accepted changes too long to be passed on in one go.</summary>
+public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
+{
+    // One go at passing changes on has a second, and the Drive takes a third of one to answer for each item.
+    private protected override Sync.RecordsTimings Timings => Quick with { ReleaseLimit = TimeSpan.FromSeconds(1), ReReadInterval = TimeSpan.FromSeconds(1) };
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_list_of_accepted_changes_too_long_for_one_go_is_passed_on_over_several()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+
+        // Twelve files made in the web app: none recorded by a DA Drive, all held.
+        using var key = A.Proton.UnlockedAddressKey();
+        var planted = Enumerable.Range(0, 12)
+            .Select(i => ServerCrypto.PlantFile(Server, remote, $"scan {i:00}.pdf", Encoding.UTF8.GetBytes($"scan {i}"), key, FakeProton.Email))
+            .ToList();
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 12, "all twelve held");
+        var links = planted.Select(p => "/links/" + p.Id).ToList();
+        A.Proton.DelayFor = path => links.Any(link => path.EndsWith(link, StringComparison.Ordinal)) ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
+
+        // All accepted at once. A go gets to three of them before its time is up. (What it had fetched was thrown away
+        // with the go, the next began at the first again, and none of the twelve ever arrived.)
+        Assert.Equal(12, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
+        await A.WaitUntilAsync(
+            () => Directory.EnumerateFiles(local, "scan *").Count() == 12,
+            () => "all twelve on this computer; there are: " + string.Join(", ", Directory.EnumerateFiles(local, "scan *").Select(Path.GetFileName).Order()));
+        Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
+    }
+}

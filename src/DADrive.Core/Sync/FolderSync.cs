@@ -117,6 +117,9 @@ public sealed record RecordsTimings
 
     /// <summary>How often the other computers' records are read while a change is held (a write they made may have been missed).</summary>
     public TimeSpan ReReadInterval { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long one go at passing accepted changes on to the engines may take; what it has not got to waits for the next.</summary>
+    public TimeSpan ReleaseLimit { get; init; } = TimeSpan.FromMinutes(2);
 }
 
 /// <summary>

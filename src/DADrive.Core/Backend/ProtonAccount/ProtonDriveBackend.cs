@@ -299,7 +299,14 @@ internal sealed class ProtonDriveBackend : IDriveBackend
                     var response = await links.GetLinkAsync(ShareId, id, cancellationToken).ConfigureAwait(false);
                     link = response.Code == ResponseCode.DoesNotExist ? null : response.Link;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (OperationCanceledException)
+                {
+                    // The time for this go is up (or the service is stopping): what was fetched so far is passed on
+                    // all the same, and the rest waits for the next go. Thrown away whole, a list too long for one
+                    // go was fetched from its start again every time and never reached an engine.
+                    break;
+                }
+                catch (Exception ex)
                 {
                     // Taken up when the item next changes, or at the next listing of its folder.
                     _logger.LogInformation("An item could not be fetched to be passed on: {ExceptionType}", ex.GetType().Name);

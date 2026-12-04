@@ -184,11 +184,12 @@ public sealed class ChangeRecordsTests
         Assert.Equal(ReceivedFile.Older, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 6, 5, [v1])));
         Assert.Equal(ReceivedFile.Older, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 4, 4, [v1])));
 
-        // Nothing to take, and nothing wrong: the same files again (read at every start), and a file of changes on top
-        // of a file of all entries not read (the computer was between writing its two files).
+        // Nothing to take, and nothing wrong: the same files again (read at every start). A file of changes on top of
+        // a file of all entries not read (the computer was between writing its two files, or that file did not come)
+        // waits: it is to be read again, not passed over as read.
         Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 7, 5, [v2])));
         Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 5, 5, [v1])));
-        Assert.Equal(ReceivedFile.Nothing, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 9, 8, [v1])));
+        Assert.Equal(ReceivedFile.Waiting, records.Received(new RecordsFile(RecordsFileKind.Recent, computer, "desktop", 9, 8, [v1])));
 
         // A new file of all entries, read while that computer's file of changes is still the one from before it.
         Assert.Equal(ReceivedFile.Taken, records.Received(new RecordsFile(RecordsFileKind.Base, computer, "desktop", 10, 10, [v2])));
@@ -248,10 +249,21 @@ public sealed class ChangeRecordsTests
         var data = RecordsFormat.Write(code, file);
         Assert.NotNull(RecordsFormat.Read(code, data));
 
-        // Written by a newer DA Drive: said as that ("update DA Drive here"), not as tampering.
+        // Written by a newer DA Drive: said as that ("update DA Drive here"), not as tampering. (A file this version
+        // cannot check under any format it knows; its body here stands for one written another way.)
         var newer = (byte[])data.Clone();
         newer[5] = (byte)(data[5] + 1);
+        newer[^20] ^= 1;
         Assert.Throws<RecordsFormatNewerException>(() => RecordsFormat.Read(code, newer));
+
+        // A file of this version's own format with only its format number raised (the number is read before anything
+        // vouches for it, and a server can set it): that is an altered file, and is said as one. It was taken for a
+        // newer one, which also took away the warning that the file had been altered before.
+        var renumbered = (byte[])data.Clone();
+        renumbered[5] = (byte)(data[5] + 1);
+        var said = Assert.ThrowsAny<RecordsFileException>(() => RecordsFormat.Read(code, renumbered));
+        Assert.IsNotType<RecordsFormatNewerException>(said);
+        Assert.Contains("format number was changed", said.Message, StringComparison.Ordinal);
 
         // Anything else that does not check out is what it was: not used, and said as altered.
         var altered = (byte[])data.Clone();
