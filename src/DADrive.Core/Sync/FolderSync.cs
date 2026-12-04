@@ -765,7 +765,7 @@ public sealed class FolderSync : IAsyncDisposable
     /// asked). Null when the engine is not running, does not know the folder (it is not synced yet), or the folder
     /// cannot be looked at. Off the caller's thread: the folder may be on a disk that is slow to answer.
     /// </summary>
-    public Task<IReadOnlyList<ItemSyncState>?> ItemStatesAsync(string folderPath, CancellationToken cancellationToken) => Task.Run(
+    public Task<IReadOnlyList<ItemSyncState>?> ItemStatesAsync(string folderPath, int most, CancellationToken cancellationToken) => Task.Run(
         async () =>
         {
             if (_agent is not { } agent)
@@ -793,7 +793,15 @@ public sealed class FolderSync : IAsyncDisposable
                 return null;
             }
 
-            return await agent.GetItemStatesOrDefaultAsync((LocalVolumeId, id), cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await agent.GetItemStatesOrDefaultAsync((LocalVolumeId, id), most, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+            {
+                // The engine is stopping (a pause, a quit): nothing to say, as when it is not running.
+                return null;
+            }
         },
         cancellationToken);
 

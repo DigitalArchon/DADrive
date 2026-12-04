@@ -38,7 +38,7 @@ index 0000000..add619e
 +/// <param name="Synced">Whether it is as the engine last synced it, with no change found on it or below it still to be read.</param>
 +public sealed record AdapterItemState<TId>(TId Id, string Name, bool IsDirectory, bool Synced);
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
-index ca27cbf..586268b 100644
+index ca27cbf..8bf3e21 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/GenericAdapter.cs
 @@ -37,6 +37,12 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
@@ -72,14 +72,15 @@ index ca27cbf..586268b 100644
  
          var updateDetection = new UpdateDetection<TId, TAltId>(
              stateBasedUpdateDetection,
-@@ -553,6 +563,128 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
+@@ -553,6 +563,143 @@ public sealed class GenericAdapter<TId, TAltId> : ISyncAdapter<TId>, IManagedAda
          return SyncScheduler.Schedule(() => _adapterTreeRepository.NodeByAltId(altId)?.Id, cancellationToken);
      }
  
 +    /// <summary>
-+    /// DA Drive: the items in a folder as this adapter knows them, read on its scheduler between two of its steps;
-+    /// null if it does not know the folder. Each item says whether it is as the engine last synced it, with no change
-+    /// found on it, or below it, that is still to be read. Nothing is changed by it.
++    /// DA Drive: the items in a folder as this adapter knows them, up to <paramref name="most"/>, read on its
++    /// scheduler between two of its steps; null if it does not know the folder. Each item says whether it is as the
++    /// engine last synced it, with no change found on it, or below it, that is still to be read. Nothing is changed
++    /// by it. It stops when <paramref name="cancellationToken"/> fires, begun or not: its caller waits only so long.
 +    /// </summary>
 +    /// <remarks>
 +    /// By the engine's own rule for a branch it is not sure of (<c>IsBranchDirty</c>): nothing in a folder is synced
@@ -88,7 +89,7 @@ index ca27cbf..586268b 100644
 +    /// have missed changes): the flags each item has are then of the engine's last run. Nor while a change reported in
 +    /// the folder or below it waits to be taken into the tree (see <see cref="HasChangeNotTakenInAtOrBelow"/>).
 +    /// </remarks>
-+    public Task<IReadOnlyList<AdapterItemState<TId>>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<TAltId> folderAltId, CancellationToken cancellationToken)
++    public Task<IReadOnlyList<AdapterItemState<TId>>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<TAltId> folderAltId, int most, CancellationToken cancellationToken)
 +    {
 +        return SyncScheduler.Schedule<IReadOnlyList<AdapterItemState<TId>>?>(
 +            () =>
@@ -103,13 +104,27 @@ index ca27cbf..586268b 100644
 +                    || IsAtOrBelowAFolderToReadAgain(folder)
 +                    || HasChangeNotTakenInAtOrBelow(folder);
 +
-+                return _adapterTreeRepository.Children(folder)
-+                    .Select(item => new AdapterItemState<TId>(
++                var states = new List<AdapterItemState<TId>>();
++                foreach (var item in _adapterTreeRepository.Children(folder))
++                {
++                    if (states.Count >= most)
++                    {
++                        break;
++                    }
++
++                    if (states.Count % 256 == 0)
++                    {
++                        cancellationToken.ThrowIfCancellationRequested();
++                    }
++
++                    states.Add(new AdapterItemState<TId>(
 +                        item.Id,
 +                        item.Name,
 +                        item.Type == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory,
-+                        !uncertain && item.Status.HasFlag(AdapterNodeStatus.Synced) && (item.Status & AdapterNodeStatus.DirtyMask) == AdapterNodeStatus.None))
-+                    .ToList();
++                        !uncertain && item.Status.HasFlag(AdapterNodeStatus.Synced) && (item.Status & AdapterNodeStatus.DirtyMask) == AdapterNodeStatus.None));
++                }
++
++                return states;
 +            },
 +            cancellationToken);
 +    }
@@ -253,21 +268,22 @@ index 0000000..7f8d472
 +/// </param>
 +public sealed record ItemSyncState(string Name, bool IsDirectory, bool Synced);
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
-index 204c976..b6797c1 100644
+index 204c976..71b9b92 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Agent/SyncAgent.cs
-@@ -313,6 +313,36 @@ internal class SyncAgent : IDisposable
+@@ -313,6 +313,37 @@ internal class SyncAgent : IDisposable
          }
      }
  
 +    /// <summary>
-+    /// DA Drive: the items of a local folder as the engine has them: for each, whether it is synced, with nothing about
-+    /// it, or below it, still to be synced on either side. Null if the folder is not known. Read on the local adapter's
-+    /// scheduler and then on the engine's, each between two of its steps; nothing is changed by it.
++    /// DA Drive: the items of a local folder as the engine has them, up to <paramref name="most"/>: for each, whether
++    /// it is synced, with nothing about it, or below it, still to be synced on either side. Null if the folder is not
++    /// known. Read on the local adapter's scheduler and then on the engine's, each between two of its steps; nothing
++    /// is changed by it, and it stops when <paramref name="cancellationToken"/> fires.
 +    /// </summary>
-+    public async Task<IReadOnlyList<ItemSyncState>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<long> folderAltId, CancellationToken cancellationToken)
++    public async Task<IReadOnlyList<ItemSyncState>?> GetItemStatesOrDefaultAsync(LooseCompoundAltIdentity<long> folderAltId, int most, CancellationToken cancellationToken)
 +    {
-+        var items = await _localAdapter.GetItemStatesOrDefaultAsync(folderAltId, cancellationToken).ConfigureAwait(false);
++        var items = await _localAdapter.GetItemStatesOrDefaultAsync(folderAltId, most, cancellationToken).ConfigureAwait(false);
 +        if (items is null)
 +        {
 +            return null;
@@ -294,10 +310,10 @@ index 204c976..b6797c1 100644
      public Task<int> CountChangesToSyncAsync(int most, CancellationToken cancellationToken)
      {
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
-index 79f5ebe..498b269 100644
+index 79f5ebe..91f990c 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/SyncEngine.cs
-@@ -293,6 +293,33 @@ public class SyncEngine<TId> : IInitializable, IExecutionStatisticsProvider
+@@ -293,6 +293,38 @@ public class SyncEngine<TId> : IInitializable, IExecutionStatisticsProvider
              cancellationToken);
      }
  
@@ -305,7 +321,7 @@ index 79f5ebe..498b269 100644
 +    /// DA Drive: for each item of one side, whether the engine has synced it (it is in the synced tree) and whether a
 +    /// change found to it, or to anything below it, on either side, is still to be synced (it is in either tree of
 +    /// detected updates, which is what the engine goes by itself). On the engine's scheduler between two of its steps;
-+    /// nothing is changed by it.
++    /// nothing is changed by it, and it stops when <paramref name="cancellationToken"/> fires.
 +    /// </summary>
 +    public Task<(bool Synced, bool Pending)[]> GetSyncStatesAsync(Replica replica, IReadOnlyList<TId> ids, CancellationToken cancellationToken)
 +    {
@@ -317,6 +333,11 @@ index 79f5ebe..498b269 100644
 +                var states = new (bool Synced, bool Pending)[ids.Count];
 +                for (var i = 0; i < ids.Count; i++)
 +                {
++                    if (i % 256 == 0)
++                    {
++                        cancellationToken.ThrowIfCancellationRequested();
++                    }
++
 +                    var synced = SyncedTree.NodeByOwnIdOrDefault(ids[i], replica);
 +                    var pending = own.NodeByIdOrDefault(ids[i]) is not null
 +                        || (synced is not null && other.NodeByIdOrDefault(synced.Model.OtherId(replica)) is not null);

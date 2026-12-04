@@ -466,7 +466,8 @@ Drive menu in Nemo**, marks each item of your sync folders, and of the folder th
 An item with no mark is one DA Drive has said nothing about yet, or DA Drive is not running.
 Right after DA Drive starts, it looks through each sync folder for what changed while it was
 not running: until it has, nothing in the folder is marked, and then the items are marked
-syncing until it has read each folder again.
+syncing until it has read each folder again. In a folder of more than 10,000 items, the first
+10,000 your disk lists are marked.
 Right-click an item and choose **DA Drive**: **Show in DA Drive** opens the Drive page at it,
 and **Why is it marked so?** says why it is not synced, or what the problem is.
 

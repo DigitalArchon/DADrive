@@ -620,13 +620,17 @@ public sealed record ItemStateInfo(ItemState State, string? Why = null);
 /// <summary>The items of one folder.</summary>
 /// <param name="Folder">The folder, as asked.</param>
 /// <param name="Items">
-/// By name. An item the service can say nothing certain of (the engine has not seen it yet, the folder is paused or
-/// still being compared) is left out: it gets no mark, never "synced".
+/// By name, the first 10,000 the disk gives. An item the service can say nothing certain of (the engine has not seen it
+/// yet, its sync folder is starting or still being compared, the engine is reading it again) is left out: it gets no
+/// mark, never "synced". In a paused sync folder every item is "not synced".
 /// </param>
 public sealed record ItemStatesInfo(string Folder, IReadOnlyDictionary<string, ItemStateInfo> Items);
 
 /// <summary>A sync folder, for a file manager's extension.</summary>
-/// <param name="State">The folder as a whole; null where nothing certain can be said (paused, starting, missing).</param>
+/// <param name="State">
+/// The folder as a whole: "not synced" while paused, a problem while missing or failed; null where nothing certain can
+/// be said (starting, still compared).
+/// </param>
 public sealed record SyncRootInfo(int Id, string LocalPath, string Name, bool Encrypted, ItemState? State);
 
 /// <summary>The event that tells a file manager's extension what to ask again (<see cref="Protocol.ItemsEvent"/>).</summary>

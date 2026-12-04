@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
 using DADrive.Core.Configuration;
 using DADrive.Ipc;
 using DADrive.Sync.Linux.FileSystem;
@@ -23,6 +24,23 @@ public sealed partial class DADriveService
 
     /// <summary>Beyond this many folders changed at once, their sync folders are told as a whole.</summary>
     private const int ItemsChangedFoldersAtMost = 2000;
+
+    /// <summary>How long a folder's answer is kept for whoever asks next: several windows, or one asking again at once.</summary>
+    private static readonly TimeSpan ItemQueryKeptFor = ItemsChangedEvery;
+
+    private readonly Lock _itemQueriesLock = new();
+
+    /// <summary>Each folder's query, under way or just answered, shared by all who ask for that folder: when it began, and it.</summary>
+    private readonly Dictionary<string, (long StartedAt, Task<ItemQuery> Query)> _itemQueries = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// For each sync folder, a query whose look at the disk did not come back within its limit: until it has, nothing
+    /// more is asked of that folder's disk. Each ask would leave another thread stuck on a mount that no longer answers.
+    /// </summary>
+    private readonly Dictionary<int, Task> _itemQueriesStuck = [];
+
+    /// <summary>What a folder holds on the disk, and what the engine has of it (null where it has nothing to say).</summary>
+    private sealed record ItemQuery(IReadOnlyList<FolderEntries.Entry> Entries, IReadOnlyList<Proton.Drive.Sdk.Sync.Agent.ItemSyncState>? Known);
 
     private readonly Lock _itemsChangedLock = new();
     private readonly HashSet<string> _itemsChangedFolders = new(StringComparer.Ordinal);
@@ -68,6 +86,7 @@ public sealed partial class DADriveService
         Sync.FolderSync? engine;
         SyncFolder? folder;
         List<SyncFolder>? rootsIn;
+        var paused = false;
         lock (_lock)
         {
             folder = _folders.Folders.FirstOrDefault(f => IsAtOrBelow(full, f.LocalPath));
@@ -82,7 +101,9 @@ public sealed partial class DADriveService
 
                 // Only while the engine syncs it: paused, starting or still compared, nothing in it is certain; nor while
                 // its watcher looks through the whole folder (at every start), with the engine's records of its last run.
-                engine = FolderStatusOf(folder) is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete
+                var status = FolderStatusOf(folder);
+                paused = status == FolderStatus.Paused;
+                engine = status is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete
                     ? _engines.GetValueOrDefault(folder.Id)
                     : null;
                 if (engine is { IsScanning: true })
@@ -108,25 +129,23 @@ public sealed partial class DADriveService
             return new ItemStatesInfo(folderPath, items);
         }
 
-        if (engine is null || folder is null)
+        if (folder is null || (engine is null && !paused))
         {
             return new ItemStatesInfo(folderPath, items);
         }
 
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(ItemStatesLimit);
-        var syncRoot = folder.LocalPath;
-        IReadOnlyList<FolderEntries.Entry> entries;
-        IReadOnlyList<Proton.Drive.Sdk.Sync.Agent.ItemSyncState>? known;
+        ItemQuery answer;
         try
         {
-            // Both within the limit, and left to finish on their own past it: the folder may be on a share that has gone.
-            var listing = Task.Run(() => FolderEntries.List(syncRoot, full, ItemStatesAtMost), CancellationToken.None);
-            var asking = engine.ItemStatesAsync(full, limit.Token);
-            entries = await listing.WaitAsync(limit.Token).ConfigureAwait(false);
-            known = await asking.WaitAsync(limit.Token).ConfigureAwait(false);
+            if (QueryItems(folder, engine, full) is not { } query)
+            {
+                // The last look at this folder's disk has not come back: nothing is asked of it until it has.
+                return new ItemStatesInfo(folderPath, items);
+            }
+
+            answer = await query.WaitAsync(ItemStatesLimit, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
             // Not in time: nothing said.
             return new ItemStatesInfo(folderPath, items);
@@ -136,7 +155,30 @@ public sealed partial class DADriveService
             return new ItemStatesInfo(folderPath, items);
         }
 
-        var synced = known?.ToDictionary(k => k.Name, k => k.Synced, StringComparer.Ordinal) ?? [];
+        var entries = answer.Entries;
+        if (paused)
+        {
+            // Nothing in it is synced while its sync folder is paused: what is left out says why, and the rest says that.
+            foreach (var entry in entries)
+            {
+                items[entry.Name] = LeftOutState(entry) ?? new ItemStateInfo(ItemState.NotSynced, "Not synced: its sync folder is paused.");
+            }
+
+            return new ItemStatesInfo(folderPath, items);
+        }
+
+        // Two items of one name: the engine keeps a removed one beside a new one while their folder is still to be
+        // read (a save by rename during a scan). Not synced, rather than an error and no marks at all.
+        var synced = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var item in answer.Known ?? [])
+        {
+            if (!synced.TryAdd(item.Name, item.Synced))
+            {
+                synced[item.Name] = false;
+            }
+        }
+
+        var syncRoot = folder.LocalPath;
         var relative = Path.GetRelativePath(syncRoot, full);
         relative = relative == "." ? string.Empty : relative;
         lock (_lock)
@@ -178,11 +220,13 @@ public sealed partial class DADriveService
             folders = [.. _folders.Folders];
         }
 
-        SyncFolder? folder;
+        // By its text first, which asks nothing of the disk (it may be a share that has gone); then, for a path that
+        // reaches a sync folder another way (through a link), by what its folders are.
+        var folder = folders.FirstOrDefault(f => IsAtOrBelow(full, f.LocalPath));
         try
         {
             // Climbed from a folder: the item's own, or the one it is in.
-            folder = await Task.Run(() => (Directory.Exists(full) ? full : Path.GetDirectoryName(full)) is { } start ? folders.FirstOrDefault(f => IsInsideByIdentity(start, f.LocalPath)) : null, CancellationToken.None)
+            folder ??= await Task.Run(() => (Directory.Exists(full) ? full : Path.GetDirectoryName(full)) is { } start ? folders.FirstOrDefault(f => IsInsideByIdentity(start, f.LocalPath)) : null, CancellationToken.None)
                 .WaitAsync(PathLookupLimit, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -237,16 +281,9 @@ public sealed partial class DADriveService
     /// </summary>
     private ItemStateInfo? StateOf(int folderId, string syncRoot, string path, FolderEntries.Entry entry, Dictionary<string, bool> synced, HashSet<string> heldNames)
     {
-        if (entry.LeftOut is not FolderEntries.LeftOut.None)
+        if (LeftOutState(entry) is { } leftOut)
         {
-            return new ItemStateInfo(ItemState.NotSynced, entry.LeftOut switch
-            {
-                FolderEntries.LeftOut.Link => "Not synced: it is a link or a special file, which DA Drive leaves out.",
-                FolderEntries.LeftOut.Elsewhere => "Not synced: it is another disk, network share or btrfs subvolume, which DA Drive leaves out.",
-                FolderEntries.LeftOut.Unreadable => "Not synced: this folder cannot be read.",
-                FolderEntries.LeftOut.Temporary => "Not synced: its name is a temporary file's, which Proton's sync engine leaves out.",
-                _ => "Not synced: the desktop Trash is left out.",
-            });
+            return leftOut;
         }
 
         var full = Path.Combine(syncRoot, path);
@@ -278,6 +315,94 @@ public sealed partial class DADriveService
         }
 
         return synced.TryGetValue(entry.Name, out var isSynced) ? new ItemStateInfo(isSynced ? ItemState.Synced : ItemState.Syncing) : null;
+    }
+
+    /// <summary>The mark of an item sync leaves out on purpose, with why; null for one it does not.</summary>
+    private static ItemStateInfo? LeftOutState(FolderEntries.Entry entry) => entry.LeftOut is FolderEntries.LeftOut.None ? null
+        : new ItemStateInfo(ItemState.NotSynced, entry.LeftOut switch
+        {
+            FolderEntries.LeftOut.Link => "Not synced: it is a link or a special file, which DA Drive leaves out.",
+            FolderEntries.LeftOut.Elsewhere => "Not synced: it is another disk, network share or btrfs subvolume, which DA Drive leaves out.",
+            FolderEntries.LeftOut.Unreadable => "Not synced: this folder cannot be read.",
+            FolderEntries.LeftOut.Temporary => "Not synced: its name is a temporary file's, which Proton's sync engine leaves out.",
+            _ => "Not synced: the desktop Trash is left out.",
+        });
+
+    /// <summary>
+    /// The query of a folder's items: one under way, or answered a moment ago, is shared; otherwise one is begun. Null
+    /// while an earlier look at the sync folder's disk has not come back.
+    /// </summary>
+    /// <param name="engine">Null for a paused sync folder: only the disk is looked at.</param>
+    private Task<ItemQuery>? QueryItems(SyncFolder folder, Sync.FolderSync? engine, string full)
+    {
+        lock (_itemQueriesLock)
+        {
+            if (_itemQueriesStuck.TryGetValue(folder.Id, out var stuck))
+            {
+                if (!stuck.IsCompleted)
+                {
+                    return null;
+                }
+
+                _itemQueriesStuck.Remove(folder.Id);
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            var key = (engine is null ? "disk:" : "engine:") + full;
+            if (_itemQueries.TryGetValue(key, out var known) && (!known.Query.IsCompleted || Stopwatch.GetElapsedTime(known.StartedAt, now) < ItemQueryKeptFor))
+            {
+                return known.Query;
+            }
+
+            // Only what is under way, or was answered a moment ago, is kept.
+            foreach (var old in _itemQueries.Where(q => q.Value.Query.IsCompleted && Stopwatch.GetElapsedTime(q.Value.StartedAt, now) >= ItemQueryKeptFor).Select(q => q.Key).ToList())
+            {
+                _itemQueries.Remove(old);
+            }
+
+            var query = RunItemQueryAsync(folder.Id, folder.LocalPath, engine, full);
+            _ = query.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            _itemQueries[key] = (now, query);
+
+            return query;
+        }
+    }
+
+    /// <summary>
+    /// Lists the folder and asks the engine, both within <see cref="ItemStatesLimit"/>: past it the engine's part stops,
+    /// and the disk's is let go of and remembered (the folder may be on a share that has gone).
+    /// </summary>
+    /// <exception cref="TimeoutException">Not answered within the limit.</exception>
+    private async Task<ItemQuery> RunItemQueryAsync(int folderId, string syncRoot, Sync.FolderSync? engine, string full)
+    {
+        using var limit = new CancellationTokenSource(ItemStatesLimit);
+        var listing = Task.Run(() => FolderEntries.List(syncRoot, full, ItemStatesAtMost), CancellationToken.None);
+        var asking = engine?.ItemStatesAsync(full, ItemStatesAtMost, limit.Token) ?? Task.FromResult<IReadOnlyList<Proton.Drive.Sdk.Sync.Agent.ItemSyncState>?>(null);
+        try
+        {
+            var entries = await listing.WaitAsync(limit.Token).ConfigureAwait(false);
+
+            return new ItemQuery(entries, await asking.WaitAsync(limit.Token).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            var both = Task.WhenAll(listing, asking);
+            _ = both.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            if (!both.IsCompleted)
+            {
+                lock (_itemQueriesLock)
+                {
+                    _itemQueriesStuck[folderId] = both;
+                }
+            }
+
+            throw new TimeoutException();
+        }
+        finally
+        {
+            // The engine's part ends with the answer, whichever way it ends.
+            await limit.CancelAsync().ConfigureAwait(false);
+        }
     }
 
     private static string FullPathOf(string syncRoot, string path) => Path.IsPathRooted(path) ? path : Path.Combine(syncRoot, path);
@@ -324,6 +449,7 @@ public sealed partial class DADriveService
         FolderStatus.Syncing => ItemState.Syncing,
         FolderStatus.Incomplete => ItemState.Problem,
         FolderStatus.Failed or FolderStatus.Missing => ItemState.Problem,
+        FolderStatus.Paused => ItemState.NotSynced,
         _ => null,
     };
 

@@ -210,11 +210,15 @@ public sealed class ItemStatesTests : IDisposable
         Assert.Equal(ItemState.NotSynced, states["draft.tmp"].State);
         Assert.Contains("temporary", states["draft.tmp"].Why, StringComparison.Ordinal);
 
-        // Paused, nothing in it is certain: no marks at all, and none for the sync folder as a whole.
+        // Paused, nothing in it is synced, as the manual says: each item is marked so (what is left out keeps its own
+        // why), and so is the sync folder as a whole.
         await service.SetFolderPausedAsync(service.GetState().Folders.Single().Id, true, Ct);
-        Assert.Empty((await service.ItemStatesAsync(local, Ct)).Items);
-        Assert.DoesNotContain("Sync here", (await service.ItemStatesAsync(Path.GetDirectoryName(local)!, Ct)).Items.Keys);
-        Assert.Null(Assert.Single(await service.SyncRootsAsync(Ct)).State);
+        var paused = (await service.ItemStatesAsync(local, Ct)).Items;
+        Assert.Equal((ItemState.NotSynced, "Not synced: its sync folder is paused."), (paused["notes.txt"].State, paused["notes.txt"].Why));
+        Assert.Equal(ItemState.NotSynced, paused["Papers"].State);
+        Assert.Contains("link", paused["to notes"].Why, StringComparison.Ordinal);
+        Assert.Equal(ItemState.NotSynced, (await service.ItemStatesAsync(Path.GetDirectoryName(local)!, Ct)).Items["Sync here"].State);
+        Assert.Equal(ItemState.NotSynced, Assert.Single(await service.SyncRootsAsync(Ct)).State);
 
         // A folder in no sync folder, with none in it: nothing.
         Assert.Empty((await service.ItemStatesAsync(_drive.Folder.Combine("elsewhere"), Ct)).Items);
