@@ -42,13 +42,19 @@ public sealed class DirectoryTreeWatcherTests
         });
 
         var at = h.InRoot("old");
+        var folder = TestFolder.IdOf(at);
         for (var round = 0; round < 4; round++)
         {
             var into = h.InRoot($"new {round}");
             Directory.CreateDirectory(into);
             Directory.Move(at, Path.Combine(into, "old"));
             at = Path.Combine(into, "old");
-            await h.SettleAsync();
+
+            // Reported as moved, never as having left: a departure was taken for a removal seen here, and for a day
+            // the Drive folder's removal skipped its hold.
+            var moved = await h.SettleAsync();
+            Assert.DoesNotContain(moved, e => e.Change == WatcherChange.DeletedOrMovedFrom && e.Id == folder);
+            Assert.Contains(moved, e => e.Id == folder && e.Change is WatcherChange.Moved or WatcherChange.CreatedOrMovedTo);
 
             File.WriteAllText(Path.Combine(at, "deep", $"written {round}.txt"), "x");
             File.WriteAllText(Path.Combine(at, $"beside {round}.txt"), "x");

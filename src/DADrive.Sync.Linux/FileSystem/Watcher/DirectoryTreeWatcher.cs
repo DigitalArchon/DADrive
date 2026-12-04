@@ -816,7 +816,17 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             return;
         }
 
-        if (isDirectory && !IsTrackedElsewhere(id, directory, name))
+        if (isDirectory && TrackedAt(id, directory, name) is { } now)
+        {
+            // Moved within the tree, and already found at its new place: a move from where it was, not a departure. A
+            // departure was taken for a removal seen here, and for a day the Drive folder's removal skipped its hold.
+            var time = TryDescribe(now.Parent, now.Name, out var stat) && stat.Id == id ? stat.LastWriteTimeUtc : default;
+            Emit(new WatcherEvent(WatcherChange.Moved, id, now.Parent.Id, now.Name, IsDirectory: true, LastWriteTimeUtc: time, Path: RelativePath(now.Parent, now.Name), OldPath: RelativePath(directory, name)));
+
+            return;
+        }
+
+        if (isDirectory)
         {
             KeepFilesWithNamesOutside(id);
             Forget(id);
@@ -826,7 +836,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     }
 
     /// <summary>
-    /// Whether a folder that left one place is tracked at another by now: a reading of that other folder came across it
+    /// Where a folder that left one place is tracked by now, if elsewhere: a reading of that other folder came across it
     /// there before the event of its move was read. It has moved within the tree, and goes on being watched.
     /// </summary>
     /// <remarks>
@@ -836,12 +846,14 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// the reading of the new folder has found it and taken it over; forgetting it at this point took its marks away,
     /// and nothing that happened in it was reported again until a restart: what was written there was not synced.
     /// </remarks>
-    private bool IsTrackedElsewhere(long id, WatchedDirectory leftFrom, string leftName) =>
+    private (WatchedDirectory Parent, string Name)? TrackedAt(long id, WatchedDirectory leftFrom, string leftName) =>
         _directories.TryGetValue(id, out var tracked)
         && (tracked.ParentId != leftFrom.Id || !string.Equals(tracked.Name, leftName, StringComparison.Ordinal))
         && _directories.TryGetValue(tracked.ParentId, out var parent)
         && parent.Children.TryGetValue(tracked.Name, out var there)
-        && there.Id == id;
+        && there.Id == id
+            ? (parent, tracked.Name)
+            : null;
 
     private void ForgetFurtherNamesIn(long directoryId) => _furtherNames.RemoveIn(directoryId);
 
