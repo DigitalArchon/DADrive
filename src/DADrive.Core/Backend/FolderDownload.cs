@@ -29,6 +29,21 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private bool _letGo;
 
     /// <summary>
+    /// How long the downloads let go of at a stop are given to end before the empty folders are removed: each takes
+    /// its temporary file with it as it ends, and Proton's client gives a write half a second after a stop.
+    /// </summary>
+    internal static readonly TimeSpan LetGoEndWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>How long removing the empty folders is waited for: on a share that no longer answers it never ends.</summary>
+    internal static readonly TimeSpan RemoveWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>Each file's download, while it runs: one let go of is waited for briefly before its folder is removed.</summary>
+    private readonly List<Task> _downloads = [];
+
+    /// <summary>Nothing arrived, and the folder made for the download could not be removed.</summary>
+    private volatile bool _workingLeft;
+
+    /// <summary>
     /// The download was stopped and has not ended (a write stuck on a share that no longer answers never returns): it
     /// is let go of, and the places it holds among the files fetched at once are given back now. They were given back
     /// only when the stuck calls returned, which on a dead mount is never: every later folder download, to anywhere,
@@ -113,8 +128,14 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private volatile string? _where;
     private int _arrived;
 
-    /// <summary>What to say of a download that was stopped: where what had arrived is. Null if nothing had.</summary>
-    public string? StoppedNote => _where is { } where && Volatile.Read(ref _arrived) > 0 ? $"What had arrived is in {where}." : null;
+    /// <summary>What to say of a download that was stopped: where what had arrived is, or what was left. Null if nothing was.</summary>
+    public string? StoppedNote => _where is not { } where ? null
+        : Volatile.Read(ref _arrived) > 0 ? $"What had arrived is in {where}."
+        : _workingLeft ? $"Nothing had arrived, and {LeftBehind(where)}"
+        : null;
+
+    /// <summary>The folder made for a download that brought nothing, which could not be removed (its disk may not be answering).</summary>
+    private static string LeftBehind(string where) => $"{where}, was left behind: it holds nothing that arrived whole, and can be removed.";
 
     /// <summary>The name the folder has on this computer while it is being downloaded, and keeps if it does not all arrive.</summary>
     internal static string WorkingName(string name)
@@ -188,7 +209,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             if (failed.Files.Count > 0 || failed.GaveUp || plan.LeftOut > 0 || notMade.Count > 0)
             {
-                throw new ServiceException(Incomplete(plan, failed, notMade, Volatile.Read(ref _arrived), where));
+                throw new NotAllArrivedException(failed, notMade);
             }
 
             // All of it is there: its real name, which must still be free.
@@ -208,18 +229,32 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             _where = null;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // What arrived stays where it is. A download that brought nothing leaves nothing: the empty folders it made go.
+            // What arrived stays where it is. A download that brought nothing leaves nothing: the empty folders it made
+            // go, once the files' downloads let go of have ended and taken their temporaries with them.
             if (Volatile.Read(ref _arrived) == 0)
             {
-                RemoveEmpty(plan, working);
+                _workingLeft = !await RemoveEmptyAsync(plan, working).ConfigureAwait(false);
+            }
+
+            if (ex is NotAllArrivedException notAll)
+            {
+                throw new ServiceException(Incomplete(plan, notAll.Failed, notAll.NotMade, Volatile.Read(ref _arrived), where, _workingLeft));
             }
 
             throw;
         }
 
         progress?.Report(1);
+    }
+
+    /// <summary>Not every file arrived: said once what was left on this computer is known.</summary>
+    private sealed class NotAllArrivedException(Failed failed, Dictionary<string, string> notMade) : Exception
+    {
+        public Failed Failed { get; } = failed;
+
+        public Dictionary<string, string> NotMade { get; } = notMade;
     }
 
     /// <summary>What is to be fetched: folders (each after the one it is in) and files, by their paths below the folder.</summary>
@@ -469,6 +504,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // gives the file its name, so whatever it does later comes to nothing.
                         var running = browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit, FinishLimit), stalled.Token);
                         _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                        lock (_downloads)
+                        {
+                            _downloads.RemoveAll(d => d.IsCompleted);
+                            _downloads.Add(running);
+                        }
+
                         await running.WaitAsync(stalled.Token).ConfigureAwait(false);
                     }
                 }
@@ -535,7 +576,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <summary>Why the folder keeps its working name: what is missing from it, in words for the user.</summary>
-    private static string Incomplete(Plan plan, Failed failed, Dictionary<string, string> notMade, int arrived, string where)
+    private static string Incomplete(Plan plan, Failed failed, Dictionary<string, string> notMade, int arrived, string where, bool workingLeft)
     {
         var said = new List<string>();
         if (notMade.Count > 0)
@@ -575,8 +616,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             said.Add($"{Counted(plan.TooDeep, "folder")} in it {(plan.TooDeep == 1 ? "lies" : "lie")} more than {Deepest} folders deep, or inside {(plan.TooDeep == 1 ? "itself" : "themselves")}, and {WasOrWere(plan.TooDeep)} left out.");
         }
 
-        said.Add(arrived > 0
-            ? $"What did arrive is in {where}: it keeps that name because it is not the whole folder."
+        said.Add(arrived > 0 ? $"What did arrive is in {where}: it keeps that name because it is not the whole folder."
+            : workingLeft ? $"Nothing arrived, and {LeftBehind(where)}"
             : "Nothing arrived, and nothing was left on this computer.");
 
         return string.Join(' ', said);
@@ -586,8 +627,33 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     private static string WasOrWere(int count) => count == 1 ? "was" : "were";
 
-    /// <summary>Removes the folders this download made, if nothing was put into them: each only if it is empty.</summary>
-    private static void RemoveEmpty(Plan plan, string working)
+    /// <summary>
+    /// Removes the folders this download made, once the files' downloads let go of have ended (briefly waited for);
+    /// whether the download's own folder is gone. Never on the caller's thread, which may be the one that pressed
+    /// Stop, and never waited for long: on a share that no longer answers neither the downloads nor the removing ends.
+    /// </summary>
+    private async Task<bool> RemoveEmptyAsync(Plan plan, string working)
+    {
+        Task[] downloads;
+        lock (_downloads)
+        {
+            downloads = [.. _downloads.Where(d => !d.IsCompleted)];
+        }
+
+        if (downloads.Length > 0)
+        {
+            await Task.WhenAny(Task.WhenAll(downloads), Task.Delay(LetGoEndWait)).ConfigureAwait(false);
+        }
+
+        var removing = Task.Run(() => RemoveEmpty(plan, working), CancellationToken.None);
+        _ = removing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        await Task.WhenAny(removing, Task.Delay(RemoveWait)).ConfigureAwait(false);
+
+        return removing.IsCompletedSuccessfully && removing.Result;
+    }
+
+    /// <summary>Removes the folders this download made, if nothing was put into them: each only if it is empty. Whether its own folder is gone.</summary>
+    private static bool RemoveEmpty(Plan plan, string working)
     {
         // Each folder was listed after the one it is in: backwards, the inner ones go first.
         for (var i = plan.Folders.Count; i >= 0; i--)
@@ -601,6 +667,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 // Never made, or something is in it after all, or it cannot be removed: left as it is.
             }
         }
+
+        return !Directory.Exists(working);
     }
 
     /// <summary>Passes a file's progress on, and puts off the limit each time some comes.</summary>

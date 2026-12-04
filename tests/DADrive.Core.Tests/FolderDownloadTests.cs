@@ -393,6 +393,96 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal("a large film", await File.ReadAllTextAsync(Path.Combine(into, "Films", "large.mkv"), Ct));
     }
 
+    /// <summary>A file's download as the real one is while it runs: its temporary file beside the name it will get.</summary>
+    private static string TemporaryFor(string localFilePath) =>
+        Path.Combine(Path.GetDirectoryName(localFilePath)!, ".~" + Path.GetFileName(localFilePath) + "-download.tmp");
+
+    [Fact]
+    public async Task Stopped_before_anything_arrived_it_leaves_nothing_once_the_files_downloads_have_taken_their_temporaries()
+    {
+        // Each file's download is let go of at the stop, and ends a moment later, taking its temporary with it (Proton's
+        // client gives a write half a second). The empty folders were removed at once, while the temporaries were
+        // still in them: "Films.part" stayed, and the next download of the folder was refused because of it.
+        var top = _drive.Folder("root", "Films");
+        var extras = _drive.Folder(top, "Extras");
+        for (var i = 0; i < 6; i++)
+        {
+            _drive.File(i % 2 == 0 ? top : extras, $"film {i}.mkv", $"film {i}");
+        }
+
+        _drive.BeforeDownload = async (id, ct) =>
+        {
+            var temporary = TemporaryFor(_drive.WrittenTo[id]);
+            await File.WriteAllTextAsync(temporary, "part of it", CancellationToken.None);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                await Task.Delay(300, CancellationToken.None);
+                File.Delete(temporary);
+            }
+        };
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var download = Download();
+        var running = download.RunAsync(top, "Films", into, null, stop.Token);
+        await WaitForAsync(() => Directory.Exists(Path.Combine(into, "Films.part")) && Directory.EnumerateFiles(Path.Combine(into, "Films.part"), ".~*", SearchOption.AllDirectories).Count() == FolderDownload.FilesAtOnce, "the first files on their way");
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(into));
+        Assert.Null(download.StoppedNote);
+    }
+
+    [Fact]
+    public async Task Stopped_before_anything_arrived_on_a_share_that_does_not_answer_it_ends_at_once_and_says_what_was_left()
+    {
+        var top = _drive.Folder("root", "Films");
+        for (var i = 0; i < 6; i++)
+        {
+            _drive.File(top, $"film {i}.mkv", $"film {i}");
+        }
+
+        // Each file's download has its temporary, and then never ends, stopped or not.
+        var share = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeDownload = async (id, _) =>
+        {
+            await File.WriteAllTextAsync(TemporaryFor(_drive.WrittenTo[id]), "part of it", CancellationToken.None);
+            await share.Task;
+        };
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var download = Download();
+        var running = download.RunAsync(top, "Films", into, null, stop.Token);
+        try
+        {
+            await WaitForAsync(() => Directory.Exists(Path.Combine(into, "Films.part")) && Directory.EnumerateFiles(Path.Combine(into, "Films.part"), ".~*").Count() == FolderDownload.FilesAtOnce, "the first files on their way");
+
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+
+            Assert.Equal("Nothing had arrived, and \"Films.part\", in the folder you chose, was left behind: it holds nothing that arrived whole, and can be removed.", download.StoppedNote);
+            Assert.True(Directory.Exists(Path.Combine(into, "Films.part")));
+        }
+        finally
+        {
+            share.SetResult();
+        }
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition, string what)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(30), "waited in vain for " + what);
+            await Task.Delay(10, Ct);
+        }
+    }
+
     [Fact]
     public async Task A_download_stuck_where_it_writes_gives_its_places_back_when_it_is_let_go_of()
     {
@@ -468,6 +558,9 @@ public sealed class FolderDownloadTests : IDisposable
         /// <summary>The files asked for, in the order they were, one entry for each time.</summary>
         public ConcurrentQueue<string> Asked { get; } = [];
 
+        /// <summary>Where each file asked for is to be written.</summary>
+        public ConcurrentDictionary<string, string> WrittenTo { get; } = new(StringComparer.Ordinal);
+
         /// <summary>How many more times the download of a file fails, as a request does that did not reach Proton.</summary>
         public ConcurrentDictionary<string, int> FailuresLeft { get; } = new(StringComparer.Ordinal);
 
@@ -527,6 +620,7 @@ public sealed class FolderDownloadTests : IDisposable
                 ListedBeforeTheFirstDownload = Listed;
             }
 
+            WrittenTo[id] = localFilePath;
             Asked.Enqueue(id);
             if (BeforeDownload is { } before)
             {

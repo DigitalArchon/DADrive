@@ -110,4 +110,76 @@ public sealed class Sha1WriteStreamTests
         Assert.Equal(DiskRoom.LeftFreeAtMost, DiskRoom.LeftFree(1024L * 1024 * MiB));
         Assert.Equal(200 * MiB - (256 * MiB / 20), new DiskRoom(() => (200 * MiB, 256 * MiB)).Spare());
     }
+    /// <summary>A stream to a disk that has stopped answering: a write to it never ends.</summary>
+    private sealed class StuckStream : Stream
+    {
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => 0;
+
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            new(new TaskCompletionSource().Task);
+    }
+
+    [Fact]
+    public async Task A_write_to_a_disk_that_does_not_answer_ends_when_the_download_stops_and_nothing_more_is_written()
+    {
+        // Proton's SDK writes a download through this stream inside its queue, shared by every download: a write that
+        // never ended held the queue, and every other download stopped until DA Drive was restarted.
+        using var written = new Sha1WriteStream(new StuckStream());
+        using var stop = new CancellationTokenSource();
+        var writing = written.WriteAsync(new byte[1024], stop.Token).AsTask();
+        Assert.False(writing.IsCompleted);
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        // Let go of, and the stream with it: nothing it was given is counted as written.
+        Assert.Equal(0, written.Written);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => written.WriteAsync(new byte[1], TestContext.Current.CancellationToken).AsTask());
+    }
+
+    [Fact]
+    public async Task A_look_at_the_room_on_a_disk_that_does_not_answer_ends_when_the_download_stops()
+    {
+        using var answer = new ManualResetEventSlim();
+        try
+        {
+            var room = new DiskRoom(() =>
+            {
+                answer.Wait(TimeSpan.FromSeconds(60));
+
+                return (long.MaxValue / 2, long.MaxValue / 2);
+            });
+            using var written = new Sha1WriteStream(new MemoryStream(), atMost: null, room);
+            using var stop = new CancellationTokenSource();
+            var writing = written.WriteAsync(new byte[1024], stop.Token).AsTask();
+            Assert.False(writing.IsCompleted);
+
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            answer.Set();
+        }
+    }
 }

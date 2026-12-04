@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Buffers;
 using System.Runtime.InteropServices;
 using DADrive.Sync.Linux.Interop;
 
@@ -10,12 +11,21 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// position (the descriptor's shared position is never used), does no buffering, and reports failures
 /// as engine error codes ("disk full", "storage error") instead of generic I/O exceptions.
 /// </summary>
-internal sealed unsafe class FdStream : Stream
+/// <remarks>
+/// Its asynchronous reads and writes run on a thread of their own and end when their caller stops waiting: Proton's
+/// transfers read and write through it inside their queue, shared by every sync folder, and a read or write stuck on
+/// a disk that has stopped answering (a share gone) held the queue for good, and every folder's transfers with it.
+/// What is let go of so is the stream's last: what the stuck call does later is not known.
+/// </remarks>
+internal sealed class FdStream : Stream
 {
     private readonly SafeFd _fd;
     private readonly bool _writable;
     private readonly long _fileId;
     private long _position;
+
+    /// <summary>Set once a read or write was let go of: nothing more is done through the stream.</summary>
+    private volatile bool _letGo;
 
     public FdStream(SafeFd fd, bool writable, long fileId)
     {
@@ -26,7 +36,7 @@ internal sealed unsafe class FdStream : Stream
 
     public override bool CanRead => !_writable;
 
-    public override bool CanSeek => true;
+    public override bool CanSeek => !_letGo;
 
     public override bool CanWrite => _writable;
 
@@ -38,14 +48,16 @@ internal sealed unsafe class FdStream : Stream
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ThrowIfLetGo();
             _position = value;
         }
     }
 
     public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
-    public override int Read(Span<byte> buffer)
+    public override unsafe int Read(Span<byte> buffer)
     {
+        ThrowIfLetGo();
         if (buffer.IsEmpty)
         {
             return 0;
@@ -70,13 +82,14 @@ internal sealed unsafe class FdStream : Stream
 
     public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
-    public override void Write(ReadOnlySpan<byte> buffer)
+    public override unsafe void Write(ReadOnlySpan<byte> buffer)
     {
         if (!_writable)
         {
             throw new NotSupportedException();
         }
 
+        ThrowIfLetGo();
         fixed (byte* pointer = buffer)
         {
             var written = 0;
@@ -95,11 +108,41 @@ internal sealed unsafe class FdStream : Stream
         }
     }
 
-    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        ThrowIfLetGo();
         cancellationToken.ThrowIfCancellationRequested();
+        if (buffer.IsEmpty)
+        {
+            return 0;
+        }
 
-        return ValueTask.FromResult(Read(buffer.Span));
+        // Into a buffer of its own: a read let go of may still land later, and the caller's buffer may by then hold
+        // another file's content on its way to the Drive.
+        byte[]? own = ArrayPool<byte>.Shared.Rent(buffer.Length);
+        var length = buffer.Length;
+        var reading = Task.Run(() => Read(own.AsSpan(0, length)), CancellationToken.None);
+        try
+        {
+            var read = await reading.WaitAsync(cancellationToken).ConfigureAwait(false);
+            own.AsSpan(0, read).CopyTo(buffer.Span);
+
+            return read;
+        }
+        catch (OperationCanceledException) when (!reading.IsCompleted)
+        {
+            LetGo(reading);
+            own = null;
+
+            throw;
+        }
+        finally
+        {
+            if (own is not null)
+            {
+                ArrayPool<byte>.Shared.Return(own);
+            }
+        }
     }
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -107,12 +150,31 @@ internal sealed unsafe class FdStream : Stream
         return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     }
 
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        Write(buffer.Span);
+        if (!_writable)
+        {
+            throw new NotSupportedException();
+        }
 
-        return ValueTask.CompletedTask;
+        ThrowIfLetGo();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (buffer.IsEmpty)
+        {
+            return;
+        }
+
+        var writing = Task.Run(() => Write(buffer.Span), CancellationToken.None);
+        try
+        {
+            await writing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!writing.IsCompleted)
+        {
+            LetGo(writing);
+
+            throw;
+        }
     }
 
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -135,6 +197,7 @@ internal sealed unsafe class FdStream : Stream
 
     public override void SetLength(long value)
     {
+        ThrowIfLetGo();
         if (Libc.FTruncate(_fd.Value, value) != 0)
         {
             throw Errors.Map(new LinuxIoException(Marshal.GetLastPInvokeError(), "truncate"), _fileId);
@@ -144,6 +207,21 @@ internal sealed unsafe class FdStream : Stream
     public override void Flush()
     {
         // Nothing is buffered here. Writing through to the disk is done once, when the file is finished.
+    }
+
+    /// <summary>A read or write its caller stopped waiting for: the stream is not used again, and how the call ends is only looked at.</summary>
+    private void LetGo(Task stuck)
+    {
+        _letGo = true;
+        _ = stuck.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+    }
+
+    private void ThrowIfLetGo()
+    {
+        if (_letGo)
+        {
+            throw Errors.Map(new LinuxIoException(Libc.EIO, "a read or write let go of"), _fileId);
+        }
     }
 
     private void ThrowUnlessInterrupted(string operation)

@@ -28,6 +28,12 @@ internal sealed class Sha1WriteStream(Stream inner, long? atMost = null, DiskRoo
     /// <summary>How much is written at most between two looks at the room on the disk.</summary>
     public const long RoomLookedAtEvery = 16 * 1024 * 1024;
 
+    /// <summary>How long the disk is given to say how much room it has: one that has not answered by then is gone (a share).</summary>
+    public static readonly TimeSpan RoomLookLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>What a download says when the disk it goes to does not answer.</summary>
+    public const string DiskNotAnsweringText = "The disk it goes to does not answer";
+
     /// <summary>The most a file said to be of this size may bring; no limit from the size where none is said.</summary>
     public static long? AtMostFor(long saidSize) => saidSize < 0 ? null : saidSize + (saidSize / 16) + Allowance;
 
@@ -42,26 +48,60 @@ internal sealed class Sha1WriteStream(Stream inner, long? atMost = null, DiskRoo
 
     private void ThrowIfTooMuch(int more)
     {
+        ThrowIfMoreThanSaid(more);
+        if (NeedsRoomLook(more))
+        {
+            TakeRoom(more, room!.Spare());
+        }
+    }
+
+    /// <summary>
+    /// The same, for a write that must not hold its caller: the disk is asked on a thread of its own, and one that has
+    /// not answered within <see cref="RoomLookLimit"/>, or by the time the caller stops, is let go of.
+    /// </summary>
+    private async ValueTask ThrowIfTooMuchAsync(int more, CancellationToken cancellationToken)
+    {
+        ThrowIfMoreThanSaid(more);
+        if (NeedsRoomLook(more))
+        {
+            long? spare;
+            try
+            {
+                spare = await Task.Run(room!.Spare, CancellationToken.None).WaitAsync(RoomLookLimit, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw new IOException(DiskNotAnsweringText);
+            }
+
+            TakeRoom(more, spare);
+        }
+    }
+
+    private void ThrowIfMoreThanSaid(int more)
+    {
         if (atMost is { } most && _written + more > most)
         {
             throw new Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException("More content came than the file is said to hold", Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemErrorCode.IntegrityFailure);
         }
+    }
 
-        if (room is not null && _written + more > _roomSeenUpTo)
+    private bool NeedsRoomLook(int more) => room is not null && _written + more > _roomSeenUpTo;
+
+    private void TakeRoom(int more, long? spareNow)
+    {
+        if (spareNow is not { } spare)
         {
-            if (room.Spare() is not { } spare)
-            {
-                // The disk cannot be asked: the size it is said to have is the only limit.
-                _roomSeenUpTo = long.MaxValue;
-            }
-            else if (more > spare)
-            {
-                throw DiskRoom.NoRoom();
-            }
-            else
-            {
-                _roomSeenUpTo = _written + Math.Min(spare, RoomLookedAtEvery);
-            }
+            // The disk cannot be asked: the size it is said to have is the only limit.
+            _roomSeenUpTo = long.MaxValue;
+        }
+        else if (more > spare)
+        {
+            throw DiskRoom.NoRoom();
+        }
+        else
+        {
+            _roomSeenUpTo = _written + Math.Min(spare, RoomLookedAtEvery);
         }
     }
 
@@ -120,13 +160,34 @@ internal sealed class Sha1WriteStream(Stream inner, long? atMost = null, DiskRoo
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
         WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
+    /// <remarks>
+    /// Ends when the caller stops waiting, whether or not the write beneath has: Proton's SDK writes a download through
+    /// it inside its queue, shared by every download of the account, and a write stuck on a disk that has stopped
+    /// answering (a share gone) held the queue for good. The write is let go of, and the stream with it.
+    /// </remarks>
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        ThrowIfTooMuch(buffer.Length);
-        await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(_letGo, this);
+        await ThrowIfTooMuchAsync(buffer.Length, cancellationToken).ConfigureAwait(false);
+        var writing = inner.WriteAsync(buffer, cancellationToken).AsTask();
+        try
+        {
+            await writing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!writing.IsCompleted)
+        {
+            _letGo = true;
+            _ = writing.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+
+            throw;
+        }
+
         _hash.AppendData(buffer.Span);
         _written += buffer.Length;
     }
+
+    /// <summary>Set once a write was let go of: what it does later is not known, so nothing more is written.</summary>
+    private volatile bool _letGo;
 
     protected override void Dispose(bool disposing)
     {

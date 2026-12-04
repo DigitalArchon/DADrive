@@ -1028,10 +1028,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _failing.Forget();
                 _transfers.Clear();
 
-                // Signed out: nothing more goes to or comes from that account.
+                // Signed out: nothing more goes to or comes from that account. Asked to stop without running what
+                // a stop sets off here, under the lock: a download's tidy-up on a share that no longer answers.
                 foreach (var cancel in _transferCancels.Values)
                 {
-                    cancel.Cancel();
+                    StopTransfer(cancel);
                 }
 
                 _heldItems = null;
@@ -2405,16 +2406,29 @@ public sealed partial class DADriveService : IAsyncDisposable
             _transferCancels.TryGetValue(id, out cancel);
         }
 
+        if (cancel is not null)
+        {
+            StopTransfer(cancel);
+        }
+
+        UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled } : t);
+    }
+
+    /// <summary>
+    /// Asks a transfer to stop, and returns: what the stop sets off (the transfer's own ending, a folder download's
+    /// tidy-up on a disk that may no longer answer) runs on the thread pool, not on the caller's thread, which may be
+    /// the one asking for the app's state, or hold the service's lock. Seen in review: Stop itself could hang.
+    /// </summary>
+    private static void StopTransfer(CancellationTokenSource cancel)
+    {
         try
         {
-            cancel?.Cancel();
+            _ = cancel.CancelAsync();
         }
         catch (ObjectDisposedException)
         {
             // Over already.
         }
-
-        UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting ? t with { Status = ActivityStatus.Cancelled } : t);
     }
 
     /// <summary>Takes every finished transfer off the list, failed ones included (they have been seen).</summary>
@@ -3075,17 +3089,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _signInError = reason;
 
                     // The session is over: nothing more goes to or comes from the Drive under it. (The transfers stay
-                    // listed, as stopped.)
+                    // listed, as stopped.) Not run here, under the lock: what a stop sets off.
                     foreach (var cancel in _transferCancels.Values)
                     {
-                        try
-                        {
-                            cancel.Cancel();
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            // Over already.
-                        }
+                        StopTransfer(cancel);
                     }
                 }
 
