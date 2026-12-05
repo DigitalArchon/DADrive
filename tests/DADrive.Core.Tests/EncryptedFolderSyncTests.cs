@@ -266,6 +266,28 @@ public sealed class EncryptedFolderSyncTests : EncryptedFolderSyncBase
         Assert.Equal(sheet.Folders, b.ShowRecoverySheet().Folders);
     }
 
+    /// <summary>
+    /// Seen on a real account, 2026-12-05: after every start an encrypted folder said "syncing" for a minute or more,
+    /// with nothing in Recent Activity. The watcher's first look over the folder came in while the engine's first pass
+    /// was under way, and what it marked to read again waited for the engine's next pass, a minute on. That pass is
+    /// now asked for at once.
+    /// </summary>
+    [Fact]
+    public async Task After_a_restart_an_encrypted_folder_is_up_to_date_without_waiting_for_the_engines_next_pass()
+    {
+        var (a, local, _, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"), (Path.Combine("Sub", "deeper.txt"), Secret + "deeper"));
+        await a.DisposeAsync();
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        a = await A.StartServiceAsync(signIn: false);
+        await using var _a = a;
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date after the restart");
+
+        // The engine's next pass comes a minute after its first: up to date well before that.
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(40), $"up to date after {started.Elapsed.TotalSeconds:F0} s");
+        Assert.True(File.Exists(Path.Combine(local, "Sub", "deeper.txt")));
+    }
+
     [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task An_encrypted_folder_is_added_only_with_the_code_that_opens_it_and_never_as_a_plain_one()

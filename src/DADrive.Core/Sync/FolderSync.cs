@@ -611,6 +611,9 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>How many times the engine has been idle: an answer about an earlier time is not taken for the latest.</summary>
     private int _idleSeen;
 
+    /// <summary>Whether a pass was asked for once the watcher's first look was in (see <see cref="NoteIdleAsync"/>).</summary>
+    private int _passAskedAfterScan;
+
     /// <summary>
     /// Whether the engine, idle, still has changes to sync (by its own count): it is idle between two tries at an item
     /// that failed for a while (the Drive refused it, say), and up to half an hour may pass before the next. The folder
@@ -703,6 +706,14 @@ public sealed class FolderSync : IAsyncDisposable
         // leave the comparison out at the next start, and every file on both sides doubled.
         if (toRead && latest && ReferenceEquals(Volatile.Read(ref _agent), agent))
         {
+            // The watcher's first look over the folder came in while the engine's first pass was under way: what it
+            // marked to read again waited for the engine's next pass, a minute on, and the folder said "syncing" all
+            // that time after every start, with nothing to do. That pass is asked for now, once per start.
+            if (_furtherNames?.Scanned.IsCompleted == true && Interlocked.Exchange(ref _passAskedAfterScan, 1) == 0)
+            {
+                agent.Synchronize();
+            }
+
             _ = LookAgainAsync();
         }
 
