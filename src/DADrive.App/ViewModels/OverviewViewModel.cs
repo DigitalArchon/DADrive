@@ -128,6 +128,7 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             OverallStatus.NotSyncing => ("No folders are being synced yet", "InfoIcon"),
             OverallStatus.Starting => ("Getting ready…", "SyncIcon"),
             OverallStatus.UpToDate => ("Everything is up to date", "CheckIcon"),
+            OverallStatus.Syncing when leftText is null && MainWindowViewModel.IsOnlyChecking(state) => ("Checking for changes…", "SyncIcon"),
             OverallStatus.Syncing => (leftText is null ? "Syncing…" : $"Syncing: {leftText}", "SyncIcon"),
             OverallStatus.Paused => ("Syncing is paused", "PauseIcon"),
             OverallStatus.NeedsAttention when state.ProtonChange is { SyncAnyway: false } => ("Update DA Drive: syncing has stopped", "WarningIcon"),
@@ -145,6 +146,7 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             OverallStatus.NeedsAttention when state.DamagedFiles is { Count: > 0 } => "A file is damaged on this computer; see above.",
             OverallStatus.NeedsAttention when incomplete > 0 && state.Problem is null => "Not everything in a sync folder is synced. See Folders: the folder says what, and why.",
             OverallStatus.NeedsAttention => state.Problem ?? "Something needs your attention.",
+            OverallStatus.Syncing when inProgress == 0 && MainWindowViewModel.IsOnlyChecking(state) => "Nothing to sync so far: DA Drive is reading your folders and the Drive's latest changes, and syncs whatever it finds.",
             OverallStatus.Syncing when inProgress > 0 => inProgress == 1 ? "1 item is being synced right now." : $"{inProgress} items are being synced right now.",
             _ => $"{state.Folders.Count} folder{(state.Folders.Count == 1 ? string.Empty : "s")} synced",
         };

@@ -88,6 +88,10 @@ public sealed record OtherAccountInfo(string? SetUpFor, int Folders, int Encrypt
 /// not known yet.
 /// </param>
 /// <param name="ItemsToSync">The most <paramref name="ItemsLeft"/> has been since the folder last had nothing left: what the progress is a part of.</param>
+/// <param name="Checking">
+/// While the folder is <see cref="FolderStatus.Syncing"/>: whether it is only looking for changes (reading the folder
+/// again after a start, taking in the Drive's change feed), with nothing found to sync so far and nothing on its way.
+/// </param>
 public sealed record FolderInfo(
     int Id,
     string LocalPath,
@@ -104,7 +108,8 @@ public sealed record FolderInfo(
     string? EncryptionCheck = null,
     DateTime? PausedSinceUtc = null,
     int? ItemsLeft = null,
-    int? ItemsToSync = null)
+    int? ItemsToSync = null,
+    bool Checking = false)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -199,7 +204,7 @@ public sealed record ServiceState(
 /// Proton changed something this build of DA Drive cannot follow (its encryption model, above all): syncing waits for
 /// DA Drive to be updated, unless the user chose to sync on (<see cref="Methods.SyncDespiteProtonChange"/>).
 /// </summary>
-/// <param name="Kind">NewEncryption, UpdateRequired or NewRequirement.</param>
+/// <param name="Kind">NewEncryption, AppRefused (Proton refuses this version), UpdateRequired or NewRequirement.</param>
 /// <param name="What">What was seen, in DA Drive's words.</param>
 public sealed record ProtonChangeInfo(string Kind, string What, DateTime SeenUtc, bool SyncAnyway);
 

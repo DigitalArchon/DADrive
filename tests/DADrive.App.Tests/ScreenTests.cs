@@ -337,6 +337,41 @@ public sealed class ScreenTests
         Assert.Contains("Only if you are sure this is a false alarm", model.Banners[0].Question);
         await model.Banners[0].Confirm.ExecuteAsync(null);
         Assert.Equal(Methods.SyncDespiteProtonChange, service.Calls[^1].Method);
+
+        // Proton refusing this version is no alarm that could be false: no "Sync anyway".
+        service.Set(state with { ProtonChange = new ProtonChangeInfo("AppRefused", "Proton answered that this app must be updated (code 5003)", DateTime.UtcNow, false) });
+        Headless.Settle();
+        Assert.Equal("Proton no longer accepts this version of DA Drive. Update DA Drive.", model.Banners[0].Message);
+        Assert.False(model.Banners[0].HasOtherAction);
+    });
+
+    /// <summary>
+    /// Seen on a real account: "syncing" for minutes with nothing in Recent Activity. A folder that is only looking for
+    /// changes, with nothing found to sync and nothing on its way, says so, apart from syncing.
+    /// </summary>
+    [Fact]
+    public Task A_folder_only_looking_for_changes_says_checking_not_syncing() => Headless.RunAsync(async () =>
+    {
+        var busy = FakeService.Busy();
+        var checking = busy with
+        {
+            Status = OverallStatus.Syncing,
+            Activity = [],
+            Folders = [.. busy.Folders.Select(f => f with { Status = FolderStatus.Syncing, ItemsLeft = null, Checking = true })],
+        };
+        var service = new FakeService { State = checking };
+        var (_, model) = Headless.Open(service);
+        Assert.Equal("Checking for changes…", model.StatusText);
+        Assert.Equal("Checking for changes…", model.Overview.Headline);
+        Assert.StartsWith("Nothing to sync so far", model.Overview.Detail, StringComparison.Ordinal);
+        Assert.All(model.Folders.Folders, f => Assert.Equal("Checking for changes…", f.StatusText));
+
+        // One that has something to sync says so.
+        service.Set(checking with { Folders = [.. checking.Folders.Select((f, i) => i == 0 ? f with { Checking = false, ItemsLeft = 12 } : f)] });
+        Headless.Settle();
+        Assert.Equal("Syncing…", model.StatusText);
+        Assert.Equal("Syncing…", model.Folders.Folders[0].StatusText);
+        await Task.CompletedTask;
     });
 
     [Fact]

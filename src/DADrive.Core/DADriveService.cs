@@ -788,6 +788,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                     ItemsLeftIn(f)?.Left,
                     ItemsLeftIn(f)?.Most))
                 .ToList();
+
+            // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
+            // apart from syncing (seen on a real account: a minute of "syncing" after a start, with nothing to show).
+            var transferring = _activity.Where(a => a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting).Select(a => a.FolderId).ToHashSet();
+            folders = [.. folders.Select(f => f.Status == FolderStatus.Syncing && f.ItemsLeft is not > 0 && !transferring.Contains(f.Id) ? f with { Checking = true } : f)];
             var reminder = Reminders.Describe(
                 DateTime.UtcNow,
                 _backend is null ? _folders.SignedOutSinceUtc : null,

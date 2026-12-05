@@ -121,6 +121,11 @@ public sealed partial class DADriveService
                 return;
             }
 
+            if (held.Kind == ProtonChangeKind.AppRefused)
+            {
+                throw new ServiceException("Proton no longer accepts this version of DA Drive, so syncing cannot go on with it. Update DA Drive.");
+            }
+
             var record = held with { SyncAnyway = true };
             _protonChange = record;
             _logger.LogWarning("The user chose to sync on despite Proton's change");

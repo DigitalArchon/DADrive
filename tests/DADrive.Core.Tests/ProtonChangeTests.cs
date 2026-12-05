@@ -46,8 +46,8 @@ public sealed class ProtonChangeTests : IDisposable
 
         Assert.Equal(ProtonChangeKind.NewEncryption, Seen("""{"Link":{"LinkID":"d","HybridFolderKey":"AAEC"}}""")?.Kind);
         Assert.Equal(ProtonChangeKind.NewEncryption, Seen("""{"Link":{"NodeCryptoVersion":2}}""")?.Kind);
-        Assert.Equal(ProtonChangeKind.UpdateRequired, Seen("""{"Code":5003,"Error":"Upgrade the app"}""")?.Kind);
-        Assert.Equal(ProtonChangeKind.UpdateRequired, Seen("""{"Code":5002}""")?.Kind);
+        Assert.Equal(ProtonChangeKind.AppRefused, Seen("""{"Code":5003,"Error":"Upgrade the app"}""")?.Kind);
+        Assert.Equal(ProtonChangeKind.AppRefused, Seen("""{"Code":5002}""")?.Kind);
         Assert.Equal(ProtonChangeKind.UpdateRequired, SeenIn(("x-pm-drive-platform-requirements", "required=999.0.0 suggested=999.1.0"))?.Kind);
         Assert.Equal(ProtonChangeKind.NewRequirement, SeenIn(("x-pm-drive-requirements", "drive=3"))?.Kind);
 
@@ -150,9 +150,12 @@ public sealed class ProtonChangeTests : IDisposable
         };
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "a change to send");
 
-        await _drive.WaitUntilAsync(() => service.GetState().ProtonChange is { Kind: "UpdateRequired" }, "the change seen");
+        await _drive.WaitUntilAsync(() => service.GetState().ProtonChange is { Kind: "AppRefused" }, "the change seen");
         Assert.Equal("Proton answered that this app must be updated (code 5003)", service.GetState().ProtonChange!.What);
         Assert.Equal(OverallStatus.NeedsAttention, service.GetState().Status);
         await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.Paused, "syncing stopped");
+
+        // No "sync anyway": Proton refuses this version, and nothing would go through.
+        Assert.Contains("no longer accepts this version", (await Assert.ThrowsAsync<ServiceException>(() => service.SyncDespiteProtonChangeAsync(Ct))).Message, StringComparison.Ordinal);
     }
 }

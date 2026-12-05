@@ -398,6 +398,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// <summary>What shows a reminder on the desktop; the desktop's notifications if not set (tests set it).</summary>
     public Func<string, string, Task>? Remind { get; set; }
 
+    /// <summary>Whether every folder that is syncing is only looking for changes, with nothing found to sync so far.</summary>
+    internal static bool IsOnlyChecking(ServiceState state) =>
+        state.Folders.Any(f => f.Status == FolderStatus.Syncing) && state.Folders.Where(f => f.Status == FolderStatus.Syncing).All(f => f.Checking);
+
     private static string Describe(OverallStatus status) => status switch
     {
         OverallStatus.NotSyncing => "Not syncing",
@@ -441,7 +445,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Problem = _service.Status == ConnectionStatus.Connected && _service.Problem is { } connection
             ? state.Problem is { } service ? connection + "\n" + service : connection
             : state.Problem;
-        StatusText = Describe(state.Status);
+        StatusText = state.Status == OverallStatus.Syncing && IsOnlyChecking(state) ? "Checking for changes…" : Describe(state.Status);
         StatusTone = StatusTones.Of(state.Status);
 
         // Said once per wording, also with the window closed: that nothing has synced for days is otherwise seen
@@ -472,9 +476,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     /// <summary>Said in a banner and on the desktop: syncing stopped for a change of Proton's this build cannot follow.</summary>
     internal static (string Message, string Detail) ProtonChangeWords(ProtonChangeInfo change) => (
-        change.Kind == "NewEncryption"
-            ? "Proton's Drive has started using a new kind of encryption. Update DA Drive."
-            : "Proton says this version of DA Drive needs updating.",
+        change.Kind switch
+        {
+            "NewEncryption" => "Proton's Drive has started using a new kind of encryption. Update DA Drive.",
+            "AppRefused" => "Proton no longer accepts this version of DA Drive. Update DA Drive.",
+            _ => "Proton says this version of DA Drive needs updating.",
+        },
         $"Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated; the Drive page still works. What was seen: {change.What}.");
 
     private void UpdateBanners(ServiceState state)
@@ -485,12 +492,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (state.ProtonChange is { SyncAnyway: false } change)
         {
             var (message, detail) = ProtonChangeWords(change);
+            // Proton refusing this version is no alarm that could be false: syncing anyway cannot go through.
             wanted.Add((
                 "proton-change",
                 message,
                 detail,
                 null,
-                new BannerAction(
+                change.Kind == "AppRefused" ? null : new BannerAction(
                     "Sync anyway",
                     () => CallAsync(Methods.SyncDespiteProtonChange),
                     "Sync with this version all the same, until DA Drive is updated? Only if you are sure this is a false alarm: what this version does with items it cannot read was never tried.")));

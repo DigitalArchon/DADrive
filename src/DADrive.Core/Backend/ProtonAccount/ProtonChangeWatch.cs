@@ -13,11 +13,17 @@ public enum ProtonChangeKind
     /// <summary>Items in a form of encryption this build does not know (Proton's announced change of its encryption model).</summary>
     NewEncryption,
 
-    /// <summary>Proton says this app, or the Drive library it is built on, must be updated.</summary>
+    /// <summary>Proton asks for a newer Drive library than this build has (it may still take this one, for now).</summary>
     UpdateRequired,
 
     /// <summary>Proton says a client needs something this build does not have.</summary>
     NewRequirement,
+
+    /// <summary>
+    /// Proton refuses this version of the app (its answers 5002 and 5003): nothing goes through until it is updated.
+    /// Proton's own engine stops every request on it too.
+    /// </summary>
+    AppRefused,
 }
 
 /// <summary>A change of Proton's this build cannot follow, as first seen.</summary>
@@ -116,7 +122,7 @@ internal sealed class ProtonChangeWatch(TimeProvider? clock = null)
                         continue;
 
                     case JsonTokenType.Number when property == "Code" && reader.CurrentDepth == 1 && reader.TryGetInt32(out var code) && code is 5002 or 5003:
-                        Report(ProtonChangeKind.UpdateRequired, $"Proton answered that this app must be updated (code {code})");
+                        Report(ProtonChangeKind.AppRefused, $"Proton answered that this app must be updated (code {code})");
                         break;
 
                     case JsonTokenType.String when property == "NodeKey" && !IsArmouredKey(ref reader):
