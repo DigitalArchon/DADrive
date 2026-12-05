@@ -350,3 +350,214 @@ public sealed class SeedingTests : EncryptedFolderSyncBase
         Assert.Equal(Snapshot(bLocal), Snapshot(aLocal));
     }
 }
+
+/// <summary>
+/// Files that turn up here after a folder was set up, the same as the Drive's of their names in their places: taken for
+/// those, as Seafile takes them, with nothing sent either way and no copy made; one that differs is kept twice as before.
+/// </summary>
+public sealed class LateSeedingTests : EncryptedFolderSyncBase
+{
+    private static int Transfers(ProtonDriveHarness drive, string what) =>
+        drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith(what, StringComparison.Ordinal));
+
+    private static readonly (string Path, string Content)[] Files =
+    [
+        .. Enumerable.Range(0, 12).Select(i => ($"paper {i}.txt", $"paper {i}, " + new string('p', 1000 * i))),
+        .. Enumerable.Range(0, 6).Select(i => (Path.Combine("sub", $"scan {i}.bin"), new string((char)('a' + i), 200_000))),
+        (Path.Combine("sub", "deep", "will.txt"), "the will"),
+        ("differs.txt", "as it is on the Drive"),
+    ];
+
+    /// <summary>The archive on the Drive, put there by A, whose folder is then taken off its list: only the Drive has it.</summary>
+    private async Task<(DADriveService A, string Remote)> ArchiveOnTheDriveAsync()
+    {
+        var a = await A.StartServiceAsync();
+        var remote = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Archive", Ct);
+        var source = Directory.CreateDirectory(A.Folder.Combine("Archive")).FullName;
+        Directory.CreateDirectory(Path.Combine(source, "sub", "deep"));
+        foreach (var (path, content) in Files)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(source, path), content);
+        }
+
+        var folder = await a.AddFolderAsync(source, remote, "Archive", Ct);
+        await A.WaitUntilAsync(async () => a.GetState().Status == OverallStatus.UpToDate && (await a.ListDriveAsync(remote, Ct)).Count == 14, "the archive on the Drive");
+        await a.RemoveFolderAsync(folder.Id, Ct);
+
+        return (a, remote);
+    }
+
+    /// <summary>What B has, all of it the same as the Drive's but for one, which is kept twice.</summary>
+    private static void AssertTakenForTheDrives(string local)
+    {
+        var here = Snapshot(local);
+        foreach (var (path, content) in Files.Where(f => f.Path != "differs.txt"))
+        {
+            Assert.Equal(content, here[path]);
+        }
+
+        Assert.Equal("as it is on the Drive", here["differs.txt"]);
+        Assert.Equal(["copied in, and not the same"], here.Where(f => f.Key.Contains("Name clash", StringComparison.Ordinal)).Select(f => f.Value));
+        Assert.Equal(Files.Length + 1 + 2, here.Count);
+    }
+
+    /// <summary>Found on a real account (2026-12-05): every file copied in during the pause was kept twice.</summary>
+    [Fact]
+    public async Task Files_copied_in_by_hand_while_the_first_download_is_paused_are_taken_for_the_Drives()
+    {
+        var (a, remote) = await ArchiveOnTheDriveAsync();
+        await using var _a = a;
+
+        // B adds the folder empty; its first download is under way (held at the Drive) when it is paused.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        A.Proton.HoldAnswer = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            held.TrySetResult();
+
+            return release.Task;
+        };
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Archive copy")).FullName;
+        var folder = await b.AddFolderAsync(local, remote, "Archive", Ct);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        await b.SetFolderPausedAsync(folder.Id, true, Ct);
+        await B.WaitUntilAsync(() => b.GetState().Folders.Single() is { Status: FolderStatus.Paused }, "paused");
+        A.Proton.HoldAnswer = null;
+        release.SetResult();
+
+        // The same files copied in by hand meanwhile, but one that is not the same.
+        Directory.CreateDirectory(Path.Combine(local, "sub", "deep"));
+        foreach (var (path, content) in Files)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, path), path == "differs.txt" ? "copied in, and not the same" : content);
+        }
+
+        var up = Transfers(B, "/storage/blocks");
+        await b.SetFolderPausedAsync(folder.Id, false, Ct);
+        await B.WaitUntilAsync(
+            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count == Files.Length + 3,
+            () => $"B in sync; it has {string.Join(", ", Snapshot(local).Keys)}");
+
+        AssertTakenForTheDrives(local);
+        Assert.Equal(15, (await b.ListDriveAsync(remote, Ct)).Count);
+        Assert.Equal(1, Transfers(B, "/storage/blocks") - up);
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task Files_that_come_down_are_not_read_again_to_be_compared_and_a_file_saved_over_with_the_same_content_is_kept_once()
+    {
+        var (a, remote) = await ArchiveOnTheDriveAsync();
+        await using var _a = a;
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Archive copy")).FullName;
+        await b.AddFolderAsync(local, remote, "Archive", Ct);
+        await B.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count == Files.Length + 2, "all of it down");
+
+        // What this computer fetched itself it knows: none of it was judged against the Drive's.
+        Assert.DoesNotContain(B.Log.Lines, l => l.Contains("is the same as the Drive's file", StringComparison.Ordinal));
+
+        // An editor's save with nothing changed: the same content written under another name, then put over the file.
+        var up = Transfers(B, "/storage/blocks");
+        var will = Path.Combine(local, "sub", "deep", "will.txt");
+        await ProtonDriveHarness.WriteOldAsync(will + ".saving", "the will");
+        File.Move(will + ".saving", will, overwrite: true);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "made after the save");
+        await B.WaitUntilAsync(async () => b.GetState().Status == OverallStatus.UpToDate && (await b.ListDriveAsync(remote, Ct)).Count == 15, "the file made after it on the Drive");
+        Assert.Equal("the will", await File.ReadAllTextAsync(will, Ct));
+        Assert.DoesNotContain(Snapshot(local).Keys, k => k.Contains("Name clash", StringComparison.Ordinal));
+        var deep = (await b.ListDriveAsync((await b.ListDriveAsync((await b.ListDriveAsync(remote, Ct)).Single(i => i.Name == "sub").Id, Ct)).Single(i => i.Name == "deep").Id, Ct));
+        Assert.Equal(["will.txt"], deep.Select(i => i.Name));
+        Assert.InRange(Transfers(B, "/storage/blocks") - up, 1, 2);
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
+    /// <summary>
+    /// An editor's save of a smaller file: the new content under another name, put in the old one's place. Kept back as a
+    /// file still being written (it is smaller than the Drive's file of its name), it let the old file's removal go on
+    /// alone, and the Drive's file went to its trash instead of having a new version (2026-12-05).
+    /// </summary>
+    [Fact]
+    public async Task A_synced_file_saved_over_with_less_content_goes_up_as_its_next_version_at_once()
+    {
+        var (a, remote) = await ArchiveOnTheDriveAsync();
+        await using var _a = a;
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Archive copy")).FullName;
+        await b.AddFolderAsync(local, remote, "Archive", Ct);
+        await B.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count == Files.Length + 2, "all of it down");
+        var paper = Path.Combine(local, "paper 11.txt");
+        var id = (await b.ListDriveAsync(remote, Ct)).Single(i => i.Name == "paper 11.txt").Id;
+
+        await ProtonDriveHarness.WriteOldAsync(paper + ".saving", "a short new version");
+        File.Move(paper + ".saving", paper, overwrite: true);
+
+        await B.WaitUntilAsync(() => A.Proton.Drive.Find(id)!.Revisions.Count == 2 && b.GetState().Status == OverallStatus.UpToDate, "the new version on the Drive");
+        Assert.Equal(FakeDrive.LinkState.Active, A.Proton.Drive.Find(id)!.State);
+        Assert.DoesNotContain(Snapshot(local).Keys, k => k.Contains("Name clash", StringComparison.Ordinal));
+        Assert.Equal(14, (await b.ListDriveAsync(remote, Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Files_copied_in_while_the_first_download_runs_are_taken_for_the_Drives_once_they_are_whole()
+    {
+        var (a, remote) = await ArchiveOnTheDriveAsync();
+        await using var _a = a;
+
+        // B adds the folder empty; the Drive is slow to give its files (held), and meanwhile they are copied in, written
+        // as a copy writes them: made, half written, then the rest.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        A.Proton.HoldAnswer = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            held.TrySetResult();
+
+            return release.Task;
+        };
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Archive copy")).FullName;
+        await b.AddFolderAsync(local, remote, "Archive", Ct);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        Directory.CreateDirectory(Path.Combine(local, "sub", "deep"));
+        var up = Transfers(B, "/storage/blocks");
+        foreach (var (path, content) in Files)
+        {
+            var text = path == "differs.txt" ? "copied in, and not the same" : content;
+            await using (var file = new FileStream(Path.Combine(local, path), FileMode.CreateNew, FileAccess.Write))
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                await file.WriteAsync(bytes.AsMemory(0, bytes.Length / 2), Ct);
+                await file.FlushAsync(Ct);
+                await Task.Delay(50, Ct);
+                await file.WriteAsync(bytes.AsMemory(bytes.Length / 2), Ct);
+            }
+        }
+
+        A.Proton.HoldAnswer = null;
+        release.SetResult();
+        await B.WaitUntilAsync(
+            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count == Files.Length + 3,
+            () => $"B in sync; it has {string.Join(", ", Snapshot(local).Keys)}");
+
+        AssertTakenForTheDrives(local);
+        Assert.Equal(15, (await b.ListDriveAsync(remote, Ct)).Count);
+        Assert.Equal(1, Transfers(B, "/storage/blocks") - up);
+        Assert.Empty(A.Proton.Unexpected);
+    }
+}

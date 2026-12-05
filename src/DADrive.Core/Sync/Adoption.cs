@@ -318,12 +318,21 @@ internal sealed class Adoption
 
     private void Add(long id, long size, long ticks, string remoteId, string revision)
     {
-        // One number for the pair, below every number the engine gives out itself (its own start at zero and go up), and
-        // the same whenever this pair is compared again.
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(remoteId + "\n" + revision));
-        var version = -1 - (BinaryPrimitives.ReadInt64LittleEndian(hash) & 0x3FFF_FFFF_FFFF_FFFF);
+        var version = VersionOf(remoteId, revision);
         _here[id] = (size, ticks, version);
         _onDrive[remoteId] = (revision, version);
+    }
+
+    /// <summary>
+    /// The content version of a Drive file in one of its versions, for the engine: below every number the engine gives
+    /// out itself (its own start at zero and go up), and the same whenever it is made again, here or by
+    /// <see cref="LateAdoption"/>, which gives it to every Drive file the engine first hears of.
+    /// </summary>
+    internal static long VersionOf(string remoteId, string revision)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(remoteId + "\n" + revision));
+
+        return -1 - (BinaryPrimitives.ReadInt64LittleEndian(hash) & 0x3FFF_FFFF_FFFF_FFFF);
     }
 
     /// <param name="also">Pairs of another to keep with these, where this one has nothing on either file.</param>

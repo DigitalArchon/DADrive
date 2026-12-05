@@ -184,15 +184,17 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         Check(Libc.FSync(_file.Value), "fsync");
         cancellationToken.ThrowIfCancellationRequested();
 
+        // What the file holds, read back from it after it was written: recorded before it gets its real name (which
+        // changes neither its ID nor its content), so that whoever hears of it under that name knows it as synced. Said
+        // after, the watcher's word of the new name could come first, and the file was read again to be compared with
+        // the Drive's copy (LateAdoption). A file whose rename then fails is gone; its record is dropped with the next pass.
+        var stat = Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id);
+        _contentWitness?.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
+
         Promote();
         _succeeded = true;
 
         SyncParentDirectory();
-
-        var stat = Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id);
-
-        // What the file under its real name now holds, read back from it after it was written.
-        _contentWitness?.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
 
         return new NodeInfo<long>()
             .WithId(stat.Id)

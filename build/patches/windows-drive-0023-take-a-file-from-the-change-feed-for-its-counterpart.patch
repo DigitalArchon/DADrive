@@ -1,0 +1,42 @@
+# Lets a file the change feed tells of carry the content version to give it, as patch 0017 lets a file found by
+# listing a folder: so that a file that turns up on one side after the sync folder was set up, the same byte for byte
+# as the file of that name on the other, is taken for one file in sync and not for two of one name.
+#
+# Found on a real account (2026-12-05): a folder was added empty, began downloading, was paused, and the same files
+# were copied into it by hand; when it was resumed, every one was renamed with "Name clash" in its name and uploaded
+# beside the Drive's. Seafile, which does not do that, hashes a file found where it is about to put one from the
+# server, and takes it as is when the two are the same. DA Drive does the same, and hands the engine one content
+# version for both files of such a pair: on the Drive's side every file has one made from its ID and version, and a
+# file here that is the same as its counterpart is given that one. Nothing else changes: an entry without the hint,
+# or for a file the engine knows already, is treated as before.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+@@ -240,7 +240,11 @@ internal class IdentityBasedEventLogProcessingStep<TId, TAltId> : SuccessStep<TI
+             LastWriteTime = entry.LastWriteTimeUtc,
+             Size = entry.Size ?? entry.SizeOnStorage ?? 0L,
+             SizeOnStorage = entry.SizeOnStorage,
+-            ContentVersion = GetMappedVersion(node, entry),
++            // DA Drive: a new file that is known to be the same, byte for byte, as its counterpart on the other side is
++            // given the content version its counterpart has, as for one found by listing a folder.
++            ContentVersion = node == null && entry.ContentVersionHint != 0 && ToType(entry.Attributes) == NodeType.File
++                ? entry.ContentVersionHint
++                : GetMappedVersion(node, entry),
+             Status = node?.Model.Status ?? AdapterNodeStatus.None,
+         }
+             .WithStateUpdateFlags(GetStateUpdateFlags(parentNode, entry));
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+@@ -83,4 +83,10 @@ public sealed record EventLogEntry<TId>(EventLogChangeType ChangeType)
+     /// A value that describes whether the item is a placeholder and if so, what state it is in.
+     /// </summary>
+     public PlaceholderState PlaceholderState { get; init; }
++
++    /// <summary>
++    /// DA Drive: for a file new to the engine, the content version to give it; 0 for none. As
++    /// <see cref="NodeInfo{TId}.ContentVersionHint"/> for a file found by listing a folder.
++    /// </summary>
++    public long ContentVersionHint { get; init; }
+ }

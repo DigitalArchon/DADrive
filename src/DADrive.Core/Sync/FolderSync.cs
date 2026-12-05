@@ -164,6 +164,7 @@ public sealed class FolderSync : IAsyncDisposable
     private BackendUserService? _userService;
     private SkippedEntries? _skipped;
     private EncryptedFolderGuard? _encryptedInside;
+    private LateAdoption? _lateAdoption;
 
     public FolderSync(
         SyncFolder folder,
@@ -403,6 +404,26 @@ public sealed class FolderSync : IAsyncDisposable
             engineRemote = new AdoptingRemoteFactory(guardedRemote, adoption);
         }
 
+        // What turns up here later, the same as the Drive's file of its name in its place, is taken for that file too
+        // (copied in while the folder was paused, say). Not for an encrypted folder, as above.
+        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching);
+        if (Encrypted is null)
+        {
+            var records = _contentWitness as Integrity.ContentRecords;
+            var late = new LateAdoption(
+                () => guardedRemote.CreateClient(new FileSystemClientParameters(_backend.VolumeId, _backend.ShareId)),
+                _folder.RemoteFolderId,
+                _folder.LocalPath,
+                (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
+                _contentWitness,
+                _logger);
+            Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
+            localFiles = late.OverHere(localFiles);
+            localEvents = late.OverHere(localEvents);
+            engineRemote = late.OverDrive(engineRemote);
+            remoteEvents = late.OverDrive(remoteEvents);
+        }
+
         // Still wanted? From here on an engine exists, and syncs.
         wanted.Token.ThrowIfCancellationRequested();
         var userService = _userService = new BackendUserService(_backend);
@@ -425,7 +446,7 @@ public sealed class FolderSync : IAsyncDisposable
             new LinuxVolumeInfoProvider(_loggerFactory.CreateLogger<LinuxVolumeInfoProvider>()),
             localFiles,
             // Unfinished downloads from before this moment were left by an earlier run (one that was killed): removed.
-            new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching),
+            localEvents,
             rootDeletion,
             new NoFolderProtection(),
             new NoFileConsistencyGuard(),
@@ -510,6 +531,9 @@ public sealed class FolderSync : IAsyncDisposable
 
         // Whatever of the engine's was waiting on the guard's reading of the Drive is let go.
         _encryptedInside?.Dispose();
+
+        // And whatever was being judged against the Drive's copy, or kept back to be.
+        Interlocked.Exchange(ref _lateAdoption, null)?.Dispose();
 
         // Not between an upload reaching the Drive and the engine recording it: that leaves the file there twice
         // after the next start. Briefly, within fixed limits; uploads may finish again once the engine has stopped.

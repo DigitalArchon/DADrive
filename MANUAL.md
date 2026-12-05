@@ -227,8 +227,15 @@ off the list again), and nothing is synced. Some details:
     [encrypted folders](#encrypted-folders).
   - A Drive file that carries no digest (rare: every Proton app writes one) is not taken for
     the same as anything.
-  - Only files found when the folder is first looked at are compared. A file put on both
-    sides separately later, while DA Drive runs, is two files of one name, as before.
+  - **Files that turn up later are compared too**, as Seafile does it: one copied into the
+    folder while it is paused, while DA Drive is not running, or while it runs (during its
+    first download, say), at the place of a Drive file of the same name that this computer
+    does not have yet. If the two are the same (sizes, and the SHA-1 against the Drive's
+    signed one), it is taken for the Drive's file: nothing is downloaded or uploaded, and no
+    "Name clash" copy is made. One that differs is kept twice, as above. A file still being
+    copied in is waited for until it is whole (two minutes at most) before it is compared.
+    This works for folders added with this version or later, and for Drive files this
+    computer first hears of from then on.
 - If a sync folder is not where it was (an unplugged disk, a folder renamed or moved away,
   whether DA Drive was running or not), that folder's syncing stops and its card says
   "Missing": put it back, or remove it from the list. It is never taken as "everything in it
