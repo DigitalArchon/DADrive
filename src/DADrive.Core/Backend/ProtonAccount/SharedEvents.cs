@@ -221,7 +221,18 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
     private readonly TimeSpan _shareWindow = shareWindow ?? DefaultShareWindow;
 
     private readonly Dictionary<(string VolumeId, string? AnchorId), (Task<DriveEvents> Answer, long AskedAt)> _answers = [];
-    private readonly Dictionary<string, List<EventListItem>> _rechecks = [];
+    /// <summary>The items to read again, by volume: since when, and how many answers they went into.</summary>
+    private readonly Dictionary<string, List<(EventListItem Item, long Since, int Given)>> _rechecks = [];
+
+    /// <summary>
+    /// How long, and into how many answers, an item to read again goes. Sync folders at different places in the feed
+    /// each ask for their own answer: the items went into the first only, and reached one engine (third review, R6). Each
+    /// engine asks every 90 seconds; an item read again twice by one is read twice, which is no harm.
+    /// </summary>
+    internal static readonly TimeSpan RecheckFor = TimeSpan.FromMinutes(3);
+
+    /// <summary>See <see cref="RecheckFor"/>.</summary>
+    internal const int RecheckAnswers = 6;
     private readonly Lock _lock = new();
 
     /// <summary>
@@ -239,7 +250,13 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
                 _rechecks[volumeId] = pending;
             }
 
-            pending.AddRange(items.Where(i => pending.All(p => p.Link?.Id != i.Link?.Id)));
+            var now = Stopwatch.GetTimestamp();
+            foreach (var item in items)
+            {
+                // A newer word on an item takes the place of the one before, which then goes again from the start.
+                pending.RemoveAll(p => p.Item.Link?.Id == item.Link?.Id);
+                pending.Add((item, now, 0));
+            }
         }
     }
 
@@ -252,13 +269,27 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             return events;
         }
 
-        List<EventListItem>? pending;
+        var pending = new List<EventListItem>();
         lock (_lock)
         {
-            _rechecks.Remove(volumeId, out pending);
+            if (_rechecks.TryGetValue(volumeId, out var kept))
+            {
+                var now = Stopwatch.GetTimestamp();
+                kept.RemoveAll(k => k.Given >= RecheckAnswers || Stopwatch.GetElapsedTime(k.Since, now) > RecheckFor);
+                for (var i = 0; i < kept.Count; i++)
+                {
+                    pending.Add(kept[i].Item);
+                    kept[i] = kept[i] with { Given = kept[i].Given + 1 };
+                }
+
+                if (kept.Count == 0)
+                {
+                    _rechecks.Remove(volumeId);
+                }
+            }
         }
 
-        return pending is { Count: > 0 } ? new DriveEvents(events.ResumeToken, [.. events.Events, .. pending]) : events;
+        return pending.Count > 0 ? new DriveEvents(events.ResumeToken, [.. events.Events, .. pending]) : events;
     }
 
     public Task<DriveEvents> GetEventsAsync(string volumeId, DriveEventResumeToken resumeToken, CancellationToken cancellationToken)

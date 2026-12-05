@@ -158,6 +158,38 @@ public sealed class SharedChangeFeedTests : IDisposable
         Assert.Equal(["event-1", "event-1"], proton.Asked);
     }
 
+    /// <summary>
+    /// Third review, R6: items put back into the feed (to be read again, or passed on once accepted) went into the
+    /// first answer only. Two sync folders at different places in the feed ask for answers of their own, and the other
+    /// folder's engine never saw them. They now go into the answers of a while, a few of them.
+    /// </summary>
+    [Fact]
+    public async Task Items_put_back_into_the_feed_reach_folders_at_different_places_in_it()
+    {
+        var proton = new HeldFeed();
+        var shared = new SharedVolumeEventClient(proton, TimeSpan.FromSeconds(10));
+        shared.Recheck("volume", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "dadrive-recheck-a", Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "a" } }]);
+
+        var one = shared.GetEventsAsync("volume", At("event-5"), CancellationToken.None);
+        var other = shared.GetEventsAsync("volume", At("event-2"), CancellationToken.None);
+        proton.Answer("event-5", "event-6");
+        proton.Answer("event-2", "event-3");
+        Assert.Contains((await one).Events, e => e.Link?.Id == "a");
+        Assert.Contains((await other).Events, e => e.Link?.Id == "a");
+
+        // Not for ever: after a few answers it goes no more.
+        for (var i = 0; i < SharedVolumeEventClient.RecheckAnswers; i++)
+        {
+            var next = shared.GetEventsAsync("volume", At($"later-{i}"), CancellationToken.None);
+            proton.Answer($"later-{i}", $"later-{i}+");
+            await next;
+        }
+
+        var last = shared.GetEventsAsync("volume", At("last"), CancellationToken.None);
+        proton.Answer("last", "last+");
+        Assert.DoesNotContain((await last).Events, e => e.Link?.Id == "a");
+    }
+
     private static DriveEventResumeToken At(string anchor) => new() { AnchorId = anchor };
 
     private static async Task WaitUntilAsync(Func<bool> condition)
