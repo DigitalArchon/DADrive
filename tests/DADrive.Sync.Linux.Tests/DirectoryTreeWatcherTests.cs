@@ -72,6 +72,40 @@ public sealed class DirectoryTreeWatcherTests
         Assert.Empty(stale);
     }
 
+    /// <summary>
+    /// A copy that makes a folder and writes a file in it at once: the file is found when the new folder is read, and was
+    /// told of only as it was written on after, half written, as changed. It is told of once, as new, as it is once left
+    /// alone, as a file made in a folder already watched is (live, 2026-12-05).
+    /// </summary>
+    [Fact]
+    public async Task A_file_written_in_a_folder_as_it_appears_is_told_of_once_as_new_as_it_is_when_left_alone()
+    {
+        using var h = await WatcherHarness.StartAsync();
+        var file = h.InRoot("copied", "paper.txt");
+        using var written = new ManualResetEventSlim();
+        h.Watcher.BeforeTakingUpFolder = path =>
+        {
+            if (path == "copied")
+            {
+                File.WriteAllText(file, "the first half");
+                written.Set();
+            }
+        };
+
+        Directory.CreateDirectory(h.InRoot("copied"));
+        Assert.True(written.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        await Task.Delay(TimeSpan.FromMilliseconds(100), TestContext.Current.CancellationToken);
+        File.AppendAllText(file, ", and the second");
+        var time = new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, time);
+
+        var events = await h.SettleAsync();
+        var id = TestFolder.IdOf(file);
+        var told = events.Where(e => e.Id == id).ToList();
+        Assert.Equal([WatcherChange.CreatedOrMovedTo], told.Select(e => e.Change));
+        Assert.Equal(("the first half, and the second".Length, time), (told[0].Size, told[0].LastWriteTimeUtc));
+    }
+
     [Fact]
     public async Task A_folder_moved_into_a_folder_made_a_moment_before_goes_on_being_watched()
     {

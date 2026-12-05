@@ -788,6 +788,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             if (adopted is not null)
             {
                 ScanTree(adopted);
+                if (change == WatcherChange.CreatedOrMovedTo)
+                {
+                    HoldFilesJustWritten(adopted);
+                }
 
                 // Its time as it is once it is watched: what was made in it before that (a folder made with what is in
                 // it, as by "mkdir -p") is found by the scan, but changed the folder's time unreported. The engine kept
@@ -1011,6 +1015,72 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                     Arrive(furtherDirectory, furtherName, id, isDirectory: false, WatcherChange.Moved, RelativePath(directory, name), knownStat: stat);
 
                     break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The files in a folder that has just appeared, and below it, written a moment ago: held back as new, as one made in
+    /// a folder already watched is, and told of once, as they are once left alone. Found by reading the new folder and
+    /// told of only as they were written on after, such a file came to the engine half written, as a change, and the time
+    /// the copy gave it a moment later as another: the engine took it for a file of its own, and kept it twice beside the
+    /// Drive's file of its name (live, 2026-12-05).
+    /// </summary>
+    /// <remarks>
+    /// "A moment ago" is by the time each file's status last changed (which no program sets back), against the new
+    /// folder's: a folder moved in whole was given its time by the move, after every file in it, and its files are left to
+    /// the engine's reading of the folder, as before; a file a copy is writing changed after the folder last did.
+    /// </remarks>
+    private void HoldFilesJustWritten(WatchedDirectory top)
+    {
+        var now = DateTime.UtcNow;
+        DateTime arrived;
+        try
+        {
+            if (LinuxFs.StatusChangedUtc(top.Fd) is not { } changed)
+            {
+                return;
+            }
+
+            arrived = changed;
+        }
+        catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
+        {
+            return;
+        }
+
+        var pending = new Stack<WatchedDirectory>([top]);
+        while (pending.TryPop(out var directory))
+        {
+            foreach (var (name, child) in directory.Children.ToList())
+            {
+                if (child.IsDirectory)
+                {
+                    if (_directories.TryGetValue(child.Id, out var inner))
+                    {
+                        pending.Push(inner);
+                    }
+
+                    continue;
+                }
+
+                if (_newFiles.ContainsKey(child.Id) || IsFurtherName(directory, name, child.Id))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var file = LinuxFs.OpenPath(directory.Fd.Value, name);
+                    if (LinuxFs.StatusChangedUtc(file) is { } changed && changed >= arrived && now - changed < NewFileMaxHoldTime)
+                    {
+                        HoldNewFile(directory, name, child.Id);
+                    }
+                }
+                catch (LinuxIoException ex) when (!IsFatal(ex.Errno))
+                {
+                    // Gone again: a later event says so.
                 }
             }
         }
