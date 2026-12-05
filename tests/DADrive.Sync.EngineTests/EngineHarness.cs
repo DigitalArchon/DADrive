@@ -132,6 +132,54 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>How many lines of the engine's log (those still kept) hold the text.</summary>
     public int LogLines(string holding) => _log.Count(holding);
 
+    /// <summary>
+    /// Pauses syncing, as the app does (the engine is stopped), the moment the engine first logs a line holding the
+    /// text: from inside what the engine logs it from, which goes on only once the engine has been told to stop. So the
+    /// pause comes exactly there, between two steps of the engine's own. <see cref="Pausing"/> completes once it stopped.
+    /// </summary>
+    public void PauseWhenLogged(string holding)
+    {
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Pausing = paused.Task;
+        _log.When(holding, () =>
+        {
+            if (_sync is not { } sync)
+            {
+                paused.SetException(new InvalidOperationException("Not syncing when the line was logged."));
+
+                return;
+            }
+
+            using var told = new ManualResetEventSlim();
+            void OnStatus(object? sender, SyncStatus status)
+            {
+                if (status == SyncStatus.Terminating)
+                {
+                    told.Set();
+                }
+            }
+
+            sync.StatusChanged += OnStatus;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await StopAgentAsync();
+                    paused.SetResult();
+                }
+                catch (Exception ex)
+                {
+                    paused.SetException(ex);
+                }
+            });
+            told.Wait(TimeSpan.FromSeconds(10));
+            sync.StatusChanged -= OnStatus;
+        });
+    }
+
+    /// <summary>The pause <see cref="PauseWhenLogged"/> is to make: complete once it has stopped the engine.</summary>
+    public Task Pausing { get; private set; } = Task.CompletedTask;
+
     /// <summary>The user's "go ahead" for what is held in one direction, as the app sends it: as many as it shows.</summary>
     public void ConfirmHeld(RemovalDirection direction)
     {
@@ -456,6 +504,7 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         private readonly Queue<string> _lines = new();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private (string Holding, Action Action)? _when;
 
         public ILogger CreateLogger(string categoryName) => new MemoryLogger(this, categoryName[(categoryName.LastIndexOf('.') + 1)..]);
 
@@ -465,6 +514,15 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         public void Dispose()
         {
+        }
+
+        /// <summary>Runs <paramref name="action"/> once, the first time a line holding the text is logged, as it is logged.</summary>
+        public void When(string holding, Action action)
+        {
+            lock (_lines)
+            {
+                _when = (holding, action);
+            }
         }
 
         public int Count(string holding)
@@ -485,8 +543,15 @@ internal sealed class EngineHarness : IAsyncDisposable
 
         private void Add(string line)
         {
+            Action? now = null;
             lock (_lines)
             {
+                if (_when is { } when && line.Contains(when.Holding, StringComparison.Ordinal))
+                {
+                    _when = null;
+                    now = when.Action;
+                }
+
                 line = $"{_clock.Elapsed.TotalSeconds,8:F3} {line}";
 
                 // For looking at one test by hand: DADRIVE_ENGINE_LOG_FILE=/some/file collects the log as it is written.
@@ -501,6 +566,8 @@ internal sealed class EngineHarness : IAsyncDisposable
                     _lines.Dequeue();
                 }
             }
+
+            now?.Invoke();
         }
 
         private sealed class MemoryLogger(MemoryLoggerFactory owner, string category) : ILogger

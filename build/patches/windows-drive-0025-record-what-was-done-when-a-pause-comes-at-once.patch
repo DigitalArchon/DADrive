@@ -1,0 +1,27 @@
+# Records an operation the adapter has carried out also when synchronization is cancelled at that moment (a pause, or
+# DA Drive stopping), as it is recorded when it is not.
+#
+# The adapter carries the operation out and records it in its own tree; the engine then records it in the synced tree.
+# A cancellation that came in between threw that away: the engine went on with an item the adapter knew and it did not.
+# For a folder made here that was harmless by itself (the engine makes it again at the next run, finds it there, and
+# takes it), but what was put into the folder before then was dropped as "Inconsistent detected update": the folder's
+# own record was missing. Files copied into a folder the first download had just made, while that download was paused,
+# were never synced, and the Drive's files of the same names never came down beside them (found by LateSeedingTests,
+# 2026-12-05). Recording what was done costs nothing: the item is there, on the adapter's side, either way.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
+@@ -210,6 +210,12 @@
+ 
+         while ((await _adapter.ExecuteOperation(operation, cancellationToken).ConfigureAwait(false)) is var result)
+         {
++            // DA Drive: done on the adapter, it is recorded here too, also when synchronization was cancelled meanwhile.
++            if (result.Code == ExecutionResultCode.Success)
++            {
++                return result.Code;
++            }
++
+             cancellationToken.ThrowIfCancellationRequested();
+ 
+             if (result is { Code: ExecutionResultCode.NameConflict, ConflictingNodeId: not null }

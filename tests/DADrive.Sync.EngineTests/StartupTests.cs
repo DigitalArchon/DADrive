@@ -74,6 +74,41 @@ public sealed class StartupTests
         Assert.True(File.Exists(Path.Combine(h.TrashPath, "files", "delete-remotely.txt")));
     }
 
+    /// <summary>
+    /// The engine makes a folder here, and is paused at that moment, before it has recorded the folder as made: what is
+    /// put into the folder meanwhile is synced when it goes on. The engine took it for something in a folder it did not
+    /// know, and dropped it for good (patch 0025; found by LateSeedingTests, 2026-12-05).
+    /// </summary>
+    [Fact]
+    public async Task What_is_put_into_a_folder_the_engine_had_just_made_when_it_was_paused_is_synced_when_it_goes_on()
+    {
+        await using var h = await EngineHarness.StartAsync();
+        await h.ConvergeAsync();
+
+        h.PauseWhenLogged("Executed Create Directory");
+        h.Drive.CreateFolder("sub");
+        h.Drive.PutFile("sub/scan.bin", "from the cloud", SomeTime);
+        await h.Pausing.WaitAsync(TimeSpan.FromSeconds(90), TestContext.Current.CancellationToken);
+        Assert.Equal(1, h.LogLines("Executed Create Directory"));
+        Assert.True(Directory.Exists(h.Local("sub")), "paused before the folder was made");
+        Assert.False(File.Exists(h.Local("sub", "scan.bin")), "paused only after the Drive's file came down");
+
+        h.WriteLocal("sub/mine.txt", "from this computer");
+        await h.StartAgentAsync();
+        await h.ConvergeAsync();
+
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["sub"] = null,
+                ["sub/mine.txt"] = "from this computer",
+                ["sub/scan.bin"] = "from the cloud",
+            },
+            h.LocalSnapshot());
+        Assert.Empty(h.Drive.TrashSnapshot());
+        Assert.Equal(0, h.LogLines("Inconsistent detected update"));
+    }
+
     [Fact]
     public async Task What_was_moved_or_renamed_here_while_the_app_was_not_running_is_moved_on_the_drive_not_sent_again()
     {
