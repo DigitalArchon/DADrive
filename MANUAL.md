@@ -1412,8 +1412,9 @@ to anyone.
   20. uploading nothing onto a Proton Doc or Sheet: its placeholder file stays a placeholder;
   21. saying, for the items of one folder, which are synced, for the marks a file manager
       shows (read from the engine's own records; nothing the engine does is changed);
-  and two to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
-  upload block in full. One to its cryptography library binds the signature details (their
+  and three to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
+  upload block in full; refusing a downloaded block larger than any block can be, before it
+  fills the memory. One to its cryptography library binds the signature details (their
   times) its native code already gives.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,

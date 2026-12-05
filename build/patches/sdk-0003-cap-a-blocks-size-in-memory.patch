@@ -1,0 +1,83 @@
+# A block of a download is decrypted into memory whole, with no cap: a server could send one block far larger
+# than any Proton's apps make (4 MiB) and fill the memory before the block list's check (third review, H16).
+# More than 64 MiB in one block is refused as a DataIntegrityException.
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs
+index d272b9fc..5f9ed02e 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs
+@@ -76,7 +76,9 @@ internal sealed partial class BlockDownloader
+ 
+                     await using (decryptingStream.ConfigureAwait(false))
+                     {
+-                        await decryptingStream.CopyToAsync(outputStream, cancellationToken).ConfigureAwait(false);
++                        // DA Drive: a block is decrypted into memory whole. One far larger than any block Proton's apps
++                        // make (4 MiB) is a server's doing, and is refused before it fills the memory.
++                        await decryptingStream.CopyToAsync(new BlockSizeLimit(outputStream), cancellationToken).ConfigureAwait(false);
+                     }
+                 }
+ 
+@@ -119,4 +121,63 @@ internal sealed partial class BlockDownloader
+         Level = LogLevel.Information,
+         Message = "Download token expired for block #{BlockIndex} of revision \"{RevisionUid}\", requesting a new one")]
+     private partial void LogBlobDownloadTokenExpired(int blockIndex, RevisionUid revisionUid);
++
++    /// <summary>DA Drive: passes a block's content on, and refuses more than any block can hold.</summary>
++    private sealed class BlockSizeLimit(Stream inner) : Stream
++    {
++        private const long MostPerBlock = 64L * 1024 * 1024;
++
++        private long _written;
++
++        public override bool CanRead => false;
++
++        public override bool CanSeek => false;
++
++        public override bool CanWrite => true;
++
++        public override long Length => throw new NotSupportedException();
++
++        public override long Position
++        {
++            get => throw new NotSupportedException();
++            set => throw new NotSupportedException();
++        }
++
++        public override void Flush() => inner.Flush();
++
++        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
++
++        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
++
++        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
++
++        public override void SetLength(long value) => throw new NotSupportedException();
++
++        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
++
++        public override void Write(ReadOnlySpan<byte> buffer)
++        {
++            Count(buffer.Length);
++            inner.Write(buffer);
++        }
++
++        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
++            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
++
++        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
++        {
++            Count(buffer.Length);
++
++            return inner.WriteAsync(buffer, cancellationToken);
++        }
++
++        private void Count(int more)
++        {
++            _written += more;
++            if (_written > MostPerBlock)
++            {
++                throw new DataIntegrityException("A block of the file is larger than any block can be");
++            }
++        }
++    }
+ }
