@@ -210,6 +210,24 @@ internal static unsafe class LinuxFs
         return errno is Libc.EACCES or Libc.EPERM ? false : throw new LinuxIoException(errno, "open");
     }
 
+    /// <summary>
+    /// When the file's status last changed (its content, size, time, mode or name): a time no program can set, unlike
+    /// the modification time a copy gives back. Null if the kernel does not say.
+    /// </summary>
+    public static DateTime? StatusChangedUtc(SafeFd fd)
+    {
+        Libc.StatxBuffer buffer;
+        var emptyPath = stackalloc byte[1];
+        if (Libc.Statx(fd.Value, emptyPath, Libc.AT_EMPTY_PATH | Libc.AT_SYMLINK_NOFOLLOW | Libc.AT_NO_AUTOMOUNT, Libc.STATX_BASIC_STATS, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
+        }
+
+        return (buffer.Mask & Libc.STATX_CTIME) == 0
+            ? null
+            : DateTime.UnixEpoch.AddTicks(buffer.StatusChangeTimeSeconds * TimeSpan.TicksPerSecond + buffer.StatusChangeTimeNanoseconds / 100);
+    }
+
     /// <summary>Whether an open folder is the root of a mount; null if the kernel does not say (before Linux 5.8).</summary>
     public static bool? IsMountRoot(SafeFd fd)
     {

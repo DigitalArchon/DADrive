@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
 using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.Extensions;
 
 namespace DADrive.Core.Sync;
 
@@ -51,6 +53,9 @@ internal sealed class LateAdoption : IDisposable
     /// <summary>How long a new file that may be the Drive's is left alone before it is judged: a copy gives it its time after its content.</summary>
     internal static readonly TimeSpan SettleFor = TimeSpan.FromSeconds(2);
 
+    /// <summary>How long a folder's listing waits, at most, for a file in it being written to be left alone.</summary>
+    internal static readonly TimeSpan SettleInListingAtMost = TimeSpan.FromSeconds(20);
+
     /// <summary>How long a Drive folder's listing is used for lookups before it is asked for again.</summary>
     private static readonly TimeSpan ListingKept = TimeSpan.FromSeconds(20);
 
@@ -62,6 +67,7 @@ internal sealed class LateAdoption : IDisposable
     private readonly Func<long, long, DateTime, bool> _known;
     private readonly IContentWitness? _witness;
     private readonly ILogger _logger;
+    private readonly bool _byContent;
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _lock = new();
     private readonly Dictionary<string, (long At, Task<Dictionary<string, NodeInfo<string>>?> Children)> _listings = new(StringComparer.Ordinal);
@@ -104,6 +110,61 @@ internal sealed class LateAdoption : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether a file here changed in the last <see cref="SettleFor"/>: being written or copied in. Goes by the time its
+    /// status changed, which a copy cannot set back as it sets back the modification time.
+    /// </summary>
+    private bool ChangedJustNow(string relativePath)
+    {
+        try
+        {
+            using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(_localRoot, relativePath));
+
+            return LinuxFs.StatusChangedUtc(fd) is { } changed && DateTime.UtcNow - changed < SettleFor;
+        }
+        catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Waits until a file here has been left alone for <see cref="SettleFor"/> (at most <see cref="SettleInListingAtMost"/>),
+    /// and says how it is then; null if it is gone, or another file is in its place.
+    /// </summary>
+    private async Task<NodeStat?> SettledAsync(string relativePath, long id, CancellationToken cancellationToken)
+    {
+        var path = Path.Combine(_localRoot, relativePath);
+        var since = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (true)
+        {
+            NodeStat stat;
+            DateTime? changed;
+            try
+            {
+                using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path);
+                stat = LinuxFs.Describe(fd);
+                changed = LinuxFs.StatusChangedUtc(fd);
+            }
+            catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            if (stat.Id != id || stat.Kind != NodeKind.File)
+            {
+                return null;
+            }
+
+            if (changed is not { } at || DateTime.UtcNow - at >= SettleFor || System.Diagnostics.Stopwatch.GetElapsedTime(since) >= SettleInListingAtMost)
+            {
+                return stat;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private void Waiting(string? relativePath, bool kept)
     {
         if (string.IsNullOrEmpty(relativePath))
@@ -127,8 +188,14 @@ internal sealed class LateAdoption : IDisposable
     /// <param name="localRoot">The sync folder here.</param>
     /// <param name="known">Whether a file here, as it is now, is one whose content is recorded as synced.</param>
     /// <param name="witness">Told the content of each file found the same, as a synced file's is.</param>
-    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger)
+    /// <param name="byContent">
+    /// For an encrypted folder: the Drive's SHA-1 is of the encrypted content, so the Drive's file is fetched (through
+    /// every check a download goes through) and its plain content hashed, then dropped. No more is fetched than syncing
+    /// it would fetch: one that is the same is not then downloaded, nor the one here uploaded beside it.
+    /// </param>
+    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false)
     {
+        _byContent = byContent;
         _drive = drive;
         _remoteRootId = remoteRootId;
         _localRoot = localRoot;
@@ -191,7 +258,8 @@ internal sealed class LateAdoption : IDisposable
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
-            if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision, Sha1Digest: { Length: > 0 } digest } || counterpart.IsDirectory())
+            if (counterpart is not { IsHeld: false, Id: { Length: > 0 } remoteId, RevisionId: { Length: > 0 } revision } || counterpart.IsDirectory()
+                || (!_byContent && counterpart.Sha1Digest is not { Length: > 0 }))
             {
                 return (Finding.None, 0);
             }
@@ -209,10 +277,11 @@ internal sealed class LateAdoption : IDisposable
 
             var path = Path.Combine(_localRoot, relativePath);
             var reading = await Task.Run(() => ContentReader.Read(path, ReadRate.Unlimited, both.Token), both.Token).ConfigureAwait(false);
-            var same = reading is { Outcome: ReadOutcome.Read, Hashes: { } hashes }
-                && reading.Stat.Id == id
-                && reading.Stat.Size == size
-                && string.Equals(Convert.ToHexString(hashes.Sha1), digest, StringComparison.OrdinalIgnoreCase);
+            var whole = reading is { Outcome: ReadOutcome.Read, Hashes: not null } && reading.Stat.Id == id && reading.Stat.Size == size;
+            var digest = counterpart.Sha1Digest is { Length: > 0 } signed ? signed
+                : whole && _byContent ? await DrivesSha1Async(counterpart, both.Token).ConfigureAwait(false)
+                : null;
+            var same = whole && digest is not null && string.Equals(Convert.ToHexString(reading.Hashes!.Sha1), digest, StringComparison.OrdinalIgnoreCase);
             var version = same ? Adoption.VersionOf(remoteId, revision) : 0;
             lock (_lock)
             {
@@ -263,7 +332,8 @@ internal sealed class LateAdoption : IDisposable
             using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
             var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
 
-            return counterpart is { IsHeld: false, Id.Length: > 0, RevisionId.Length: > 0, Sha1Digest.Length: > 0 } && !counterpart.IsDirectory() && size <= counterpart.Size;
+            return counterpart is { IsHeld: false, Id.Length: > 0, RevisionId.Length: > 0 } && (_byContent || counterpart.Sha1Digest is { Length: > 0 })
+                && !counterpart.IsDirectory() && size <= counterpart.Size;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping.IsCancellationRequested)
         {
@@ -274,6 +344,91 @@ internal sealed class LateAdoption : IDisposable
             _logger.LogDebug("Whether a file here may be the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
 
             return false;
+        }
+    }
+
+    /// <summary>
+    /// The SHA-1 of a Drive file's content as the engine would get it, fetched and dropped: for an encrypted folder, its
+    /// plain content, checked on the way as every download is.
+    /// </summary>
+    private async Task<string> DrivesSha1Async(NodeInfo<string> file, CancellationToken cancellationToken)
+    {
+        IFileSystemClient<string> client;
+        lock (_lock)
+        {
+            client = _client ??= _drive();
+        }
+
+        using var source = await client.OpenFileForReadingAsync(file, cancellationToken).ConfigureAwait(false);
+        await using var sink = new HashingSink();
+        await source.CopyContentToAsync(sink, cancellationToken).ConfigureAwait(false);
+        _logger.LogDebug("A Drive file was fetched to be compared with the file of its name here: {Id}", file.Id);
+
+        return Convert.ToHexString(sink.Finish());
+    }
+
+    /// <summary>Hashes what is written to it, and keeps none of it.</summary>
+    private sealed class HashingSink : Stream
+    {
+        private readonly IncrementalHash _sha1 = IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA1);
+        private long _length;
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => _length;
+
+        public override long Position
+        {
+            get => _length;
+            set => throw new NotSupportedException();
+        }
+
+        public byte[] Finish() => _sha1.GetHashAndReset();
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            _sha1.AppendData(buffer);
+            _length += buffer.Length;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Write(buffer.Span);
+
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            Write(buffer.AsSpan(offset, count));
+
+            return Task.CompletedTask;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _sha1.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 
@@ -464,8 +619,29 @@ internal sealed class LateAdoption : IDisposable
                     continue;
                 }
 
-                var (finding, version) = await owner.JudgeAsync(owner.RelativeOf(info.Path, entry.Name), entry.Id, entry.Size, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
-                yield return finding == Finding.Same ? entry.WithContentVersionHint(version) : entry;
+                var relative = owner.RelativeOf(info.Path, entry.Name);
+                var now = entry;
+
+                // Being written while the folder is read (a copy into a folder just made, which the engine reads at once):
+                // judged once it has been left alone, as the watcher's side judges it. Judged at once, half written, it
+                // went on without the Drive file's content version, and the time the copy gave it a moment later made
+                // it a changed file to the engine: kept twice (live, 2026-12-05). Never left out of the listing: in the
+                // place of a synced file (a save, a restore), the engine took the synced file for removed, and the
+                // Drive's went to its trash (IntegrityTests, 2026-12-05).
+                if (owner.ChangedJustNow(relative)
+                    && await owner.MayBeTheDrivesAsync(relative, entry.Id, entry.Size, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false))
+                {
+                    if (await owner.SettledAsync(relative, entry.Id, cancellationToken).ConfigureAwait(false) is not { } settled)
+                    {
+                        // Gone, or another file in its place, meanwhile: the engine hears of that from the watcher.
+                        continue;
+                    }
+
+                    now = entry.Copy().WithSize(settled.Size).WithLastWriteTimeUtc(settled.LastWriteTimeUtc);
+                }
+
+                var (finding, version) = await owner.JudgeAsync(relative, now.Id, now.Size, now.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
+                yield return finding == Finding.Same ? now.WithContentVersionHint(version) : now;
             }
         }
     }

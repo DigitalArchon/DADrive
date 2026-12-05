@@ -405,9 +405,9 @@ public sealed class FolderSync : IAsyncDisposable
         }
 
         // What turns up here later, the same as the Drive's file of its name in its place, is taken for that file too
-        // (copied in while the folder was paused, say). Not for an encrypted folder, as above.
+        // (copied in while the folder was paused, say). In an encrypted folder too: there the Drive's file is fetched to
+        // be compared, its SHA-1 on the Drive being of its encrypted content (see LateAdoption).
         ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching);
-        if (Encrypted is null)
         {
             var records = _contentWitness as Integrity.ContentRecords;
             var late = new LateAdoption(
@@ -416,7 +416,8 @@ public sealed class FolderSync : IAsyncDisposable
                 _folder.LocalPath,
                 (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
                 _contentWitness,
-                _logger);
+                _logger,
+                byContent: Encrypted is not null);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
             localFiles = late.OverHere(localFiles);
             localEvents = late.OverHere(localEvents);

@@ -132,8 +132,13 @@ internal sealed class ProtonDriveHarness : IDisposable
         {
             if (DateTime.UtcNow > deadline)
             {
+                // The whole log, kept next to the tests for a failure that does not come again when looked for.
+                var kept = Path.Combine(AppContext.BaseDirectory, "wait-timeouts", $"{TestContext.Current.Test?.TestDisplayName ?? "test"}-{DateTime.UtcNow:HHmmss}.log".Replace('/', '_'));
+                Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+                await File.WriteAllLinesAsync(kept, Log.Lines, CancellationToken.None);
+
                 var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
-                Assert.Fail($"Timed out waiting for {what()}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}");
+                Assert.Fail($"Timed out waiting for {what()}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}\nThe whole log: {kept}");
             }
 
             await Task.Delay(100, Ct);

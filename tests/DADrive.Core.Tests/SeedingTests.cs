@@ -401,6 +401,64 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
         Assert.Equal(Files.Length + 1 + 2, here.Count);
     }
 
+    /// <summary>
+    /// The same in an encrypted folder: the Drive's SHA-1 is of the encrypted content, so the Drive's file is fetched
+    /// to be compared (it would have come down in any case). Nothing goes up but the copy of the one that differs.
+    /// </summary>
+    [Fact]
+    public async Task Files_copied_in_by_hand_while_an_encrypted_folders_first_download_is_paused_are_taken_for_the_Drives()
+    {
+        var (a, aLocal, folder, code) = await FirstComputerAsync([.. Files]);
+        await using var _a = a;
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        A.Proton.HoldAnswer = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) || !holding
+                || !Directory.EnumerateFiles(B.Paths.EngineStateDirectory, "*.sqlite", SearchOption.AllDirectories).Any())
+            {
+                return null;
+            }
+
+            held.TrySetResult();
+
+            return release.Task;
+        };
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        await b.EnterCodeAsync(code, Ct);
+        var local = Directory.CreateDirectory(B.Folder.Combine("Private on B")).FullName;
+
+        // Held once the folder's engine has started (adding the folder fetches its header first), so that its files are not.
+        holding = true;
+        var added = await b.AddExistingEncryptedFolderAsync(local, folder.RemoteFolderId, "Private", Ct);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        await b.SetFolderPausedAsync(added.Id, true, Ct);
+        await B.WaitUntilAsync(() => b.GetState().Folders.Single() is { Status: FolderStatus.Paused }, "paused");
+        holding = false;
+        release.SetResult();
+
+        foreach (var (path, content) in Files)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(local, path))!);
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, path), path == "differs.txt" ? "copied in, and not the same" : content);
+        }
+
+        var up = Transfers(B, "/storage/blocks");
+        await b.SetFolderPausedAsync(added.Id, false, Ct);
+        await B.WaitUntilAsync(
+            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count == Files.Length + 3,
+            () => $"B in sync; it has {string.Join(", ", Snapshot(local).Keys)}");
+
+        AssertTakenForTheDrives(local);
+        await A.WaitUntilAsync(() => Snapshot(aLocal).Count == Files.Length + 3, "the copy of the one that differs on A");
+        Assert.Equal(1, Transfers(B, "/storage/blocks") - up);
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
+    private bool holding;
+
     /// <summary>Found on a real account (2026-12-05): every file copied in during the pause was kept twice.</summary>
     [Fact]
     public async Task Files_copied_in_by_hand_while_the_first_download_is_paused_are_taken_for_the_Drives()
@@ -535,28 +593,32 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
         await b.AddFolderAsync(local, remote, "Archive", Ct);
         await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
 
-        Directory.CreateDirectory(Path.Combine(local, "sub", "deep"));
         var up = Transfers(B, "/storage/blocks");
         foreach (var (path, content) in Files)
         {
+            // Each folder made as the copy comes to it: the engine reads a new folder at once, and finds the files being
+            // written in it (live, 2026-12-05: one judged that way, half written, was kept twice). In "sub", slowly.
+            var full = Path.Combine(local, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            var slow = path.StartsWith("sub", StringComparison.Ordinal);
             var text = path == "differs.txt" ? "copied in, and not the same" : content;
-            await using (var file = new FileStream(Path.Combine(local, path), FileMode.CreateNew, FileAccess.Write))
+            await using (var file = new FileStream(full, FileMode.CreateNew, FileAccess.Write))
             {
                 var bytes = System.Text.Encoding.UTF8.GetBytes(text);
                 await file.WriteAsync(bytes.AsMemory(0, bytes.Length / 2), Ct);
                 await file.FlushAsync(Ct);
-                await Task.Delay(50, Ct);
+                await Task.Delay(slow ? TimeSpan.FromSeconds(1) : TimeSpan.FromMilliseconds(50), Ct);
                 await file.WriteAsync(bytes.AsMemory(bytes.Length / 2), Ct);
             }
 
             // Then given the time it had, as a copy that keeps times does (cp -p, rsync -t, a file manager): for some a
             // moment later, as a busy one does.
-            if (path.StartsWith("paper 1", StringComparison.Ordinal))
+            if (slow || path.StartsWith("paper 1", StringComparison.Ordinal))
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), Ct);
             }
 
-            File.SetLastWriteTimeUtc(Path.Combine(local, path), DateTime.UtcNow.AddHours(-5));
+            File.SetLastWriteTimeUtc(full, DateTime.UtcNow.AddHours(-5));
         }
 
         A.Proton.HoldAnswer = null;

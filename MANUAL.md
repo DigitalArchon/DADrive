@@ -233,9 +233,12 @@ off the list again), and nothing is synced. Some details:
     does not have yet. If the two are the same (sizes, and the SHA-1 against the Drive's
     signed one), it is taken for the Drive's file: nothing is downloaded or uploaded, and no
     "Name clash" copy is made. One that differs is kept twice, as above. A file still being
-    copied in is waited for until it is whole (two minutes at most) before it is compared.
-    This works for folders added with this version or later, and for Drive files this
-    computer first hears of from then on.
+    copied in is compared once it has been left alone for two seconds (a copy gives a file
+    its time after its content). In an **encrypted folder** this works too, but the Drive's
+    SHA-1 is of the encrypted content, so the Drive's file is fetched to be compared (no more
+    than syncing would fetch: when the two are the same, nothing more comes down and nothing
+    goes up). This works for folders added with this version or later, and for Drive files
+    this computer first hears of from then on.
 - If a sync folder is not where it was (an unplugged disk, a folder renamed or moved away,
   whether DA Drive was running or not), that folder's syncing stops and its card says
   "Missing": put it back, or remove it from the list. It is never taken as "everything in it

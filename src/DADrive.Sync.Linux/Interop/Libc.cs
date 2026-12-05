@@ -35,6 +35,9 @@ internal static unsafe partial class Libc
 
     public const uint STATX_BASIC_STATS = 0x7ff;
 
+    /// <summary>The status change time is in the answer.</summary>
+    public const uint STATX_CTIME = 0x80;
+
     /// <summary>In <c>stx_attributes</c>: the object is the root of a mount.</summary>
     public const ulong STATX_ATTR_MOUNT_ROOT = 0x2000;
 
@@ -244,6 +247,8 @@ internal static unsafe partial class Libc
         [FieldOffset(40)] public ulong Size;
         [FieldOffset(48)] public ulong Blocks;
         [FieldOffset(56)] public ulong AttributesMask;
+        [FieldOffset(96)] public long StatusChangeTimeSeconds;
+        [FieldOffset(104)] public uint StatusChangeTimeNanoseconds;
         [FieldOffset(112)] public long ModificationTimeSeconds;
         [FieldOffset(120)] public uint ModificationTimeNanoseconds;
         [FieldOffset(136)] public uint DeviceMajor;
