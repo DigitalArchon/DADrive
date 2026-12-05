@@ -109,6 +109,37 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Contains("not there", (await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Photos", _folder.Combine("no such folder"), null, Ct))).Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Third review, U23: the working folder was made long after it was looked for, by a call that takes a folder that
+    /// is there for one it made: two downloads of one folder into one place shared one tree. Each folder is now made
+    /// for this download alone. (The same goes for the folders in it: on a disk that does not tell names apart by case,
+    /// a vfat or exFAT stick, the Drive's "A" and "a" became one folder here. That needs such a disk, and is not tried.)
+    /// </summary>
+    [Fact]
+    public async Task Each_folder_is_made_for_this_download_alone()
+    {
+        var top = _drive.Folder("root", "Photos");
+        _drive.File(_drive.Folder(top, "Album"), "one.jpg", "one");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var working = Path.Combine(into, "Photos.part");
+
+        // Another download of it takes the working name while this one reads the Drive.
+        _drive.BeforeList = folderId =>
+        {
+            Directory.CreateDirectory(working);
+
+            return Task.CompletedTask;
+        };
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Photos", into, null, Ct));
+        Assert.Contains("already something called \"Photos.part\"", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(working));
+        Directory.Delete(working);
+        _drive.BeforeList = null;
+
+        await Download().RunAsync(top, "Photos", into, null, Ct);
+        Assert.Equal("one", await File.ReadAllTextAsync(Path.Combine(into, "Photos", "Album", "one.jpg"), Ct));
+    }
+
     [Fact]
     [Trait("Attack", "Names")]
     public async Task An_item_with_no_place_of_its_own_here_is_left_out_and_the_folder_keeps_its_working_name()

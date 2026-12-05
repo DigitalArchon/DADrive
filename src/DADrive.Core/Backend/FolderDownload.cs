@@ -177,7 +177,15 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         var plan = await ReadAsync(folderId, cancellationToken).ConfigureAwait(false);
         ThrowIfNoRoom(plan, localFolder);
 
-        Directory.CreateDirectory(working);
+        // Made here, and only if nothing is there: checked above, but the whole Drive folder was read since, and
+        // another download of it into this folder may have claimed the name meanwhile (third review, U23).
+        if (!MadeNew(working, out var errno))
+        {
+            throw errno == DADrive.Sync.Linux.Interop.Libc.EEXIST
+                ? new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, another download of it under way, or something else of that name. Move it away or remove it, then download again.")
+                : new ServiceException($"The folder \"{workingName}\" could not be made in that folder ({Why(ExceptionOf(errno))})");
+        }
+
         var where = _where = $"\"{workingName}\", in the folder you chose";
         try
         {
@@ -194,13 +202,13 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     continue;
                 }
 
-                try
+                // Only a folder of its own: on a disk that does not tell names apart by case (a vfat or exFAT stick), "A"
+                // and "a" from the Drive were one folder here, and what was in both went into it (third review, U23).
+                if (!MadeNew(Path.Combine(working, folder), out var folderErrno))
                 {
-                    Directory.CreateDirectory(Path.Combine(working, folder));
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    notMade[folder] = Why(ex);
+                    notMade[folder] = folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST
+                        ? "A folder of the same name, but for upper and lower case, is there already: this disk does not tell such names apart."
+                        : Why(ExceptionOf(folderErrno));
                 }
             }
 
@@ -450,6 +458,29 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     /// <summary>Why a file did not arrive, in words that fit after its name.</summary>
     internal const string NoProgressText = "It made no progress for some minutes: nothing came from the Drive, or the folder it was being written to stopped answering.";
+
+    /// <summary>Makes a folder that is not there yet (0777 less the user's umask); false, with the error, if it cannot.</summary>
+    private static bool MadeNew(string path, out int errno)
+    {
+        if (Encoding.UTF8.GetByteCount(path) > 4095)
+        {
+            errno = 36; // ENAMETOOLONG
+
+            return false;
+        }
+
+        errno = DADrive.Sync.Linux.Interop.Libc.MkdirAt(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, 0x1FF) == 0 ? 0 : System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+
+        return errno == 0;
+    }
+
+    /// <summary>A folder that could not be made, as the exception .NET would have given.</summary>
+    private static Exception ExceptionOf(int errno) => errno switch
+    {
+        36 => new PathTooLongException(),
+        1 or 13 or 30 => new UnauthorizedAccessException(),
+        _ => new IOException($"mkdir: error {errno}"),
+    };
 
     private static string Why(Exception exception) =>
         exception is PathTooLongException ? "Its path is longer than this computer takes." : Failures.Describe(exception, toDrive: false);
