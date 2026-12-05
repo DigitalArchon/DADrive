@@ -267,6 +267,37 @@ public sealed class EncryptedFolderSyncTests : EncryptedFolderSyncBase
     }
 
     /// <summary>
+    /// Seen on a real account, 2026-12-05: a file moved from one folder to another inside an encrypted folder was
+    /// uploaded at its new place as a new file, and the one on the Drive stayed where it was. It is moved, as one item.
+    /// </summary>
+    [Theory]
+    [InlineData("Papers", "Archive")]
+    [InlineData("", "Archive")]
+    [InlineData("Papers", "")]
+    public async Task A_file_moved_to_another_folder_inside_an_encrypted_folder_is_moved_on_the_Drive(string from, string to)
+    {
+        var (a, local, folder, _) = await FirstComputerAsync((Path.Combine(from, "will.txt"), Secret + "will"), (Path.Combine("Archive", "kept.txt"), Secret + "kept"), (Path.Combine("Papers", "other.txt"), Secret + "other"));
+        await using var _a = a;
+        async Task<IReadOnlyList<DriveItemInfo>> InAsync(string path)
+        {
+            var id = folder.RemoteFolderId;
+            foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                id = (await a.ListDriveAsync(id, Ct)).Single(i => i.Name == part).Id;
+            }
+
+            return await a.ListDriveAsync(id, Ct);
+        }
+
+        var before = (await InAsync(from)).Single(i => i.Name == "will.txt");
+        File.Move(Path.Combine(local, from, "will.txt"), Path.Combine(local, to, "will.txt"));
+
+        await A.WaitUntilAsync(async () => (await InAsync(to)).Any(i => i.Name == "will.txt") && a.GetState().Status == OverallStatus.UpToDate, "moved on the Drive");
+        Assert.Equal(before.Id, (await InAsync(to)).Single(i => i.Name == "will.txt").Id);
+        Assert.DoesNotContain(await InAsync(from), i => i.Name == "will.txt");
+    }
+
+    /// <summary>
     /// Seen on a real account, 2026-12-05: after every start an encrypted folder said "syncing" for a minute or more,
     /// with nothing in Recent Activity. The watcher's first look over the folder came in while the engine's first pass
     /// was under way, and what it marked to read again waited for the engine's next pass, a minute on. That pass is
