@@ -856,6 +856,33 @@ public sealed class ScreenTests
         Assert.Equal((Methods.RemoveFolder, (object?)new FolderIdRequest(1)), service.Calls[^1]);
     });
 
+    /// <summary>
+    /// Third review, U19: Cancel on one item's question, while its one request was out, closed the question, and the
+    /// rename, move or trash went on all the same with nothing said. The request is now given up, and that it may have
+    /// been done all the same is said.
+    /// </summary>
+    [Fact]
+    public Task Cancel_gives_up_one_items_request_that_is_out_and_says_what_that_means() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (_, model) = Headless.Open(service);
+        model.SelectedPage = model.Drive;
+        await model.Drive.ShownAsync();
+        Headless.Settle();
+
+        service.Held[Methods.RenameDriveItem] = new TaskCompletionSource();
+        model.Drive.Selected = model.Drive.Items.Single(i => i.Name == "notes.md");
+        model.Drive.StartRenameCommand.Execute(null);
+        model.Drive.NameInput = "notes (old).md";
+        var renaming = model.Drive.ConfirmNameCommand.ExecuteAsync(null);
+        Assert.False(renaming.IsCompleted);
+
+        model.Drive.CancelModeCommand.Execute(null);
+        await renaming.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([Methods.RenameDriveItem], service.GivenUp);
+        Assert.Equal(DriveViewModel.OneStoppedText, model.Message);
+    });
+
     [Theory]
     [InlineData("light")]
     [InlineData("dark")]

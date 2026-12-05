@@ -1292,9 +1292,46 @@ public sealed partial class DriveViewModel : PageViewModel
         }
     }
 
+    /// <summary>
+    /// Stops what one item's question set going, if its one request is still out: Cancel closed the question and the
+    /// rename, move or trash went on all the same, with nothing said (third review, U19). The request is given up (the
+    /// service is told), and what may have happened is said.
+    /// </summary>
+    private CancellationTokenSource? _oneOut;
+
+    /// <summary>What is said when Cancel gave up one item's request that was out.</summary>
+    internal const string OneStoppedText = "Stopped. It may have been done on the Drive all the same: the list shows how things are now.";
+
+    /// <summary>Makes one item's request, which Cancel gives up. Whether it was done.</summary>
+    private async Task<bool> OneAsync(Func<CancellationToken, Task> request)
+    {
+        var stop = _oneOut = new CancellationTokenSource();
+        try
+        {
+            return await TryAsync(() => request(stop.Token));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            Report(OneStoppedText);
+            await LoadAsync();
+
+            return false;
+        }
+        finally
+        {
+            if (_oneOut == stop)
+            {
+                _oneOut = null;
+            }
+
+            stop.Dispose();
+        }
+    }
+
     [RelayCommand]
     private void CancelMode()
     {
+        _oneOut?.Cancel();
         Mode = string.Empty;
         Target = null;
         _toEmpty = null;
@@ -1315,8 +1352,8 @@ public sealed partial class DriveViewModel : PageViewModel
 
         var folderId = _targetFolderId;
         var ok = Mode == "new-folder"
-            ? await TryAsync(() => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(folderId, name), ChangeLimit))
-            : Target is { } item && await TryAsync(() => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit));
+            ? await OneAsync(stop => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(folderId, name), ChangeLimit, stop))
+            : Target is { } item && await OneAsync(stop => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit, stop));
 
         if (ok)
         {
@@ -1371,7 +1408,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (items.Count == 1)
         {
-            if (await TryAsync(() => act(items[0], CancellationToken.None)))
+            if (await OneAsync(stop => act(items[0], stop)))
             {
                 CancelMode();
                 await LoadAsync();
