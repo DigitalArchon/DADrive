@@ -89,6 +89,38 @@ public sealed class DesktopTrashTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Copied into the Trash (a btrfs subvolume inside another), under a name something in files/ already has without its
+    /// record: that older item stays as it is, and the new one goes in under the next name. The copy's failure removed
+    /// whatever was under the name, the only copy left of something trashed before (review of 2026-12-05).
+    /// </summary>
+    [Fact]
+    public void Copied_into_the_Trash_under_a_name_an_older_item_has_without_its_record_the_older_one_stays_whole()
+    {
+        var homeTrash = Path.Combine(_shm, "Trash");
+        var olderFolder = Directory.CreateDirectory(Path.Combine(homeTrash, "files", "album", "older")).FullName;
+        File.WriteAllText(Path.Combine(olderFolder, "kept.jpg"), "trashed long ago");
+        File.WriteAllText(Path.Combine(homeTrash, "files", "photo"), "an older photo");
+        Directory.CreateDirectory(Path.Combine(homeTrash, "info"));
+        var trash = new DesktopTrash(homeTrash, _ => false);
+
+        var photo = _folder.Combine("photo");
+        File.WriteAllText(photo, "the new photo");
+        var album = Directory.CreateDirectory(_folder.Combine("album")).FullName;
+        File.WriteAllText(Path.Combine(album, "new.jpg"), "new in the album");
+        MoveToTrash(trash, photo);
+        MoveToTrash(trash, album);
+
+        Assert.False(File.Exists(photo));
+        Assert.False(Directory.Exists(album));
+        Assert.Equal("an older photo", File.ReadAllText(Path.Combine(homeTrash, "files", "photo")));
+        Assert.Equal("trashed long ago", File.ReadAllText(Path.Combine(olderFolder, "kept.jpg")));
+        Assert.Equal(["kept.jpg"], Directory.GetFileSystemEntries(olderFolder).Select(Path.GetFileName));
+        Assert.Equal("the new photo", File.ReadAllText(Path.Combine(homeTrash, "files", "photo.2")));
+        Assert.Equal("new in the album", File.ReadAllText(Path.Combine(homeTrash, "files", "album.2", "new.jpg")));
+        Assert.Equal(["album.2.trashinfo", "photo.2.trashinfo"], Directory.GetFiles(Path.Combine(homeTrash, "info")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void An_item_in_a_real_btrfs_subvolume_inside_another_goes_to_the_home_Trash()
     {

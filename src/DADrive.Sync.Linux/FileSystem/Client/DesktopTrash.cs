@@ -123,9 +123,14 @@ public sealed unsafe class DesktopTrash
                 BeforeMove?.Invoke();
                 if (byCopy)
                 {
-                    CopyThenRemove(parent, name, files, trashedName, ref copyIsNeeded, expectedId);
+                    if (CopyThenRemove(parent, name, files, trashedName, ref copyIsNeeded, expectedId))
+                    {
+                        return;
+                    }
 
-                    return;
+                    // A leftover in files/ without a record, as for a move: left as it is, and the next name tried.
+                    _ = Libc.UnlinkAt(info.Value, infoName, 0);
+                    continue;
                 }
 
                 if (Libc.RenameAt2(parent.Value, name, files.Value, trashedName, Libc.RENAME_NOREPLACE) == 0)
@@ -177,12 +182,17 @@ public sealed unsafe class DesktopTrash
     /// again later). A copy that fails is removed again too.
     /// </summary>
     /// <param name="copyIsNeeded">Set once removing has begun: from then on the copy must stay in the Trash.</param>
-    private void CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
+    /// <returns>False if something is in files/ under that name already (left without its record): nothing was done.</returns>
+    private bool CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
     {
         Copied copied;
+
+        // Set once the copy's own top entry is made: only then is what is under that name in files/ the copy's to remove.
+        // Before, it is something trashed earlier, and removing it on a failure destroyed it (review of 2026-12-05).
+        var made = false;
         try
         {
-            copied = Copy(parent, name, files, trashedName);
+            copied = Copy(parent, name, files, trashedName, () => made = true);
             if (expectedId is { } id && copied.Stat.Id != id)
             {
                 // Something else took the name since it was looked at: nothing of it is removed.
@@ -192,9 +202,17 @@ public sealed unsafe class DesktopTrash
             AfterCopy?.Invoke();
             CheckUnchanged(parent, copied);
         }
+        catch (LinuxIoException ex) when (!made && ex.Errno == Libc.EEXIST)
+        {
+            return false;
+        }
         catch
         {
-            TryRemove(files, trashedName);
+            if (made)
+            {
+                TryRemove(files, trashedName);
+            }
+
             throw;
         }
 
@@ -202,9 +220,12 @@ public sealed unsafe class DesktopTrash
         // above it, and the removal fails there: the copy in the Trash is whole and keeps its record.
         copyIsNeeded = true;
         RemoveCopied(parent, copied);
+
+        return true;
     }
 
-    private static Copied Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName)
+    /// <param name="made">Called once the entry at <paramref name="newName"/> has been made, by this copy.</param>
+    private static Copied Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName, Action? made = null)
     {
         using var source = LinuxFs.Open(fromFolder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
         var stat = LinuxFs.Describe(source);
@@ -217,6 +238,7 @@ public sealed unsafe class DesktopTrash
                     throw new LinuxIoException(Marshal.GetLastPInvokeError(), "trash");
                 }
 
+                made?.Invoke();
                 using var target = LinuxFs.OpenDirectory(toFolder.Value, newName);
                 var children = new List<Copied>();
                 foreach (var entry in LinuxFs.ReadNames(source, () => throw new LinuxIoException(Libc.EILSEQ, "trash")))
@@ -233,6 +255,7 @@ public sealed unsafe class DesktopTrash
             case NodeKind.File:
             {
                 using var target = LinuxFs.Open(toFolder.Value, newName, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "trash", 0x180);
+                made?.Invoke();
 
                 // A reflink shares the content, so nothing is read or written; otherwise it is copied.
                 if (Libc.Ioctl(target.Value, Libc.FICLONE, source.Value) != 0)
