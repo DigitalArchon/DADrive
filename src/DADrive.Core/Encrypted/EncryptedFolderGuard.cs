@@ -322,6 +322,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
                 // is none of this guard's business: forgotten again, and not read.
                 if (next.FromFeed && _rootId is not null && !await IsInThisSyncFolderAsync(drive, next.Id).ConfigureAwait(false))
                 {
+                    _logger.LogDebug("A folder the change feed told of is elsewhere on the Drive, not in this sync folder: {FolderId}", next.Id);
                     lock (_lock)
                     {
                         _encrypted.Remove(next.Id);
@@ -436,7 +437,12 @@ internal sealed class EncryptedFolderGuard : IDisposable
 
             if (current != folderId && IsElsewhere(current))
             {
-                // Found before to be in no folder of this sync folder: so is what is in it.
+                // Found before to be in no folder of this sync folder: so is what is in it, and so is every folder on the
+                // way to it, remembered with it. They were not (2026-12-05): a folder made in one of them was then taken
+                // for moved when the feed's batch was judged again, asked about again, and again, a few hundred times a
+                // minute, while everything the feed said after it waited.
+                RememberElsewhere(walked);
+
                 return false;
             }
 
@@ -446,15 +452,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
             {
                 // Up to the top of the Drive without meeting this sync folder: every folder on the way is elsewhere,
                 // and so is whatever is made in one of them from now on (see the feed: no question is asked for those).
-                lock (_lock)
-                {
-                    if (_elsewhere.Count + walked.Count > ElsewhereKept)
-                    {
-                        _elsewhere.Clear();
-                    }
-
-                    _elsewhere.UnionWith(walked.Skip(1));
-                }
+                RememberElsewhere(walked);
 
                 return false;
             }
@@ -463,6 +461,20 @@ internal sealed class EncryptedFolderGuard : IDisposable
         }
 
         return false;
+    }
+
+    /// <summary>Remembers folders as being in no folder of this sync folder (the one asked about included: its caller does too).</summary>
+    private void RememberElsewhere(List<string> folders)
+    {
+        lock (_lock)
+        {
+            if (_elsewhere.Count + folders.Count > ElsewhereKept)
+            {
+                _elsewhere.Clear();
+            }
+
+            _elsewhere.UnionWith(folders);
+        }
     }
 
     /// <summary>The most folders remembered as being elsewhere on the Drive; beyond it they are forgotten and asked about again.</summary>
@@ -795,6 +807,13 @@ internal sealed class EncryptedFolderGuard : IDisposable
         private readonly Lock _delivering = new();
         private readonly Queue<EventLogEntriesReceivedEventArgs<string>> _keptBack = new();
 
+        /// <summary>
+        /// The folders the batch at the head of the queue has had asked about. A batch is judged again once the reading
+        /// it asked for is done; what was asked about then stands, and is not asked about again for it. Without that, a
+        /// folder found elsewhere and taken for moved when judged again was asked about for ever (2026-12-05).
+        /// </summary>
+        private readonly HashSet<string> _askedForHead = new(StringComparer.Ordinal);
+
         public EventLog(IEventLogClient<string> inner, EncryptedFolderGuard guard)
         {
             _inner = inner;
@@ -871,8 +890,9 @@ internal sealed class EncryptedFolderGuard : IDisposable
                         else if (entry.Attributes.HasFlag(FileAttributes.Directory) && entry.Id is { Length: > 0 } own && !_guard.IsGuarded(own) && _guard.HasOwnName(entry.Name))
                         {
                             // A folder under an encrypted folder's name, made or moved here: one of its folders. Where
-                            // the folder it is in is known to be elsewhere on the Drive, so is this one.
-                            if (!_guard.TakeAsElsewhere(own, parent))
+                            // the folder it is in is known to be elsewhere on the Drive, so is this one. Asked about at
+                            // most once for this batch: its feed entry is dropped below in any case, by its name.
+                            if (!_guard.TakeAsElsewhere(own, parent) && _askedForHead.Add(own))
                             {
                                 reading |= _guard.Add(own, header: true, fromFeed: true);
                             }
@@ -891,6 +911,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
                     }
 
                     _keptBack.Dequeue();
+                    _askedForHead.Clear();
                     kept = [.. args.Entries.Where(entry => !_guard.IsGuarded(entry.Id) && !_guard.IsGuarded(entry.ParentId)
                         && !(entry.ChangeType is not (EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom) && _guard.HasOwnName(entry.Name)))];
                 }
