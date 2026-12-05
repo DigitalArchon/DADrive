@@ -265,6 +265,101 @@ public sealed class EncryptedFolderTests
         Assert.Equal(4, plain.Drive.ListFolder(privateId).Count);
     }
 
+    [Fact]
+    public async Task What_was_moved_on_both_computers_while_one_was_not_running_arrives_as_moves()
+    {
+        var key = FolderKey.New();
+        var drive = NewEncryptedDrive(key);
+        await using var a = await EngineHarness.StartAsync(
+            h =>
+            {
+                foreach (var folder in new[] { "a", "b", "c/deep", "r", "s" })
+                {
+                    Directory.CreateDirectory(h.Local(folder));
+                }
+
+                h.WriteLocal("a/one.txt", Secret + "one");
+                h.WriteLocal("a/two.txt", Secret + "two");
+                h.WriteLocal("c/deep/three.txt", Secret + "three");
+                h.WriteLocal("rename-me.txt", Secret + "four");
+                h.WriteLocal("r/five.txt", Secret + "five");
+                h.WriteLocal("r/six.txt", Secret + "six");
+                h.WriteLocal("rename-on-b.txt", Secret + "seven");
+            },
+            drive: drive,
+            encrypted: key);
+        await a.ConvergeAsync(150);
+        await using var b = await EngineHarness.StartAsync(drive: drive, encrypted: key);
+        await b.ConvergeAsync(150);
+        var ids = AllIds(drive);
+        var onA = new[] { "r", "r/five.txt", "r/six.txt", "rename-on-b.txt" }.Select(a.InodeOf).ToList();
+        var onB = new[] { "c", "c/deep/three.txt", "a/one.txt", "rename-me.txt" }.Select(b.InodeOf).ToList();
+        await a.StopAgentAsync();
+
+        // While a is not running: moves on a, which only it can see, and moves on b, which reach the Drive at once.
+        File.Move(a.Local("a/one.txt"), a.Local("b/one.txt"));
+        File.Move(a.Local("rename-me.txt"), a.Local("renamed.txt"));
+        Directory.Move(a.Local("c"), a.Local("b/c"));
+        File.Move(a.Local("a/two.txt"), a.Local("b/two.txt"));
+        a.WriteLocal("b/two.txt", Secret + "two, changed after the move");
+        File.Move(b.Local("r/six.txt"), b.Local("s/six.txt"));
+        File.Move(b.Local("rename-on-b.txt"), b.Local("renamed-on-b.txt"));
+        Directory.Move(b.Local("r"), b.Local("s/r"));
+        await b.ConvergeAsync(150);
+
+        await a.StartAgentAsync();
+        await a.ConvergeAsync(150);
+        await b.ConvergeAsync(150);
+
+        Assert.Equal(
+            [
+                "a", "b", "b/c", "b/c/deep", "b/c/deep/three.txt", "b/one.txt", "b/two.txt", "renamed-on-b.txt", "renamed.txt",
+                "s", "s/r", "s/r/five.txt", "s/six.txt",
+            ],
+            a.LocalSnapshot().Keys);
+        Assert.Equal(Secret + "two, changed after the move", a.LocalSnapshot()["b/two.txt"]);
+        Assert.Equal(a.LocalSnapshot(), b.LocalSnapshot());
+        Assert.Equal(a.LocalSnapshot(), a.DriveSnapshot());
+
+        // The same items on the Drive, moved: none uploaded as new, none put in its trash.
+        Assert.Equal(ids, AllIds(drive));
+        Assert.Empty(drive.TrashSnapshot());
+
+        // The same files on each computer, moved there: none fetched again. The only thing in either computer's trash
+        // is b's old version of the file changed on a, as a version replaced from the Drive always goes there.
+        Assert.Equal(onA, new[] { "s/r", "s/r/five.txt", "s/six.txt", "renamed-on-b.txt" }.Select(a.InodeOf));
+        Assert.Equal(onB, new[] { "b/c", "b/c/deep/three.txt", "b/one.txt", "renamed.txt" }.Select(b.InodeOf));
+        Assert.Empty(InTrash(a));
+        Assert.Equal(["files/two.txt"], InTrash(b));
+        Assert.Equal(Secret + "two", File.ReadAllText(Path.Combine(b.TrashPath, "files", "two.txt")));
+    }
+
+    private static string[] InTrash(EngineHarness h) =>
+        Directory.Exists(Path.Combine(h.TrashPath, "files"))
+            ? [.. Directory.EnumerateFileSystemEntries(Path.Combine(h.TrashPath, "files"), "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(h.TrashPath, p))]
+            : [];
+
+    /// <summary>The IDs of every item on the Drive that is not in its trash, the header's included.</summary>
+    private static SortedSet<string> AllIds(FakeDrive drive)
+    {
+        var ids = new SortedSet<string>(StringComparer.Ordinal);
+        Collect(drive.RootId);
+
+        return ids;
+
+        void Collect(string folderId)
+        {
+            foreach (var item in drive.ListFolder(folderId))
+            {
+                ids.Add(item.Id);
+                if (item.IsFolder)
+                {
+                    Collect(item.Id);
+                }
+            }
+        }
+    }
+
     /// <summary>A Drive whose top is an encrypted folder: empty but for its header, as when one has just been made.</summary>
     private static FakeDrive NewEncryptedDrive(FolderKey key)
     {

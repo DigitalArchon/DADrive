@@ -73,4 +73,96 @@ public sealed class StartupTests
         Assert.Equal(["delete-locally.txt", "delete-remotely.txt"], h.Drive.TrashSnapshot().Keys);
         Assert.True(File.Exists(Path.Combine(h.TrashPath, "files", "delete-remotely.txt")));
     }
+
+    [Fact]
+    public async Task What_was_moved_or_renamed_here_while_the_app_was_not_running_is_moved_on_the_drive_not_sent_again()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            Directory.CreateDirectory(x.Local("a"));
+            Directory.CreateDirectory(x.Local("b"));
+            Directory.CreateDirectory(x.Local("c", "deep"));
+            x.WriteLocal("a/one.txt", "one");
+            x.WriteLocal("a/two.txt", "two");
+            x.WriteLocal("c/deep/three.txt", "three");
+            x.WriteLocal("rename-me.txt", "four");
+        });
+        await h.ConvergeAsync();
+        var ids = new[] { "a/one.txt", "a/two.txt", "c", "c/deep/three.txt", "rename-me.txt" }.ToDictionary(p => p, h.Drive.IdOf);
+        await h.StopAgentAsync();
+
+        File.Move(h.Local("a", "one.txt"), h.Local("b", "one.txt"));
+        File.Move(h.Local("rename-me.txt"), h.Local("renamed.txt"));
+        Directory.Move(h.Local("c"), h.Local("b", "c"));
+        File.Move(h.Local("a", "two.txt"), h.Local("b", "two.txt"));
+        h.WriteLocal("b/two.txt", "two, changed after the move");
+
+        await h.StartAgentAsync();
+        await h.ConvergeAsync();
+
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["a"] = null,
+                ["b"] = null,
+                ["b/c"] = null,
+                ["b/c/deep"] = null,
+                ["b/c/deep/three.txt"] = "three",
+                ["b/one.txt"] = "one",
+                ["b/two.txt"] = "two, changed after the move",
+                ["renamed.txt"] = "four",
+            },
+            h.Drive.Snapshot());
+
+        // The same items on the Drive, moved: nothing uploaded as new, nothing put in the Drive's trash.
+        Assert.Equal(ids["a/one.txt"], h.Drive.IdOf("b/one.txt"));
+        Assert.Equal(ids["a/two.txt"], h.Drive.IdOf("b/two.txt"));
+        Assert.Equal(ids["c"], h.Drive.IdOf("b/c"));
+        Assert.Equal(ids["c/deep/three.txt"], h.Drive.IdOf("b/c/deep/three.txt"));
+        Assert.Equal(ids["rename-me.txt"], h.Drive.IdOf("renamed.txt"));
+        Assert.Equal(2, h.Drive.RevisionCountOf("b/two.txt"));
+        Assert.Empty(h.Drive.TrashSnapshot());
+    }
+
+    [Fact]
+    public async Task What_was_moved_or_renamed_on_the_drive_while_the_app_was_not_running_is_moved_here_not_fetched_again()
+    {
+        await using var h = await EngineHarness.StartAsync(x =>
+        {
+            x.Drive.CreateFolder("r");
+            x.Drive.CreateFolder("s");
+            x.Drive.PutFile("r/four.txt", "four", SomeTime);
+            x.Drive.PutFile("r/five.txt", "five", SomeTime);
+            x.Drive.PutFile("rename-me.txt", "six", SomeTime);
+        });
+        await h.ConvergeAsync();
+        var inodes = new[] { "r", "r/four.txt", "r/five.txt", "rename-me.txt" }.ToDictionary(p => p, h.InodeOf);
+        await h.StopAgentAsync();
+
+        h.Drive.Move("r/four.txt", "s/four.txt");
+        h.Drive.Move("rename-me.txt", "renamed.txt");
+        h.Drive.Move("r", "s/r");
+
+        await h.StartAgentAsync();
+        await h.ConvergeAsync();
+
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["renamed.txt"] = "six",
+                ["s"] = null,
+                ["s/four.txt"] = "four",
+                ["s/r"] = null,
+                ["s/r/five.txt"] = "five",
+            },
+            h.LocalSnapshot());
+
+        // The same files here, moved: none fetched again, none put in the computer's trash.
+        Assert.Equal(inodes["r"], h.InodeOf("s/r"));
+        Assert.Equal(inodes["r/four.txt"], h.InodeOf("s/four.txt"));
+        Assert.Equal(inodes["r/five.txt"], h.InodeOf("s/r/five.txt"));
+        Assert.Equal(inodes["rename-me.txt"], h.InodeOf("renamed.txt"));
+        Assert.False(Directory.Exists(Path.Combine(h.TrashPath, "files")));
+        Assert.Empty(h.Drive.TrashSnapshot());
+    }
 }

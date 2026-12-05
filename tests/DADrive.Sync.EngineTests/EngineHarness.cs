@@ -207,6 +207,17 @@ internal sealed class EngineHarness : IAsyncDisposable
     }
 
     /// <summary>
+    /// The inode number of what is at a place in the local folder. The same number at a new place means the same file
+    /// or folder moved there, not one written anew (as a download, or a removal and a copy, would make).
+    /// </summary>
+    public ulong InodeOf(string relativePath)
+    {
+        using var fd = LinuxFs.OpenPath(Linux.Interop.Libc.AT_FDCWD, Local(relativePath));
+
+        return LinuxFs.StatRaw(fd).Inode;
+    }
+
+    /// <summary>
     /// Waits until the local folder and the Drive hold the same thing, have done so for a moment, and the engine is idle.
     /// Fails, with both listings and the engine's recent log, if that does not happen in time.
     /// </summary>
