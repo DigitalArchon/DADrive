@@ -776,6 +776,49 @@ public sealed class ProtonDriveTests : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// The owner, 2026-12-05: what is in a sync folder is moved on the Drive page only within it. Moved one folder up,
+    /// out of the sync folder, an item was removed from this computer (to the Trash) and kept on the Drive, which read
+    /// as a bug. Refused, as is moving a sync folder itself; what is not in one moves anywhere, into one too.
+    /// </summary>
+    [Fact]
+    public async Task An_item_in_a_sync_folder_is_moved_on_the_Drive_page_only_within_it()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var above = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Projects", Ct);
+        var remote = await service.CreateDriveFolderAsync(above, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        Directory.CreateDirectory(Path.Combine(local, "Sub"));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Sub", "report.txt"), "report");
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(async () => await OnDriveAsync(service, remote, "Sub", "report.txt") && service.GetState().Status == OverallStatus.UpToDate, "synced");
+        var sub = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Sub").Id;
+        var report = (await service.ListDriveAsync(sub, Ct)).Single(i => i.Name == "report.txt").Id;
+
+        // Out of it, one folder up or anywhere else: refused, and nothing moves.
+        foreach (var outside in new[] { above, service.DriveRoot()! })
+        {
+            var refused = await Assert.ThrowsAsync<ServiceException>(() => service.MoveDriveItemAsync(report, outside, Ct, isFolder: false));
+            Assert.Contains("moved only within that folder", refused.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Contains((await service.ListDriveAsync(sub, Ct)), i => i.Id == report);
+        Assert.Contains("is not moved from the Drive page", (await Assert.ThrowsAsync<ServiceException>(() => service.MoveDriveItemAsync(remote, service.DriveRoot()!, Ct, isFolder: true))).Message, StringComparison.Ordinal);
+
+        // Within it: moved, and here too.
+        await service.MoveDriveItemAsync(report, remote, Ct, isFolder: false);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "report.txt")) && !File.Exists(Path.Combine(local, "Sub", "report.txt")), "moved here too");
+
+        // From outside into it: allowed, and it comes down.
+        var source = _drive.Folder.Combine("from outside.txt");
+        await File.WriteAllTextAsync(source, "outside", Ct);
+        service.StartUpload(source, above);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(above, Ct)).Any(i => i.Name == "from outside.txt"), "uploaded outside");
+        var outsider = (await service.ListDriveAsync(above, Ct)).Single(i => i.Name == "from outside.txt").Id;
+        await service.MoveDriveItemAsync(outsider, sub, Ct, isFolder: false);
+        await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Sub", "from outside.txt")), "brought into the sync folder");
+    }
+
     [Fact]
     public async Task A_drive_folder_inside_or_around_a_synced_one_is_refused()
     {

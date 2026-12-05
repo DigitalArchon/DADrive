@@ -46,7 +46,11 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
 
     public bool HasChosenInList => Selected is not null;
 
-    public async Task StartAsync()
+    /// <param name="within">
+    /// The folder the choice is kept within, shown as the top: a sync folder, for what is moved out of it nowhere. Null
+    /// for the whole Drive.
+    /// </param>
+    public async Task StartAsync(Crumb? within = null)
     {
         // Nothing of the last use is shown while the top of the Drive is asked for, or if that fails: what it showed
         // was where the last items went, with the button to move there live.
@@ -60,9 +64,9 @@ public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, 
         OnPropertyChanged(nameof(ChosenName));
         try
         {
-            var root = await service.CallAsync<string>(Methods.DriveRoot);
+            var root = within ?? new Crumb((await service.CallAsync<string>(Methods.DriveRoot))!, "My files");
             Path.Clear();
-            Path.Add(new Crumb(root!, "My files"));
+            Path.Add(root);
             await LoadAsync();
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)

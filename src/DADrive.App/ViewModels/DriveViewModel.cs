@@ -552,7 +552,30 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>What "Move here" will do, said on the button: the folder clicked in the list is where the items go, not the folder the list is of.</summary>
     public string MoveHereText => MovePicker.Path.Count == 0
         ? "Move here"
-        : $"Move to \"{DisplayText.Safe(MovePicker is { IsAtTop: true, HasChosenInList: false } ? "My files" : MovePicker.ChosenName)}\"";
+        : $"Move to \"{DisplayText.Safe(MovePicker is { IsAtTop: true, HasChosenInList: false } ? MovePicker.Path[0].Name : MovePicker.ChosenName)}\"";
+
+    /// <summary>The Drive folders synced on this computer, with what they are called here: kept from the latest state.</summary>
+    private IReadOnlyList<FolderInfo> _syncFolders = [];
+
+    /// <summary>
+    /// The sync folder the page is in (the one nearest the folder shown, along its path), or null. What is in one is
+    /// moved only within it: the move panel starts at its top and goes no higher.
+    /// </summary>
+    private Crumb? SyncFolderShown()
+    {
+        for (var i = Path.Count - 1; i >= 0; i--)
+        {
+            if (_syncFolders.FirstOrDefault(f => f.RemoteFolderId == Path[i].Id) is { } folder)
+            {
+                return new Crumb(folder.RemoteFolderId, Path[i].Name);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Said when a sync folder itself is to be moved: it is not, from here.</summary>
+    internal const string SyncFolderNotMovedText = "That folder is a sync folder: it is not moved from the Drive page.";
 
     public string MoveHeading => Target switch
     {
@@ -681,6 +704,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public override void Update(ServiceState state)
     {
+        _syncFolders = state.Folders;
         if (!state.Account.SignedIn)
         {
             // Signed out: nothing of the account before is left for the next, a question half asked included.
@@ -955,11 +979,21 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (SelectedCanMove && !InTrash)
         {
+            if (Selection.Any(item => _syncFolders.Any(f => f.RemoteFolderId == item.Info.Id)))
+            {
+                Report(SyncFolderNotMovedText);
+
+                return;
+            }
+
             _targets = [.. Selection];
             Target = _targets[0];
             OnPropertyChanged(nameof(MoveHeading));
             Mode = "move";
-            await MovePicker.StartAsync();
+
+            // What is in a sync folder is moved only within it (the owner, 2026-12-05): moved out on the Drive, it would be
+            // removed from this computer. Items DA Drive did not make, moved out of an encrypted folder, are not synced.
+            await MovePicker.StartAsync(Target.IsNotEncrypted ? null : SyncFolderShown());
         }
     }
 
@@ -1388,7 +1422,7 @@ public sealed partial class DriveViewModel : PageViewModel
             return Task.CompletedTask;
         }
 
-        var where = MovePicker is { IsAtTop: true, HasChosenInList: false } ? "My files" : MovePicker.ChosenName;
+        var where = MovePicker is { IsAtTop: true, HasChosenInList: false } ? MovePicker.Path[0].Name : MovePicker.ChosenName;
 
         return ForEachAsync(
             _targets,

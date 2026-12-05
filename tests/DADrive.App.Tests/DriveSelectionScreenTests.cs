@@ -206,6 +206,39 @@ public sealed class DriveSelectionScreenTests
         Assert.Equal([new RemoteIdRequest("photos")], Sent(service, Methods.TrashDriveItem));
     });
 
+    /// <summary>
+    /// The owner, 2026-12-05: what is in a sync folder is moved only within it. Moved out on the Drive, it was removed
+    /// from this computer (to the Trash) and kept on the Drive, which read as a bug. The move panel opens at the sync
+    /// folder's top and goes no higher; a sync folder itself is not moved from here.
+    /// </summary>
+    [Fact]
+    public Task What_is_in_a_sync_folder_is_moved_only_within_it() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+
+        // A sync folder itself: not moved.
+        drive.Selected = drive.Items.Single(i => i.Name == "Photos");
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Assert.False(drive.IsMoving);
+        Assert.Equal(DriveViewModel.SyncFolderNotMovedText, model.Message);
+
+        // In one: the panel's top is the sync folder, and nothing above it is offered.
+        await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Name == "Documents"));
+        drive.Selected = drive.Items.Single(i => i.Name == "Welcome.txt");
+        await drive.StartMoveCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.True(drive.IsMoving);
+        Assert.Equal(new Crumb("docs", "Documents"), Assert.Single(drive.MovePicker.Path));
+        Assert.True(drive.MovePicker.IsAtTop);
+        Assert.Equal(["Taxes"], drive.MovePicker.Folders.Select(f => f.Name));
+        Assert.Equal("Move to \"Documents\"", drive.MoveHereText);
+        Headless.Screenshot(window, "10m-drive-move-within-sync-folder");
+    });
+
     [Fact]
     public Task A_folder_clicked_in_the_move_panel_is_where_the_items_go_and_the_button_says_so() => Headless.RunAsync(async () =>
     {
