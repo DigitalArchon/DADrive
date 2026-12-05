@@ -688,7 +688,7 @@ public sealed partial class DADriveService
     /// <summary>The engine's view of the Drive for a sync folder, with change records (when on) in between.</summary>
     private (Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory> Files, Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory> Events) RecordsLayers(SyncFolder folder)
     {
-        var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId, SaveRecords);
+        var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId, SaveRecords, _logger);
 
         return (
             files => gate.Wrap(new RecordingFileSystemClientFactory(files, () => _records)),
@@ -1094,9 +1094,20 @@ public sealed partial class DADriveService
             _recordsTransfer.Release();
         }
 
-        if (records.TakeVouched().Count > 0)
+        var vouched = records.TakeVouched();
+        if (vouched.Count > 0)
         {
+            _logger.LogInformation("Change records: {Count} held changes are recorded by another computer now, and are passed on", vouched.Count);
+            foreach (var change in vouched)
+            {
+                _logger.LogDebug("Change records: vouched for by another computer: {Id} \"{Name}\" in sync folder {FolderId}", change.Id, change.Name, change.FolderId);
+            }
+
             await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
+        }
+        else if (records.Held.Count is > 0 and var stillHeld)
+        {
+            _logger.LogInformation("Change records: read; {Held} changes are still held, recorded by no DA Drive", stillHeld);
         }
 
         OnChanged();
@@ -1508,6 +1519,7 @@ public sealed partial class DADriveService
                 _releaseAttempts[id] = (answered, since, lastAsked);
                 if (answered > ReleaseAttemptsAtMost && Stopwatch.GetElapsedTime(since) > ReleaseTriedFor)
                 {
+                    _logger.LogWarning("Change records: a change was passed on {Tries} times and never taken up by a sync engine: given up; it is taken up when its folder is next read", answered);
                     records.ForgetRelease(id);
                     _releaseAttempts.Remove(id);
                 }
@@ -1531,6 +1543,14 @@ public sealed partial class DADriveService
             limit.CancelAfter(RecordsTiming.ReleaseLimit);
             var result = await backend.ReleaseAsync(items, limit.Token).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogInformation(
+                "Change records: {Count} changes to pass on to the sync engines: {Passed} put in the change feed, {Gone} no longer on the Drive, {NotAsked} could not be asked",
+                items.Count, result.Passed.Count, result.Gone.Count, result.Asked.Count - result.Tried.Count - result.Gone.Count);
+            foreach (var id in result.Passed)
+            {
+                _logger.LogDebug("Change records: put in the change feed for the sync engines: {Id}", id);
+            }
+
             SyncNow();
 
             return result;

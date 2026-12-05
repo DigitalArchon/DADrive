@@ -180,7 +180,10 @@ internal sealed class ProtonApi : IAsyncDisposable
             provider.GetRequiredService<IAddressApiClient>()));
 
         // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
-        services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(provider.GetRequiredService<VolumeEventClient>(), settings.EventsShareWindow));
+        services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(
+            provider.GetRequiredService<VolumeEventClient>(),
+            settings.EventsShareWindow,
+            logger: provider.GetService<ILoggerFactory>()?.CreateLogger<SharedVolumeEventClient>()));
         var commits = new CommitGate();
         var reach = new ReachWatch();
         var changes = new ProtonChangeWatch();

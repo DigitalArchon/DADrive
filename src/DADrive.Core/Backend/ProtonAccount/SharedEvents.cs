@@ -2,6 +2,8 @@
 
 using System.Diagnostics;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Proton.Drive.Sdk.Sync.Client.Contracts;
 using Proton.Drive.Sdk.Sync.Client.Events;
 using Proton.Drive.Sdk.Sync.Client.Volumes.Events;
@@ -205,7 +207,8 @@ internal sealed class SharedPollingEventLogClientFactory(IRemoteEventLogClientFa
 /// </summary>
 /// <param name="shareWindow">How long an answer is shared for (<see cref="DefaultShareWindow"/> if not given).</param>
 /// <param name="requestLimit">The longest one request to Proton is let run, its body included (<see cref="DefaultRequestLimit"/> if not given).</param>
-internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpan? shareWindow = null, TimeSpan? requestLimit = null) : IVolumeEventClient
+/// <param name="logger">Where it is said, at the detailed level, when an item put back stops going into answers, and why.</param>
+internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpan? shareWindow = null, TimeSpan? requestLimit = null, ILogger? logger = null) : IVolumeEventClient
 {
     internal static readonly TimeSpan DefaultRequestLimit = TimeSpan.FromMinutes(2);
 
@@ -278,9 +281,20 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             {
                 var now = Stopwatch.GetTimestamp();
                 var changed = events.Events.Select(e => e.Link?.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
-                kept.RemoveAll(k => k.Given >= RecheckAnswers
-                    || Stopwatch.GetElapsedTime(k.Since, now) > RecheckFor
-                    || (k.Item.Link?.Id is { } id && changed.Contains(id)));
+                kept.RemoveAll(k =>
+                {
+                    var why = k.Given >= RecheckAnswers ? "went into as many answers as it goes into"
+                        : Stopwatch.GetElapsedTime(k.Since, now) > RecheckFor ? "its time is up"
+                        : k.Item.Link?.Id is { } id && changed.Contains(id) ? "an answer told of a change of it"
+                        : null;
+                    if (why is not null)
+                    {
+                        (logger ?? NullLogger.Instance).LogDebug(
+                            "An item put back in the change feed stops going: {Why} ({Id}, in {Given} answers)", why, k.Item.Link?.Id, k.Given);
+                    }
+
+                    return why is not null;
+                });
                 for (var i = 0; i < kept.Count; i++)
                 {
                     pending.Add(kept[i].Item);

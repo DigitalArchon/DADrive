@@ -540,3 +540,68 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
         Assert.False(File.Exists(Path.Combine(local, "Invoice.pdf")));
     }
 }
+
+/// <summary>
+/// Seen live (2026-12-05, four computers, change records on): a folder moved on one computer from one of its sync folders
+/// into a new folder in another reached two computers within two minutes and the third only when it was restarted,
+/// sixteen minutes later, with nothing said.
+/// </summary>
+public sealed class ChangeRecordsAcrossFoldersSyncTests : ChangeRecordsSyncBase
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_folder_moved_on_one_computer_from_one_sync_folder_into_a_new_folder_of_another_reaches_the_other_unasked(bool fromEncrypted)
+    {
+        var (a, aLocal, remote) = await FirstComputerAsync();
+        await using var _a = a;
+        var aOther = Directory.CreateDirectory(A.Folder.Combine("Other on A")).FullName;
+        string otherRemote;
+        if (fromEncrypted)
+        {
+            otherRemote = (await a.AddNewEncryptedFolderAsync(aOther, "Other", Ct)).RemoteFolderId;
+        }
+        else
+        {
+            otherRemote = await a.CreateDriveFolderAsync(a.DriveRoot(), "Other", Ct);
+            await a.AddFolderAsync(aOther, otherRemote, "Other", Ct);
+        }
+
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await using var _b = b;
+        var bOther = Directory.CreateDirectory(B.Folder.Combine("Other on B")).FullName;
+        if (fromEncrypted)
+        {
+            await b.AddExistingEncryptedFolderAsync(bOther, otherRemote, "Other", Ct);
+        }
+        else
+        {
+            await b.AddFolderAsync(bOther, otherRemote, "Other", Ct);
+        }
+
+        // A tree made on A in the other folder, on both computers.
+        Directory.CreateDirectory(Path.Combine(aOther, "sub", "deep"));
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(aOther, "sub", "deep", "a.txt"), "deep in the other folder");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(bOther, "sub", "deep", "a.txt")), "the tree on B");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate && b.GetState().Status == OverallStatus.UpToDate, "both up to date");
+
+        // B moves it into a new folder of the first sync folder: an upload there, a removal from the other.
+        Directory.CreateDirectory(Path.Combine(bLocal, "two"));
+        Directory.Move(Path.Combine(bOther, "sub"), Path.Combine(bLocal, "two", "sub"));
+
+        await A.WaitUntilAsync(
+            () => File.Exists(Path.Combine(aLocal, "two", "sub", "deep", "a.txt")) && !Directory.Exists(Path.Combine(aOther, "sub")),
+            () => $"the move on A; held there: {string.Join(", ", a.GetState().Records!.HeldChanges.Select(h => $"{h.Name} ({h.Change})"))}");
+        Assert.Equal("deep in the other folder", await File.ReadAllTextAsync(Path.Combine(aLocal, "two", "sub", "deep", "a.txt"), Ct));
+        await A.WaitUntilAsync(
+            () => a.GetState().Records!.HeldChangeCount == 0 && b.GetState().Records!.HeldChangeCount == 0,
+            () => $"nothing held; held on A: {Held(a)}; on B: {Held(b)}\nA's log:\n{Records(A)}\nB's log:\n{Records(B)}");
+
+        static string Records(ProtonDriveHarness computer) => string.Join("\n", computer.Log.Lines
+            .Where(l => l.Contains("Change records", StringComparison.Ordinal) || l.Contains("put back in the change feed", StringComparison.Ordinal))
+            .TakeLast(60));
+
+        static string Held(DADriveService service) =>
+            string.Join(", ", service.GetState().Records!.HeldChanges.Select(h => $"{h.Name} ({h.Change}, {(h.Folder.Contains("Other", StringComparison.Ordinal) ? "other folder" : "first folder")})"));
+    }
+}

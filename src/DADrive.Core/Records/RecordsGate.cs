@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 using Proton.Drive.Shared.Repository;
 
@@ -24,8 +25,14 @@ namespace DADrive.Core.Records;
 /// moment the hold is the only trace of it. Saved minutes later, as it was, a service killed in between left a change
 /// that was neither held nor applied nor shown. Null where nothing is kept (tests).
 /// </param>
-internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, string syncRootId, Action recordsChanged, string? driveRootId = null, Func<bool>? saveHolds = null)
+/// <param name="logger">
+/// Where holds are said: how many in each batch from the change feed or folder listing (no names, no IDs), and each one
+/// with its ID and name at the detailed level. Held changes said nothing in the log before, and a change that reached
+/// one computer only at its restart, sixteen minutes late, could not be traced (2026-12-05).
+/// </param>
+internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, string syncRootId, Action recordsChanged, string? driveRootId = null, Func<bool>? saveHolds = null, ILogger? logger = null)
 {
+    private readonly ILogger? _logger = logger;
     private readonly Func<bool>? _saveHolds = saveHolds;
     private readonly Func<ChangeRecords?> _records = records;
     private readonly int _folderId = folderId;
@@ -54,6 +61,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         var target = _records();
         var folderDriveId = folder.Id is { Length: > 0 } ? folder.Id : null;
         var listed = new HashSet<UInt128>();
+        var held = 0;
         var enumerator = listing.GetAsyncEnumerator(cancellationToken);
         await using (enumerator.ConfigureAwait(false))
         {
@@ -115,7 +123,8 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                 }
                 else
                 {
-                    target.Hold(id, _folderId, seen, child.Name);
+                    Hold(target, id, seen, child.Name, "folder listing");
+                    held++;
                     yield return Placeholder(seen.IsFolder, id, folderDriveId);
                 }
             }
@@ -142,8 +151,14 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                 continue;
             }
 
-            target.Hold(id, _folderId, gone, name);
+            Hold(target, id, gone, name, "folder listing, recorded here but missing");
+            held++;
             yield return Placeholder(isFolder, id, folderDriveId);
+        }
+
+        if (held > 0)
+        {
+            _logger?.LogInformation("Change records: {Held} items held in a listing of a folder of sync folder {FolderId} ({Listed} listed)", held, _folderId, listed.Count);
         }
     }
 
@@ -189,7 +204,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             return fresh;
         }
 
-        target.Hold(id, _folderId, seen, fresh.Name);
+        Hold(target, id, seen, fresh.Name, "read of one item");
 
         throw Unrecorded(id);
     }
@@ -219,7 +234,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             return false;
         }
 
-        target.Hold(id, _folderId, gone, string.Empty);
+        Hold(target, id, gone, string.Empty, "answer that it does not exist");
 
         return true;
     }
@@ -314,7 +329,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                     return true;
                 }
 
-                target.Hold(id, _folderId, gone, entry.Name ?? string.Empty);
+                Hold(target, id, gone, entry.Name ?? string.Empty, $"change feed ({entry.ChangeType})");
 
                 return false;
             }
@@ -338,7 +353,7 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
                     return true;
                 }
 
-                target.Hold(id, _folderId, seen, entry.Name ?? string.Empty);
+                Hold(target, id, seen, entry.Name ?? string.Empty, $"change feed ({entry.ChangeType})");
 
                 return false;
             }
@@ -346,6 +361,15 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             default:
                 return true;
         }
+    }
+
+    /// <summary>Holds a change, and says so at the detailed level: the item, its name, and where the change was seen.</summary>
+    private void Hold(ChangeRecords target, string id, ObservedItem seen, string name, string where)
+    {
+        _logger?.LogDebug(
+            "Change records: held in sync folder {FolderId}, from the {Where}: {Change} of {ItemKind} {Id} \"{Name}\" in {Parent}",
+            _folderId, where, seen.Removed ? "the removal" : "a change", seen.IsFolder ? "folder" : "file", id, name, seen.Parent.ToString("x"));
+        target.Hold(id, _folderId, seen, name);
     }
 
     private static ObservedItem Observe(string id, string parentId, string name, bool isFolder, string? revisionId) =>
@@ -596,20 +620,27 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
         {
             var target = _gate._records();
             // The records' own check comes first: it is what notices another computer writing its record files.
-            var heldSomething = false;
+            var held = 0;
             var kept = args.Entries.Where(entry =>
             {
                 if (target is not null && !_gate.Passes(target, entry))
                 {
                     // A record file written is left out, not held: nothing to save for it. Counted, every write of any
                     // computer's record files ran a save (up to ten seconds) in each engine's acknowledgement.
-                    heldSomething |= !IsInRecordsFolder(target, entry);
+                    held += IsInRecordsFolder(target, entry) ? 0 : 1;
 
                     return false;
                 }
 
                 return !_gate.IsOfRecordsFolder(entry);
             }).ToList();
+            var heldSomething = held > 0;
+            if (heldSomething)
+            {
+                _gate._logger?.LogInformation(
+                    "Change records: {Held} of {Count} changes from the Drive's change feed held in sync folder {FolderId}; {Passed} passed on",
+                    held, args.Entries.Count, _gate._folderId, kept.Count);
+            }
             // The engine's acknowledgement reaches the source, so the feed's position moves on past what was held: only
             // once the hold is saved. If it cannot be saved, the batch is not acknowledged, and comes again at the next
             // start. Nor is any batch after it, until a save goes through (tried again at each): Proton's client keeps
