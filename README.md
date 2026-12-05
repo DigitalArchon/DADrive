@@ -53,14 +53,17 @@ closed to Proton as well, it has encrypted folders, whose key never depends on y
 ## Why the name doesn't say "Proton Drive"
 
 The obvious name would have said what this is, something like "Proton Drive for Linux
-(unofficial)". **Proton does not allow that.** Its rules for third-party Drive apps say:
+(unofficial)". Proton's rules for third-party Drive apps say:
 
 > Your application must not use Proton logos, trademarks, or design elements. It must be
 > clearly distinguishable as an unofficial, third-party product.
 
 ([Proton Drive SDK: Product and legal requirements](https://github.com/ProtonDriveApps/sdk#product-and-legal-requirements))
 
-An app that breaks these rules can be limited or blocked from Proton's servers. So this app
+The rules don't mention app names, and plenty of unofficial apps have "Proton Drive" in
+their names. But "Proton" and "Proton Drive" are themselves trademarks of Proton AG, so the
+rule could be read as covering the name too. An app that breaks these rules can be limited or
+blocked from Proton's servers, so this app plays it safe, perhaps more than it needs to: it
 has a name of its own, DA Drive, and says what it is in its description instead.
 
 ## What it does differently
