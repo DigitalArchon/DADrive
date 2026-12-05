@@ -589,7 +589,11 @@ public sealed record CreateFolderRequest(string ParentId, string Name);
 
 public sealed record RenameRequest(string Id, string NewName);
 
-public sealed record MoveRequest(string Id, string NewParentId);
+/// <param name="IsFolder">
+/// Whether the item is a folder, as the Drive page has it: only a folder can be an encrypted folder, and only one is
+/// asked about before it goes below another (null: not said, and asked about as one).
+/// </param>
+public sealed record MoveRequest(string Id, string NewParentId, bool? IsFolder = null);
 
 public sealed record UploadRequest(string LocalPath, string ParentId);
 

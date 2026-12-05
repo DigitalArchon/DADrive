@@ -1719,24 +1719,27 @@ public sealed partial class DADriveService : IAsyncDisposable
         return Changing(async b => { await b.RenameAsync(id, newName, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken);
     }
 
-    public async Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken)
+    /// <param name="isFolder">Whether the item is a folder, as the Drive page has it; null if not said.</param>
+    public async Task MoveDriveItemAsync(string id, string newParentId, CancellationToken cancellationToken, bool? isFolder = null)
     {
         // A move signs the name anew, under the new folder.
         ThrowIfClockHeld();
-        if (newParentId != DriveRoot() && !IsEncryptedFolderOnDrive(id) && _backend is { } backend && _backendReady)
-        {
-            // Whatever is moved below another folder is asked about first, if it is not known yet: an encrypted folder
-            // that this computer has never opened is one all the same.
-            await MarkTopFoldersAsync(backend.Browser, [id], cancellationToken).ConfigureAwait(false);
-        }
-
         if (IsEncryptedFolderOnDrive(id) && newParentId != DriveRoot())
         {
             throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
         }
 
-        // One that has the header's name already (put there in the web app) is not carried into another folder.
+        // One that has the header's name already (put there in the web app) is not carried into another folder. (An
+        // item that cannot be read or verified is refused here, and says so.)
         ThrowIfHeaderName(await Browse(b => b.NameOfAsync(id, cancellationToken), cancellationToken).ConfigureAwait(false));
+
+        if (newParentId != DriveRoot() && isFolder != false && _backend is { Kind: "proton" } backend && _backendReady)
+        {
+            // Whatever folder is moved below another is asked about first, afresh: an encrypted folder that this
+            // computer has never opened is one all the same. A question that is not answered stops the move (third
+            // review, E5: it went ahead, and the folder then stopped syncing on every computer until moved back).
+            await ThrowIfMaybeEncryptedFolderAsync(backend.Browser, id, cancellationToken).ConfigureAwait(false);
+        }
         await Changing(async b => { await b.MoveAsync(id, newParentId, cancellationToken).ConfigureAwait(false); return 0; }, cancellationToken).ConfigureAwait(false);
     }
 

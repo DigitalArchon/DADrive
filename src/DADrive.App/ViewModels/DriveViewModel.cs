@@ -1357,7 +1357,7 @@ public sealed partial class DriveViewModel : PageViewModel
             _targets,
             "Moving…",
             $"moved to \"{DisplayText.Safe(where)}\"",
-            (item, stop) => Service.CallAsync(item.IsNotEncrypted ? Methods.MoveNotEncryptedOut : Methods.MoveDriveItem, new MoveRequest(item.Info.Id, into), ChangeLimit, stop));
+            (item, stop) => Service.CallAsync(item.IsNotEncrypted ? Methods.MoveNotEncryptedOut : Methods.MoveDriveItem, new MoveRequest(item.Info.Id, into, item.Info.IsFolder), ChangeLimit, stop));
     }
 
     /// <summary>

@@ -1769,6 +1769,35 @@ public sealed partial class DADriveService
     /// <summary>How many of a Drive folder's items are looked at for names of an encrypted folder before it is added as a plain one.</summary>
     private const int NamesLookedAtBeforeAPlainAdd = 300;
 
+    /// <summary>
+    /// Before a folder goes below another: whether it holds the header's name, asked of the Drive afresh (not from what
+    /// was asked minutes ago). One that does is an encrypted folder, which this computer may never have opened, and stays
+    /// at the top of the Drive. One the Drive does not answer for in time is not moved either: the move went ahead then,
+    /// and the folder stopped syncing on every computer until it was moved back (third review, E5).
+    /// </summary>
+    private async Task ThrowIfMaybeEncryptedFolderAsync(IDriveBrowser browser, string id, CancellationToken cancellationToken)
+    {
+        bool? named;
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(EncryptedAskLimit);
+            named = await browser.HasNameAsync(id, FolderHeader.FileName, limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not ServiceException)
+        {
+            named = null;
+        }
+
+        switch (named)
+        {
+            case null:
+                throw new ServiceException("Whether this folder is an encrypted folder could not be asked of the Drive just now, so it was not moved. Try again in a moment.");
+            case true:
+                throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
+        }
+    }
+
     private bool IsEncryptedFolderOnDrive(string id)
     {
         lock (_lock)

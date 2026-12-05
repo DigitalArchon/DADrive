@@ -197,7 +197,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.MoveDriveItem:
             {
                 var request = Params<MoveRequest>();
-                await service.MoveDriveItemAsync(request.Id, request.NewParentId, ct);
+                await service.MoveDriveItemAsync(request.Id, request.NewParentId, ct, request.IsFolder);
                 return null;
             }
 

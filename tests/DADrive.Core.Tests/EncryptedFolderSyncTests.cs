@@ -908,6 +908,36 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
 
 public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
 {
+    /// <summary>
+    /// Third review, E5: an encrypted folder this computer has never opened, moved below another folder from the Drive
+    /// page, went there when the question "is it one" was not answered (or had been answered "no" minutes before), and
+    /// then stopped syncing on every computer. The question is now asked afresh, and the move waits for its answer.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_moved_below_another_is_asked_about_afresh_and_not_moved_unanswered()
+    {
+        var (a, _, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        await using var b = await B.StartServiceAsync();
+        var documents = await b.CreateDriveFolderAsync(b.DriveRoot()!, "Documents", Ct);
+
+        B.Proton.AnswerWith = request => request.RequestUri!.AbsolutePath.EndsWith("/checkAvailableHashes", StringComparison.Ordinal)
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            : null;
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => b.MoveDriveItemAsync(folder.RemoteFolderId, documents, Ct, isFolder: true));
+        Assert.Contains("could not be asked of the Drive just now", refused.Message, StringComparison.Ordinal);
+
+        B.Proton.AnswerWith = null;
+        refused = await Assert.ThrowsAsync<ServiceException>(() => b.MoveDriveItemAsync(folder.RemoteFolderId, documents, Ct, isFolder: true));
+        Assert.Contains("stays at the top of your Drive", refused.Message, StringComparison.Ordinal);
+        Assert.Contains((await b.ListDriveAsync(b.DriveRoot()!, Ct)), i => i.Id == folder.RemoteFolderId);
+
+        // A plain folder goes where it is moved, and a file is not asked about.
+        var plain = await b.CreateDriveFolderAsync(b.DriveRoot()!, "Plain", Ct);
+        await b.MoveDriveItemAsync(plain, documents, Ct, isFolder: true);
+        Assert.Contains((await b.ListDriveAsync(documents, Ct)), i => i.Id == plain);
+    }
+
     [Fact]
     public async Task The_Drive_page_works_inside_an_encrypted_folder_and_nothing_it_does_there_goes_up_in_plain()
     {
@@ -931,7 +961,7 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
         var made = await a.CreateDriveFolderAsync(folder.RemoteFolderId, "Made on the page", Ct);
         var uploaded = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "uploaded from the page.txt");
         await a.RenameDriveItemAsync(uploaded.Id, "renamed on the page.txt", Ct);
-        await a.MoveDriveItemAsync(uploaded.Id, made, Ct);
+        await a.MoveDriveItemAsync(uploaded.Id, made, Ct, isFolder: false);
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "Made on the page", "renamed on the page.txt")), "on the other computer");
         Assert.Equal(Secret + "uploaded from the page", await File.ReadAllTextAsync(Path.Combine(bLocal, "Made on the page", "renamed on the page.txt"), Ct));
         Assert.Equal(["renamed on the page.txt"], (await a.ListDriveAsync(made, Ct)).Select(i => i.Name));
