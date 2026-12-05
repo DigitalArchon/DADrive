@@ -30,6 +30,48 @@ public sealed class DirectoryTreeWatcherTests
         Assert.Equal(File.GetLastWriteTimeUtc(h.InRoot("a.txt")).Ticks, events[^1].LastWriteTimeUtc.Ticks);
     }
 
+    /// <summary>
+    /// Folders made with folders in them at once ("mkdir -p"): the last time said of each is its time on the disk. What is
+    /// made in a folder before the watcher has taken it up changes the folder's time without an event of its own; the
+    /// engine kept the time from before, and its removal of the folder later failed on it (MetadataMismatch). (What is
+    /// below such a folder the engine reads itself, with the times it has then.) Each time here, a folder is made in the
+    /// new one just after the watcher has looked at it and before it watches it: under load that moment came by itself.
+    /// </summary>
+    [Fact]
+    public async Task Folders_made_with_folders_in_them_at_once_end_with_their_time_on_the_disk()
+    {
+        using var h = await WatcherHarness.StartAsync();
+        h.Watcher.BeforeTakingUpFolder = path =>
+        {
+            if (Path.GetDirectoryName(path) is "" or null)
+            {
+                Directory.CreateDirectory(h.InRoot(path, "made meanwhile"));
+            }
+        };
+
+        for (var i = 0; i < 40; i++)
+        {
+            Directory.CreateDirectory(h.InRoot($"made {i}", "sub", "deep", "deeper"));
+        }
+
+        var events = await h.SettleAsync(includeFolderTimeChanges: true);
+        var stale = new List<string>();
+        for (var i = 0; i < 40; i++)
+        {
+            foreach (var folder in new[] { h.InRoot($"made {i}") })
+            {
+                var id = TestFolder.IdOf(folder);
+                var said = events.Where(e => e.Id == id && e.IsDirectory).Select(e => (WatcherEvent?)e).LastOrDefault();
+                if (said is not { } last || last.LastWriteTimeUtc != Directory.GetLastWriteTimeUtc(folder))
+                {
+                    stale.Add($"{Path.GetRelativePath(h.Root, folder)}: said {said?.LastWriteTimeUtc:O}, is {Directory.GetLastWriteTimeUtc(folder):O}");
+                }
+            }
+        }
+
+        Assert.Empty(stale);
+    }
+
     [Fact]
     public async Task A_folder_moved_into_a_folder_made_a_moment_before_goes_on_being_watched()
     {

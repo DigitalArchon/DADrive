@@ -132,6 +132,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// When this run of the folder's sync began: an unfinished download last written before it was left by an earlier
     /// run, and is removed where the folder's reading comes across it (see <see cref="StaleTemporaries"/>). Null: none is.
     /// </param>
+    /// <summary>
+    /// For tests: called with a folder's path when it has appeared and been looked at, before it is watched, so that a
+    /// test can change it at that moment.
+    /// </summary>
+    internal Action<string>? BeforeTakingUpFolder { get; set; }
+
     public DirectoryTreeWatcher(
         string rootPath,
         Action<IReadOnlyList<WatcherEvent>> onEvents,
@@ -777,10 +783,20 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         if (isDirectory)
         {
+            BeforeTakingUpFolder?.Invoke(RelativePath(directory, name));
             var adopted = Adopt(directory, name, id);
             if (adopted is not null)
             {
                 ScanTree(adopted);
+
+                // Its time as it is once it is watched: what was made in it before that (a folder made with what is in
+                // it, as by "mkdir -p") is found by the scan, but changed the folder's time unreported. The engine kept
+                // the time from before, and its removal of the folder later failed on it, to be tried again only a
+                // minute or more later (found by ChangeRecordsAcrossFoldersSyncTests, 2026-12-05).
+                if (TryDescribe(directory, name, out var watched) && watched.Id == id)
+                {
+                    stat = watched;
+                }
             }
         }
 
