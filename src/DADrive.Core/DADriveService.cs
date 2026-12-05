@@ -5303,6 +5303,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             return;
         }
 
+        if (SaysNothing(item))
+        {
+            return;
+        }
+
         bool? toDrive = DirectionOf(item) switch
         {
             TransferDirection.Upload => true,
@@ -5410,6 +5415,16 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private static bool IsHeldBack(SyncActivityItem<long> item) =>
         item.Status is SyncActivityItemStatus.Skipped && item.ErrorCode is FileSystemErrorCode.LastWriteTimeTooRecent;
+
+    /// <summary>
+    /// Whether the engine said nothing that can be shown. An operation it puts off (a name clash, a change at the item
+    /// or around it not yet looked at, too many requests) is reported with the item's id alone: no name, no folder,
+    /// not even whether it is a file. It is tried again on a later pass, and that try is reported in full. Shown, such a
+    /// report was a line with no name saying "Skipped" (seen 2026-12-05, after a file was moved on the Drive while it
+    /// came down); Proton's own app leaves these reports out of its list too.
+    /// </summary>
+    internal static bool SaysNothing(SyncActivityItem<long> item) =>
+        item.Status is SyncActivityItemStatus.Skipped && string.IsNullOrEmpty(item.Name) && !IsHeldBack(item);
 
     /// <summary>Whether the folder's engine is holding back files that have yet to go up. Called under the lock.</summary>
     private bool IsHoldingBack(int folderId)
