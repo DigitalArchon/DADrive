@@ -316,6 +316,18 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>How long a restore's download may go without progress before it is given up. Shorter in tests.</summary>
     internal TimeSpan RestoreStallLimit { get; set; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// How long the disk is given to put a restored file in place, before anything is counted for its size: a minute,
+    /// and a second for every 20 MB of it. The folder's changes wait meanwhile (third review, U19).
+    /// </summary>
+    internal TimeSpan RestoreLocalLimit { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// The sync folders whose restored file the disk did not put in place in time: let go of, and the folder's engine
+    /// started only once that has ended. Under <see cref="_lock"/>.
+    /// </summary>
+    private readonly Dictionary<int, Task> _restoresLetGo = [];
+
     /// <summary>For tests: run once a restore is past the point where Stop can end it, before the file is put right.</summary>
     internal Func<Task>? PastRestoreStopPoint { get; set; }
 
@@ -3329,6 +3341,15 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         lock (_lock)
         {
+            if (_restoresLetGo.ContainsKey(folder.Id))
+            {
+                // A restored file is still being put in place: started once it has (LetGoOfRestore).
+                return;
+            }
+        }
+
+        lock (_lock)
+        {
             if (_removeWhenStopped.Contains(folder.Id))
             {
                 // Its adding was cancelled: it goes, it does not start.
@@ -4529,11 +4550,18 @@ public sealed partial class DADriveService : IAsyncDisposable
             ?? throw new ServiceException("This file is not on your Drive, so there is no good copy to put back. Keep this version, or restore it from a backup.");
 
         var download = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
+        var downloadLetGo = false;
         Directory.CreateDirectory(_paths.RestoreDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         try
         {
             var downloading = new StallWatch(stalled, RestoreStallLimit, DownloadFinishLimit, value => progress.Report(value * 0.9));
-            await backend.Browser.DownloadAsync(remoteId, download, downloading, stalled.Token).ConfigureAwait(false);
+
+            // Let go of when it stalls, not waited for: a write stuck on a disk that has stopped answering (a home folder
+            // on a share) did not come back (fifth review, U34). What it does later comes to nothing: the file is
+            // deleted below, and the restore has given up.
+            var fetching = backend.Browser.DownloadAsync(remoteId, download, downloading, stalled.Token);
+            _ = fetching.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            await fetching.WaitAsync(stalled.Token).ConfigureAwait(false);
             using var wanted = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, stop);
             if (!await Task.Run(() => HashOf(download, wanted.Token).AsSpan().SequenceEqual(record.Sha256), wanted.Token).ConfigureAwait(false))
             {
@@ -4565,11 +4593,29 @@ public sealed partial class DADriveService : IAsyncDisposable
                     throw new ServiceException("Syncing this folder did not stop in time, so the file was left as it is. Try again in a moment.");
                 }
 
+                var letGo = false;
                 try
                 {
-                    var unreadable = await Task.Run(
+                    // Not waited for without end, holding every other change: on the failing disk a restore is for, the
+                    // write can stop answering. Let go of then; the folder starts syncing again once it has ended.
+                    var restoring = Task.Run(
                         () => ContentRestorer.Restore(folder.LocalPath, path, finding.SavedOverBy ?? finding.FileId, download, record.LastWriteTimeUtc, _folderOptions.Trash ?? new DesktopTrash()),
-                        CancellationToken.None).ConfigureAwait(false);
+                        CancellationToken.None);
+                    long unreadable;
+                    try
+                    {
+                        var size = new FileInfo(download).Length;
+                        unreadable = await restoring.WaitAsync(RestoreLocalLimit + TimeSpan.FromSeconds(size / (20 * 1024 * 1024)), _stopping.Token).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        letGo = true;
+                        downloadLetGo = true;
+                        LetGoOfRestore(folder.Id, restoring, download);
+
+                        throw new ServiceException("This computer's disk did not finish putting the file back in time, so DA Drive stopped waiting for it. Look at the file once the disk answers again; syncing this folder starts again once it has.");
+                    }
+
                     if (unreadable > 0)
                     {
                         _logger.LogWarning("A damaged file was restored; {Bytes} bytes of it could not be read and are blank in its copy in the Trash", unreadable);
@@ -4584,7 +4630,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
                 finally
                 {
-                    if (CurrentFolder(folder.Id) is { Paused: false } current)
+                    if (!letGo && CurrentFolder(folder.Id) is { Paused: false } current)
                     {
                         await StartEngineAsync(current, CancellationToken.None).ConfigureAwait(false);
                     }
@@ -4601,15 +4647,81 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         finally
         {
-            try
+            // One a write let go of still reads is deleted once it has ended (LetGoOfRestore).
+            if (!downloadLetGo)
             {
-                File.Delete(download);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogWarning("A restore's download could not be deleted ({ExceptionType}); it goes at the next start", ex.GetType().Name);
+                DeleteRestoreDownload(download);
             }
         }
+    }
+
+    private void DeleteRestoreDownload(string download)
+    {
+        try
+        {
+            File.Delete(download);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("A restore's download could not be deleted ({ExceptionType}); it goes at the next start", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// A restore whose write did not end in time: its folder's engine is not started until it has (it would see the
+    /// file half done), and is started then, if the folder is wanted. Its download is deleted once it is no longer read.
+    /// </summary>
+    private void LetGoOfRestore(int folderId, Task restoring, string download)
+    {
+        _logger.LogWarning("Putting a restored file in place did not end in time; it is let go of, and its folder waits for it");
+        lock (_lock)
+        {
+            _restoresLetGo[folderId] = restoring;
+        }
+
+        _ = restoring.ContinueWith(
+            async done =>
+            {
+                _ = done.Exception;
+                DeleteRestoreDownload(download);
+                try
+                {
+                    await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                try
+                {
+                    lock (_lock)
+                    {
+                        if (_restoresLetGo.GetValueOrDefault(folderId) == restoring)
+                        {
+                            _restoresLetGo.Remove(folderId);
+                        }
+                    }
+
+                    if (CurrentFolder(folderId) is { Paused: false } current)
+                    {
+                        await StartEngineAsync(current, _stopping.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Stopping.
+                }
+                finally
+                {
+                    _changes.Release();
+                }
+
+                OnChanged();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default);
     }
 
     /// <summary>The SHA-256 of a file, read as a stream: files of any size.</summary>

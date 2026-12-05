@@ -46,7 +46,7 @@ internal sealed class ProtonDriveHarness : IDisposable
     public Integrity.IntegrityCheckOptions Integrity { get; set; } = new() { StartDelay = TimeSpan.FromDays(1) };
 
     /// <summary>Changes the service's options for a test (a start limit, a disk that does not answer).</summary>
-    public Func<FolderSyncOptions, FolderSyncOptions>? Options { get; init; }
+    public Func<FolderSyncOptions, FolderSyncOptions>? Options { get; set; }
 
     /// <summary>The change records' timings; the service's own by default.</summary>
     public Sync.RecordsTimings? Records { get; init; }

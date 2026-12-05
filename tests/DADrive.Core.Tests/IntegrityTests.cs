@@ -409,6 +409,40 @@ public sealed class IntegrityTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Third review, U19: the restore's own half, putting the file in place, ran with no limit while every other change
+    /// waited for it; on the failing disk a restore is for, Pause, Remove and sign-out waited with it. It is let go of
+    /// at a limit, and the folder starts syncing again once it has ended.
+    /// </summary>
+    [Fact]
+    public async Task A_restore_the_disk_does_not_finish_is_let_go_of_and_the_folder_waits_for_it()
+    {
+        _drive.Integrity = Quick();
+        var release = new ManualResetEventSlim();
+        var trash = new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash(_drive.TrashPath) { BeforeMove = () => release.Wait(TimeSpan.FromSeconds(60)) };
+        _drive.Options = options => options with { Trash = trash };
+        var (service, local, _) = await SyncedFolderAsync(("Thesis.odt", 3000));
+        await using var _ = service;
+        service.RestoreLocalLimit = TimeSpan.FromSeconds(1);
+        var thesis = Path.Combine(local, "Thesis.odt");
+        await DamageAsync(service, thesis);
+        var folderId = Assert.Single(service.GetState().Folders).Id;
+
+        var stuck = await RestoreAsync(service, folderId, thesis);
+        Assert.Equal(ActivityStatus.Failed, stuck.Status);
+        Assert.Contains("did not finish putting the file back in time", stuck.Error, StringComparison.Ordinal);
+
+        // The folder's changes do not wait for it: pausing answers at once. Resumed, the folder waits for the write.
+        await service.SetFolderPausedAsync(folderId, true, Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        await service.SetFolderPausedAsync(folderId, false, Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.NotEqual(FolderStatus.UpToDate, service.GetState().Folders.Single().Status);
+
+        // The disk answers again: the file is put back, and the folder syncs.
+        release.Set();
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.UpToDate, "the folder syncing again");
+        Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
+    }
+
     [Fact]
     public async Task Stop_after_a_restores_last_check_is_too_late_and_its_line_says_it_went_through()
     {
