@@ -1360,6 +1360,11 @@ Only the requests the work needs, to Proton, over HTTPS:
   which shows your DA Drive code when you ask for it, is kept out of crash dumps too; its
   memory is not closed to other programs you run (the desktop's file dialogs need to look the
   app up).
+- **Keys in memory are not wiped.** Your DA Drive code and the keys of encrypted folders are
+  held in the sync service's memory while it runs. At sign-out they are dropped, not
+  overwritten: the runtime DA Drive is written in moves memory about and can leave copies that
+  no program can find to wipe, and overwriting a key some transfer still held would encrypt
+  with nothing. They are gone once the service stops (Quit, or a restart of the computer).
 
 ### Logs
 
