@@ -232,7 +232,7 @@ public sealed class ChangeRecordsHeldSyncTests : ChangeRecordsSyncBase
         // newer version come back here; which one comes first is the engine's timing. Either way, nothing is held.
         Assert.Equal(1, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
         await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "before.txt")) || Server.Find(before.Id)!.TrashTime is not null, "the answer acted on");
-        Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 0, () => $"nothing held once it was ({a.GetState().Records!.HeldChangeCount} held)");
     }
 }
 
