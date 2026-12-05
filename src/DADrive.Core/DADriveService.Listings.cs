@@ -280,7 +280,9 @@ public sealed partial class DADriveService
                     lock (_lock)
                     {
                         _listedInTrash.Add(item.Id);
-                        if (string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
+                        // By the name the Drive has: a file of the user's in an encrypted folder, named so, is
+                        // another name there, and marks nothing (fifth review, E12).
+                        if (!item.NameInPlain && string.Equals(item.Name, DADrive.Encryption.FolderHeader.FileName, StringComparison.Ordinal))
                         {
                             _headerNamedInTrash[item.Id] = item.ParentId;
                         }

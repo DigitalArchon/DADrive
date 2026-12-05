@@ -48,7 +48,7 @@ public sealed partial class DADriveService
                 {
                     if (folder.Names.TryDecrypt(item.Name, out var plain))
                     {
-                        return item with { Name = plain, Size = item.Size is { } stored && DADrive.Encryption.ContentFormat.TryPlainSize(stored, out var size) ? size : item.Size };
+                        return item with { Name = plain, Size = item.Size is { } stored && DADrive.Encryption.ContentFormat.TryPlainSize(stored, out var size) ? size : item.Size, NameInPlain = true };
                     }
                 }
                 catch (ObjectDisposedException)

@@ -13,7 +13,8 @@ public sealed record StorageUse(long UsedBytes, long TotalBytes);
 /// <param name="ContentNotOurs">In an encrypted folder, under a name DA Drive made, with something else under it than DA Drive put there: shown by that name, and not synced.</param>
 /// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as the Drive says (for show).</param>
 /// <param name="Location">For an item in the Drive's trash, where the Drive gives it with the listing: the folder it was in and goes back to, as a path from "My files". Null where it has to be asked for (by <see cref="ParentId"/>), as with Proton.</param>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null);
+/// <param name="NameInPlain">The name is one DA Drive encrypted, shown in plain: on the Drive it is another.</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, bool NameInPlain = false);
 
 /// <summary>An item in the Drive's trash that could not be restored, or deleted, and why (in words for the user).</summary>
 public sealed record TrashFailure(string Id, string Problem);

@@ -98,4 +98,29 @@ public sealed class HeaderNameOnDrivePageTests : EncryptedFolderSyncBase
         Assert.Equal(FakeDrive.LinkState.Trashed, A.Proton.Drive.Find(planted.Id)!.State);
         Assert.Empty(A.Proton.Unexpected);
     }
+    /// <summary>
+    /// Fifth review, E12: in an encrypted folder a file of the user's may have the header's name below its top: on the
+    /// Drive its name is another, encrypted. In the Drive's trash it was listed in plain, taken for one that marks a
+    /// folder, and never put back. It is judged by the name the Drive has.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task A_file_of_the_users_named_like_the_header_in_an_encrypted_folder_comes_back_from_the_trash()
+    {
+        var (a, aLocal, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        Directory.CreateDirectory(Path.Combine(aLocal, "Papers"));
+        var named = Path.Combine(aLocal, "Papers", FolderHeader.FileName);
+        await ProtonDriveHarness.WriteOldAsync(named, Secret + "a file of mine");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).SingleOrDefault(i => i.Name == "Papers") is { } papers && (await a.ListDriveAsync(papers.Id, Ct)).Any(i => i.Name == FolderHeader.FileName), "uploaded, encrypted");
+        await A.WaitUntilAsync(() => a.GetState().Status == DADrive.Ipc.OverallStatus.UpToDate, "up to date");
+
+        File.Delete(named);
+        DriveItemInfo? trashed = null;
+        await A.WaitUntilAsync(async () => (trashed = (await TrashListing.ReadAsync(a, Ct)).SingleOrDefault(i => i.Name == FolderHeader.FileName)) is not null, "in the Drive's trash");
+
+        var restore = await a.RestoreFromTrashAsync([trashed!.Id], Ct);
+        Assert.Equal((1, 0), (restore.Done, restore.Failed.Count));
+        await A.WaitUntilAsync(() => File.Exists(named), "back on this computer");
+    }
 }
