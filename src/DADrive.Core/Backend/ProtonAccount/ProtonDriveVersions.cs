@@ -25,10 +25,18 @@ internal interface IDriveVersions
 /// against the list of blocks the account's own key signed when the version was made.
 /// </summary>
 /// <remarks>
+/// <para>
 /// What the list says (when a version was made, how large it is) is the server's word, unsigned: shown, never acted
 /// on. A version's content is checked as any download's is. That it is a version of this file, and which one, rests
 /// on the server as it does for the file itself; with change records on, a restored version is recorded like any
 /// other change this computer makes.
+/// </para>
+/// <para>
+/// Not compared with the SHA-1 in the version's signed details, as the current version is (third review, H15): those
+/// details come in the same answer as the version's blocks, so a server that hands out another version for this one
+/// hands out that version's details with it, and they agree. (The current version's SHA-1 is read with the file, in
+/// another answer than its blocks, which is why the comparison catches a mismatch there.)
+/// </para>
 /// </remarks>
 internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDriveVersions
 {
