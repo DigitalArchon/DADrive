@@ -50,4 +50,25 @@ public sealed class FdStreamTests : IDisposable
             Assert.Equal(0, stream.Position);
         }
     }
+    /// <summary>
+    /// Third review, H16: a download by sync wrote whatever came until the end's check: a server sending block after
+    /// block filled the disk first. It stops past the size the file is said to have, and an allowance.
+    /// </summary>
+    [Fact]
+    public async Task Writes_past_the_limit_are_refused_and_nothing_of_them_is_written()
+    {
+        var path = _folder.Combine("download.bin");
+        using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_CLOEXEC, "open", 0x180);
+        var stream = new FdStream(fd, writable: true, fileId: 1) { WriteLimit = 1000 };
+        await stream.WriteAsync(new byte[600], Ct);
+        stream.Write(new byte[400]);
+
+        var refused = await Assert.ThrowsAsync<Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException<long>>(() => stream.WriteAsync(new byte[1], Ct).AsTask());
+        Assert.Equal(Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemErrorCode.IntegrityFailure, refused.ErrorCode);
+        Assert.Throws<Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException<long>>(() => stream.Write(new byte[1]));
+        Assert.Equal(1000, new FileInfo(path).Length);
+
+        Assert.Equal((16L * 1024 * 1024) + 1000 + 62, FdStream.LimitFor(1000));
+        Assert.Null(FdStream.LimitFor(-1));
+    }
 }

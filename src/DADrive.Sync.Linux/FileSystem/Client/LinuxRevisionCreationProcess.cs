@@ -94,7 +94,8 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
             throw new InvalidOperationException("Content can be written only once");
         }
 
-        _fileStream = new FdStream(_file, writable: true, FileInfo.Id);
+        // No more than the file is said to hold, and an allowance: the disk is not filled before the end's check fails.
+        _fileStream = new FdStream(_file, writable: true, FileInfo.Id) { WriteLimit = FdStream.LimitFor(_finalInfo.Size) };
         _contentStream = _progressCallback is not null ? new WriteOnlyProgressReportingStream(_fileStream, _progressCallback) : _fileStream;
 
         return _contentStream;

@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 using DADrive.Sync.Linux.Interop;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Sync.Linux.FileSystem.Client;
 
@@ -32,6 +33,23 @@ internal sealed class FdStream : Stream
         _fd = fd;
         _writable = writable;
         _fileId = fileId;
+    }
+
+    /// <summary>
+    /// The end beyond which nothing is written; null for none. A download is checked against what was signed for it at
+    /// its end only: until then a server could send block after block and fill the disk (third review, H16).
+    /// </summary>
+    public long? WriteLimit { get; init; }
+
+    /// <summary>The most a file said to be of this size may bring (as for the Drive page's downloads); null where no size is said.</summary>
+    public static long? LimitFor(long? saidSize) => saidSize is { } size and >= 0 ? size + (size / 16) + (16L * 1024 * 1024) : null;
+
+    private void ThrowIfPastLimit(int count)
+    {
+        if (WriteLimit is { } limit && _position + count > limit)
+        {
+            throw new FileSystemClientException<long>("More content came than the file is said to hold", FileSystemErrorCode.IntegrityFailure, _fileId);
+        }
     }
 
     public override bool CanRead => !_writable;
@@ -90,6 +108,7 @@ internal sealed class FdStream : Stream
         }
 
         ThrowIfLetGo();
+        ThrowIfPastLimit(buffer.Length);
         fixed (byte* pointer = buffer)
         {
             var written = 0;
@@ -158,6 +177,7 @@ internal sealed class FdStream : Stream
         }
 
         ThrowIfLetGo();
+        ThrowIfPastLimit(buffer.Length);
         cancellationToken.ThrowIfCancellationRequested();
         if (buffer.IsEmpty)
         {
