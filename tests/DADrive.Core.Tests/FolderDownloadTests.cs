@@ -214,6 +214,75 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal("not to be had", await File.ReadAllTextAsync(Path.Combine(again, "Reports", "2025", "never.txt"), Ct));
     }
 
+    /// <summary>
+    /// Review of 2026-12-05 (client mechanics): past twenty files that could not be fetched, none was asked for again, so
+    /// one failure more left the twenty before it missing too. Twenty-one, each between files that arrive: the first
+    /// twenty are asked for again and arrive, and the one left is named.
+    /// </summary>
+    [Fact]
+    public async Task Of_many_files_that_failed_here_and_there_the_first_twenty_are_asked_for_again_and_the_one_left_is_named()
+    {
+        var top = _drive.Folder("root", "Big");
+        for (var i = 0; i < 63; i++)
+        {
+            var id = _drive.File(top, $"f {i:00}.txt", $"file {i}");
+            if (i % 3 == 0)
+            {
+                _drive.FailuresLeft[id] = 1;
+            }
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Big", into, null, Ct));
+
+        Assert.StartsWith("1 file of 63 could not be downloaded: \"f ", said.Message, StringComparison.Ordinal);
+        Assert.Equal(62, Tree(Path.Combine(into, "Big.part")).Count);
+        Assert.Equal(63 + 20, _drive.Asked.Count);
+    }
+
+    /// <summary>
+    /// Review of 2026-12-05 (client mechanics): a download that brought nothing removed the empty folders at every place of
+    /// its plan: also one it could not make, something of that name being there already, and one put in the place of one
+    /// it made. Only the folders it made itself go, each if it is still the one it made.
+    /// </summary>
+    [Fact]
+    public async Task A_download_that_brought_nothing_removes_only_the_folders_it_made_itself()
+    {
+        var top = _drive.Folder("root", "Reports");
+        _drive.Folder(top, "theirs");
+        var replaced = _drive.Folder(top, "replaced");
+        var mine = _drive.Folder(top, "mine");
+        _drive.FailuresLeft[_drive.File(top, "a.txt", "a")] = int.MaxValue;
+        _drive.FailuresLeft[_drive.File(replaced, "b.txt", "b")] = int.MaxValue;
+        _drive.FailuresLeft[_drive.File(mine, "c.txt", "c")] = int.MaxValue;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var working = Path.Combine(into, "Reports.part");
+
+        // Something else makes a folder of a name in the download's plan, as the download begins; and once files are being
+        // fetched, takes one the download made away and puts an empty one of its own in its place.
+        var download = Download();
+        download.AfterMakingItsFolder = path => Directory.CreateDirectory(Path.Combine(path, "theirs"));
+        var swapped = 0;
+        _drive.BeforeDownload = (_, _) =>
+        {
+            if (Interlocked.Exchange(ref swapped, 1) == 0)
+            {
+                Directory.Delete(Path.Combine(working, "replaced"));
+                Directory.CreateDirectory(Path.Combine(working, "replaced"));
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var said = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Reports", into, null, Ct));
+
+        Assert.Contains("Nothing arrived", said.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(Path.Combine(working, "theirs")), "someone else's folder was removed");
+        Assert.True(Directory.Exists(Path.Combine(working, "replaced")), "the folder put in the place of one it made was removed");
+        Assert.False(Directory.Exists(Path.Combine(working, "mine")), "a folder it made itself was left");
+    }
+
     [Fact]
     public async Task When_file_after_file_fails_the_rest_are_not_asked_for_and_a_download_that_brought_nothing_leaves_nothing()
     {

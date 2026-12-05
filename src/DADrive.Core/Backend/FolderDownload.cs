@@ -137,6 +137,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>The folder made for a download that brought nothing, which could not be removed (its disk may not be answering).</summary>
     private static string LeftBehind(string where) => $"{where}, was left behind: it holds nothing that arrived whole, and can be removed.";
 
+    /// <summary>For tests: called with the download's own folder once it has made it, before the folders in it.</summary>
+    internal Action<string>? AfterMakingItsFolder { get; set; }
+
     /// <summary>The name the folder has on this computer while it is being downloaded, and keeps if it does not all arrive.</summary>
     internal static string WorkingName(string name)
     {
@@ -186,6 +189,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 : new ServiceException($"The folder \"{workingName}\" could not be made in that folder ({Why(ExceptionOf(errno))})");
         }
 
+        // The folders this download made, by place and file ID: only these are removed again if nothing arrives. One that
+        // could not be made (something of its name there already) is not the download's, and neither is one put in the
+        // place of one it made: an empty folder of someone else's was removed with the rest (review of 2026-12-05).
+        var made = new List<(string Path, long Id)>();
+        Made(made, working);
+        AfterMakingItsFolder?.Invoke(working);
         var where = _where = $"\"{workingName}\", in the folder you chose";
         try
         {
@@ -209,6 +218,10 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     notMade[folder] = folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST
                         ? "A folder of the same name, but for upper and lower case, is there already: this disk does not tell such names apart."
                         : Why(ExceptionOf(folderErrno));
+                }
+                else
+                {
+                    Made(made, Path.Combine(working, folder));
                 }
             }
 
@@ -243,7 +256,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // go, once the files' downloads let go of have ended and taken their temporaries with them.
             if (Volatile.Read(ref _arrived) == 0)
             {
-                _workingLeft = !await RemoveEmptyAsync(plan, working).ConfigureAwait(false);
+                _workingLeft = !await RemoveEmptyAsync(made, working).ConfigureAwait(false);
             }
 
             if (ex is NotAllArrivedException notAll)
@@ -460,6 +473,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     internal const string NoProgressText = "It made no progress for some minutes: nothing came from the Drive, or the folder it was being written to stopped answering.";
 
     /// <summary>Makes a folder that is not there yet (0777 less the user's umask); false, with the error, if it cannot.</summary>
+    /// <summary>Notes a folder this download has just made, by its file ID; one that cannot be looked at is not noted (and stays).</summary>
+    private static void Made(List<(string Path, long Id)> made, string path)
+    {
+        try
+        {
+            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path);
+            made.Add((path, DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd).Id));
+        }
+        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+        {
+        }
+    }
+
     private static bool MadeNew(string path, out int errno)
     {
         if (Encoding.UTF8.GetByteCount(path) > 4095)
@@ -591,10 +617,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
 
-        // What failed is asked for once more, one by one: a request that went wrong on the way is not a file that is gone.
-        if (!gaveUp && failed.Count is > 0 and <= TriedAgainAtMost)
+        // What failed is asked for once more, one by one: a request that went wrong on the way is not a file that is gone. At
+        // most so many files: past that number none at all was, and one failure more left the twenty before it missing too
+        // (review of 2026-12-05).
+        if (!gaveUp && failed.Count > 0)
         {
-            foreach (var (file, _) in failed.ToList())
+            foreach (var (file, _) in failed.Take(TriedAgainAtMost).ToList())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (await FetchOneAsync(file, again: true).ConfigureAwait(false))
@@ -692,7 +720,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// whether the download's own folder is gone. Never on the caller's thread, which may be the one that pressed
     /// Stop, and never waited for long: on a share that no longer answers neither the downloads nor the removing ends.
     /// </summary>
-    private async Task<bool> RemoveEmptyAsync(Plan plan, string working)
+    private async Task<bool> RemoveEmptyAsync(List<(string Path, long Id)> made, string working)
     {
         Task[] downloads;
         lock (_downloads)
@@ -705,26 +733,38 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             await Task.WhenAny(Task.WhenAll(downloads), Task.Delay(LetGoEndWait)).ConfigureAwait(false);
         }
 
-        var removing = Task.Run(() => RemoveEmpty(plan, working), CancellationToken.None);
+        var removing = Task.Run(() => RemoveEmpty(made, working), CancellationToken.None);
         _ = removing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         await Task.WhenAny(removing, Task.Delay(RemoveWait)).ConfigureAwait(false);
 
         return removing.IsCompletedSuccessfully && removing.Result;
     }
 
-    /// <summary>Removes the folders this download made, if nothing was put into them: each only if it is empty. Whether its own folder is gone.</summary>
-    private static bool RemoveEmpty(Plan plan, string working)
+    /// <summary>
+    /// Removes the folders this download made, if nothing was put into them: each only if it is empty, and still the folder
+    /// it made (by its file ID). Whether its own folder is gone.
+    /// </summary>
+    private static bool RemoveEmpty(List<(string Path, long Id)> made, string working)
     {
-        // Each folder was listed after the one it is in: backwards, the inner ones go first.
-        for (var i = plan.Folders.Count; i >= 0; i--)
+        // Each folder was made after the one it is in: backwards, the inner ones go first.
+        for (var i = made.Count - 1; i >= 0; i--)
         {
             try
             {
-                Directory.Delete(i == 0 ? working : Path.Combine(working, plan.Folders[i - 1]), recursive: false);
+                using (var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, made[i].Path))
+                {
+                    if (DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd) is not { Kind: DADrive.Sync.Linux.FileSystem.NodeKind.Directory } now || now.Id != made[i].Id)
+                    {
+                        // Another in its place since: not this download's.
+                        continue;
+                    }
+                }
+
+                Directory.Delete(made[i].Path, recursive: false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DADrive.Sync.Linux.FileSystem.LinuxIoException)
             {
-                // Never made, or something is in it after all, or it cannot be removed: left as it is.
+                // Gone already, or something is in it after all, or it cannot be removed: left as it is.
             }
         }
 
