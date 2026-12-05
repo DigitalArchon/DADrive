@@ -30,9 +30,10 @@ namespace DADrive.Core.Sync;
 /// engine knows already (one whose content is recorded as synced) is not looked at.
 /// </para>
 /// <para>
-/// A file copied in while DA Drive runs is seen the moment it is made, mostly empty, and written for a while after: one
-/// whose counterpart on the Drive is larger is kept back from the engine until it has reached that size, then judged
-/// whole; or until it has not been written to for <see cref="QuietFor"/> (or at most <see cref="HoldAtMost"/>), and is
+/// A file copied in while DA Drive runs is seen the moment it is made, mostly empty, written for a while after, and
+/// then given the time it had: a new file with a Drive file of its name in its place is kept back from the engine until
+/// it has been left alone for <see cref="SettleFor"/>, then judged whole. One still smaller than the Drive's is kept
+/// back until it has been left alone for <see cref="QuietFor"/> (or at most <see cref="HoldAtMost"/>), and is then
 /// passed on as it is. A file put in the place of one that was there a moment ago (an editor's save) is never kept back.
 /// </para>
 /// </remarks>
@@ -46,6 +47,9 @@ internal sealed class LateAdoption : IDisposable
     /// Drive's, not the same): passed on. Also how long a place a file was removed from counts as "a moment ago".
     /// </summary>
     internal static readonly TimeSpan QuietFor = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a new file that may be the Drive's is left alone before it is judged: a copy gives it its time after its content.</summary>
+    internal static readonly TimeSpan SettleFor = TimeSpan.FromSeconds(2);
 
     /// <summary>How long a Drive folder's listing is used for lookups before it is asked for again.</summary>
     private static readonly TimeSpan ListingKept = TimeSpan.FromSeconds(20);
@@ -63,6 +67,60 @@ internal sealed class LateAdoption : IDisposable
     private readonly Dictionary<string, (long At, Task<Dictionary<string, NodeInfo<string>>?> Children)> _listings = new(StringComparer.Ordinal);
     private readonly Dictionary<(long Id, long Size, long Ticks), long> _judged = [];
     private IFileSystemClient<string>? _client;
+
+    /// <summary>Files here kept back to be judged (and for <see cref="QuietFor"/> after): by place, with when they were let go of (0 while kept).</summary>
+    private readonly Dictionary<string, long> _waiting = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether a file here is being kept back to be judged against the Drive's, or was a moment ago. The engine, not
+    /// knowing of it yet, tries to put the Drive's file in its place meanwhile, and is refused ("Something of the same
+    /// name is already there"): that is no failure to show, as it goes away once the file is judged.
+    /// </summary>
+    /// <remarks>
+    /// So is a file there that the engine does not know yet, not kept back (yet): the engine can be refused in the moment
+    /// between a file being made and the watcher telling of it. That needs one look at the file, on this computer's own
+    /// disk (sync folders are never on a network share), and nothing of the Drive.
+    /// </remarks>
+    public bool IsWaiting(string relativePath)
+    {
+        lock (_lock)
+        {
+            if (_waiting.TryGetValue(relativePath, out var letGo) && (letGo == 0 || System.Diagnostics.Stopwatch.GetElapsedTime(letGo) < QuietFor))
+            {
+                return true;
+            }
+        }
+
+        try
+        {
+            using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(_localRoot, relativePath));
+            var stat = LinuxFs.Describe(fd);
+
+            return stat.Kind == NodeKind.File && !_known(stat.Id, stat.Size, stat.LastWriteTimeUtc);
+        }
+        catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private void Waiting(string? relativePath, bool kept)
+    {
+        if (string.IsNullOrEmpty(relativePath))
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            foreach (var stale in _waiting.Where(pair => pair.Value != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(pair.Value) >= QuietFor).Select(pair => pair.Key).ToList())
+            {
+                _waiting.Remove(stale);
+            }
+
+            _waiting[relativePath] = kept ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
 
     /// <param name="drive">Makes the Drive client lookups are made with: the one the engine sees the Drive through.</param>
     /// <param name="remoteRootId">The sync folder's Drive folder.</param>
@@ -186,6 +244,36 @@ internal sealed class LateAdoption : IDisposable
             _logger.LogDebug("Whether a file here is the same as the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
 
             return (Finding.None, 0);
+        }
+    }
+
+    /// <summary>
+    /// Whether a new file here may turn out to be the Drive's file of its name in its place: the engine does not know it,
+    /// and there is such a Drive file, no smaller. Nothing is read. Never throws.
+    /// </summary>
+    private async Task<bool> MayBeTheDrivesAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken)
+    {
+        if (relativePath.Length == 0 || id == 0 || _known(id, size, lastWriteTimeUtc))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
+
+            return counterpart is { IsHeld: false, Id.Length: > 0, RevisionId.Length: > 0, Sha1Digest.Length: > 0 } && !counterpart.IsDirectory() && size <= counterpart.Size;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("Whether a file here may be the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
+
+            return false;
         }
     }
 
@@ -427,7 +515,7 @@ internal sealed class LateAdoption : IDisposable
             _ = Task.Run(() => PassOnAsync(running.Token));
 
             // What is kept back is looked at now and then, so that one that never grows is passed on all the same.
-            _timer = new Timer(_ => _queue.Writer.TryWrite(null), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+            _timer = new Timer(_ => _queue.Writer.TryWrite(null), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
             _inner.Enable(rootDirectory);
         }
 
@@ -442,6 +530,11 @@ internal sealed class LateAdoption : IDisposable
             // What was kept back is found again when the folder is next read whole, as at every start.
             lock (_heldLock)
             {
+                foreach (var held in _held.Values)
+                {
+                    _owner.Waiting(held.Entry.Path, kept: false);
+                }
+
                 _held.Clear();
             }
         }
@@ -461,7 +554,7 @@ internal sealed class LateAdoption : IDisposable
                         }
                     }
 
-                    entries.AddRange(LetGoOfOverdue());
+                    entries.AddRange(await SettledAsync(cancellationToken).ConfigureAwait(false));
                     if (args is null && entries.Count == 0)
                     {
                         continue;
@@ -481,7 +574,7 @@ internal sealed class LateAdoption : IDisposable
             }
         }
 
-        /// <summary>What becomes of one entry: passed on as it is, with a content version, kept back, or let go of with one kept back before it.</summary>
+        /// <summary>What becomes of one entry: passed on as it is, kept back, or let go of with one kept back before it.</summary>
         private async Task<IReadOnlyList<EventLogEntry<long>>> JudgeAsync(EventLogEntry<long> entry, CancellationToken cancellationToken)
         {
             var isFile = !entry.Attributes.HasFlag(FileAttributes.Directory);
@@ -503,6 +596,7 @@ internal sealed class LateAdoption : IDisposable
                             {
                                 _held.Remove(heldId);
                                 released.Add(there.Entry);
+                                _owner.Waiting(there.Entry.Path, kept: false);
                             }
                         }
                     }
@@ -520,23 +614,17 @@ internal sealed class LateAdoption : IDisposable
 
             if (entry.ChangeType is EventLogChangeType.CreatedOrMovedTo or EventLogChangeType.Created && isFile && entry.Path is { Length: > 0 } path && entry.Size is { } size)
             {
-                if (WasRecentlyGone(path, now))
+                if (WasRecentlyGone(path, now) || !await _owner.MayBeTheDrivesAsync(path, id, size, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false))
                 {
                     return [entry];
                 }
 
-                var (finding, version) = await _owner.JudgeAsync(path, id, size, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
-                switch (finding)
-                {
-                    case Finding.Same:
-                        Forget(id);
-                        return [entry with { ContentVersionHint = version }];
-                    case Finding.Shorter:
-                        Keep(id, entry, now, now);
-                        return [];
-                }
+                // Kept back until it has been left alone for a moment: a copy writes the content, then gives the file the
+                // time it had. Judged at the first, the file went on as the Drive's, and the time set a moment later
+                // made it a changed file to the engine, kept twice after all (live, 2026-12-05).
+                Keep(id, entry, now, now);
 
-                return [entry];
+                return [];
             }
 
             if (Held(id) is not { } held)
@@ -546,34 +634,70 @@ internal sealed class LateAdoption : IDisposable
 
             if (entry.ChangeType == EventLogChangeType.Changed && isFile && entry.Size is { } grown)
             {
-                // Written on: told of as the new file it still is to the engine, judged as it is now.
-                var whole = held.Entry with
-                {
-                    Name = entry.Name ?? held.Entry.Name,
-                    Path = entry.Path ?? held.Entry.Path,
-                    ParentId = entry.ParentId,
-                    Size = grown,
-                    LastWriteTimeUtc = entry.LastWriteTimeUtc,
-                };
-                var (finding, version) = await _owner.JudgeAsync(whole.Path ?? string.Empty, id, grown, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
-                switch (finding)
-                {
-                    case Finding.Shorter:
-                        Keep(id, whole, held.Since, now);
-                        return [];
-                    case Finding.Same:
-                        Forget(id);
-                        return [whole with { ContentVersionHint = version }];
-                    default:
-                        Forget(id);
-                        return [whole];
-                }
+                // Written on, or given its time: kept back as the new file it still is, as it is now.
+                Keep(
+                    id,
+                    held.Entry with
+                    {
+                        Name = entry.Name ?? held.Entry.Name,
+                        Path = entry.Path ?? held.Entry.Path,
+                        ParentId = entry.ParentId,
+                        Size = grown,
+                        LastWriteTimeUtc = entry.LastWriteTimeUtc,
+                    },
+                    held.Since,
+                    now);
+
+                return [];
             }
 
             // Anything else: the engine hears of the file first, then of this.
             Forget(id);
 
             return [held.Entry, entry];
+        }
+
+        /// <summary>
+        /// Those kept back that have been left alone for <see cref="SettleFor"/>: judged now, and passed on, with the
+        /// Drive's file's content version where they are the same as it. One still smaller than the Drive's is kept back
+        /// on, until it has been left alone for <see cref="QuietFor"/> (or kept for <see cref="HoldAtMost"/>).
+        /// </summary>
+        private async Task<List<EventLogEntry<long>>> SettledAsync(CancellationToken cancellationToken)
+        {
+            List<(long Id, (EventLogEntry<long> Entry, long Since, long Written) Held)> settled;
+            lock (_heldLock)
+            {
+                settled = [.. _held.Where(pair => System.Diagnostics.Stopwatch.GetElapsedTime(pair.Value.Written) >= SettleFor).Select(pair => (pair.Key, pair.Value))];
+            }
+
+            var passed = new List<EventLogEntry<long>>();
+            foreach (var (id, held) in settled)
+            {
+                var entry = held.Entry;
+                var (finding, version) = await _owner.JudgeAsync(entry.Path ?? string.Empty, id, entry.Size ?? 0, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
+                if (finding == Finding.Shorter
+                    && System.Diagnostics.Stopwatch.GetElapsedTime(held.Written) < QuietFor
+                    && System.Diagnostics.Stopwatch.GetElapsedTime(held.Since) < HoldAtMost)
+                {
+                    continue;
+                }
+
+                lock (_heldLock)
+                {
+                    // Not if something came of it meanwhile (it is then kept back as that now says, or was let go of).
+                    if (!_held.TryGetValue(id, out var still) || still.Written != held.Written)
+                    {
+                        continue;
+                    }
+
+                    _held.Remove(id);
+                }
+
+                _owner.Waiting(entry.Path, kept: false);
+                passed.Add(finding == Finding.Same ? entry with { ContentVersionHint = version } : entry);
+            }
+
+            return passed;
         }
 
         private bool WasRecentlyGone(string path, long now)
@@ -599,34 +723,31 @@ internal sealed class LateAdoption : IDisposable
 
         private void Keep(long id, EventLogEntry<long> entry, long since, long written)
         {
+            string? before;
             lock (_heldLock)
             {
+                before = _held.TryGetValue(id, out var was) ? was.Entry.Path : null;
                 _held[id] = (entry, since, written);
             }
+
+            if (before != entry.Path)
+            {
+                _owner.Waiting(before, kept: false);
+            }
+
+            _owner.Waiting(entry.Path, kept: true);
         }
 
         private void Forget(long id)
         {
+            string? path;
             lock (_heldLock)
             {
-                _held.Remove(id);
+                path = _held.Remove(id, out var was) ? was.Entry.Path : null;
             }
+
+            _owner.Waiting(path, kept: false);
         }
 
-        /// <summary>Those kept back that have not been written to for a while (whole, then, and not the same), or for long.</summary>
-        private List<EventLogEntry<long>> LetGoOfOverdue()
-        {
-            lock (_heldLock)
-            {
-                var overdue = _held.Where(pair => System.Diagnostics.Stopwatch.GetElapsedTime(pair.Value.Written) >= QuietFor
-                    || System.Diagnostics.Stopwatch.GetElapsedTime(pair.Value.Since) >= HoldAtMost).ToList();
-                foreach (var (id, _) in overdue)
-                {
-                    _held.Remove(id);
-                }
-
-                return [.. overdue.Select(pair => pair.Value.Entry)];
-            }
-        }
     }
 }

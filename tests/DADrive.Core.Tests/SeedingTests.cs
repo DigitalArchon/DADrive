@@ -514,7 +514,8 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
         await using var _a = a;
 
         // B adds the folder empty; the Drive is slow to give its files (held), and meanwhile they are copied in, written
-        // as a copy writes them: made, half written, then the rest.
+        // as a copy writes them: made, half written, then the rest, then given their time. Judged as soon as each was
+        // whole, one went on as the Drive's, and its time set a moment later made it a changed file (live, 2026-12-05).
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         A.Proton.HoldAnswer = request =>
@@ -547,6 +548,15 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
                 await Task.Delay(50, Ct);
                 await file.WriteAsync(bytes.AsMemory(bytes.Length / 2), Ct);
             }
+
+            // Then given the time it had, as a copy that keeps times does (cp -p, rsync -t, a file manager): for some a
+            // moment later, as a busy one does.
+            if (path.StartsWith("paper 1", StringComparison.Ordinal))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+            }
+
+            File.SetLastWriteTimeUtc(Path.Combine(local, path), DateTime.UtcNow.AddHours(-5));
         }
 
         A.Proton.HoldAnswer = null;
@@ -556,6 +566,9 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
             () => $"B in sync; it has {string.Join(", ", Snapshot(local).Keys)}");
 
         AssertTakenForTheDrives(local);
+
+        // The engine's tries to put the Drive's files in the places of those being judged are not shown as failures.
+        Assert.DoesNotContain(b.GetState().Activity, x => x.Status == ActivityStatus.Failed);
         Assert.Equal(15, (await b.ListDriveAsync(remote, Ct)).Count);
         Assert.Equal(1, Transfers(B, "/storage/blocks") - up);
         Assert.Empty(A.Proton.Unexpected);

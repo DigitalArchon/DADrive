@@ -501,7 +501,19 @@ public sealed class FolderSync : IAsyncDisposable
                 StatusChanged?.Invoke(this, status);
             }
         };
-        agent.SyncActivityChanged += (_, args) => ActivityChanged?.Invoke(this, args.Item);
+        agent.SyncActivityChanged += (_, args) =>
+        {
+            // The engine's refusals to put a Drive file in the place of one here that is being judged against it: not
+            // failures, and gone once it is judged (LateAdoption.IsWaiting).
+            if (args.Item is { ActivityType: SyncActivityType.Download, Status: SyncActivityItemStatus.Failed, ErrorCode: FileSystemErrorCode.DuplicateName } refused
+                && _lateAdoption is { } late
+                && late.IsWaiting(string.IsNullOrEmpty(refused.RelativeParentFolderPath) ? refused.Name : refused.RelativeParentFolderPath + "/" + refused.Name))
+            {
+                return;
+            }
+
+            ActivityChanged?.Invoke(this, args.Item);
+        };
 
         if (!await agent.StartAsync(cancellationToken).ConfigureAwait(false))
         {
