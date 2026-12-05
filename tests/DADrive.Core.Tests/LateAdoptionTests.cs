@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Security.Cryptography;
 using DADrive.Core.Sync;
@@ -262,6 +263,72 @@ public sealed class LateAdoptionTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Live (2026-12-06), in an encrypted folder: a file in a folder a copy made is told of by the watcher and found by
+    /// the engine's listing of the folder alike, and each way had it compared. Found the same one way, it is recorded as
+    /// seen, and the other way took it for known to the engine and gave it no version: the engine kept it twice. It is
+    /// compared once, and both ways give it the Drive's version.
+    /// </summary>
+    [Fact]
+    public async Task A_file_told_of_by_the_watcher_and_found_by_a_listing_is_compared_once_and_given_the_Drives_version_both_ways()
+    {
+        var content = RandomNumberGenerator.GetBytes(30_000);
+        await File.WriteAllBytesAsync(_folder.Combine("a.bin"), content, Ct);
+        await Task.Delay(LateAdoption.SettleFor + TimeSpan.FromMilliseconds(300), Ct);
+        var seen = new Witness();
+        var reads = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var watcher = new Watcher();
+        var (late, listing, told, _) = SetupWith(
+            watcher,
+            null,
+            null,
+            null,
+            path =>
+            {
+                Interlocked.Increment(ref reads);
+                gate.Task.Wait(Ct);
+
+                return ContentReader.Read(path, ReadRate.Unlimited, Ct);
+            },
+            seen,
+            ("a.bin", content, "r1", "rev1"));
+        using var _ = late;
+        var version = Adoption.VersionOf("r1", "rev1");
+
+        watcher.Tell(Created("a.bin"));
+        await WaitAsync(() => Volatile.Read(ref reads) == 1, "the comparison begun");
+        var listed = ListAsync(listing);
+        await Task.Delay(TimeSpan.FromMilliseconds(500), Ct);
+        gate.SetResult();
+
+        var entry = Assert.Single(await listed);
+        Assert.Equal(version, entry.ContentVersionHint);
+        await WaitAsync(() => Told(told, "a.bin"), "the watcher's side passed on");
+        Assert.Equal(version, told.Single().ContentVersionHint);
+        Assert.Equal(1, Volatile.Read(ref reads));
+
+        // Recorded as seen now; told of again as it is, and listed again: the Drive's version, not "known, nothing to give".
+        Assert.True(seen.Has(Stat("a.bin").Id));
+        watcher.Tell(Changed("a.bin"));
+        await WaitAsync(() => told.Count == 2, "the change passed on");
+        Assert.Equal(version, told[1].ContentVersionHint);
+        Assert.Equal(version, Assert.Single(await ListAsync(listing)).ContentVersionHint);
+        Assert.Equal(1, Volatile.Read(ref reads));
+    }
+
+    /// <summary>Records what it is told was seen whole, as the content record does; "known" is what it has, as it is.</summary>
+    private sealed class Witness : DADrive.Sync.Linux.FileSystem.Client.IContentWitness
+    {
+        private readonly ConcurrentDictionary<long, (long Size, DateTime Time)> _seen = new();
+
+        public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, DADrive.Sync.Linux.FileSystem.Client.ContentHashes hashes) => _seen[fileId] = (size, lastWriteTimeUtc);
+
+        public bool Has(long id) => _seen.ContainsKey(id);
+
+        public bool Knows(long id, long size, DateTime time) => _seen.TryGetValue(id, out var seen) && seen == (size, time);
+    }
+
     private static bool Told(List<EventLogEntry<long>> told, string name)
     {
         lock (told)
@@ -321,13 +388,17 @@ public sealed class LateAdoptionTests : IDisposable
         SetupWith(watcher, seenBefore, listingLifetime, holdLimit, null, onDrive);
 
     private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told, Scripted<string> Drive) SetupWith(
-        Watcher watcher, Func<long, bool>? seenBefore, TimeSpan? listingLifetime, TimeSpan? holdLimit, Func<string, ContentReading>? reader, params (string Name, byte[] Content, string Id, string Revision)[] onDrive)
+        Watcher watcher, Func<long, bool>? seenBefore, TimeSpan? listingLifetime, TimeSpan? holdLimit, Func<string, ContentReading>? reader, params (string Name, byte[] Content, string Id, string Revision)[] onDrive) =>
+        SetupWith(watcher, seenBefore, listingLifetime, holdLimit, reader, null, onDrive);
+
+    private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told, Scripted<string> Drive) SetupWith(
+        Watcher watcher, Func<long, bool>? seenBefore, TimeSpan? listingLifetime, TimeSpan? holdLimit, Func<string, ContentReading>? reader, Witness? witness, params (string Name, byte[] Content, string Id, string Revision)[] onDrive)
     {
         var drive = new Scripted<string>
         {
             Children = [.. onDrive.Select(f => DriveFile(f.Name, f.Content, f.Id, f.Revision))],
         };
-        var late = new LateAdoption(() => drive, "root", _folder.Path, (_, _, _) => false, null, NullLogger.Instance, seenBefore: seenBefore)
+        var late = new LateAdoption(() => drive, "root", _folder.Path, (id, size, time) => witness?.Knows(id, size, time) == true, witness, NullLogger.Instance, seenBefore: seenBefore ?? (id => witness?.Has(id) == true))
         {
             ListingLifetime = listingLifetime ?? TimeSpan.FromSeconds(20),
             HoldLimit = holdLimit ?? LateAdoption.HoldAtMost,

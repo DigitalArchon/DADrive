@@ -88,6 +88,28 @@ internal sealed class LateAdoption : IDisposable
     /// that failed, the file changing as it was read) is not kept: it is made again the next time.
     /// </summary>
     private readonly Dictionary<(long Id, long Size, long Ticks, string RemoteId, string Revision), long> _judged = [];
+
+    /// <summary>Comparisons under way, so that one file told of twice (by the watcher and by a listing) is compared once.</summary>
+    private readonly Dictionary<(long Id, long Size, long Ticks, string RemoteId, string Revision), Task<(Finding Finding, long Version)>> _comparing = [];
+
+    /// <summary>
+    /// Files here found the same as the Drive's file of their name in their place: as they were then (size, time), and
+    /// the content version they were given. Found so, a file is recorded as seen, and so "known" from then on: told of
+    /// again (by a listing and by the watcher alike), it is given that version again, so whichever way the engine hears
+    /// of it first, it hears of it as the Drive's. Taken for known with nothing to give, the engine kept many files twice
+    /// in an encrypted folder, where each comparison fetches the Drive's file and the two ways of hearing of a file
+    /// overlap long (live, 2026-12-06).
+    /// </summary>
+    private readonly Dictionary<long, (long Size, long Ticks, long Version)> _adopted = [];
+
+    /// <summary>The content version given a file here found the same as the Drive's, if it is as it was then; 0 otherwise.</summary>
+    private long AdoptedVersion(long id, long size, DateTime lastWriteTimeUtc)
+    {
+        lock (_lock)
+        {
+            return _adopted.TryGetValue(id, out var adopted) && adopted.Size == size && adopted.Ticks == lastWriteTimeUtc.Ticks ? adopted.Version : 0;
+        }
+    }
     private IFileSystemClient<string>? _client;
 
     /// <summary>Files here kept back to be judged (and for <see cref="QuietFor"/> after): by place, with when they were let go of (0 while kept).</summary>
@@ -448,7 +470,17 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     private async Task<(Finding Finding, long Version)> JudgeAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken)
     {
-        if (relativePath.Length == 0 || id == 0 || _known(id, size, lastWriteTimeUtc))
+        if (relativePath.Length == 0 || id == 0)
+        {
+            return (Finding.None, 0);
+        }
+
+        if (AdoptedVersion(id, size, lastWriteTimeUtc) is var adopted and not 0)
+        {
+            return (Finding.Same, adopted);
+        }
+
+        if (_known(id, size, lastWriteTimeUtc))
         {
             return (Finding.None, 0);
         }
@@ -481,14 +513,62 @@ internal sealed class LateAdoption : IDisposable
             // Recorded meanwhile (a file this computer has just downloaded): known to the engine.
             if (size != counterpart.Size || _known(id, size, lastWriteTimeUtc))
             {
-                return (Finding.None, 0);
+                return AdoptedVersion(id, size, lastWriteTimeUtc) is var meanwhile and not 0 ? (Finding.Same, meanwhile) : (Finding.None, 0);
             }
 
+            // Compared once, for all who ask meanwhile.
+            Task<(Finding Finding, long Version)> comparing;
+            lock (_lock)
+            {
+                if (!_comparing.TryGetValue(key, out comparing!))
+                {
+                    comparing = CompareAsync(relativePath, id, size, lastWriteTimeUtc, counterpart, key);
+                    _comparing[key] = comparing;
+                }
+            }
+
+            try
+            {
+                return await comparing.WaitAsync(both.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    if (comparing.IsCompleted && _comparing.TryGetValue(key, out var kept) && kept == comparing)
+                    {
+                        _comparing.Remove(key);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // The Drive could not be asked, or the file read: the engine does what it did before.
+            _logger.LogDebug("Whether a file here is the same as the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
+
+            return (Finding.None, 0);
+        }
+    }
+
+    /// <summary>Reads the file here whole and compares it with the Drive's file: once for each file as it is and Drive version.</summary>
+    private async Task<(Finding Finding, long Version)> CompareAsync(
+        string relativePath, long id, long size, DateTime lastWriteTimeUtc, NodeInfo<string> counterpart, (long Id, long Size, long Ticks, string RemoteId, string Revision) key)
+    {
+        await Task.Yield();
+        var (_, _, _, remoteId, revision) = key;
+        var token = _stopping.Token;
+        try
+        {
             var path = Path.Combine(_localRoot, relativePath);
-            var reading = await Task.Run(() => Reader(path, both.Token), both.Token).ConfigureAwait(false);
+            var reading = await Task.Run(() => Reader(path, token), token).ConfigureAwait(false);
             var whole = reading is { Outcome: ReadOutcome.Read, Hashes: not null } && reading.Stat.Id == id && reading.Stat.Size == size;
             var digest = counterpart.Sha1Digest is { Length: > 0 } signed ? signed
-                : whole && _byContent ? await DrivesSha1Async(counterpart, both.Token).ConfigureAwait(false)
+                : whole && _byContent ? await DrivesSha1Async(counterpart, token).ConfigureAwait(false)
                 : null;
             var same = whole && digest is not null && string.Equals(Convert.ToHexString(reading.Hashes!.Sha1), digest, StringComparison.OrdinalIgnoreCase);
             var version = same ? Adoption.VersionOf(remoteId, revision) : 0;
@@ -510,6 +590,16 @@ internal sealed class LateAdoption : IDisposable
 
             if (same)
             {
+                lock (_lock)
+                {
+                    if (_adopted.Count > 100_000)
+                    {
+                        _adopted.Clear();
+                    }
+
+                    _adopted[id] = (size, lastWriteTimeUtc.Ticks, version);
+                }
+
                 _witness?.Saw(id, size, reading.Stat.LastWriteTimeUtc, reading.Hashes!);
                 _logger.LogDebug("A file here is the same as the Drive's file of its name in its place: taken for it, not copied either way: \"{Path}\"", relativePath);
 
@@ -518,7 +608,7 @@ internal sealed class LateAdoption : IDisposable
 
             return (Finding.None, 0);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
         {
             throw;
         }
@@ -866,6 +956,8 @@ internal sealed class LateAdoption : IDisposable
                     now = entry.Copy().WithSize(settled.Size).WithLastWriteTimeUtc(settled.LastWriteTimeUtc);
                 }
 
+                // For a file new to the engine only: one it knows (synced, its record lost) given another version here
+                // would be an edit to it, and go up again.
                 var (finding, version) = await owner.JudgeAsync(relative, now.Id, now.Size, now.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
                 yield return finding == Finding.Same ? now.WithContentVersionHint(version) : now;
             }
@@ -1190,6 +1282,13 @@ internal sealed class LateAdoption : IDisposable
             // (copied in as a tree, made as the folder was), which the watcher reports only as it is written on. Judged as
             // a new file is, or the engine took it in as one of its own (live, 2026-12-05: a copy into a folder the copy
             // made, kept twice).
+            // Found the same as the Drive's already, and as it was then: given that version again, at once.
+            if (held is null && isFile && entry.Size is { } currentSize
+                && _owner.AdoptedVersion(id, currentSize, entry.LastWriteTimeUtc) is var adopted and not 0)
+            {
+                return [entry with { ContentVersionHint = adopted }];
+            }
+
             if ((held is null || isNew) && isFile && entry.Path is { Length: > 0 } path && entry.Size is { } size
                 && (isNew || (entry.ChangeType == EventLogChangeType.Changed && !_owner._seenBefore(id))))
             {
