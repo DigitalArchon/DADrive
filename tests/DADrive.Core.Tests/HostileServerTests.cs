@@ -748,7 +748,12 @@ public sealed class HostileServerMetadataTests : HostileServerTestsBase
         Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
 
         await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the earlier name held");
-        Assert.Contains("earlier name", service.GetState().HeldDriveItems!.Single(i => i.Id == fileId).Problem, StringComparison.Ordinal);
+        var held = service.GetState().HeldDriveItems!.Single(i => i.Id == fileId);
+        Assert.Contains("earlier name", held.Problem, StringComparison.Ordinal);
+
+        // Not one the user can accept: a rename back to an earlier name signs it anew; only a server puts one back.
+        Assert.False(held.CanAccept);
+        Assert.Throws<ServiceException>(() => service.AcceptHeldDriveItem(fileId));
         await Task.Delay(TimeSpan.FromSeconds(3), Ct);
         Assert.True(File.Exists(Path.Combine(local, "Q1 final.ods")));
         Assert.False(File.Exists(Path.Combine(local, "Q1.ods")));

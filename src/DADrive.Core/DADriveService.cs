@@ -1539,6 +1539,42 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Takes a held file's version for its current one, on the user's word that they put it back themselves (a version
+    /// restored on the web): only for a file held because an earlier version of it was made the current one. The file is
+    /// read again, in the background, and syncs as any change if nothing else holds it: the version here is replaced with
+    /// that one, and the one replaced goes to the Trash. Answers at once.
+    /// </summary>
+    public void AcceptHeldDriveItem(string id)
+    {
+        var backend = _backend;
+        if (backend is null || !_backendReady)
+        {
+            throw new ServiceException("Not signed in to Proton");
+        }
+
+        if (!backend.AcceptEarlierVersion(id))
+        {
+            throw new ServiceException("That item is not held for an earlier version put back. Look at the list again.");
+        }
+
+        _ = RecheckAcceptedAsync(backend, id, _stopping.Token);
+    }
+
+    private async Task RecheckAcceptedAsync(IDriveBackend backend, string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await backend.RecheckHeldItemAsync(id, cancellationToken).WaitAsync(RecheckLimit, cancellationToken).ConfigureAwait(false);
+            SyncNow();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Read again with the others, every hour, or when the user asks.
+            _logger.LogInformation("The accepted item could not be read again: {ExceptionType}", ex.GetType().Name);
+        }
+    }
+
     private async Task RecheckHeldItemsRegularlyAsync()
     {
         try

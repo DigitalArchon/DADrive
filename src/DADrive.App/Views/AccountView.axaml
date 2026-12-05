@@ -197,11 +197,16 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:HeldItemRow">
               <Border Classes="notice">
-                <StackPanel Spacing="4">
-                  <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding Title, Converter={x:Static services:DisplayText.Converter}}" />
-                  <TextBlock Classes="wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
-                  <TextBlock Classes="wrap small muted" Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" />
-                </StackPanel>
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="4">
+                    <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding Title, Converter={x:Static services:DisplayText.Converter}}" />
+                    <TextBlock Classes="wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
+                    <TextBlock Classes="wrap small muted" Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Content="I put it back" VerticalAlignment="Top" Margin="12,0,0,0" IsVisible="{Binding CanAccept}"
+                          ToolTip.Tip="Take this version for the current one, and sync it here"
+                          Command="{Binding $parent[ItemsControl].((vm:AccountViewModel)DataContext).AcceptHeldItemCommand}" CommandParameter="{Binding}" />
+                </Grid>
               </Border>
             </DataTemplate>
           </ItemsControl.ItemTemplate>

@@ -1074,23 +1074,51 @@ public sealed class ScreenTests
             "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything.",
             "My files/Photos/2019",
             IsFolder: true);
+        var restored = new HeldDriveItemInfo(
+            "link-10",
+            "rolled-back",
+            DateTime.UtcNow,
+            "Its version on the Drive is older than one DA Drive has seen for it: an earlier version has been put back as the current one. If you did that yourself (restoring an old version on the web), this is expected: say so with \"I put it back\", and that version is synced here as the current one. If you did not, the server did it: leave it held.",
+            "My files/Accounts",
+            IsFolder: false,
+            CanAccept: true);
         service.Set(FakeService.Busy() with
         {
             Status = OverallStatus.NeedsAttention,
             DriveCheck = new DriveCheckInfo(false, 57, 1234, new DateTime(2026, 11, 30, 20, 15, 0, DateTimeKind.Utc), null),
-            HeldDriveItems = [held],
+            HeldDriveItems = [held, restored],
         });
 
         Assert.False(model.Account.IsChecking);
-        Assert.EndsWith(": 1,234 items in 57 folders; 1 item is held (below).", model.Account.CheckStatus, StringComparison.Ordinal);
-        var row = Assert.Single(model.Account.HeldItems);
+        Assert.EndsWith(": 1,234 items in 57 folders; 2 items are held (below).", model.Account.CheckStatus, StringComparison.Ordinal);
+        Assert.Equal(2, model.Account.HeldItems.Count);
+        var row = model.Account.HeldItems[0];
         Assert.Equal("A folder in My files/Photos/2019", row.Title);
 
         // Nothing from the server is shown: not its reason, nor the item's ID.
         Assert.DoesNotContain("link-9", row.Problem + row.Detail, StringComparison.Ordinal);
         Assert.StartsWith("Held since ", row.Detail, StringComparison.Ordinal);
-        Assert.Equal("An item on your Drive could not be read or verified, and is held.", Assert.Single(model.Banners).Message);
+        Assert.Equal("2 items on your Drive could not be read or verified, and are held.", Assert.Single(model.Banners).Message);
+        Headless.Settle();
         Headless.Screenshot(window, "13b-account-drive-check");
+        foreach (var scroller in window.GetVisualDescendants().OfType<ScrollViewer>())
+        {
+            scroller.ScrollToEnd();
+        }
+
+        Headless.Settle();
+        Headless.Screenshot(window, "13b2-account-held-items");
+
+        // Only an earlier version put back can be taken on the user's word: they may have restored it on the web.
+        Assert.False(row.CanAccept);
+        var sent = service.Calls.Count;
+        await model.Account.AcceptHeldItemCommand.ExecuteAsync(row);
+        Assert.Equal(sent, service.Calls.Count);
+        var earlier = model.Account.HeldItems[1];
+        Assert.True(earlier.CanAccept);
+        Assert.Equal("A file in My files/Accounts", earlier.Title);
+        await model.Account.AcceptHeldItemCommand.ExecuteAsync(earlier);
+        Assert.Equal((Methods.AcceptHeldDriveItem, new RemoteIdRequest("link-10")), (service.Calls[^1].Method, (RemoteIdRequest)service.Calls[^1].Parameters!));
 
         await model.Account.StartCheckCommand.ExecuteAsync(null);
         Assert.Equal(Methods.StartDriveCheck, service.Calls[^1].Method);

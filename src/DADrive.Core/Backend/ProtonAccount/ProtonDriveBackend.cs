@@ -169,9 +169,27 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// feed as changed. One that passes leaves the list, and the engine takes it up as any change; one that does not
     /// stays held. One the Drive says is not there stays too, saying so, until the feed's removal of it comes.
     /// </summary>
-    public async Task RecheckHeldItemsAsync(CancellationToken cancellationToken)
+    public Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => RecheckAsync([.. HeldItems.Take(RecheckedAtOnce)], cancellationToken);
+
+    public Task RecheckHeldItemAsync(string linkId, CancellationToken cancellationToken) =>
+        RecheckAsync([.. HeldItems.Where(item => item.Id == linkId)], cancellationToken);
+
+    public bool AcceptEarlierVersion(string linkId)
     {
-        var held = HeldItems.Take(RecheckedAtOnce).ToList();
+        if (!HeldItems.Any(item => item.Id == linkId && HeldDriveItems.IsEarlierVersion(item.Reason)))
+        {
+            return false;
+        }
+
+        // The version the Drive has now is taken as seen when the file is next read; any later one is newer than it.
+        _api.SignatureTimes.Forget(linkId, SignedPart.Version);
+        _logger.LogInformation("A held file's earlier version is taken for its current one, on the user's word");
+
+        return true;
+    }
+
+    private async Task RecheckAsync(List<HeldDriveItem> held, CancellationToken cancellationToken)
+    {
         if (held.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
         {
             return;

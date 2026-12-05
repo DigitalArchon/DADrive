@@ -291,7 +291,11 @@ public sealed record DrivePlaceInfo(string Id, string Name);
 /// <param name="Reason">Why, as a code: "unverified", "unreadable" or "rolled-back". Never text from the server.</param>
 /// <param name="Location">The folder it is in, as a path from "My files", when known.</param>
 /// <param name="IsFolder">Whether it is a folder, when known.</param>
-public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc, string? Problem = null, string? Location = null, bool? IsFolder = null);
+/// <param name="CanAccept">
+/// A file held because an earlier version of it was made the current one, which the user can do (restoring a version on
+/// the web): <see cref="Methods.AcceptHeldDriveItem"/> takes it on their word.
+/// </param>
+public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc, string? Problem = null, string? Location = null, bool? IsFolder = null, bool CanAccept = false);
 
 /// <summary>
 /// The check of the whole Drive: every item read the way syncing reads it, without syncing anything, so that what would
@@ -417,6 +421,14 @@ public static class Methods
 
     /// <summary>Has the held Drive items read again, in the background; answers at once.</summary>
     public const string RecheckHeldItems = "recheckHeldItems";
+
+    /// <summary>
+    /// Takes a held file's version for its current one, on the user's word that they put it back themselves (a version
+    /// restored on the web): only for one the state says may be (<see cref="HeldDriveItemInfo.CanAccept"/>), by its ID
+    /// (<see cref="RemoteIdRequest"/>). The file is read again in the background, and syncs as any change if nothing else
+    /// holds it; answers at once.
+    /// </summary>
+    public const string AcceptHeldDriveItem = "acceptHeldDriveItem";
 
     /// <summary>Makes the DA Drive code on this computer; answers with it (<see cref="CodeAnswer"/>).</summary>
     public const string CreateCode = "createCode";

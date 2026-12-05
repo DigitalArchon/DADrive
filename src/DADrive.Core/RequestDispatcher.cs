@@ -117,6 +117,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.RecheckHeldItems();
                 return null;
 
+            case Methods.AcceptHeldDriveItem:
+                service.AcceptHeldDriveItem(Params<RemoteIdRequest>().Id);
+                return null;
+
             case Methods.CreateCode:
                 return Protocol.ToNode(new CodeAnswer(await service.CreateCodeAsync(ct)));
 

@@ -106,10 +106,81 @@ public sealed class HostileServerVersionTests : HostileServerTestsBase
         Assert.Equal("rolled-back", held.Reason);
         Assert.Contains("are missing or cannot be read, and DA Drive has seen them for this file before", held.Problem, StringComparison.Ordinal);
 
+        // Not one the user can accept: no Proton app makes a version without its details, a restored one included.
+        Assert.False(held.CanAccept);
+        Assert.Throws<ServiceException>(() => service.AcceptHeldDriveItem(fileId));
+
         // The newer one here is kept as it is, and is not in the Trash.
         Assert.Equal("the ledger as it is now, with this year's entries", await File.ReadAllTextAsync(ledger, Ct));
         Assert.Equal(time, File.GetLastWriteTimeUtc(ledger));
         Assert.False(Directory.Exists(Path.Combine(Drive.TrashPath, "files")) && Directory.EnumerateFiles(Path.Combine(Drive.TrashPath, "files")).Any());
+    }
+}
+
+/// <summary>An earlier version made the current one again by the user: restored on the web.</summary>
+public sealed class RestoredVersionTests : HostileServerTestsBase
+{
+    /// <summary>
+    /// Restoring a version on the web makes an earlier version the current one, its details signed when it was made: to
+    /// DA Drive that is an earlier version put back, as a server can, and it is held. On the user's word that they did it,
+    /// it is taken for the current one and synced here, the version it replaces going to the Trash.
+    /// </summary>
+    [Fact]
+    public async Task An_earlier_version_restored_on_the_web_is_held_and_synced_here_once_the_user_says_they_did_it()
+    {
+        var (service, local, remote) = await SyncedEmptyFolderAsync();
+        await using var _ = service;
+        const string lastYear = "the ledger as it was a year ago";
+        const string thisYear = "the ledger as it is now, with this year's entries";
+        var ledger = Path.Combine(local, "Ledger.txt");
+        await ProtonDriveHarness.WriteOldAsync(ledger, lastYear);
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1 && service.GetState().Status == OverallStatus.UpToDate, "the first version up");
+        var fileId = (await service.ListDriveAsync(remote, Ct)).Single().Id;
+        var file = Server.Find(fileId)!;
+        await ProtonDriveHarness.WriteOldAsync(ledger, thisYear);
+        await Drive.WaitUntilAsync(
+            () => file.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft) == 2 && service.GetState().Status == OverallStatus.UpToDate,
+            "the second version up");
+        var earlier = file.Revisions.First(r => r.State == FakeDrive.RevisionState.Obsolete);
+
+        // Restored on the web: the earlier version, its content and its details as they were, signed when it was made
+        // (here three hours before; time apart beyond what clocks may differ by).
+        using var addressKey = Drive.Proton.UnlockedAddressKey();
+        var content = System.Text.Encoding.UTF8.GetBytes(lastYear);
+        var sha1 = Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(content));
+        var details = "{\"Common\":{\"Size\":" + content.Length + ",\"Digests\":{\"SHA1\":\"" + sha1 + "\"}}}";
+        Server.ReplayAsNewRevision(file, restored =>
+        {
+            restored.Blocks.Clear();
+            foreach (var block in earlier.Blocks.Values)
+            {
+                restored.Blocks[block.Index] = new FakeDrive.Block { Index = block.Index, BlobId = block.BlobId, EncSignature = block.EncSignature };
+            }
+
+            restored.ManifestSignature = earlier.ManifestSignature;
+            restored.EncryptedSize = earlier.EncryptedSize;
+            restored.XAttr = ServerCrypto.EncryptToLocked(file.NodeKey, System.Text.Encoding.UTF8.GetBytes(details), addressKey, DateTimeOffset.UtcNow.AddHours(-3));
+        });
+        var versions = file.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft);
+
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the restored version held");
+        var held = service.GetState().HeldDriveItems!.Single(i => i.Id == fileId);
+        Assert.Equal("rolled-back", held.Reason);
+        Assert.True(held.CanAccept);
+        Assert.Contains("If you did that yourself (restoring an old version on the web), this is expected", held.Problem, StringComparison.Ordinal);
+        Assert.Equal(thisYear, await File.ReadAllTextAsync(ledger, Ct));
+
+        service.AcceptHeldDriveItem(fileId);
+        await Drive.WaitUntilAsync(
+            async () => service.GetState().HeldDriveItems is not { Count: > 0 } && await File.ReadAllTextAsync(ledger, Ct) == lastYear && service.GetState().Status == OverallStatus.UpToDate,
+            "the restored version synced here");
+
+        // Nothing went up over it, and this year's ledger is in the Trash, not lost.
+        Assert.Equal(versions, file.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft));
+        Assert.Contains(Directory.EnumerateFiles(Path.Combine(Drive.TrashPath, "files")), trashed => File.ReadAllText(trashed) == thisYear);
+
+        // Accepted once: it is not held any more, so there is nothing to accept.
+        Assert.Throws<ServiceException>(() => service.AcceptHeldDriveItem(fileId));
     }
 }
 

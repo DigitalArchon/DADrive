@@ -53,6 +53,16 @@ internal sealed class HeldDriveItems : IHeldItems
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Whether an item is held because its version is older than one seen before for it, with its signed details there:
+    /// an earlier version made the current one again, which the user can do on the web (restoring a version). Not one
+    /// whose details are gone (no Proton app makes such a version), nor one whose name is older (a rename back signs the
+    /// name anew): only a server makes those.
+    /// </summary>
+    internal static bool IsEarlierVersion(string reason) =>
+        reason.Contains("its version is older than one seen before", StringComparison.Ordinal)
+        && !reason.Contains("signed details are gone", StringComparison.Ordinal);
+
     /// <summary>Said after what is wrong with a held item, once the Drive has answered that it is not there.</summary>
     internal const string SaidGoneNote = "When it was read again, the Drive said it is not there. It stays on this list until the Drive's own record of its removal comes.";
 

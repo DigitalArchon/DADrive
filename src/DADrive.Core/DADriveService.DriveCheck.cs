@@ -77,7 +77,7 @@ public sealed partial class DADriveService
             "The details signed with each version of it (its time, its size and its checksum) are missing or cannot be read, and DA Drive has seen them for this file before. Without them nothing says which version this is: a server could pass an earlier version off as the current one by taking them away. No Proton app uploads a version without them.",
         "rolled-back" => reason.Contains("its name", StringComparison.Ordinal)
             ? "Its name on the Drive is older than one DA Drive has seen for it: an earlier name has been put back. Only the server can do that without a new signature."
-            : "Its version on the Drive is older than one DA Drive has seen for it: an earlier version has been put back as the current one. If you did that yourself (restoring an old version), this is expected.",
+            : "Its version on the Drive is older than one DA Drive has seen for it: an earlier version has been put back as the current one. If you did that yourself (restoring an old version on the web), this is expected: say so with \"I put it back\", and that version is synced here as the current one. If you did not, the server did it: leave it held.",
         "unverified" => "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything.",
         _ => "It could not be decrypted.",
     };
@@ -100,7 +100,7 @@ public sealed partial class DADriveService
         var place = _heldPlaces.TryGetValue(item.Id, out var known) ? known : ((string Location, bool IsFolder)?)null;
         var problem = item.SaidGoneUtc is null ? DescribeHeld(item.Reason) : $"{DescribeHeld(item.Reason)} {Backend.ProtonAccount.HeldDriveItems.SaidGoneNote}";
 
-        return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, problem, place?.Location, place?.IsFolder);
+        return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, problem, place?.Location, place?.IsFolder, Backend.ProtonAccount.HeldDriveItems.IsEarlierVersion(item.Reason));
     }
 
     /// <summary>The most folders one check reads, and the longest path it follows: far beyond any real Drive.</summary>

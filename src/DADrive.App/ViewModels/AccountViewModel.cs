@@ -159,6 +159,11 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     [RelayCommand]
     private Task RecheckAsync() => TryAsync(() => Service.CallAsync(Methods.RecheckHeldItems));
 
+    /// <summary>The user put back the earlier version of a held file themselves: it is taken for the current one.</summary>
+    [RelayCommand]
+    private Task AcceptHeldItemAsync(HeldItemRow row) =>
+        row.CanAccept ? TryAsync(() => Service.CallAsync(Methods.AcceptHeldDriveItem, new RemoteIdRequest(row.Id))) : Task.CompletedTask;
+
     [RelayCommand]
     private void AskToSignOut()
     {
@@ -181,7 +186,8 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
 }
 
 /// <summary>A held item as the Account page lists it.</summary>
-public sealed record HeldItemRow(string Title, string Problem, string Detail)
+/// <param name="CanAccept">An earlier version of a file put back, which the user may have done: it has an Accept button.</param>
+public sealed record HeldItemRow(string Title, string Problem, string Detail, string Id = "", bool CanAccept = false)
 {
     public static HeldItemRow From(HeldDriveItemInfo item)
     {
@@ -200,7 +206,7 @@ public sealed record HeldItemRow(string Title, string Problem, string Detail)
             _ => "It could not be decrypted.",
         };
 
-        return new HeldItemRow(title, problem, $"Held since {item.SinceUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.");
+        return new HeldItemRow(title, problem, $"Held since {item.SinceUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.", item.Id, item.CanAccept && item.Reason == "rolled-back");
     }
 }
 

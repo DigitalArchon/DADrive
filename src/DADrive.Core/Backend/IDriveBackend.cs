@@ -276,6 +276,17 @@ public interface IDriveBackend : IAsyncDisposable
     /// <summary>Has the held items read again, with every check, in case what held them has passed.</summary>
     Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <summary>Has one held item read again, with every check, as <see cref="RecheckHeldItemsAsync"/> does.</summary>
+    Task RecheckHeldItemAsync(string linkId, CancellationToken cancellationToken) => RecheckHeldItemsAsync(cancellationToken);
+
+    /// <summary>
+    /// Takes a held file's version for its current one, on the user's word that they put it back themselves (a version
+    /// restored on the web): only for a file held because its version is older than one seen before for it. The file
+    /// passes when it is next read (<see cref="RecheckHeldItemAsync"/>), if nothing else holds it.
+    /// </summary>
+    /// <returns>False if the item is not held for that.</returns>
+    bool AcceptEarlierVersion(string linkId) => false;
+
     /// <summary>Lists again the items held when the service last ran (they are still not synced). Raises no event.</summary>
     void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items)
     {

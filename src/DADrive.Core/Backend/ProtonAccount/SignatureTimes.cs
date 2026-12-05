@@ -116,6 +116,36 @@ internal sealed class SignatureTimes : ISignatureTimes, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Forgets when the signature on an item's part was made, on the user's word that what the Drive has now is theirs (a
+    /// version they restored on the web): the next one read is taken as seen, as for an item read for the first time.
+    /// Saved at once, so that a stop before the next save does not hold the item again at the next start.
+    /// </summary>
+    public void Forget(string linkId, SignedPart part)
+    {
+        lock (_lock)
+        {
+            if (_discarded || !_seen.Remove((linkId, part)))
+            {
+                return;
+            }
+
+            _dirty = true;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SaveAsync(_closing.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Closing: DisposeAsync saves.
+            }
+        });
+    }
+
     public bool HasSeen(string linkId, SignedPart part)
     {
         lock (_lock)

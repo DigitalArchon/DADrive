@@ -336,10 +336,15 @@ how many, is Proton's to decide and depends on your plan). Select a file and cho
   Here they are listed, downloaded decrypted and restored like any others; a computer that
   does not have the folder's key gets none of them.
 
-Do not restore a version in Proton's web app if the file is in a sync folder: that brings
-back something signed earlier than what your computers have seen, which is exactly what a
-server rolling a file back looks like, and DA Drive holds it. (And for a file in an encrypted
-folder, the web app can only hand you the encrypted bytes.)
+Better not to restore a version in Proton's web app if the file is in a sync folder: that
+brings back something signed earlier than what your computers have seen, which is exactly what
+a server rolling a file back looks like, and DA Drive holds it. If you did, the file is listed
+among the held items on the Account page, saying an earlier version has been put back, with
+**I put it back**: press it, and that version is taken as the file's current one and synced
+here (the version it replaces goes to the desktop Trash). Do that on each computer that holds
+the file. Only for a version: an earlier *name* put back is never yours (a rename back signs
+the name anew), and has no such button. (And for a file in an encrypted folder, the web app
+can only hand you the encrypted bytes.)
 
 **The trash.** What is removed from your Drive goes to Proton's trash: files you removed in
 a sync folder, items moved to the trash on the Drive page, and what you removed on your phone
@@ -784,7 +789,9 @@ shows it as an unreadable item. A local copy you already had stays untouched. He
 read again every hour (and when you press **Read them again now** on the Account page), with
 the account's keys listed afresh first: one held for a cause that has passed (a key made on
 another device since, or a clock that was wrong) then passes every check, is synced as usual,
-and leaves the list. One removed from the Drive leaves it too.
+and leaves the list. One removed from the Drive leaves it too. A file held only because an
+earlier version of it was made the current one, which you may have done yourself on the web,
+can be taken as it is with **I put it back** (see [Versions of a file](#the-drive-page)).
 
 **Downloads are checked whole.** A file whose block list is unsigned, signed by a key that is
 not trusted, or does not match the blocks that arrived is refused, and nothing of it is left
@@ -1241,9 +1248,6 @@ metadata, and guards for what already passed. Still to do:
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
   are, so a later swap by the server is held again.
-- **Keeping a version you restored in Proton's web app.** That looks to DA Drive like a
-  rollback, and the file is held, with no way yet to accept it. Restore in DA Drive instead
-  ([Versions of a file](#the-drive-page)): it puts the old version up as a new one.
 - **Other people's keys,** before any sharing is built: pinned the first time they are seen,
   with a change treated as a warning.
 
