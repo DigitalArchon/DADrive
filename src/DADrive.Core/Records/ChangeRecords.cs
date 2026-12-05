@@ -317,6 +317,15 @@ internal sealed class ChangeRecords
         lock (_lock)
         {
             _ids[item] = id;
+
+            // One a DA Drive has recorded already (read before the walk came to it) is that record's: how it was found
+            // here says nothing more of it, as when the record is read after (fifth review, R18). Kept, it spoke for the
+            // item again once that record's removal was dropped.
+            if (_own.ContainsKey(item) || _others.Values.Any(o => o.Get(item) is not null))
+            {
+                return;
+            }
+
             _starting[item] = new RecordEntry(item, IdKey.Of(parentId), name, isFolder, isFolder ? UInt128.Zero : IdKey.Of(revisionId), null, 0, false, _now());
             _childrenIndex = null;
         }

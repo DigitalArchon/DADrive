@@ -153,6 +153,29 @@ public sealed class ChangeRecordsTests
         Assert.False(records.Vouches(Seen("file", "folder", "Final.odt", "v2")), "a removed item put back");
     }
 
+    /// <summary>
+    /// Fifth review, R18: a starting walk that came to an item after another computer's record of it was read added it
+    /// "as found" all the same, where a record read after the walk takes it out: the starting point then spoke for the
+    /// item again once that record was dropped. It is left out.
+    /// </summary>
+    [Fact]
+    public void A_starting_walk_leaves_out_what_a_DA_Drive_has_recorded_already()
+    {
+        var there = New();
+        there.RecordPresent("file", "root", "Report.odt", false, "v2", ContentB);
+        var here = New();
+        foreach (var file in there.NextFiles())
+        {
+            Assert.Equal(ReceivedFile.Taken, here.Received(file));
+        }
+
+        var before = here.EntryCount;
+        here.AddStarting("file", "root", "Report.odt", false, "v1");
+        here.AddStarting("other", "root", "Other.odt", false, "v1");
+        Assert.Equal(before + 1, here.EntryCount);
+        Assert.False(here.Vouches(Seen("file", "root", "Report.odt", "v1")));
+    }
+
     [Fact]
     public void Another_computers_records_count_by_their_change_count_never_by_their_clock()
     {
