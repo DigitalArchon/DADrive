@@ -27,6 +27,7 @@ internal static class Failures
         DADrive.Sync.Linux.FileSystem.NeverSynced.Refusal,
         DADrive.Sync.Linux.FileSystem.WatchingState.NotWatchingRefusal,
         DADrive.Sync.Linux.FileSystem.WatchingState.NewFileRefusal,
+        Records.RecordsGate.HeldChangeRemovalText,
         ProtonDocuments.TakesNoContentText,
         DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.BecomesDocumentRefusal,
         Backend.DiskRoom.NoRoomText,

@@ -204,6 +204,33 @@ public sealed class ChangeRecordsHeldSyncTests : ChangeRecordsSyncBase
         // every engine again for an hour.)
         await A.WaitUntilAsync(() => a.PendingReleaseCount == 0, () => $"nothing left to pass on; {a.PendingReleaseCount} still are");
     }
+
+    /// <summary>
+    /// Third review, R6: a file deleted here while a newer version of it on the Drive, which no DA Drive recorded, is
+    /// held: the removal took that version to the Drive's trash unseen, and cleared its hold. It now waits for the
+    /// user's answer, and the folder says so.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_file_removed_here_while_its_newer_version_on_the_Drive_is_held_waits_for_the_answer()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        var before = Server.Find((await a.ListDriveAsync(remote, Ct)).Single(i => i.Name == "before.txt").Id)!;
+        Server.ReplayAsNewRevision(before, _ => { });
+        await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 1, "the new version held");
+
+        File.Delete(Path.Combine(local, "before.txt"));
+        await A.WaitUntilAsync(
+            () => a.GetState().Folders.Single().NotSynced?.Contains("is held for you to look at", StringComparison.Ordinal) == true,
+            () => $"the removal waiting, and said ({a.GetState().Folders.Single().NotSynced})");
+        Assert.Null(before.TrashTime);
+        Assert.Equal(1, a.GetState().Records!.HeldChangeCount);
+
+        // Answered: the removal goes through.
+        Assert.Equal(1, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
+        await A.WaitUntilAsync(() => Server.Find(before.Id)!.TrashTime is not null, "removed from the Drive once answered");
+    }
 }
 
 /// <summary>

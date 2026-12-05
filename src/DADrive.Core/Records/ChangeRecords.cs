@@ -207,6 +207,15 @@ internal sealed class ChangeRecords
         }
     }
 
+    /// <summary>Whether a change of an item, other than its removal, is held for the user's answer.</summary>
+    public bool HoldsChangeOf(UInt128 item)
+    {
+        lock (_lock)
+        {
+            return _held.TryGetValue(item, out var held) && !held.Seen.Removed;
+        }
+    }
+
     public IReadOnlyList<HeldChange> Held
     {
         get

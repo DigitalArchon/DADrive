@@ -351,6 +351,9 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
     private static ObservedItem Observe(string id, string parentId, string name, bool isFolder, string? revisionId) =>
         new(IdKey.Of(id), IdKey.Of(parentId), name, isFolder, isFolder ? UInt128.Zero : IdKey.Of(revisionId), false);
 
+    /// <summary>What is said of a removal that waits for the user's answer on a held change of the item.</summary>
+    internal const string HeldChangeRemovalText = "A change of this item on the Drive that no DA Drive recorded is held for you to look at; it is not removed from the Drive until you have answered";
+
     private sealed class GatedFiles(IRemoteFileSystemClientFactory inner, RecordsGate gate) : IRemoteFileSystemClientFactory
     {
         public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => new GatedClient(inner.CreateClient(parameters), gate);
@@ -379,6 +382,21 @@ internal sealed class RecordsGate(Func<ChangeRecords?> records, int folderId, st
             }
 
             return gate.GateInfo(target, info, fresh);
+        }
+
+        /// <remarks>
+        /// An item removed here whose change on the Drive is held for the user's answer (a version, name or place no DA
+        /// Drive recorded) went to the Drive's trash with that change, unseen, and its hold was cleared (third review,
+        /// R6). The removal now waits until the user has answered; the engine tries again later.
+        /// </remarks>
+        public override Task DeleteAsync(NodeInfo<string> info, CancellationToken cancellationToken)
+        {
+            if (gate._records() is { } target && info.Id is { Length: > 0 } id && target.HoldsChangeOf(IdKey.Of(id)))
+            {
+                throw DADrive.Sync.Safety.Refusal.Of(HeldChangeRemovalText, FileSystemErrorCode.IntegrityFailure, id);
+            }
+
+            return base.DeleteAsync(info, cancellationToken);
         }
 
         public override async Task<ISourceRevision> OpenFileForReadingAsync(NodeInfo<string> info, CancellationToken cancellationToken)

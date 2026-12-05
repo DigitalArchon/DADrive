@@ -217,6 +217,8 @@ internal sealed class FailingItems(TimeProvider? clock = null)
             ? "it was removed on the Drive, and stays here because it holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, or a temporary file). Once they are moved out, it goes to the Trash"
         : message.Contains(DADrive.Sync.Linux.FileSystem.WatchingState.NotWatchingRefusal, StringComparison.Ordinal)
             ? "it was removed on the Drive while changes here were not being noticed, and stays until they are, so that nothing new in it goes along unseen"
+        : message.Contains(Records.RecordsGate.HeldChangeRemovalText, StringComparison.Ordinal)
+            ? "it was removed here while a change of it on the Drive, which no DA Drive recorded, is held for you to look at (see the Account page). It is removed from the Drive once you have answered"
         : message.Contains(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.BecomesDocumentRefusal, StringComparison.Ordinal)
             ? "the Drive now calls it a Proton Doc or Sheet, which a file of yours never becomes, so it keeps its name on this computer and is left as it is"
         : null;
