@@ -287,6 +287,12 @@ public interface IDriveBackend : IAsyncDisposable
     }
 
     /// <summary>
+    /// The uploads an earlier run sent the last request of and may not have recorded (it was killed, or the computer
+    /// lost power): the Drive's file and version of each (see <see cref="ProtonAccount.CommitNotes"/>).
+    /// </summary>
+    IReadOnlySet<(string LinkId, string RevisionId)> UnrecordedUploads => new HashSet<(string, string)>();
+
+    /// <summary>
     /// Has the sync engines take these items up again, each as it is on the Drive now (or as gone, for one removed): for
     /// changes that were held and have since been recorded by a DA Drive, or accepted by the user.
     /// </summary>

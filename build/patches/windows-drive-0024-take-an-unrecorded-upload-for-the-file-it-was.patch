@@ -1,0 +1,82 @@
+# Lets DA Drive give a file the engine knows already the content version of its counterpart on the other side, as
+# patches 0017 and 0023 let it give one to a file new to the engine: for an upload the Drive took and the engine never
+# recorded.
+#
+# An upload's last request makes the new file, or the new version, the one on the Drive. If DA Drive is killed, or the
+# computer loses power, after Proton has taken that request and before the engine has recorded its answer, the engine
+# knows the file here (it was uploading it) and does not know the Drive's: at its next start it takes them for two
+# files of one name, and keeps both, the one here renamed "… (# Name clash …)" (or "… (# Edit conflict …)" for a new
+# version). DA Drive notes each such request before it is sent; at the next start, the two files of a request left
+# noted are compared (the file here against the Drive's signed SHA-1), and when they are the same, both are given one
+# content version, with this flag, so that the engine takes them for one file in sync. Without the flag the hint is for
+# a file new to the engine only, as before.
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+@@ -242,7 +242,7 @@
+             SizeOnStorage = entry.SizeOnStorage,
+             // DA Drive: a new file that is known to be the same, byte for byte, as its counterpart on the other side is
+             // given the content version its counterpart has, as for one found by listing a folder.
+-            ContentVersion = node == null && entry.ContentVersionHint != 0 && ToType(entry.Attributes) == NodeType.File
++            ContentVersion = (node == null || entry.ContentVersionHintForKnown) && entry.ContentVersionHint != 0 && ToType(entry.Attributes) == NodeType.File
+                 ? entry.ContentVersionHint
+                 : GetMappedVersion(node, entry),
+             Status = node?.Model.Status ?? AdapterNodeStatus.None,
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+@@ -95,6 +95,12 @@
+                 .WithStatus(existingNode.Model.Status)
+                 .WithStateUpdateFlags(GetStateUpdateFlags(parentNode, nodeInfo));
+ 
++            // DA Drive: a file the engine knows, given its counterpart's content version (see ContentVersionHintForKnown).
++            if (incomingNodeModel.Type == NodeType.File && nodeInfo.ContentVersionHint != 0 && nodeInfo.ContentVersionHintForKnown)
++            {
++                incomingNodeModel.ContentVersion = nodeInfo.ContentVersionHint;
++            }
++
+             ValidateAndUpdate(existingNode, incomingNodeModel, parentNode);
+         }
+         else
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+@@ -89,4 +89,7 @@
+     /// <see cref="NodeInfo{TId}.ContentVersionHint"/> for a file found by listing a folder.
+     /// </summary>
+     public long ContentVersionHint { get; init; }
++
++    /// <summary>DA Drive: as <see cref="NodeInfo{TId}.ContentVersionHintForKnown"/>.</summary>
++    public bool ContentVersionHintForKnown { get; init; }
+ }
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+@@ -29,6 +29,14 @@
+     /// </summary>
+     public long ContentVersionHint { get; private set; }
+ 
++    /// <summary>
++    /// DA Drive: whether <see cref="ContentVersionHint"/> is given also to a file the engine knows already, in place of
++    /// the content version it has. For the two files of an upload the Drive took and the engine never recorded (DA Drive
++    /// was killed, or the computer lost power, while the upload's last request was answered): the engine knows the file
++    /// here, and would take the Drive's for a second one of its name.
++    /// </summary>
++    public bool ContentVersionHintForKnown { get; private set; }
++
+     public bool IsEmpty => Root is null && (Id is null || Id.Equals(default)) && string.IsNullOrEmpty(Path) && string.IsNullOrEmpty(Name);
+ 
+     public static NodeInfo<TId> Empty() => new();
+@@ -47,6 +55,15 @@
+         return this;
+     }
+ 
++    /// <summary>DA Drive: sets <see cref="ContentVersionHint"/> and <see cref="ContentVersionHintForKnown"/>.</summary>
++    public NodeInfo<TId> WithContentVersionHint(long value, bool forKnown)
++    {
++        ContentVersionHint = value;
++        ContentVersionHintForKnown = forKnown;
++
++        return this;
++    }
++
+     /// <summary>DA Drive: sets <see cref="ContentVersionHint"/>.</summary>
+     public NodeInfo<TId> WithContentVersionHint(long value)
+     {

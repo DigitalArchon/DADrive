@@ -417,7 +417,8 @@ public sealed class FolderSync : IAsyncDisposable
                 (id, size, lastWriteTimeUtc) => records is not null && records.TryGet(id, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc,
                 _contentWitness,
                 _logger,
-                byContent: Encrypted is not null);
+                byContent: Encrypted is not null,
+                unrecorded: _backend.UnrecordedUploads);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
             localFiles = late.OverHere(localFiles);
             localEvents = late.OverHere(localEvents);
@@ -515,6 +516,29 @@ public sealed class FolderSync : IAsyncDisposable
 
             ActivityChanged?.Invoke(this, args.Item);
         };
+
+        // The Drive's files of uploads an earlier run may not have recorded are put in the change feed's next answer, as
+        // they are: so that the engine, which may have taken in such a file's new version with a number of its own
+        // before that run ended, is given the one it shares with the file here (LateAdoption) before it compares the
+        // two. Without that, a new version was kept twice after all, one as "… (# Edit conflict …)". Within a limit:
+        // the engine starts all the same.
+        if (_lateAdoption is { } adopting && _backend.UnrecordedUploads.Count > 0)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                // Only those that went up from the file now here: one edited here since stays an edit, as before.
+                if (await adopting.ConfirmUnrecordedAsync(limit.Token).ConfigureAwait(false) is { Count: > 0 } confirmed)
+                {
+                    await _backend.ReleaseAsync([.. confirmed.Select(link => (link, false))], limit.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogInformation("The Drive's files of unfinished uploads could not be read again in time");
+            }
+        }
 
         if (!await agent.StartAsync(cancellationToken).ConfigureAwait(false))
         {

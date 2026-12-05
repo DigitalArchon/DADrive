@@ -24,8 +24,9 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// an answer that takes longer is given up on, as it was before.
 /// </para>
 /// <para>
-/// This cannot help when the service is killed or the computer loses power at that moment: the file is then there
-/// twice at the next start, as described.
+/// This cannot help when the service is killed or the computer loses power at that moment. For that, each such request
+/// is noted before it is sent (<see cref="CommitNotes"/>), and at the next start the two files of an upload left noted
+/// are taken for one when they are the same (<see cref="Sync.LateAdoption"/>).
 /// </para>
 /// </remarks>
 internal sealed partial class CommitGate
@@ -140,8 +141,14 @@ internal sealed partial class CommitGate
         return source;
     }
 
-    [GeneratedRegex(@"^/drive/(v2/volumes|shares)/[^/]+/files/[^/]+/revisions/[^/]+$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^/drive/(v2/volumes|shares)/[^/]+/files/(?<link>[^/]+)/revisions/(?<revision>[^/]+)$", RegexOptions.CultureInvariant)]
     private static partial Regex CommitPath();
+
+    /// <summary>The Drive's file and version an upload's last request makes current.</summary>
+    public static (string Link, string Revision)? IdsOf(HttpRequestMessage request) =>
+        request.RequestUri is { } address && CommitPath().Match(address.AbsolutePath) is { Success: true } found
+            ? (found.Groups["link"].Value, found.Groups["revision"].Value)
+            : null;
 
     private void LetThrough()
     {
@@ -169,10 +176,31 @@ internal sealed partial class CommitGate
 }
 
 /// <summary>Passes each upload's last request through the <see cref="CommitGate"/>; everything else goes straight on.</summary>
-internal sealed class CommitGateHandler(CommitGate gate) : DelegatingHandler
+/// <param name="notes">Where each upload's last request is noted before it is sent (<see cref="CommitNotes"/>).</param>
+internal sealed class CommitGateHandler(CommitGate gate, CommitNotes? notes = null) : DelegatingHandler
 {
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        CommitGate.IsLastOfAnUpload(request)
-            ? gate.PassAsync(() => base.SendAsync(request, cancellationToken), cancellationToken)
-            : base.SendAsync(request, cancellationToken);
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (!CommitGate.IsLastOfAnUpload(request))
+        {
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        var ids = CommitGate.IdsOf(request);
+        if (ids is { } noted)
+        {
+            notes?.Sending(noted.Link, noted.Revision);
+        }
+
+        var response = await gate.PassAsync(() => base.SendAsync(request, cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        // Answered (taken or refused): the engine has the answer. A request that ended without one (cut off, given up
+        // on by a stop) keeps its note: Proton may have taken it.
+        if (ids is { } answered)
+        {
+            notes?.Answered(answered.Link, answered.Revision);
+        }
+
+        return response;
+    }
 }

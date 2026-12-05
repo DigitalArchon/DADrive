@@ -68,6 +68,11 @@ internal sealed class LateAdoption : IDisposable
     private readonly IContentWitness? _witness;
     private readonly ILogger _logger;
     private readonly bool _byContent;
+    private readonly IReadOnlySet<(string LinkId, string RevisionId)> _unrecorded;
+    private Task<Dictionary<string, (string Link, string Revision)>>? _unrecordedPaths;
+
+    /// <summary>Uploads an earlier run may not have recorded whose file here was found to be what went up: only these are given a shared content version.</summary>
+    private readonly HashSet<(string LinkId, string RevisionId)> _confirmed = [];
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _lock = new();
     private readonly Dictionary<string, (long At, Task<Dictionary<string, NodeInfo<string>>?> Children)> _listings = new(StringComparer.Ordinal);
@@ -193,9 +198,15 @@ internal sealed class LateAdoption : IDisposable
     /// every check a download goes through) and its plain content hashed, then dropped. No more is fetched than syncing
     /// it would fetch: one that is the same is not then downloaded, nor the one here uploaded beside it.
     /// </param>
-    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false)
+    /// <param name="unrecorded">
+    /// Uploads an earlier run sent the last request of and may not have recorded (killed, or the power lost: see
+    /// CommitNotes): the file here and the Drive's of such an upload, when they are the same, are given one content
+    /// version, the engine's own for the file here replaced (patch 0024). Otherwise the engine kept both.
+    /// </param>
+    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false, IReadOnlySet<(string LinkId, string RevisionId)>? unrecorded = null)
     {
         _byContent = byContent;
+        _unrecorded = unrecorded ?? new HashSet<(string, string)>();
         _drive = drive;
         _remoteRootId = remoteRootId;
         _localRoot = localRoot;
@@ -210,9 +221,181 @@ internal sealed class LateAdoption : IDisposable
         _stopping.Dispose();
     }
 
-    public IRemoteFileSystemClientFactory OverDrive(IRemoteFileSystemClientFactory inner) => new DriveFiles(inner);
+    public IRemoteFileSystemClientFactory OverDrive(IRemoteFileSystemClientFactory inner) => new DriveFiles(inner, this);
 
-    public IRemoteEventLogClientFactory OverDrive(IRemoteEventLogClientFactory inner) => new DriveEvents(inner);
+    public IRemoteEventLogClientFactory OverDrive(IRemoteEventLogClientFactory inner) => new DriveEvents(inner, this);
+
+    /// <summary>
+    /// Whether a Drive file in this version is one an earlier run may not have recorded uploading, and the file here is
+    /// what went up. Not otherwise: for an upload the engine did record, with the file edited here since, both sides
+    /// would have been given new content versions, and the edit kept twice as an edit conflict.
+    /// </summary>
+    private bool IsUnrecorded(string? id, string? revision)
+    {
+        if (_unrecorded.Count == 0 || id is not { Length: > 0 } || revision is not { Length: > 0 })
+        {
+            return false;
+        }
+
+        lock (_lock)
+        {
+            return _confirmed.Contains((id, revision));
+        }
+    }
+
+    /// <summary>
+    /// Finds which uploads an earlier run may not have recorded went up from the file now in their place here, before
+    /// the engine starts: those are the ones to give a shared content version, on both sides. Returns their Drive files.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ConfirmUnrecordedAsync(CancellationToken cancellationToken)
+    {
+        if (_unrecorded.Count == 0)
+        {
+            return [];
+        }
+
+        var confirmed = new List<string>();
+        foreach (var (relative, upload) in await UnrecordedPathsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            try
+            {
+                using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(_localRoot, relative));
+                var stat = LinuxFs.Describe(fd);
+                if (stat.Kind == NodeKind.File && await SameAsUploadAsync(relative, stat.Id, stat.Size, upload, cancellationToken).ConfigureAwait(false))
+                {
+                    lock (_lock)
+                    {
+                        _confirmed.Add(upload);
+                    }
+
+                    confirmed.Add(upload.Link);
+                }
+            }
+            catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
+            {
+                // Not here (removed, say): nothing to take for one.
+            }
+        }
+
+        if (confirmed.Count > 0)
+        {
+            _logger.LogInformation("{Count} uploads DA Drive was finishing when it last stopped without waiting went through: each file here and the Drive's are taken for one", confirmed.Count);
+        }
+
+        return confirmed;
+    }
+
+    /// <summary>
+    /// For a file here in the place of an upload an earlier run may not have recorded, found to be what went up before the
+    /// engine started (<see cref="ConfirmUnrecordedAsync"/>): the upload's content version; 0 otherwise.
+    /// </summary>
+    private async Task<long> UnrecordedVersionAsync(string relativePath, long id, long size, CancellationToken cancellationToken)
+    {
+        if (_unrecorded.Count == 0)
+        {
+            return 0;
+        }
+
+        lock (_lock)
+        {
+            if (_confirmed.Count == 0)
+            {
+                return 0;
+            }
+        }
+
+        var paths = await UnrecordedPathsAsync(cancellationToken).ConfigureAwait(false);
+        if (!paths.TryGetValue(relativePath, out var upload) || !IsUnrecorded(upload.Link, upload.Revision))
+        {
+            return 0;
+        }
+
+        // The file confirmed may have changed since: judged again as it is now.
+        return await SameAsUploadAsync(relativePath, id, size, upload, cancellationToken).ConfigureAwait(false) ? Adoption.VersionOf(upload.Link, upload.Revision) : 0;
+    }
+
+    /// <summary>Whether the file here is what went up in that upload: its SHA-1 that of the Drive's file in that version. Never throws.</summary>
+    private async Task<bool> SameAsUploadAsync(string relativePath, long id, long size, (string Link, string Revision) upload, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            var counterpart = await CounterpartAsync(relativePath, both.Token).ConfigureAwait(false);
+            if (counterpart is not { IsHeld: false } || counterpart.Id != upload.Link || counterpart.RevisionId != upload.Revision || counterpart.Size != size)
+            {
+                return false;
+            }
+
+            var path = Path.Combine(_localRoot, relativePath);
+            var reading = await Task.Run(() => ContentReader.Read(path, ReadRate.Unlimited, both.Token), both.Token).ConfigureAwait(false);
+            if (reading is not { Outcome: ReadOutcome.Read, Hashes: { } hashes } || reading.Stat.Id != id || reading.Stat.Size != size)
+            {
+                return false;
+            }
+
+            var digest = counterpart.Sha1Digest is { Length: > 0 } signed ? signed
+                : _byContent ? await DrivesSha1Async(counterpart, both.Token).ConfigureAwait(false)
+                : null;
+
+            return digest is not null && string.Equals(Convert.ToHexString(hashes.Sha1), digest, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("An upload an earlier run may not have recorded could not be compared: {ExceptionType}", ex.GetType().Name);
+
+            return false;
+        }
+    }
+
+    /// <summary>Where in this sync folder the uploads an earlier run may not have recorded are: by place, each upload's file and version. Found once.</summary>
+    private Task<Dictionary<string, (string Link, string Revision)>> UnrecordedPathsAsync(CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            return _unrecordedPaths ??= FindAsync();
+        }
+
+        async Task<Dictionary<string, (string Link, string Revision)>> FindAsync()
+        {
+            IFileSystemClient<string> client;
+            lock (_lock)
+            {
+                client = _client ??= _drive();
+            }
+
+            var found = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+            foreach (var (link, revision) in _unrecorded)
+            {
+                try
+                {
+                    var item = await client.GetInfoAsync(NodeInfo<string>.File().WithId(link), cancellationToken).ConfigureAwait(false);
+                    var names = new List<string> { item.Name };
+                    var parent = item.ParentId;
+                    for (var depth = 0; parent is { Length: > 0 } && parent != _remoteRootId && depth < 128; depth++)
+                    {
+                        var folder = await client.GetInfoAsync(NodeInfo<string>.Directory().WithId(parent), cancellationToken).ConfigureAwait(false);
+                        names.Insert(0, folder.Name);
+                        parent = folder.ParentId;
+                    }
+
+                    if (parent == _remoteRootId)
+                    {
+                        found[string.Join('/', names)] = (link, revision);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Gone, or not to be read here: none of this sync folder's business.
+                }
+            }
+
+            return found;
+        }
+    }
 
     public ILocalFileSystemClientFactory OverHere(ILocalFileSystemClientFactory inner) => new HereFiles(inner, this);
 
@@ -520,40 +703,42 @@ internal sealed class LateAdoption : IDisposable
 
     // --- The Drive's side: every file has the content version made from its ID and version.
 
-    private sealed class DriveFiles(IRemoteFileSystemClientFactory inner) : IRemoteFileSystemClientFactory
+    private sealed class DriveFiles(IRemoteFileSystemClientFactory inner, LateAdoption owner) : IRemoteFileSystemClientFactory
     {
-        public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => new DriveClient(inner.CreateClient(parameters));
+        public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => new DriveClient(inner.CreateClient(parameters), owner);
     }
 
-    private sealed class DriveClient(IFileSystemClient<string> inner) : FileSystemClientDecoratorBase<string>(inner)
+    private sealed class DriveClient(IFileSystemClient<string> inner, LateAdoption owner) : FileSystemClientDecoratorBase<string>(inner)
     {
         public override async IAsyncEnumerable<NodeInfo<string>> EnumerateAsync(NodeInfo<string> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await foreach (var entry in base.EnumerateAsync(info, cancellationToken).ConfigureAwait(false))
             {
                 yield return entry.ContentVersionHint == 0 && !entry.IsHeld && VersionOnDrive(entry.Id, entry.RevisionId, entry.IsDirectory()) is var version and not 0
-                    ? entry.WithContentVersionHint(version)
+                    ? entry.WithContentVersionHint(version, forKnown: owner.IsUnrecorded(entry.Id, entry.RevisionId))
                     : entry;
             }
         }
     }
 
-    private sealed class DriveEvents(IRemoteEventLogClientFactory inner) : IRemoteEventLogClientFactory
+    private sealed class DriveEvents(IRemoteEventLogClientFactory inner, LateAdoption owner) : IRemoteEventLogClientFactory
     {
         public IEventLogClient<string> CreateClientForShare(string shareId, Proton.Drive.Shared.Repository.IRepository<string> anchorIdRepository, TimeSpan pollInterval) =>
-            new DriveEventLog(inner.CreateClientForShare(shareId, anchorIdRepository, pollInterval));
+            new DriveEventLog(inner.CreateClientForShare(shareId, anchorIdRepository, pollInterval), owner);
 
         public IEventLogClient<string> CreateClientForVolume(string volumeId, Proton.Drive.Shared.Repository.IRepository<string> anchorIdRepository, TimeSpan pollInterval) =>
-            new DriveEventLog(inner.CreateClientForVolume(volumeId, anchorIdRepository, pollInterval));
+            new DriveEventLog(inner.CreateClientForVolume(volumeId, anchorIdRepository, pollInterval), owner);
     }
 
     private sealed class DriveEventLog : IEventLogClient<string>, IDisposable
     {
         private readonly IEventLogClient<string> _inner;
+        private readonly LateAdoption _owner;
 
-        public DriveEventLog(IEventLogClient<string> inner)
+        public DriveEventLog(IEventLogClient<string> inner, LateAdoption owner)
         {
             _inner = inner;
+            _owner = owner;
             _inner.LogEntriesReceived += OnEntries;
         }
 
@@ -585,7 +770,7 @@ internal sealed class LateAdoption : IDisposable
                 var version = VersionOnDrive(entry.Id, entry.RevisionId, entry.Attributes.HasFlag(FileAttributes.Directory));
                 any |= version != 0;
 
-                return version == 0 ? entry : entry with { ContentVersionHint = version };
+                return version == 0 ? entry : entry with { ContentVersionHint = version, ContentVersionHintForKnown = _owner.IsUnrecorded(entry.Id, entry.RevisionId) };
             }).ToList();
 
             LogEntriesReceived?.Invoke(this, !any ? args : new EventLogEntriesReceivedEventArgs<string>(entries, args.ConsiderEventsProcessed)
@@ -621,6 +806,14 @@ internal sealed class LateAdoption : IDisposable
 
                 var relative = owner.RelativeOf(info.Path, entry.Name);
                 var now = entry;
+
+                // The file of an upload an earlier run may not have recorded: when it is what went up, taken for the
+                // Drive's, though the engine knows it.
+                if (await owner.UnrecordedVersionAsync(relative, entry.Id, entry.Size, cancellationToken).ConfigureAwait(false) is var unrecorded and not 0)
+                {
+                    yield return entry.WithContentVersionHint(unrecorded, forKnown: true);
+                    continue;
+                }
 
                 // Being written while the folder is read (a copy into a folder just made, which the engine reads at once):
                 // judged once it has been left alone, as the watcher's side judges it. Judged at once, half written, it

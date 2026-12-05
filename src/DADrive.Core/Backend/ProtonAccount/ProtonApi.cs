@@ -97,6 +97,9 @@ internal sealed class ProtonApi : IAsyncDisposable
     /// <summary>Every upload's last request passes here, so that a stop does not land on it (<see cref="CommitGate"/>).</summary>
     internal CommitGate Commits { get; }
 
+    /// <summary>Every upload's last request is noted here before it is sent, in case DA Drive is stopped without warning.</summary>
+    internal CommitNotes? CommitNotes { get; init; }
+
     /// <summary>Whether Proton answers at all, from what becomes of the requests made.</summary>
     internal ReachWatch Reach { get; }
 
@@ -185,6 +188,7 @@ internal sealed class ProtonApi : IAsyncDisposable
             settings.EventsShareWindow,
             logger: provider.GetService<ILoggerFactory>()?.CreateLogger<SharedVolumeEventClient>()));
         var commits = new CommitGate();
+        var commitNotes = new CommitNotes(vault, loggerFactory.CreateLogger<CommitNotes>());
         var reach = new ReachWatch();
         var changes = new ProtonChangeWatch();
         services.ConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
@@ -198,7 +202,7 @@ internal sealed class ProtonApi : IAsyncDisposable
 
             // An upload's last request is not sent while a sync folder's engine is being stopped, and one on its way
             // is waited for briefly before the stop.
-            builder.AdditionalHandlers.Insert(2, new CommitGateHandler(commits));
+            builder.AdditionalHandlers.Insert(2, new CommitGateHandler(commits, commitNotes));
 
             // Innermost, below Proton's own handlers (which try again, and may put an error of their own in a failure's
             // place): what becomes of each request as it is sent, for saying that Proton cannot be reached.
@@ -238,11 +242,13 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes);
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes) { CommitNotes = commitNotes };
     }
 
     public async ValueTask DisposeAsync()
     {
+        // Stopped in order: the engines have stopped, and recorded every answer they had.
+        CommitNotes?.Stopping();
         await _services.DisposeAsync().ConfigureAwait(false);
 
         // Given to the container made, so not disposed by it.

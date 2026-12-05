@@ -472,15 +472,16 @@ passed every check are shown, and your account's address, if it looks like one.
 When a file was changed on both sides before either change was synced, both versions are
 kept: one under its own name and one renamed. Nothing is overwritten.
 
-**A file can be there twice after a kill or a power cut.** An upload's last step makes the
-file the one on your Drive; DA Drive then records that it went up. If the sync service is
-killed, or the computer loses power, between those two, it does not know the upload was done:
-at the next start it finds the file on both sides, takes them for two files, and keeps both,
-the one on this computer renamed with "Name clash" in its name (or "Edit conflict", for a new
-version of a file). Both hold the same content, and nothing is lost: delete the one you do not
-want. Quitting, pausing, removing a sync folder and signing out do not do this: they wait for
-an upload that is at that step, for a second or two. Only if Proton has not answered by then
-do they go ahead, and the same can happen.
+**After a kill or a power cut during an upload, the file is still there once.** An upload's
+last step makes the file the one on your Drive; DA Drive then records that it went up. If
+the sync service is killed, or the computer loses power, between those two, the engine does
+not know the upload was done, and at the next start it would find a file on each side and
+keep both (one renamed with "Name clash", or "Edit conflict" for a new version). DA Drive
+notes each upload's last step, on the disk, before it is sent; at the next start, the file
+of an upload left noted is compared with what went up, and when it is that, the two are
+taken for one: nothing is sent either way, and no copy is made. A file edited here since is
+an edit, synced as usual. Quitting, pausing, removing a sync folder and signing out wait for
+an upload that is at that step, for a second or two, in any case.
 
 ### Marks in your file manager
 
@@ -1347,7 +1348,8 @@ Only the requests the work needs, to Proton, over HTTPS:
 
 - **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the account
   (its ID, name and Drive), the client ID Proton sees on uploads, when each Drive item was last
-  seen signed, the record of your sync folders' content, the Drive history's key, your DA
+  seen signed, the record of your sync folders' content, the uploads being finished (for a
+  kill or power cut at that moment, kept a week), the Drive history's key, your DA
   Drive code, the change records (what each of your computers recorded, and the changes held),
   and each encrypted folder's key with its header, each in
   a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to

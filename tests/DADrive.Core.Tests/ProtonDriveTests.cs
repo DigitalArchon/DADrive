@@ -460,17 +460,26 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
-    [Fact]
-    public async Task A_stop_whose_upload_gets_no_answer_in_time_goes_ahead_and_the_file_is_then_there_twice_with_nothing_lost()
+    /// <summary>
+    /// What a kill or a power cut at that moment does, as a stop that gives up waiting: the engine never learns that the
+    /// upload was done. It kept the file twice after the next start, once under a "Name clash" name (or "Edit conflict",
+    /// for a new version). The upload was noted before it was sent; the note left over has the two taken for one.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_whose_upload_gets_no_answer_in_time_goes_ahead_and_the_file_is_not_there_twice_after_the_next_start(bool newVersion)
     {
-        // The limit that stays (and what a kill or a power cut at that moment does): the stop waits a short, fixed
-        // time. If the answer does not come in it, the engine never learns that the upload was done, and after the
-        // next start the file is on both sides twice, once under a name-clash name. Both hold the same content.
         var service = await _drive.StartServiceAsync();
         var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
         var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        if (newVersion)
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "the first version");
+        }
+
         await service.AddFolderAsync(local, remote, "Sync", Ct);
-        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await _drive.WaitUntilAsync(async () => service.GetState().Status == OverallStatus.UpToDate && (await service.ListDriveAsync(remote, Ct)).Count == (newVersion ? 1 : 0), "up to date");
 
         var taken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -497,15 +506,58 @@ public sealed class ProtonDriveTests : IDisposable
 
         await using var again = await _drive.StartServiceAsync(signIn: false);
         await _drive.WaitUntilAsync(
-            async () => again.GetState().Folders.SingleOrDefault()?.Status == FolderStatus.UpToDate && (await again.ListDriveAsync(remote, Ct)).Count == 2 && Directory.EnumerateFiles(local).Count() == 2,
-            "both kept on both sides");
-        var here = Directory.EnumerateFiles(local).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
-        Assert.Contains("report.txt", here);
-        Assert.Contains(here, name => name!.Contains("(# Name clash", StringComparison.Ordinal));
-        foreach (var file in Directory.EnumerateFiles(local))
+            async () => again.GetState().Folders.SingleOrDefault()?.Status == FolderStatus.UpToDate && (await again.ListDriveAsync(remote, Ct)).Count == 1,
+            () => $"up to date after the next start, with {string.Join(", ", Directory.EnumerateFiles(local).Select(Path.GetFileName))} here");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+
+        Assert.Equal(["report.txt"], Directory.EnumerateFiles(local).Select(Path.GetFileName));
+        Assert.Equal(["report.txt"], (await again.ListDriveAsync(remote, Ct)).Select(i => i.Name));
+        Assert.Equal("written just before the stop", await File.ReadAllTextAsync(Path.Combine(local, "report.txt"), Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    /// <summary>
+    /// A note outlives its upload by a few seconds: a kill in that time leaves it, for an upload the engine did record.
+    /// At the next start that changes nothing; and a file edited while DA Drive was not running goes up as its next
+    /// version, not as an edit conflict.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_note_left_of_an_upload_the_engine_did_record_changes_nothing_at_the_next_start(bool editedMeanwhile)
+    {
+        var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "uploaded and recorded");
+        await _drive.WaitUntilAsync(async () => service.GetState().Status == OverallStatus.UpToDate && (await service.ListDriveAsync(remote, Ct)).Count == 1, "uploaded");
+        var file = (await service.ListDriveAsync(remote, Ct)).Single().Id;
+        await service.DisposeAsync();
+
+        // A stop in order drops the notes of answered uploads; a kill a moment after the answer leaves its note, as here.
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(_drive.Keyring, _drive.Paths.VaultDirectory, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        Assert.Null(vault.ReadString("uploads-committing") is { } left && left != "[]" ? left : null);
+        vault.WriteString("uploads-committing", System.Text.Json.JsonSerializer.Serialize(new[] { new[] { file, _drive.Proton.Drive.Find(file)!.ActiveRevisionId!, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) } }));
+
+        if (editedMeanwhile)
         {
-            Assert.Equal("written just before the stop", await File.ReadAllTextAsync(file, Ct));
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "edited while DA Drive was not running");
         }
+
+        var up = _drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal));
+        await using var again = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(
+            () => again.GetState().Folders.SingleOrDefault()?.Status == FolderStatus.UpToDate && _drive.Proton.Drive.Find(file)!.Revisions.Count == (editedMeanwhile ? 2 : 1),
+            () => $"up to date after the next start, with {string.Join(", ", Directory.EnumerateFiles(local).Select(Path.GetFileName))} here");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+
+        Assert.Equal(["report.txt"], Directory.EnumerateFiles(local).Select(Path.GetFileName));
+        Assert.Equal(["report.txt"], (await again.ListDriveAsync(remote, Ct)).Select(i => i.Name));
+        Assert.Equal(editedMeanwhile ? 2 : 1, _drive.Proton.Drive.Find(file)!.Revisions.Count);
+        Assert.Equal(editedMeanwhile ? 1 : 0, _drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blocks", StringComparison.Ordinal)) - up);
+        Assert.Empty(_drive.Proton.Unexpected);
     }
 
     [Fact]

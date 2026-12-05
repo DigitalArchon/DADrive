@@ -306,6 +306,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         code is ResponseCode.NetworkError or ResponseCode.ServerError or ResponseCode.Timeout or ResponseCode.Offline
             or ResponseCode.Unknown or ResponseCode.TooManyRequests or ResponseCode.Unauthorized;
 
+    public IReadOnlySet<(string LinkId, string RevisionId)> UnrecordedUploads => _api.CommitNotes?.Left ?? new HashSet<(string, string)>();
+
     public async Task<ReleaseResult> ReleaseAsync(IReadOnlyList<(string Id, bool Removed)> items, CancellationToken cancellationToken)
     {
         if (items.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
