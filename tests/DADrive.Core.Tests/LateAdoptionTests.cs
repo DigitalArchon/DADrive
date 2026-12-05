@@ -89,7 +89,7 @@ public sealed class LateAdoptionTests : IDisposable
         await File.WriteAllBytesAsync(_folder.Combine("known.bin"), content, Ct);
         var known = Stat("known.bin").Id;
         var watcher = new Watcher();
-        var (late, _, told) = Setup(watcher, id => id == known, ("found.bin", content, "r1", "rev1"), ("known.bin", content, "r2", "rev2"));
+        var (late, _, told, _) = SetupWith(watcher, id => id == known, null, null, ("found.bin", content, "r1", "rev1"), ("known.bin", content, "r2", "rev2"));
         using var _ = late;
 
         watcher.Tell(Changed("found.bin"), Changed("known.bin"));
@@ -100,6 +100,182 @@ public sealed class LateAdoptionTests : IDisposable
         Assert.Equal(("found.bin", Adoption.VersionOf("r1", "rev1")), (told[1].Name, told[1].ContentVersionHint));
     }
 
+    /// <summary>
+    /// Review of 2026-12-05: a comparison that could not be made (the disk failed to read the file just then) was kept as
+    /// "not the same" under the file's ID, size and time, and so was one made against a version of the Drive's file since
+    /// replaced. Both are made again: the first once the file can be read, the second against the new version.
+    /// </summary>
+    [Fact]
+    public async Task A_comparison_that_could_not_be_made_is_made_again_and_so_is_one_against_an_earlier_version_on_the_Drive()
+    {
+        var content = RandomNumberGenerator.GetBytes(30_000);
+        var unreadable = _folder.Combine("unreadable.bin");
+        var replaced = _folder.Combine("replaced.bin");
+        await File.WriteAllBytesAsync(unreadable, content, Ct);
+        await File.WriteAllBytesAsync(replaced, content, Ct);
+        await Task.Delay(LateAdoption.SettleFor + TimeSpan.FromMilliseconds(300), Ct);
+        var diskFails = true;
+        var (late, listing, _, drive) = SetupWith(
+            new Watcher(),
+            null,
+            TimeSpan.Zero,
+            null,
+            path => diskFails && path == unreadable ? new ContentReading(ReadOutcome.Unreadable, default, null) : ContentReader.Read(path, ReadRate.Unlimited, Ct),
+            ("unreadable.bin", content, "r1", "rev1"),
+            ("replaced.bin", RandomNumberGenerator.GetBytes(30_000), "r2", "rev1"));
+        using var _ = late;
+
+        var first = (await ListAsync(listing)).ToDictionary(e => e.Name);
+        Assert.Equal(0, first["unreadable.bin"].ContentVersionHint);
+        Assert.Equal(0, first["replaced.bin"].ContentVersionHint);
+
+        // The disk reads the file again; the Drive's other file has a new version, the same as the one here.
+        diskFails = false;
+        drive.Children[1] = DriveFile("replaced.bin", content, "r2", "rev2");
+
+        var second = (await ListAsync(listing)).ToDictionary(e => e.Name);
+        Assert.Equal(Adoption.VersionOf("r1", "rev1"), second["unreadable.bin"].ContentVersionHint);
+        Assert.Equal(Adoption.VersionOf("r2", "rev2"), second["replaced.bin"].ContentVersionHint);
+    }
+
+    /// <summary>Review of 2026-12-05: a folder whose name begins with two dots ("..archive") is inside the sync folder.</summary>
+    [Fact]
+    public async Task A_file_in_a_folder_whose_name_begins_with_two_dots_is_judged_and_one_outside_the_sync_folder_is_not()
+    {
+        var content = RandomNumberGenerator.GetBytes(20_000);
+        var archive = Directory.CreateDirectory(_folder.Combine("..archive")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(archive, "notes.txt"), content, Ct);
+        await Task.Delay(LateAdoption.SettleFor + TimeSpan.FromMilliseconds(300), Ct);
+        var (late, _, _, drive) = SetupWith(new Watcher(), null, null, null, ("notes.txt", content, "r1", "rev1"));
+        using var _ = late;
+        drive.Children.Add(NodeInfo<string>.Directory().WithId("f1").WithParentId("root").WithName("..archive"));
+        var stat = LinuxFs.Describe(LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(archive, "notes.txt")));
+        var here = new Scripted<long>
+        {
+            Children = [NodeInfo<long>.File().WithId(stat.Id).WithParentId(2).WithName("notes.txt").WithSize(stat.Size).WithLastWriteTimeUtc(stat.LastWriteTimeUtc)],
+        };
+        var listing = late.OverHere(new Files(here)).CreateClassicClient();
+
+        async Task<long> HintIn(string folder)
+        {
+            await foreach (var entry in listing.EnumerateAsync(NodeInfo<long>.Directory().WithId(2).WithPath(folder), Ct))
+            {
+                return entry.ContentVersionHint;
+            }
+
+            throw new InvalidOperationException("nothing listed");
+        }
+
+        Assert.Equal(Adoption.VersionOf("r1", "rev1"), await HintIn(archive));
+        Assert.Equal(0, await HintIn(Path.Combine(_folder.Path, "..", "elsewhere")));
+    }
+
+    /// <summary>
+    /// Review of 2026-12-05: a new file written on every second never reached the limit on how long it is kept back
+    /// (only one left alone was looked at). Kept back for the limit, it is passed on, written on still.
+    /// </summary>
+    [Fact]
+    public async Task A_new_file_written_on_without_pause_is_passed_on_once_kept_back_for_the_limit()
+    {
+        var path = _folder.Combine("export.bin");
+        await File.WriteAllBytesAsync(path, RandomNumberGenerator.GetBytes(1_000), Ct);
+        var watcher = new Watcher();
+        var limit = TimeSpan.FromSeconds(3);
+        var (late, _, told, _) = SetupWith(watcher, null, null, limit, ("export.bin", RandomNumberGenerator.GetBytes(1_000_000), "r1", "rev1"));
+        using var _ = late;
+
+        watcher.Tell(Created("export.bin"));
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (!Told(told, "export.bin"))
+        {
+            Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(started) < limit + TimeSpan.FromSeconds(5), "not passed on while written on");
+            await File.AppendAllTextAsync(path, "more", Ct);
+            watcher.Tell(Changed("export.bin"));
+            await Task.Delay(TimeSpan.FromMilliseconds(250), Ct);
+        }
+
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(started) >= limit - TimeSpan.FromMilliseconds(500), "passed on before the limit");
+    }
+
+    /// <summary>
+    /// Review of 2026-12-05: looking up the Drive's file of a new file's name was waited for in line, and held up every
+    /// change behind it, of any file; and while the file was on its way to the engine, nothing said so to the guard of
+    /// folder removals. The lookup goes on beside, a change of another file goes on at once, and the folder of the file
+    /// is said to hold a change until the file has been passed on.
+    /// </summary>
+    [Fact]
+    public async Task A_slow_lookup_on_the_Drive_holds_up_no_other_change_and_its_file_counts_as_held_in_its_folder()
+    {
+        var content = RandomNumberGenerator.GetBytes(20_000);
+        var sub = Directory.CreateDirectory(_folder.Combine("sub")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(sub, "new.bin"), content, Ct);
+        await File.WriteAllBytesAsync(_folder.Combine("known.bin"), content, Ct);
+        var known = Stat("known.bin").Id;
+        var watcher = new Watcher();
+        var (late, _, told, drive) = SetupWith(watcher, id => id == known, null, null, ("sub", [], "f1", string.Empty), ("new.bin", content, "r1", "rev1"));
+        using var _ = late;
+        drive.Children[0] = NodeInfo<string>.Directory().WithId("f1").WithParentId("root").WithName("sub");
+        drive.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        watcher.Tell(Created(Path.Combine("sub", "new.bin")));
+        watcher.Tell(Changed("known.bin"));
+        await WaitAsync(() => Told(told, "known.bin"), "the other change passed on");
+        Assert.False(Told(told, "new.bin"));
+        Assert.True(late.HoldsChangesIn(sub));
+        Assert.True(late.HoldsChangesIn(_folder.Path));
+        Assert.False(late.HoldsChangesIn(_folder.Combine("other")));
+
+        drive.Gate.SetResult();
+        await WaitAsync(() => Told(told, "new.bin"), "the new file passed on");
+        Assert.Equal(Adoption.VersionOf("r1", "rev1"), told.Single(e => e.Name == "new.bin").ContentVersionHint);
+        Assert.False(late.HoldsChangesIn(sub));
+    }
+
+    /// <summary>
+    /// Review of 2026-12-05: what queued up while the engine took what was passed on had no bound. Beyond it, what comes
+    /// is let go of, and the engine told to read the whole folder again, once.
+    /// </summary>
+    [Fact]
+    public async Task Changes_that_come_faster_than_they_can_be_passed_on_end_in_one_reading_of_the_whole_folder()
+    {
+        await File.WriteAllBytesAsync(_folder.Combine("a.bin"), [1, 2, 3], Ct);
+        var a = Stat("a.bin").Id;
+        var watcher = new Watcher();
+        var (late, _, told, _) = SetupWith(watcher, _ => true, null, null);
+        using var _ = late;
+        var taking = new ManualResetEventSlim();
+        watcher.Taking = taking;
+
+        for (var i = 0; i < 12_000; i++)
+        {
+            watcher.Tell(Changed("a.bin"));
+        }
+
+        taking.Set();
+        await WaitAsync(() => told.Any(e => e.ChangeType == EventLogChangeType.Skipped), "the folder read again");
+        await Task.Delay(TimeSpan.FromMilliseconds(300), Ct);
+        lock (told)
+        {
+            Assert.Single(told, e => e.ChangeType == EventLogChangeType.Skipped);
+            Assert.True(told.Count(e => e.Id == a) < 12_000, "nothing let go of");
+            Assert.Equal(EventLogChangeType.Skipped, told[^1].ChangeType);
+        }
+    }
+
+    private static bool Told(List<EventLogEntry<long>> told, string name)
+    {
+        lock (told)
+        {
+            return told.Any(e => e.Name == name);
+        }
+    }
+
+    private static NodeInfo<string> DriveFile(string name, byte[] content, string id, string revision) =>
+        NodeInfo<string>.File().WithId(id).WithParentId("root").WithName(name).WithRevisionId(revision).WithSize(content.Length)
+            .WithSha1Digest(Convert.ToHexString(SHA1.HashData(content)));
+
+    private EventLogEntry<long> Created(string relativePath) => Changed(relativePath) with { ChangeType = EventLogChangeType.CreatedOrMovedTo };
+
     private EventLogEntry<long> Changed(string name)
     {
         var stat = Stat(name);
@@ -108,7 +284,7 @@ public sealed class LateAdoptionTests : IDisposable
         {
             Id = stat.Id,
             ParentId = 1,
-            Name = name,
+            Name = Path.GetFileName(name),
             Path = name,
             Size = stat.Size,
             LastWriteTimeUtc = stat.LastWriteTimeUtc,
@@ -133,17 +309,30 @@ public sealed class LateAdoptionTests : IDisposable
         }
     }
 
-    private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told) Setup(params (string Name, byte[] Content, string Id, string Revision)[] onDrive) =>
-        Setup(new Watcher(), null, onDrive);
+    private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told) Setup(params (string Name, byte[] Content, string Id, string Revision)[] onDrive)
+    {
+        var (late, listing, told, _) = SetupWith(new Watcher(), null, null, null, onDrive);
 
-    private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told) Setup(Watcher watcher, Func<long, bool>? seenBefore, params (string Name, byte[] Content, string Id, string Revision)[] onDrive)
+        return (late, listing, told);
+    }
+
+    private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told, Scripted<string> Drive) SetupWith(
+        Watcher watcher, Func<long, bool>? seenBefore, TimeSpan? listingLifetime, TimeSpan? holdLimit, params (string Name, byte[] Content, string Id, string Revision)[] onDrive) =>
+        SetupWith(watcher, seenBefore, listingLifetime, holdLimit, null, onDrive);
+
+    private (LateAdoption Late, IFileSystemClient<long> Listing, List<EventLogEntry<long>> Told, Scripted<string> Drive) SetupWith(
+        Watcher watcher, Func<long, bool>? seenBefore, TimeSpan? listingLifetime, TimeSpan? holdLimit, Func<string, ContentReading>? reader, params (string Name, byte[] Content, string Id, string Revision)[] onDrive)
     {
         var drive = new Scripted<string>
         {
-            Children = [.. onDrive.Select(f => NodeInfo<string>.File().WithId(f.Id).WithParentId("root").WithName(f.Name)
-                .WithRevisionId(f.Revision).WithSize(f.Content.Length).WithSha1Digest(Convert.ToHexString(SHA1.HashData(f.Content))))],
+            Children = [.. onDrive.Select(f => DriveFile(f.Name, f.Content, f.Id, f.Revision))],
         };
-        var late = new LateAdoption(() => drive, "root", _folder.Path, (_, _, _) => false, null, NullLogger.Instance, seenBefore: seenBefore);
+        var late = new LateAdoption(() => drive, "root", _folder.Path, (_, _, _) => false, null, NullLogger.Instance, seenBefore: seenBefore)
+        {
+            ListingLifetime = listingLifetime ?? TimeSpan.FromSeconds(20),
+            HoldLimit = holdLimit ?? LateAdoption.HoldAtMost,
+            Reader = reader is null ? (path, cancellationToken) => ContentReader.Read(path, ReadRate.Unlimited, cancellationToken) : (path, _) => reader(path),
+        };
         var here = new Scripted<long>
         {
             Children = [.. Directory.GetFiles(_folder.Path).Select(p =>
@@ -159,6 +348,8 @@ public sealed class LateAdoptionTests : IDisposable
         var events = late.OverHere(watcher).Create();
         events.LogEntriesReceived += (_, args) =>
         {
+            // The engine taking a while over what it is given (see Watcher.Taking).
+            watcher.Taking?.Wait(TimeSpan.FromSeconds(30));
             lock (told)
             {
                 told.AddRange(args.Entries);
@@ -166,7 +357,7 @@ public sealed class LateAdoptionTests : IDisposable
         };
         events.Enable(new Root(1, _folder.Path));
 
-        return (late, late.OverHere(new Files(here)).CreateClassicClient(), told);
+        return (late, late.OverHere(new Files(here)).CreateClassicClient(), told, drive);
     }
 
     private async Task<List<NodeInfo<long>>> ListAsync(IFileSystemClient<long> client)
@@ -186,6 +377,9 @@ public sealed class LateAdoptionTests : IDisposable
     private sealed class Watcher : ILocalEventLogClientFactory, IRootableEventLogClient<long>
     {
         public event EventHandler<EventLogEntriesReceivedEventArgs<long>>? LogEntriesReceived;
+
+        /// <summary>Set: what is passed on is taken only once it is set (the engine busy meanwhile).</summary>
+        public ManualResetEventSlim? Taking { get; set; }
 
         public void Tell(params EventLogEntry<long>[] entries) => LogEntriesReceived?.Invoke(this, new EventLogEntriesReceivedEventArgs<long>(entries, null));
 
@@ -209,15 +403,23 @@ public sealed class LateAdoptionTests : IDisposable
         public IPhotoFileSystemClient<long> CreatePhotoClient() => throw new NotSupportedException();
     }
 
-    /// <summary>One folder's listing as the test sets it.</summary>
+    /// <summary>One folder's listing as the test sets it (the same for every folder).</summary>
     private sealed class Scripted<TId>() : FileSystemClientDecoratorBase<TId>(DispatchProxy.Create<IFileSystemClient<TId>, NotScripted>())
         where TId : IEquatable<TId>
     {
         public List<NodeInfo<TId>> Children { get; init; } = [];
 
+        /// <summary>Set: a listing answers only once it completes (a slow connection).</summary>
+        public TaskCompletionSource? Gate { get; set; }
+
         public override async IAsyncEnumerable<NodeInfo<TId>> EnumerateAsync(NodeInfo<TId> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await Task.Yield();
+            if (Gate is { } gate)
+            {
+                await gate.Task.WaitAsync(cancellationToken);
+            }
+
             foreach (var child in Children)
             {
                 yield return child.Copy();

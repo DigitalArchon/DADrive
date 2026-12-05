@@ -935,6 +935,39 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     }
 
     /// <summary>
+    /// Review of 2026-12-05: once the watcher has passed a new file on, its own count no longer has it, while a layer
+    /// between it and the engine (late adoption) may still hold it back. What that layer says it holds in the folder
+    /// keeps the folder, asked about by the folder's path.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_removed_on_the_Drive_stays_while_a_layer_above_the_watcher_still_holds_a_change_in_it()
+    {
+        Directory.CreateDirectory(In("Projects", "a"));
+        File.WriteAllText(In("Projects", "a", "new.odt"), "passed on by the watcher, not yet to the engine");
+        var watching = new WatchingState();
+        watching.Watching(() => false);
+        var asked = new List<string?>();
+        var holding = true;
+        watching.AlsoHeldBy(path =>
+        {
+            asked.Add(path);
+            return holding;
+        });
+        var nothing = new NoExtras();
+        var client = new LinuxFileSystemClient(nothing, nothing, nothing, new DesktopTrash(_trash), NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root, watchingState: watching);
+        var projects = Known(await client.GetInfoAsync(Folder(In("Projects")), Ct), In("Projects"));
+
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<long>>(() => client.DeleteAsync(projects, Ct));
+        Assert.Contains(WatchingState.NewFileRefusal, refused.Message, StringComparison.Ordinal);
+        Assert.Equal([In("Projects")], asked);
+        Assert.True(File.Exists(In("Projects", "a", "new.odt")));
+
+        holding = false;
+        await client.DeleteAsync(projects, Ct);
+        Assert.False(Directory.Exists(In("Projects")));
+    }
+
+    /// <summary>
     /// Third review, S42: while changes here are not noticed (watching failed), or a new file is still held back, what
     /// the engine was never told of would go to the Trash with a folder removed on the Drive. Such a removal waits; a
     /// file's does not (its own size and time are checked).

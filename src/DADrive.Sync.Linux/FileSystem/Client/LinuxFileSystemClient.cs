@@ -386,7 +386,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         // A folder goes to the Trash whole: nothing in it that was never on the Drive may go along unseen.
         if (stat.Kind == NodeKind.Directory)
         {
-            if (_watchingState?.WhyFoldersStay() is { } why)
+            if (_watchingState?.WhyFoldersStay(info.Path) is { } why)
             {
                 _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here for now: {Why}", why);
 

@@ -23,6 +23,7 @@ internal sealed class WatchingState
         "This folder was removed on the Drive while a new file here was still being written; it is removed once that file has been looked at";
 
     private volatile Func<bool>? _holdsNewFiles;
+    private volatile Func<string?, bool>? _alsoHolding;
 
     /// <summary>Changes are noticed from now on; <paramref name="holdsNewFiles"/> says whether a new file is still held back.</summary>
     public void Watching(Func<bool> holdsNewFiles) => _holdsNewFiles = holdsNewFiles;
@@ -30,11 +31,18 @@ internal sealed class WatchingState
     /// <summary>Changes are not noticed from now on (watching failed, or has not started yet, or has ended).</summary>
     public void NotWatching() => _holdsNewFiles = null;
 
-    /// <summary>Why a folder may not be removed just now, in words for the user; null when it may.</summary>
-    public string? WhyFoldersStay() => _holdsNewFiles switch
+    /// <summary>
+    /// What a layer between the watcher and the engine holds of what the watcher passed on counts as held back too:
+    /// <paramref name="holdsChangesIn"/> says whether any may be in a folder (by its full path). Once the watcher has
+    /// passed a change on, its own count no longer has it (review of 2026-12-05).
+    /// </summary>
+    public void AlsoHeldBy(Func<string?, bool> holdsChangesIn) => _alsoHolding = holdsChangesIn;
+
+    /// <summary>Why a folder (by its full path; any, if not given) may not be removed just now, in words for the user; null when it may.</summary>
+    public string? WhyFoldersStay(string? folderPath = null) => _holdsNewFiles switch
     {
         null => NotWatchingRefusal,
-        { } holds when holds() => NewFileRefusal,
+        { } holds when holds() || _alsoHolding?.Invoke(folderPath) == true => NewFileRefusal,
         _ => null,
     };
 }

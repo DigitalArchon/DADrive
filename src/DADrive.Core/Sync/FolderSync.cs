@@ -421,6 +421,9 @@ public sealed class FolderSync : IAsyncDisposable
                 unrecorded: _backend.UnrecordedUploads,
                 seenBefore: id => records is not null && records.TryGet(id, out _));
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
+
+            // A folder removed on the Drive stays here while what is new in it is still on its way to the engine.
+            watching.AlsoHeldBy(late.HoldsChangesIn);
             localFiles = late.OverHere(localFiles);
             localEvents = late.OverHere(localEvents);
             engineRemote = late.OverDrive(engineRemote);
