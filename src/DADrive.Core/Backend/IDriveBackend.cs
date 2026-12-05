@@ -45,6 +45,31 @@ internal static class DownloadTemporary
         return Path.Combine(Path.GetDirectoryName(localFilePath)!, temporary);
     }
 
+    /// <summary>When this run of DA Drive's service began: a temporary file last written before then is a killed run's.</summary>
+    private static readonly DateTime RunStartedUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime();
+
+    /// <summary>
+    /// Removes a download's temporary file that a run of the service before this one left (it was killed mid-download):
+    /// every later download of that name into that folder failed, as its temporary cannot be made over it (third
+    /// review, U23). One of this run's, a download going on, is left: the two meet, and the second says so. Only a plain
+    /// file of the temporary's own name, not a link, is removed.
+    /// </summary>
+    public static void RemoveLeftOver(string temporary)
+    {
+        try
+        {
+            var found = new FileInfo(temporary);
+            if (found.Exists && found.LinkTarget is null && found.LastWriteTimeUtc < RunStartedUtc)
+            {
+                found.Delete();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Left as it is: the download then says it could not be made.
+        }
+    }
+
     /// <summary>
     /// Gives a finished download its name, in one step and never over something there. It was "look, then rename":
     /// what appeared at the name in between was replaced. Where the file system has no such step, as before.
