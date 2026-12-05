@@ -244,8 +244,10 @@ internal sealed class Adoption
 
                 // A Proton Doc or Sheet's placeholder: an empty item on the Drive (its size 0, or not known: a real
                 // document has no signed details), and here the line DA Drive gives it (DocumentPlaceholders.Note). They are the same item, though their sizes are not: taken for one,
-                // or the placeholder would be kept beside the document as a file of its own.
-                if (remote is { Size: <= 0, RevisionId: { Length: > 0 } documentRevision }
+                // or the placeholder would be kept beside the document as a file of its own. Not a file with content
+                // whose size is not known (an old upload without signed details): it was taken for one, and its
+                // content never came down (fifth review, D10). A document has nothing stored.
+                if (remote is { Size: <= 0, RevisionId: { Length: > 0 } documentRevision } && remote.SizeOnStorage is null or 0
                     && await Task.Run(() => IsDocumentPlaceholder(path, mine), cancellationToken).ConfigureAwait(false))
                 {
                     compared++;

@@ -239,6 +239,38 @@ public sealed class ProtonDocumentTests : HostileServerTestsBase
         Assert.Equal(UnixFileMode.UserWrite, File.GetUnixFileMode(here) & UnixFileMode.UserWrite);
     }
 
+    /// <summary>
+    /// Fifth review, D10: the first comparison, adding a folder, took a Drive file named like a placeholder whose size is
+    /// not known (an old upload without signed details) for the placeholder here, though it holds content: its content
+    /// never came down. Only an item that stores nothing is taken for a document now.
+    /// </summary>
+    [Fact]
+    public async Task A_file_named_like_a_placeholder_that_holds_content_is_not_taken_for_the_placeholder_here()
+    {
+        string remote;
+        using (var web = new ProtonDriveHarness(Drive.Proton))
+        {
+            await using var maker = await web.StartServiceAsync();
+            remote = await maker.CreateDriveFolderAsync(maker.DriveRoot()!, "Sync", Ct);
+            var source = web.Folder.Combine("list.protondoc");
+            await File.WriteAllTextAsync(source, "milk, bread, and much more besides", Ct);
+            maker.StartUpload(source, remote);
+            await web.WaitUntilAsync(async () => (await maker.ListDriveAsync(remote, Ct)).Any(i => i.Name == "list.protondoc"), "uploaded");
+            var file = Server.Find((await maker.ListDriveAsync(remote, Ct)).Single(i => i.Name == "list.protondoc").Id)!;
+            file.Active!.XAttr = null;
+            Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        }
+
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "list.protondoc"), DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note);
+        await using var service = await Drive.StartServiceAsync();
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+
+        await Drive.WaitUntilAsync(
+            async () => await Task.WhenAll(Directory.GetFiles(local).Select(f => File.ReadAllTextAsync(f, Ct))) is var texts && texts.Contains("milk, bread, and much more besides"),
+            () => $"the content here ({string.Join(", ", Directory.GetFiles(local).Select(Path.GetFileName))})");
+    }
+
     [Fact]
     [Trait("Attack", "D2")]
     public async Task A_file_with_content_that_the_server_then_calls_a_document_keeps_its_name_and_content_here()
