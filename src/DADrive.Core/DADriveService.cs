@@ -2053,6 +2053,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         SyncActivityType.Download => TransferDirection.Download,
         SyncActivityType.Create => item.Replica == Replica.Remote ? TransferDirection.Upload : TransferDirection.Download,
         SyncActivityType.Delete => item.Replica == Replica.Remote ? TransferDirection.RemoveFromDrive : TransferDirection.RemoveHere,
+        SyncActivityType.Move or SyncActivityType.Rename => item.Replica == Replica.Remote ? TransferDirection.MoveOnDrive : TransferDirection.MoveHere,
         _ => TransferDirection.Other,
     };
 
@@ -5312,7 +5313,9 @@ public sealed partial class DADriveService : IAsyncDisposable
             item.Size,
             item.Status is SyncActivityItemStatus.Failed ? Failures.Describe(item.ErrorCode, item.ErrorMessage, toDrive) : null,
             DateTime.UtcNow,
-            item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory);
+            item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory,
+            item.OldName,
+            item.OldRelativeParentFolderPath);
 
         var heldBack = IsHeldBack(item);
         NoteItemChanged(folderId, item.RelativeParentFolderPath ?? string.Empty);

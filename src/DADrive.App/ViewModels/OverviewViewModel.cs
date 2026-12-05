@@ -16,7 +16,8 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info) : Observabl
 
     public string Name { get; } = info.Name;
 
-    public string Folder { get; } = string.IsNullOrEmpty(info.Folder) ? string.Empty : info.Folder;
+    /// <summary>The folder it is in, beside what was done; for a move, where to is said with it, and this is empty.</summary>
+    public string Folder { get; } = info.Direction is TransferDirection.MoveOnDrive or TransferDirection.MoveHere || string.IsNullOrEmpty(info.Folder) ? string.Empty : info.Folder;
 
     public string Icon { get; } = info.Direction switch
     {
@@ -24,6 +25,7 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info) : Observabl
         TransferDirection.Upload => "UploadIcon",
         TransferDirection.Download => "DownloadIcon",
         TransferDirection.RemoveFromDrive or TransferDirection.RemoveHere => "TrashIcon",
+        TransferDirection.MoveOnDrive or TransferDirection.MoveHere => "FolderIcon",
         _ => "SyncIcon",
     };
 
@@ -36,15 +38,44 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info) : Observabl
         (_, ActivityStatus.Cancelled) => "Cancelled",
         (TransferDirection.Upload, ActivityStatus.Done) => "Uploaded",
         (TransferDirection.Download, ActivityStatus.Done) => "Downloaded",
-        (TransferDirection.RemoveFromDrive, ActivityStatus.Done) => "Moved to the Drive's trash",
-        (TransferDirection.RemoveHere, ActivityStatus.Done) => "Moved to the Trash",
+        (TransferDirection.RemoveFromDrive, ActivityStatus.Done) => "Moved to the Drive's trash, as it was removed here",
+        (TransferDirection.RemoveHere, ActivityStatus.Done) => "Moved to the Trash here: it is gone from this folder on the Drive",
+        (TransferDirection.MoveOnDrive or TransferDirection.MoveHere, ActivityStatus.Done) => Moved(info, done: true),
         (_, ActivityStatus.Done) => "Done",
         (TransferDirection.Upload, _) => "Uploading",
         (TransferDirection.Download, _) => "Downloading",
         (TransferDirection.RemoveFromDrive, _) => "Moving to the Drive's trash",
         (TransferDirection.RemoveHere, _) => "Moving to the Trash",
+        (TransferDirection.MoveOnDrive or TransferDirection.MoveHere, _) => Moved(info, done: false),
         _ => "Working",
     };
+
+    /// <summary>
+    /// A move or a rename, said with where from and where to: "Moved here, as on the Drive: from “Documents” to
+    /// “Archive”". (A move was "Done" beside its new folder, and what had happened was not clear.)
+    /// </summary>
+    internal static string Moved(ActivityInfo info, bool done)
+    {
+        var where = info.Direction == TransferDirection.MoveOnDrive ? "on the Drive, as here" : "here, as on the Drive";
+        var renamed = info.OldName is { Length: > 0 } oldName && oldName != info.Name;
+        var moved = info.OldFolder is { } oldFolder && oldFolder != info.Folder;
+        var what = (moved, renamed) switch
+        {
+            (true, true) => done ? "Moved and renamed" : "Moving and renaming",
+            (false, true) => done ? "Renamed" : "Renaming",
+            _ => done ? "Moved" : "Moving",
+        };
+
+        return (moved, renamed) switch
+        {
+            (true, true) => $"{what} {where}: from “{FolderName(info.OldFolder)}/{info.OldName}” to “{FolderName(info.Folder)}”",
+            (false, true) => $"{what} {where}: from “{info.OldName}”",
+            (true, false) => $"{what} {where}: from “{FolderName(info.OldFolder)}” to “{FolderName(info.Folder)}”",
+            _ => $"{what} {where}",
+        };
+
+        static string FolderName(string? folder) => string.IsNullOrEmpty(folder) ? "the folder's top" : folder;
+    }
 
     /// <summary>How long ago, in words: brought up to date with <see cref="RefreshWhen"/>, as the line itself stays.</summary>
     [ObservableProperty]

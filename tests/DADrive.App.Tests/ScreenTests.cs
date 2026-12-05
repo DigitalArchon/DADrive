@@ -346,6 +346,27 @@ public sealed class ScreenTests
     });
 
     /// <summary>
+    /// The owner, 2026-12-05: a folder moved into another showed "Done" beside its new folder, and what had happened was
+    /// not clear. A move or rename says what it was, on which side, from where and to where; a removal says why.
+    /// </summary>
+    [Fact]
+    public void The_history_says_what_a_move_rename_or_removal_was()
+    {
+        string What(TransferDirection direction, string name, string folder, string? oldName = null, string? oldFolder = null) =>
+            new ActivityItemViewModel(new ActivityInfo(1, name, folder, direction, ActivityStatus.Done, 1, null, null, DateTime.UtcNow, OldName: oldName, OldFolder: oldFolder)).What;
+
+        Assert.Equal("Moved here, as on the Drive: from “Documents” to “Archive/2024”", What(TransferDirection.MoveHere, "Photos", "Archive/2024", "Photos", "Documents"));
+        Assert.Equal("Moved on the Drive, as here: from “the folder's top” to “Archive”", What(TransferDirection.MoveOnDrive, "a.txt", "Archive", "a.txt", ""));
+        Assert.Equal("Renamed on the Drive, as here: from “old.txt”", What(TransferDirection.MoveOnDrive, "new.txt", "Work", "old.txt", "Work"));
+        Assert.Equal("Moved and renamed here, as on the Drive: from “Work/old.txt” to “Archive”", What(TransferDirection.MoveHere, "new.txt", "Archive", "old.txt", "Work"));
+        Assert.Equal("Moved to the Trash here: it is gone from this folder on the Drive", What(TransferDirection.RemoveHere, "a.txt", "Work"));
+        Assert.Equal("Moved to the Drive's trash, as it was removed here", What(TransferDirection.RemoveFromDrive, "a.txt", "Work"));
+
+        // The move says where to itself: the folder beside it is not shown as well.
+        Assert.Equal(string.Empty, new ActivityItemViewModel(new ActivityInfo(1, "Photos", "Archive", TransferDirection.MoveHere, ActivityStatus.Done, 1, null, null, DateTime.UtcNow, OldName: "Photos", OldFolder: "")).Folder);
+    }
+
+    /// <summary>
     /// Seen on a real account: "syncing" for minutes with nothing in Recent Activity. A folder that is only looking for
     /// changes, with nothing found to sync and nothing on its way, says so, apart from syncing.
     /// </summary>

@@ -45,6 +45,12 @@ public enum TransferDirection
     RemoveFromDrive,
     RemoveHere,
     Other,
+
+    /// <summary>Moved or renamed on the Drive, as it was here.</summary>
+    MoveOnDrive,
+
+    /// <summary>Moved or renamed here, as it was on the Drive.</summary>
+    MoveHere,
 }
 
 public enum ActivityStatus
@@ -137,7 +143,9 @@ public sealed record ActivityInfo(
     long? Size,
     string? Error,
     DateTime UpdatedUtc,
-    bool IsFolder = false);
+    bool IsFolder = false,
+    string? OldName = null,
+    string? OldFolder = null);
 
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc);
 

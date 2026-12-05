@@ -809,6 +809,17 @@ public sealed class ProtonDriveTests : IDisposable
         await service.MoveDriveItemAsync(report, remote, Ct, isFolder: false);
         await _drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "report.txt")) && !File.Exists(Path.Combine(local, "Sub", "report.txt")), "moved here too");
 
+        // And the history says what happened, from where to where (it said "Done" beside the new folder).
+        await _drive.WaitUntilAsync(() => service.GetState().Activity.Any(a => a.Name == "report.txt" && a.Direction == TransferDirection.MoveHere && a.Status == ActivityStatus.Done), "the move in the history");
+        var line = service.GetState().Activity.First(a => a.Name == "report.txt" && a.Direction == TransferDirection.MoveHere);
+        Assert.Equal(("Sub", "report.txt", ""), (line.OldFolder, line.OldName, line.Folder));
+
+        // A move made here, too: said as made on the Drive.
+        File.Move(Path.Combine(local, "report.txt"), Path.Combine(local, "Sub", "report.txt"));
+        await _drive.WaitUntilAsync(() => service.GetState().Activity.Any(a => a.Name == "report.txt" && a.Direction == TransferDirection.MoveOnDrive && a.Status == ActivityStatus.Done), "the move here in the history");
+        line = service.GetState().Activity.First(a => a.Name == "report.txt" && a.Direction == TransferDirection.MoveOnDrive);
+        Assert.Equal(("", "Sub"), (line.OldFolder, line.Folder));
+
         // From outside into it: allowed, and it comes down.
         var source = _drive.Folder.Combine("from outside.txt");
         await File.WriteAllTextAsync(source, "outside", Ct);

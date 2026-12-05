@@ -1417,6 +1417,7 @@ to anyone.
   20. uploading nothing onto a Proton Doc or Sheet: its placeholder file stays a placeholder;
   21. saying, for the items of one folder, which are synced, for the marks a file manager
       shows (read from the engine's own records; nothing the engine does is changed);
+  22. saying, for a move or a rename, where the item was, for the history;
   and three to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full; refusing a downloaded block larger than any block can be, before it
   fills the memory. One to its cryptography library binds the signature details (their
