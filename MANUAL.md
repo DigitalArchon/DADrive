@@ -265,9 +265,10 @@ into it; the button names the folder the items will go to ("Move to …"), so th
 you clicked is never mistaken for the one above it. **What is in a sync folder moves only
 within that sync folder:** the list starts at the sync folder's top and goes no higher.
 Moved out of it on the Drive, an item would no longer be synced, and would be removed from
-this computer (to the Trash) while it stays on the Drive. A sync folder itself is not moved
-from the Drive page. Something that is not in a sync folder can be moved anywhere, into one
-too: it then comes down to this computer.
+this computer (to the Trash) while it stays on the Drive. A sync folder itself can be moved,
+but not into another sync folder (an encrypted one only to the top of your Drive).
+Something that is not in a sync folder can be moved anywhere, into one too: it then comes
+down to this computer.
 
 **Download…** asks where to save the selected file and under what name, offering the file's
 own. DA Drive never writes over a file that is already there: choose a name that is taken and

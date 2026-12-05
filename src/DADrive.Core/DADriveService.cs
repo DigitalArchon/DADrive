@@ -1765,7 +1765,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// An item in a sync folder is moved on the Drive page only within that sync folder (the owner, 2026-12-05). Moved
     /// out on the Drive, it is no longer synced: removed from this computer, to the Trash, and kept on the Drive. That
     /// read as a bug ("it never came down, and the original went to the Trash"), and a move never means it. A sync
-    /// folder itself is not moved from the Drive page either. Something not in a sync folder moves anywhere.
+    /// folder itself may be moved (an encrypted one back to the top of the Drive, as its card says when it was moved
+    /// away), but not into another sync folder. Something not in a sync folder moves anywhere.
     /// </summary>
     private async Task ThrowIfOutOfItsSyncFolderAsync(string id, string newParentId, CancellationToken cancellationToken)
     {
@@ -1778,11 +1779,6 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (synced.Count == 0)
         {
             return;
-        }
-
-        if (synced.TryGetValue(id, out var itself))
-        {
-            throw new ServiceException($"That Drive folder is synced with {itself} on this computer, so it is not moved from the Drive page.");
         }
 
         IReadOnlyList<string> itemAbove, destinationAbove;
@@ -1800,8 +1796,18 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         // The item comes first in its own line of folders, the folder it goes into first in the other.
-        var from = itemAbove.Skip(1).FirstOrDefault(synced.ContainsKey);
         var to = destinationAbove.FirstOrDefault(synced.ContainsKey);
+        if (synced.TryGetValue(id, out var itself))
+        {
+            if (to is not null)
+            {
+                throw new ServiceException($"That Drive folder is synced with {itself} on this computer: it is not moved into another sync folder ({synced[to]}).");
+            }
+
+            return;
+        }
+
+        var from = itemAbove.Skip(1).FirstOrDefault(synced.ContainsKey);
         if (from is not null && !string.Equals(from, to, StringComparison.Ordinal))
         {
             throw new ServiceException($"It is in a sync folder ({synced[from]}), and is moved only within that folder. Moved out of it on the Drive, it would be removed from this computer.");

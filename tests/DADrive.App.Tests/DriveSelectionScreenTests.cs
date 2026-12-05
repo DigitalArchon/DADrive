@@ -209,7 +209,7 @@ public sealed class DriveSelectionScreenTests
     /// <summary>
     /// The owner, 2026-12-05: what is in a sync folder is moved only within it. Moved out on the Drive, it was removed
     /// from this computer (to the Trash) and kept on the Drive, which read as a bug. The move panel opens at the sync
-    /// folder's top and goes no higher; a sync folder itself is not moved from here.
+    /// folder's top and goes no higher.
     /// </summary>
     [Fact]
     public Task What_is_in_a_sync_folder_is_moved_only_within_it() => Headless.RunAsync(async () =>
@@ -219,12 +219,6 @@ public sealed class DriveSelectionScreenTests
         var drive = model.Drive;
         model.SelectedPage = drive;
         await drive.ShownAsync();
-
-        // A sync folder itself: not moved.
-        drive.Selected = drive.Items.Single(i => i.Name == "Photos");
-        await drive.StartMoveCommand.ExecuteAsync(null);
-        Assert.False(drive.IsMoving);
-        Assert.Equal(DriveViewModel.SyncFolderNotMovedText, model.Message);
 
         // In one: the panel's top is the sync folder, and nothing above it is offered.
         await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Name == "Documents"));

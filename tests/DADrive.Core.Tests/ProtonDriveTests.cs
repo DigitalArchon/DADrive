@@ -779,7 +779,7 @@ public sealed class ProtonDriveTests : IDisposable
     /// <summary>
     /// The owner, 2026-12-05: what is in a sync folder is moved on the Drive page only within it. Moved one folder up,
     /// out of the sync folder, an item was removed from this computer (to the Trash) and kept on the Drive, which read
-    /// as a bug. Refused, as is moving a sync folder itself; what is not in one moves anywhere, into one too.
+    /// as a bug. Refused; what is not in one moves anywhere, into one too.
     /// </summary>
     [Fact]
     public async Task An_item_in_a_sync_folder_is_moved_on_the_Drive_page_only_within_it()
@@ -803,7 +803,6 @@ public sealed class ProtonDriveTests : IDisposable
         }
 
         Assert.Contains((await service.ListDriveAsync(sub, Ct)), i => i.Id == report);
-        Assert.Contains("is not moved from the Drive page", (await Assert.ThrowsAsync<ServiceException>(() => service.MoveDriveItemAsync(remote, service.DriveRoot()!, Ct, isFolder: true))).Message, StringComparison.Ordinal);
 
         // Within it: moved, and here too.
         await service.MoveDriveItemAsync(report, remote, Ct, isFolder: false);

@@ -574,8 +574,7 @@ public sealed partial class DriveViewModel : PageViewModel
         return null;
     }
 
-    /// <summary>Said when a sync folder itself is to be moved: it is not, from here.</summary>
-    internal const string SyncFolderNotMovedText = "That folder is a sync folder: it is not moved from the Drive page.";
+
 
     public string MoveHeading => Target switch
     {
@@ -979,13 +978,6 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         if (SelectedCanMove && !InTrash)
         {
-            if (Selection.Any(item => _syncFolders.Any(f => f.RemoteFolderId == item.Info.Id)))
-            {
-                Report(SyncFolderNotMovedText);
-
-                return;
-            }
-
             _targets = [.. Selection];
             Target = _targets[0];
             OnPropertyChanged(nameof(MoveHeading));
