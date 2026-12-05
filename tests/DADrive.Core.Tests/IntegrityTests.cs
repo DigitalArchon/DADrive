@@ -437,9 +437,9 @@ public sealed class IntegrityTests : IDisposable
         await service.SetFolderPausedAsync(folderId, false, Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
         Assert.NotEqual(FolderStatus.UpToDate, service.GetState().Folders.Single().Status);
 
-        // The disk answers again: the file is put back, and the folder syncs.
+        // The disk answers again: the file is put back, no longer held as damaged, and the folder syncs.
         release.Set();
-        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().Status == FolderStatus.UpToDate, "the folder syncing again");
+        await _drive.WaitUntilAsync(() => service.GetState() is { DamagedFileCount: 0 } now && now.Folders.Single().Status == FolderStatus.UpToDate, "the folder syncing again");
         Assert.Equal(_contents["Thesis.odt"], await File.ReadAllBytesAsync(thesis, Ct));
     }
 

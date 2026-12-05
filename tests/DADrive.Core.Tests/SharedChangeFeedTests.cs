@@ -188,6 +188,16 @@ public sealed class SharedChangeFeedTests : IDisposable
         var last = shared.GetEventsAsync("volume", At("last"), CancellationToken.None);
         proton.Answer("last", "last+");
         Assert.DoesNotContain((await last).Events, e => e.Link?.Id == "a");
+
+        // Nor once an answer tells of a change of it: what was put back is the item as it was, and handed on after a
+        // newer change it would take the item back.
+        shared.Recheck("volume", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "dadrive-recheck-b", Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "b" } }]);
+        var withChange = shared.GetEventsAsync("volume", At("changed"), CancellationToken.None);
+        proton.Answer("changed", "changed+", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "real", Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "b" } }]);
+        Assert.Equal(["real"], (await withChange).Events.Where(e => e.Link?.Id == "b").Select(e => e.Id));
+        var after = shared.GetEventsAsync("volume", At("after"), CancellationToken.None);
+        proton.Answer("after", "after+");
+        Assert.DoesNotContain((await after).Events, e => e.Link?.Id == "b");
     }
 
     private static DriveEventResumeToken At(string anchor) => new() { AnchorId = anchor };
@@ -273,7 +283,8 @@ public sealed class SharedChangeFeedTests : IDisposable
             return answer.Task.WaitAsync(cancellationToken);
         }
 
-        public void Answer(string anchor, string next) => _pending[anchor].SetResult(new DriveEvents(At(next)));
+        public void Answer(string anchor, string next, IReadOnlyList<Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem>? events = null) =>
+            _pending[anchor].SetResult(events is null ? new DriveEvents(At(next)) : new DriveEvents(At(next), [.. events]));
 
         public void Fail(string anchor) => _pending[anchor].SetException(new HttpRequestException("no"));
     }

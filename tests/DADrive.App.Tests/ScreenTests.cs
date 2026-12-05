@@ -596,7 +596,7 @@ public sealed class ScreenTests
         await drive.StartMoveCommand.ExecuteAsync(null);
         Assert.Equal("Move \"wg0.conf\" out of the encrypted folder, as it is, to a folder that is not encrypted:", drive.MoveHeading);
         await drive.ConfirmMoveCommand.ExecuteAsync(null);
-        Assert.Equal((Methods.MoveNotEncryptedOut, (object?)new MoveRequest("w1", "root")), service.Calls.Last(c => c.Method is Methods.MoveNotEncryptedOut or Methods.MoveDriveItem));
+        Assert.Equal((Methods.MoveNotEncryptedOut, (object?)new MoveRequest("w1", "root", false)), service.Calls.Last(c => c.Method is Methods.MoveNotEncryptedOut or Methods.MoveDriveItem));
         drive.Selected = drive.Items.Single(i => i.Name == "wg0.conf");
         drive.StartTrashCommand.Execute(null);
         Assert.Contains("It was never synced, so nothing changes on your computers.", drive.TrashQuestion, StringComparison.Ordinal);

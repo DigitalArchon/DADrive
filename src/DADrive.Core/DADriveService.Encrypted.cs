@@ -1794,6 +1794,27 @@ public sealed partial class DADriveService
             case null:
                 throw new ServiceException("Whether this folder is an encrypted folder could not be asked of the Drive just now, so it was not moved. Try again in a moment.");
             case true:
+                // Known from now on as what it is, as a listing of the Drive's top would have found it.
+                BrowsingEncryptedFolders? browsing;
+                lock (_lock)
+                {
+                    browsing = _browsing;
+                }
+
+                if (browsing is not null)
+                {
+                    try
+                    {
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        limit.CancelAfter(EncryptedAskLimit);
+                        await browsing.OfChildrenAsync(id, toChange: false, limit.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        // Asked again at the next listing.
+                    }
+                }
+
                 throw new ServiceException("An encrypted folder stays at the top of your Drive: below another folder it would not be synced by any of your computers.");
         }
     }

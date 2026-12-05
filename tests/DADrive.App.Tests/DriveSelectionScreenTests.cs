@@ -184,7 +184,7 @@ public sealed class DriveSelectionScreenTests
         await drive.MovePicker.OpenCommand.ExecuteAsync(drive.MovePicker.Folders.First(f => f.Name == "Documents"));
         Assert.Equal("Move to \"Documents\"", drive.MoveHereText);
         await drive.ConfirmMoveCommand.ExecuteAsync(null);
-        Assert.Equal([new MoveRequest("f1", "docs"), new MoveRequest("f3", "docs")], Sent(service, Methods.MoveDriveItem));
+        Assert.Equal([new MoveRequest("f1", "docs", false), new MoveRequest("f3", "docs", false)], Sent(service, Methods.MoveDriveItem));
         Assert.Equal("2 items moved to \"Documents\".", model.Message);
 
         // Downloaded: each under its own name into the folder chosen, a file as a file and a folder with all that is in it.
@@ -230,7 +230,7 @@ public sealed class DriveSelectionScreenTests
         Headless.Screenshot(window, "10l-drive-move-folder-clicked");
         service.Calls.Clear();
         await drive.ConfirmMoveCommand.ExecuteAsync(null);
-        Assert.Equal([new MoveRequest("f3", "photos")], Sent(service, Methods.MoveDriveItem));
+        Assert.Equal([new MoveRequest("f3", "photos", false)], Sent(service, Methods.MoveDriveItem));
 
         // Opened again for another item: nothing of the last move is shown or chosen, also while the top of the Drive
         // has not answered yet, and if it never does.

@@ -227,7 +227,9 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
     /// <summary>
     /// How long, and into how many answers, an item to read again goes. Sync folders at different places in the feed
     /// each ask for their own answer: the items went into the first only, and reached one engine (third review, R6). Each
-    /// engine asks every 90 seconds; an item read again twice by one is read twice, which is no harm.
+    /// engine asks every 90 seconds; an item read again twice by one is read twice, which is no harm. An item stops
+    /// going as soon as an answer tells of a change of it: what was put back is the item as it was then, and handed on
+    /// after a newer change it would take the item back (a folder removed since came back).
     /// </summary>
     internal static readonly TimeSpan RecheckFor = TimeSpan.FromMinutes(3);
 
@@ -275,7 +277,10 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             if (_rechecks.TryGetValue(volumeId, out var kept))
             {
                 var now = Stopwatch.GetTimestamp();
-                kept.RemoveAll(k => k.Given >= RecheckAnswers || Stopwatch.GetElapsedTime(k.Since, now) > RecheckFor);
+                var changed = events.Events.Select(e => e.Link?.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                kept.RemoveAll(k => k.Given >= RecheckAnswers
+                    || Stopwatch.GetElapsedTime(k.Since, now) > RecheckFor
+                    || (k.Item.Link?.Id is { } id && changed.Contains(id)));
                 for (var i = 0; i < kept.Count; i++)
                 {
                     pending.Add(kept[i].Item);

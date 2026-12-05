@@ -227,9 +227,12 @@ public sealed class ChangeRecordsHeldSyncTests : ChangeRecordsSyncBase
         Assert.Null(before.TrashTime);
         Assert.Equal(1, a.GetState().Records!.HeldChangeCount);
 
-        // Answered: the removal goes through.
+        // Answered, the newer version is the file's, seen: what the engine then does is its own rule for a file
+        // removed on one side and changed on the other. The removal may go through (to the Drive's trash), or the
+        // newer version come back here; which one comes first is the engine's timing. Either way, nothing is held.
         Assert.Equal(1, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
-        await A.WaitUntilAsync(() => Server.Find(before.Id)!.TrashTime is not null, "removed from the Drive once answered");
+        await A.WaitUntilAsync(() => File.Exists(Path.Combine(local, "before.txt")) || Server.Find(before.Id)!.TrashTime is not null, "the answer acted on");
+        Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
     }
 }
 

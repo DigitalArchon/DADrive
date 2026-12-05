@@ -732,10 +732,12 @@ public sealed class ProtonDriveTests : IDisposable
             await using var service = await _drive.StartServiceAsync();
             var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
             await service.AddFolderAsync(local, remote, "Sync", Ct);
+            // The whole tree up first: what is made here is then the one thing the engine was never told of.
             await _drive.WaitUntilAsync(
                 async () => service.GetState().Folders.Single().Problem?.Contains("limit on watched folders", StringComparison.Ordinal) == true
-                    && (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "Projects"),
+                    && await OnDriveAsync(service, remote, "Projects", "a", "b", "old.txt"),
                 () => $"the folder synced, and watching it failed ({service.GetState().Folders.Single()})");
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single().ItemsLeft is null, "nothing left to sync");
             var projects = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Projects");
 
             var made = Path.Combine(local, "Projects", "a", "b", "new.odt");
@@ -746,6 +748,7 @@ public sealed class ProtonDriveTests : IDisposable
             await _drive.WaitUntilAsync(
                 () => service.GetState().Folders.Single().NotSynced?.Contains("not being noticed", StringComparison.Ordinal) == true,
                 () => $"the removal refused and said (not synced: {service.GetState().Folders.Single().NotSynced})");
+            Assert.True(File.Exists(made), $"still here; here now: {string.Join(", ", Directory.GetFileSystemEntries(local, "*", SearchOption.AllDirectories).Select(e => Path.GetRelativePath(local, e)))}; in the Trash: {(Directory.Exists(_drive.TrashPath) ? string.Join(", ", Directory.GetFileSystemEntries(_drive.TrashPath, "*", SearchOption.AllDirectories).Select(e => Path.GetRelativePath(_drive.TrashPath, e))) : "nothing")}");
             Assert.Equal("never seen by the engine", await File.ReadAllTextAsync(made, Ct));
             Assert.False(Directory.Exists(Path.Combine(_drive.TrashPath, "files", "Projects")));
         }
@@ -754,6 +757,23 @@ public sealed class ProtonDriveTests : IDisposable
             DADrive.Sync.Linux.FileSystem.Watcher.DirectoryTreeWatcher.FailAfterScan = null;
             DADrive.Sync.Linux.FileSystem.LinuxEventLogClient.RetryDelays = delays;
         }
+    }
+
+    /// <summary>Whether the item at this path below a Drive folder is there.</summary>
+    private static async Task<bool> OnDriveAsync(DADriveService service, string folderId, params string[] names)
+    {
+        var current = folderId;
+        foreach (var name in names)
+        {
+            if ((await service.ListDriveAsync(current, Ct)).SingleOrDefault(i => i.Name == name) is not { } item)
+            {
+                return false;
+            }
+
+            current = item.Id;
+        }
+
+        return true;
     }
 
     [Fact]

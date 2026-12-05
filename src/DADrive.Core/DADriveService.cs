@@ -4611,7 +4611,16 @@ public sealed partial class DADriveService : IAsyncDisposable
                     {
                         letGo = true;
                         downloadLetGo = true;
-                        LetGoOfRestore(folder.Id, restoring, download);
+                        LetGoOfRestore(folder.Id, restoring, download, () =>
+                        {
+                            // Put in place after all: the file is no longer the damaged one.
+                            lock (_lock)
+                            {
+                                _damaged.Remove((folder.Id, finding.FileId));
+                            }
+
+                            _safety?.Changed();
+                        });
 
                         throw new ServiceException("This computer's disk did not finish putting the file back in time, so DA Drive stopped waiting for it. Look at the file once the disk answers again; syncing this folder starts again once it has.");
                     }
@@ -4671,7 +4680,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// A restore whose write did not end in time: its folder's engine is not started until it has (it would see the
     /// file half done), and is started then, if the folder is wanted. Its download is deleted once it is no longer read.
     /// </summary>
-    private void LetGoOfRestore(int folderId, Task restoring, string download)
+    /// <param name="restored">Called once the write has ended well.</param>
+    private void LetGoOfRestore(int folderId, Task restoring, string download, Action restored)
     {
         _logger.LogWarning("Putting a restored file in place did not end in time; it is let go of, and its folder waits for it");
         lock (_lock)
@@ -4683,6 +4693,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             async done =>
             {
                 _ = done.Exception;
+                if (done.IsCompletedSuccessfully)
+                {
+                    restored();
+                }
+
                 DeleteRestoreDownload(download);
                 try
                 {
