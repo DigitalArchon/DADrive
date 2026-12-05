@@ -581,7 +581,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         if (await TryAsync(() => Service.CallAsync(Methods.WipeJournal)))
         {
             IsConfirmingWipe = false;
-            Report("The change journal's history has been deleted.");
+            Report("The Drive history kept on this computer has been deleted.");
         }
     }
 

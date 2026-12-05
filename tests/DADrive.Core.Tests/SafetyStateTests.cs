@@ -399,7 +399,7 @@ public sealed class SafetyStateTests : IDisposable
 
         await using (var service = await _drive.StartServiceAsync(signIn: false))
         {
-            Assert.Contains("The change journal could not be opened", service.GetState().Problem, StringComparison.Ordinal);
+            Assert.Contains("The Drive history could not be opened", service.GetState().Problem, StringComparison.Ordinal);
 
             var remote = await service.CreateDriveFolderAsync(service.DriveRoot(), "Sync", Ct);
             var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
@@ -409,7 +409,7 @@ public sealed class SafetyStateTests : IDisposable
 
             // Wiped, it starts afresh, and the notice goes.
             await service.WipeJournalAsync(Ct);
-            Assert.DoesNotContain("change journal", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("Drive history", service.GetState().Problem ?? string.Empty, StringComparison.Ordinal);
         }
     }
 

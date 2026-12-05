@@ -5159,7 +5159,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("The change journal could not be opened ({ExceptionType}); it is off for now", ex.GetType().Name);
-            _journalNotice = "The change journal could not be opened (its key or files are damaged), so it is not recording. Wipe it in Settings to start it afresh.";
+            _journalNotice = "The Drive history could not be opened (its key or files are damaged), so it is not recording. Wipe it in Settings to start it afresh.";
         }
     }
 

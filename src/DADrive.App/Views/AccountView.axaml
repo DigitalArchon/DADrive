@@ -105,8 +105,9 @@
     <Border Classes="card">
       <StackPanel Spacing="10">
         <TextBlock Classes="h2" Text="Change records" />
+        <TextBlock Classes="wrap" FontWeight="SemiBold" Text="For safety now: no change in your sync folders that none of your computers made goes through unseen." />
         <TextBlock Classes="desc"
-                   Text="Each of your computers running DA Drive records the changes it makes on your Drive, locked with your DA Drive code. A change in a sync folder that none of them made (on the web, on your phone, in another app, or by the server itself) is then held here until you look at it, and your copy stays as it was. Proton never sees the code, so even a server that has your password cannot make a change look like one of yours." />
+                   Text="Each of your computers running DA Drive records the changes it makes on your Drive, locked with your DA Drive code. A change in a sync folder that none of them made (on the web, on your phone, in another app, or by the server itself) is then held here until you look at it, and your copy stays as it was. Proton never sees the code, so even a server that has your password cannot make a change look like one of yours. Not the same as the Drive history (Settings), which keeps how your Drive looked on earlier days, on this computer only, for going back." />
         <TextBlock Classes="wrap" Text="{Binding RecordsStatus}" />
         <TextBlock Classes="wrap small error" Text="{Binding RecordsProblem}" IsVisible="{Binding RecordsProblem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         <TextBlock Classes="wrap small muted" IsVisible="{Binding RecordsNeedCode}"

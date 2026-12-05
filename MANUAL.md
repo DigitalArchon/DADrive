@@ -119,7 +119,7 @@ them is [change records](#change-records).
 **Signing out** ends the session at Proton and removes what DA Drive stored of the account's
 secrets and history: the session and keys, your DA Drive code and the keys of your encrypted
 folders, the client ID Proton sees on uploads (so that another account signed in later is not
-linked to this one), the change journal and its key, any download for a restore, the detailed
+linked to this one), the Drive history and its key, any download for a restore, the detailed
 log, and files set aside as damaged. Your sync folders stay set up, with DA Drive's record of
 what is synced in them and what was held for your answer, and go on when you sign in to the
 same account again; the app says meanwhile that nothing is being synced. Tick "Also take my
@@ -536,7 +536,7 @@ running DA Drive and gives up after a few seconds.
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
   100 files within 10 minutes). Ten times that number within a day is asked about too, however
   spread out. A very high number turns this protection off in practice.
-- **Change journal** (off by default): see [the change journal](#the-change-journal).
+- **Drive history** (off by default): see [the Drive history](#the-drive-history).
 - **Detailed log** (off by default): see [Logs](#logs).
 
 ## Keeping your files safe
@@ -613,11 +613,13 @@ device that dates signatures by its own clock, unlike Proton's, and has it more 
 slow, makes its changes look older than what came before them: they are held, shown, and not
 lost, and the next change from a device with the right time goes through.
 
-### The change journal
+### The Drive history
 
 Proton keeps old versions of each file, but not of the Drive as a whole: after a mistake or
 an attack that touched many files, there is no "put everything back as it was on Monday".
-The change journal is the groundwork for that. When it is on, it records which version of
+The Drive history (called the change journal before) is the groundwork for that, and is not
+the same as change records on the Account page, which check each change as it comes, across
+your computers. When it is on, it records which version of
 each item was where, from moment to moment, for 90 days (adjustable). The record holds the
 names of your files and folders and when they changed, which is private in itself, so it is
 encrypted, stays on your computer and is off unless you turn it on. History older than the
@@ -1334,7 +1336,7 @@ Only the requests the work needs, to Proton, over HTTPS:
 
 - **The vault** (`~/.local/share/dadrive/vault`): the session, the key password, the account
   (its ID, name and Drive), the client ID Proton sees on uploads, when each Drive item was last
-  seen signed, the record of your sync folders' content, the change journal's key, your DA
+  seen signed, the record of your sync folders' content, the Drive history's key, your DA
   Drive code, the change records (what each of your computers recorded, and the changes held),
   and each encrypted folder's key with its header, each in
   a file encrypted with AES-256-GCM. The key is in your desktop keyring. There is no fallback to
@@ -1349,7 +1351,7 @@ Only the requests the work needs, to Proton, over HTTPS:
 - **The sync engine's own database** for each sync folder
   (`~/.local/share/dadrive/engine`): the folder's tree, file names included, readable only by
   your user account. It is not encrypted, as the synced files themselves are not.
-- **The change journal**, if you turn it on: encrypted, on this computer only.
+- **The Drive history**, if you turn it on: encrypted, on this computer only.
 - **DA Drive's icon** (`~/.local/share/dadrive/dadrive.png`), written when you turn on starting
   at login, opening Proton Docs and Sheets, or the Nemo or Dolphin menu, which all show it by
   this file.
