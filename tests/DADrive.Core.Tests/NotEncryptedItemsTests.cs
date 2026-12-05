@@ -227,6 +227,42 @@ public sealed class NotEncryptedItemsTests : EncryptedFolderSyncBase
         Assert.Empty(Directory.Exists(A.Paths.RestoreDirectory) ? Directory.GetFiles(A.Paths.RestoreDirectory, "*", SearchOption.AllDirectories) : []);
     }
 
+    /// <summary>
+    /// Third review, E7: once all that was counted in a folder was taken in, the folder went to the Drive's trash,
+    /// with anything put into it while it was being taken in, unsaid. It now goes only if it is empty.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task What_is_put_into_a_folder_while_it_is_taken_in_stays_with_it()
+    {
+        var (a, _, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
+        await using var _a = a;
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var album = await web.Browser.CreateFolderAsync(folder.RemoteFolderId, "Album from the web", Ct);
+        await UploadOnTheWebAsync(web, "one.txt", album, "one, in the clear");
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Any(i => i.NotEncrypted), "on the Drive page");
+        var shown = await a.SurveyNotEncryptedAsync(album, Ct);
+
+        // While the one file counted, taken in, goes to the Drive's trash in plain, another is put into the folder on
+        // the web.
+        var release = new TaskCompletionSource();
+        var held = 0;
+        A.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.EndsWith("/trash_multiple", StringComparison.Ordinal) && Interlocked.Exchange(ref held, 1) == 0
+            ? release.Task
+            : null;
+        var taking = a.StartEncryptIntoFolder(album, "Album from the web", shown);
+        await A.WaitUntilAsync(() => Volatile.Read(ref held) == 1, "the file taken in");
+        await UploadOnTheWebAsync(web, "late.txt", album, "late, in the clear");
+        release.SetResult();
+
+        var ended = await EndedAsync(A, a, taking);
+        Assert.Equal(ActivityStatus.Failed, ended.Status);
+        Assert.Contains("1 are left where they were", ended.Error, StringComparison.Ordinal);
+        Assert.Equal(["late.txt"], (await web.Browser.ListAsync(album, Ct)).Select(i => i.Name));
+        Assert.Contains(await web.Browser.ListAsync(folder.RemoteFolderId, Ct), i => i.Id == album);
+    }
+
     [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task One_of_the_users_own_names_with_something_else_under_it_is_said_as_that_and_never_taken_into_the_folder()

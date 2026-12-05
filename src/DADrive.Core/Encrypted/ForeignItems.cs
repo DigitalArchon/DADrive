@@ -573,10 +573,19 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
 
         if (left == 0)
         {
-            // Everything in it is in the folder now: the one that is not encrypted, empty, goes to the Drive's trash.
+            // Everything surveyed in it is in the folder now: the one that is not encrypted, empty, goes to the Drive's
+            // trash. Only if it is empty still: what was put into it since the survey went to the trash with it, unsaid
+            // (third review, E7). Then it stays, and is said to be left.
             try
             {
-                await drive.DeleteAsync(surveyed.OnDrive, cancellationToken).ConfigureAwait(false);
+                if (surveyed.OnDrive.Id is not { Length: > 0 } emptiedId || (await browser.ListAsync(emptiedId, cancellationToken).ConfigureAwait(false)).Count > 0)
+                {
+                    left++;
+                }
+                else
+                {
+                    await drive.DeleteAsync(surveyed.OnDrive, cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
