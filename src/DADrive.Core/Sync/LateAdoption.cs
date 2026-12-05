@@ -65,6 +65,9 @@ internal sealed class LateAdoption : IDisposable
     private readonly string _remoteRootId;
     private readonly string _localRoot;
     private readonly Func<long, long, DateTime, bool> _known;
+
+    /// <summary>Whether a file here was ever seen whole by DA Drive (it has a content record), as it is now or not.</summary>
+    private readonly Func<long, bool> _seenBefore;
     private readonly IContentWitness? _witness;
     private readonly ILogger _logger;
     private readonly bool _byContent;
@@ -203,8 +206,9 @@ internal sealed class LateAdoption : IDisposable
     /// CommitNotes): the file here and the Drive's of such an upload, when they are the same, are given one content
     /// version, the engine's own for the file here replaced (patch 0024). Otherwise the engine kept both.
     /// </param>
-    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false, IReadOnlySet<(string LinkId, string RevisionId)>? unrecorded = null)
+    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false, IReadOnlySet<(string LinkId, string RevisionId)>? unrecorded = null, Func<long, bool>? seenBefore = null)
     {
+        _seenBefore = seenBefore ?? (_ => false);
         _byContent = byContent;
         _unrecorded = unrecorded ?? new HashSet<(string, string)>();
         _drive = drive;
@@ -998,6 +1002,19 @@ internal sealed class LateAdoption : IDisposable
 
             if (Held(id) is not { } held)
             {
+                // A file never seen before, first told of as changed: one found in a folder that came in with it (copied
+                // in as a tree, made as the folder was), which the watcher reports only as it is written on. Judged as
+                // a new file is, or the engine took it in as one of its own (live, 2026-12-05: a copy into a folder the
+                // copy made, kept twice).
+                if (entry.ChangeType == EventLogChangeType.Changed && isFile && entry.Path is { Length: > 0 } changedPath && entry.Size is { } changedSize
+                    && !_owner._seenBefore(id) && !WasRecentlyGone(changedPath, now)
+                    && await _owner.MayBeTheDrivesAsync(changedPath, id, changedSize, entry.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false))
+                {
+                    Keep(id, entry, now, now);
+
+                    return [];
+                }
+
                 return [entry];
             }
 

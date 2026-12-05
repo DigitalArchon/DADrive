@@ -418,7 +418,8 @@ public sealed class FolderSync : IAsyncDisposable
                 _contentWitness,
                 _logger,
                 byContent: Encrypted is not null,
-                unrecorded: _backend.UnrecordedUploads);
+                unrecorded: _backend.UnrecordedUploads,
+                seenBefore: id => records is not null && records.TryGet(id, out _));
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
             localFiles = late.OverHere(localFiles);
             localEvents = late.OverHere(localEvents);
