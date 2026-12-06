@@ -160,6 +160,67 @@ public sealed class DriveSelectionScreenTests
     });
 
     [Fact]
+    public Task An_item_is_shared_with_people_from_its_share_box_and_what_others_share_is_read_from_Shared_with_me() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Invitations.Add(new InvitationInfo("invitation-1", "friend@proton.me", "Holiday 2026", true, false, FakeService.Now, Verified: true));
+        service.Invitations.Add(new InvitationInfo("invitation-2", "friend@proton.me", "invoice.pdf", false, false, FakeService.Now, Verified: false));
+        service.SharedWithMe.Add(new DriveItemInfo("friends-volume~report", string.Empty, "Report.odt", false, 4_000, FakeService.Now));
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        Headless.Settle();
+
+        // People, in the share box: invited by address, as an editor, and taken off again.
+        drive.Selected = drive.Items.Single(i => i.Name == "notes.md");
+        await drive.StartShareCommand.ExecuteAsync(null);
+        drive.InviteEmail = "colleague@proton.me";
+        drive.InviteRole = 1;
+        await drive.InviteCommand.ExecuteAsync(null);
+        Assert.Equal(new ShareWithRequest(drive.Selected!.Info.Id, "colleague@proton.me", true), Sent(service, Methods.ShareWith).Single());
+        Assert.Equal([("colleague@proton.me", "Can edit, invited")], drive.People.Select(p => (p.Email, p.What)));
+        Assert.Equal(string.Empty, drive.InviteEmail);
+        Headless.Settle();
+        Headless.Screenshot(window, "10o-drive-share-people");
+        await drive.RemovePersonCommand.ExecuteAsync(drive.People[0]);
+        Assert.Empty(drive.People);
+        drive.CancelModeCommand.Execute(null);
+
+        // Shared with me: the invitations above what others share; nothing there but reading and downloading.
+        await drive.ShowSharedCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.True(drive.InSharedTop);
+        Assert.False(drive.InOwnFolder);
+        Assert.Equal(["Report.odt"], drive.Items.Select(i => i.Name));
+        Assert.Equal(2, drive.Invitations.Count);
+        Assert.False(drive.Invitations[0].HasWarning);
+        Assert.True(drive.Invitations[1].HasWarning);
+        Headless.Screenshot(window, "10p-drive-shared-with-me");
+
+        await drive.AcceptInvitationCommand.ExecuteAsync(drive.Invitations[0]);
+        Assert.Equal([new RemoteIdRequest("invitation-1")], Sent(service, Methods.AcceptInvitation));
+        Assert.Equal(["Holiday 2026", "Report.odt"], drive.Items.Select(i => i.Name));
+        await drive.DeclineInvitationCommand.ExecuteAsync(drive.Invitations.Single());
+        Assert.Empty(drive.Invitations);
+
+        // Removed from Shared with me, asked first.
+        drive.Selected = drive.Items.Single(i => i.Name == "Report.odt");
+        Assert.True(drive.CanLeaveShared);
+        drive.AskToLeaveCommand.Execute(null);
+        Assert.True(drive.IsConfirmingLeave);
+        await drive.LeaveSharedCommand.ExecuteAsync(null);
+        Assert.Equal([new RemoteIdRequest("friends-volume~report")], Sent(service, Methods.LeaveShared));
+        Assert.Equal(["Holiday 2026"], drive.Items.Select(i => i.Name));
+
+        // Back to My files, where the page was.
+        await drive.ShowMyFilesCommand.ExecuteAsync(null);
+        Assert.True(drive.InOwnFolder);
+        Assert.Equal("My files", drive.Path.Single().Name);
+        Assert.Contains(drive.Items, i => i.Name == "notes.md");
+    });
+
+    [Fact]
     public Task Several_items_are_selected_in_the_list_and_what_is_for_one_item_only_is_not_offered_for_them() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

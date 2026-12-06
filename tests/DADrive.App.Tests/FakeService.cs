@@ -137,6 +137,10 @@ internal sealed class FakeService : IServiceClient
             Methods.EncryptIntoFolder => 41,
             Methods.ResumeTransfer => 9,
             Methods.GetDriveLink => Links.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
+            Methods.ListPeople => People.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? [],
+            Methods.ShareWith => Invite((ShareWithRequest)parameters!),
+            Methods.ListInvitations => Invitations,
+            Methods.ListSharedWithMe => SharedWithMe,
             Methods.CreateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = new DriveLinkInfo($"https://drive.proton.me/urls/TOKEN{Links.Count + 1}#abcdefGHIJ12", Now, ((DriveLinkRequest)parameters).ExpiresUtc, ((DriveLinkRequest)parameters).Password is not null),
             Methods.UpdateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = Links[((DriveLinkRequest)parameters).Id] with { ExpiresUtc = ((DriveLinkRequest)parameters).ExpiresUtc, HasPassword = ((DriveLinkRequest)parameters).Password is not null },
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
@@ -172,6 +176,27 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>The public link of each item that has one, by its ID.</summary>
     public Dictionary<string, DriveLinkInfo> Links { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Whom each item is shared with, by its ID.</summary>
+    public Dictionary<string, List<DrivePersonInfo>> People { get; } = new(StringComparer.Ordinal);
+
+    public List<InvitationInfo> Invitations { get; } = [];
+
+    /// <summary>What others share with the user, at the top of "Shared with me".</summary>
+    public List<DriveItemInfo> SharedWithMe { get; } = [];
+
+    private DrivePersonInfo Invite(ShareWithRequest request)
+    {
+        var person = new DrivePersonInfo($"invitation-{People.Sum(p => p.Value.Count) + 1}", request.Email, request.Editor, true, Now);
+        if (!People.TryGetValue(request.Id, out var people))
+        {
+            People[request.Id] = people = [];
+        }
+
+        people.Add(person);
+
+        return person;
+    }
 
     /// <summary>Where each Proton Doc or Sheet opens, by item; an item not here is refused as not being one.</summary>
     public Dictionary<string, string> DocumentAddresses { get; } = [];
@@ -267,6 +292,26 @@ internal sealed class FakeService : IServiceClient
         if (method is Methods.RemoveDriveLink or Methods.StopSharing && id is not null)
         {
             Links.Remove(id);
+        }
+
+        if (method is Methods.AcceptInvitation or Methods.DeclineInvitation && id is not null)
+        {
+            var answered = Invitations.Single(i => i.Id == id);
+            Invitations.Remove(answered);
+            if (method == Methods.AcceptInvitation)
+            {
+                SharedWithMe.Add(new DriveItemInfo($"friends-volume~{answered.Id}", string.Empty, answered.Name, answered.IsFolder, null, Now));
+            }
+        }
+
+        if (method == Methods.LeaveShared && id is not null)
+        {
+            SharedWithMe.RemoveAll(i => i.Id == id);
+        }
+
+        if (parameters is PersonRequest person)
+        {
+            People.GetValueOrDefault(person.Id)?.RemoveAll(p => p.Id == person.PersonId);
         }
 
         return id is not null && Refusals.TryGetValue((method, id), out var refusal)

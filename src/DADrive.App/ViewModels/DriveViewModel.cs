@@ -247,6 +247,29 @@ public sealed partial class TransferItemViewModel : ObservableObject
     }
 }
 
+/// <summary>Someone an item is shared with, or invited to it, as the share box lists them.</summary>
+public sealed class PersonItemViewModel(DrivePersonInfo info)
+{
+    public DrivePersonInfo Info { get; } = info;
+
+    public string Email => Info.Email;
+
+    public string What => (Info.Editor ? "Can edit" : "Can view") + (Info.Pending ? ", invited" : string.Empty);
+}
+
+/// <summary>An invitation to an item someone shares with the user.</summary>
+public sealed class InvitationItemViewModel(InvitationInfo info)
+{
+    public InvitationInfo Info { get; } = info;
+
+    public string Text => $"{Info.From} shares {(Info.IsFolder ? "the folder" : "the file")} \"{DisplayText.Safe(Info.Name)}\" with you ({(Info.Editor ? "can edit" : "can view")}).";
+
+    /// <summary>Said when its signature is not that of whom it says it is from: it may not be from them.</summary>
+    public string? Warning => Info.Verified ? null : "Its signature is not that of the address it says it is from, by the keys Proton has for it: it may not be from them.";
+
+    public bool HasWarning => !Info.Verified;
+}
+
 /// <summary>
 /// Browsing the Drive without syncing it: open folders, make one, rename, move, move to the trash, upload and
 /// download files and whole folders; and the Drive's trash, where an item is put back or deleted for good.
@@ -265,6 +288,158 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker = new RemoteFolderPickerViewModel(service, report);
         MovePicker.PropertyChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
+        Path.CollectionChanged += (_, _) =>
+        {
+            foreach (var name in (string[])[nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared)])
+            {
+                OnPropertyChanged(name);
+            }
+        };
+        Invitations.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasInvitations));
+    }
+
+    // --- What others share with the user: read and downloaded only
+
+    /// <summary>What stands for "Shared with me" at the start of the path: no item of a Drive has this ID.</summary>
+    internal const string SharedRoot = "shared-with-me";
+
+    /// <summary>The page shows what others share with the user, or a folder of it: it is read and downloaded, nothing else.</summary>
+    public bool InShared => Path.Count > 0 && Path[0].Id == SharedRoot;
+
+    public bool InSharedTop => InShared && Path.Count == 1;
+
+    /// <summary>A folder of the user's own Drive is shown: everything can be done in it.</summary>
+    public bool InOwnFolder => !InTrash && !InShared;
+
+    /// <summary>Where the page was in "My files" when "Shared with me" was opened: where "My files" leads back to.</summary>
+    private List<Crumb> _ownPath = [];
+
+    /// <summary>Invitations to items others share with the user, shown above what they share.</summary>
+    public ObservableCollection<InvitationItemViewModel> Invitations { get; } = [];
+
+    public bool HasInvitations => Invitations.Count > 0;
+
+    /// <summary>One item of those others share is selected, at the top of "Shared with me": it can be removed from there.</summary>
+    public bool CanLeaveShared => InSharedTop && Selected is not null && !HasSeveralSelected;
+
+    [ObservableProperty]
+    public partial bool IsConfirmingLeave { get; set; }
+
+    [RelayCommand]
+    private async Task ShowSharedAsync()
+    {
+        if (Path.Count == 0 || IsDeleting)
+        {
+            return;
+        }
+
+        CancelMode();
+        InTrash = false;
+        if (!InShared)
+        {
+            _ownPath = [.. Path];
+            Path.Clear();
+            Path.Add(new Crumb(SharedRoot, "Shared with me"));
+        }
+        else
+        {
+            while (Path.Count > 1)
+            {
+                Path.RemoveAt(Path.Count - 1);
+            }
+        }
+
+        await LoadAsync();
+    }
+
+    [RelayCommand]
+    private async Task ShowMyFilesAsync()
+    {
+        CancelMode();
+        InTrash = false;
+        if (InShared)
+        {
+            Path.Clear();
+            foreach (var crumb in _ownPath)
+            {
+                Path.Add(crumb);
+            }
+
+            if (Path.Count == 0)
+            {
+                await ShownAsync();
+
+                return;
+            }
+        }
+
+        await LoadAsync();
+    }
+
+    /// <summary>What others share with the user, and the invitations to more: read whole (there are few).</summary>
+    private async Task<string?> ReadSharedAsync(Action<IReadOnlyList<DriveItemInfo>> take, CancellationToken cancellationToken)
+    {
+        List<DriveItemInfo>? shared = null;
+        List<InvitationInfo>? invitations = null;
+        try
+        {
+            invitations = await Service.CallAsync<List<InvitationInfo>>(Methods.ListInvitations, timeout: ChangeLimit, cancellationToken: cancellationToken);
+            shared = await Service.CallAsync<List<DriveItemInfo>>(Methods.ListSharedWithMe, timeout: ChangeLimit, cancellationToken: cancellationToken);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            return ex.Message;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+
+        Invitations.Clear();
+        foreach (var invitation in invitations ?? [])
+        {
+            Invitations.Add(new InvitationItemViewModel(invitation));
+        }
+
+        take(shared ?? []);
+
+        return null;
+    }
+
+    [RelayCommand]
+    private async Task AcceptInvitationAsync(InvitationItemViewModel? invitation)
+    {
+        if (invitation is not null && await TryAsync(() => Service.CallAsync(Methods.AcceptInvitation, new RemoteIdRequest(invitation.Info.Id), ChangeLimit)))
+        {
+            Report($"\"{DisplayText.Safe(invitation.Info.Name)}\" is in Shared with me now.");
+            await LoadAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task DeclineInvitationAsync(InvitationItemViewModel? invitation)
+    {
+        if (invitation is not null && await TryAsync(() => Service.CallAsync(Methods.DeclineInvitation, new RemoteIdRequest(invitation.Info.Id), ChangeLimit)))
+        {
+            Invitations.Remove(invitation);
+        }
+    }
+
+    [RelayCommand]
+    private void AskToLeave() => IsConfirmingLeave = CanLeaveShared;
+
+    [RelayCommand]
+    private void CancelLeave() => IsConfirmingLeave = false;
+
+    [RelayCommand]
+    private async Task LeaveSharedAsync()
+    {
+        IsConfirmingLeave = false;
+        if (CanLeaveShared && Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.LeaveShared, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
+        {
+            await LoadAsync();
+        }
     }
 
     public override string Title => "Drive";
@@ -315,7 +490,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanShare)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanShare), nameof(CanLeaveShared)])
         {
             OnPropertyChanged(name);
         }
@@ -341,12 +516,12 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>The Drive's trash is shown, not a folder.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(InFolder), nameof(EmptyText), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(ShowsNotEncrypted))]
+    [NotifyPropertyChangedFor(nameof(InFolder), nameof(InOwnFolder), nameof(EmptyText), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(ShowsNotEncrypted))]
     public partial bool InTrash { get; set; }
 
     public bool InFolder => !InTrash;
 
-    public string EmptyText => InTrash ? "The trash is empty." : "This folder is empty.";
+    public string EmptyText => InTrash ? "The trash is empty." : InSharedTop ? "Nobody shares anything with you yet." : "This folder is empty.";
 
     /// <summary>What is being deleted for good and how far it has got, while it is; null otherwise.</summary>
     [ObservableProperty]
@@ -682,7 +857,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotOurs: false, IsDocument: false };
 
     /// <summary>One item of the user's own is selected, in a folder: it can be shared (one in an encrypted folder is refused, and says why).</summary>
-    public bool SelectedCanShare => Selected is { IsNotOurs: false, IsHeld: false } && !InTrash && !HasSeveralSelected;
+    public bool SelectedCanShare => Selected is { IsNotOurs: false, IsHeld: false } && InOwnFolder && !HasSeveralSelected;
 
     // --- Sharing: a public link to the selected item
 
@@ -751,8 +926,12 @@ public sealed partial class DriveViewModel : PageViewModel
         LinkPassword = string.Empty;
         ExpiryChoice = 0;
         CopiedText = null;
+        People.Clear();
+        InviteEmail = string.Empty;
+        InviteRole = 0;
         Mode = "share";
         IsLoadingLink = true;
+        _ = LoadPeopleAsync(item);
         try
         {
             DriveLinkInfo? link = null;
@@ -824,6 +1003,7 @@ public sealed partial class DriveViewModel : PageViewModel
         if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.StopSharing, new RemoteIdRequest(item.Info.Id), ChangeLimit)) && ReferenceEquals(Target, item))
         {
             Link = null;
+            People.Clear();
         }
     }
 
@@ -837,6 +1017,61 @@ public sealed partial class DriveViewModel : PageViewModel
     }
 
     private string? Password() => LinkPassword.Length == 0 ? null : LinkPassword;
+
+    /// <summary>Whom the item in the share box is shared with, and who is invited to it.</summary>
+    public ObservableCollection<PersonItemViewModel> People { get; } = [];
+
+    /// <summary>The address of a Proton user to share the item with.</summary>
+    [ObservableProperty]
+    public partial string InviteEmail { get; set; } = string.Empty;
+
+    /// <summary>"Can view" (0) or "Can edit" (1), for whom is invited next.</summary>
+    [ObservableProperty]
+    public partial int InviteRole { get; set; }
+
+    public IReadOnlyList<string> RoleChoices { get; } = ["Can view", "Can edit"];
+
+    private async Task LoadPeopleAsync(DriveItemViewModel item)
+    {
+        List<DrivePersonInfo>? people = null;
+        if (await TryAsync(async () => people = await Service.CallAsync<List<DrivePersonInfo>>(Methods.ListPeople, new RemoteIdRequest(item.Info.Id), ChangeLimit))
+            && Mode == "share" && ReferenceEquals(Target, item))
+        {
+            People.Clear();
+            foreach (var person in people ?? [])
+            {
+                People.Add(new PersonItemViewModel(person));
+            }
+        }
+    }
+
+    [RelayCommand]
+    private async Task InviteAsync()
+    {
+        if (Target is not { } item || InviteEmail.Trim().Length == 0)
+        {
+            return;
+        }
+
+        DrivePersonInfo? invited = null;
+        if (await TryAsync(async () => invited = await Service.CallAsync<DrivePersonInfo>(Methods.ShareWith, new ShareWithRequest(item.Info.Id, InviteEmail.Trim(), InviteRole == 1), ChangeLimit))
+            && invited is not null && Mode == "share" && ReferenceEquals(Target, item))
+        {
+            People.Add(new PersonItemViewModel(invited));
+            InviteEmail = string.Empty;
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemovePersonAsync(PersonItemViewModel? person)
+    {
+        if (Target is { } item && person is not null
+            && await TryAsync(() => Service.CallAsync(Methods.RemovePerson, new PersonRequest(item.Info.Id, person.Info.Id, person.Info.Pending), ChangeLimit))
+            && ReferenceEquals(Target, item))
+        {
+            People.Remove(person);
+        }
+    }
 
     /// <summary>Anything but an item with one of the user's own names and something else under it: that one stays where it is.</summary>
     public bool SelectedCanMove => Selection.Count > 0 && Selection.All(item => !item.IsContentNotOurs);
@@ -1547,6 +1782,9 @@ public sealed partial class DriveViewModel : PageViewModel
         LinkPassword = string.Empty;
         ExpiryChoice = 0;
         IsConfirmingStopSharing = false;
+        People.Clear();
+        InviteEmail = string.Empty;
+        IsConfirmingLeave = false;
     }
 
     [RelayCommand]
@@ -1735,7 +1973,14 @@ public sealed partial class DriveViewModel : PageViewModel
         var loading = _loading = new CancellationTokenSource();
 
         var inTrash = InTrash;
-        var reading = !inTrash ? "Reading the folder…" : IsReadingToEmpty ? "Reading the whole trash before it is emptied…" : "Reading the trash…";
+        var reading = inTrash ? (IsReadingToEmpty ? "Reading the whole trash before it is emptied…" : "Reading the trash…")
+            : CurrentId == SharedRoot ? "Reading what others share with you…"
+            : "Reading the folder…";
+        if (CurrentId != SharedRoot)
+        {
+            Invitations.Clear();
+        }
+
         _listedWhole = false;
         IsLoading = true;
         IsEmpty = false;
@@ -1768,6 +2013,8 @@ public sealed partial class DriveViewModel : PageViewModel
 
             var problem = inTrash
                 ? await DriveListing.ReadTrashAsync(Service, Take, loading.Token)
+                : CurrentId == SharedRoot
+                ? await ReadSharedAsync(Take, loading.Token)
                 : await DriveListing.ReadAsync(Service, CurrentId, Take, loading.Token);
 
             if (loading != _loading)

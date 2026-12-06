@@ -33,6 +33,12 @@
           <Button Classes="quiet" Command="{Binding RefreshCommand}" ToolTip.Tip="Look at the Drive again">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource RefreshIcon}" Width="15" Height="15" /><TextBlock Text="Refresh" /></StackPanel>
           </Button>
+          <Button Classes="quiet" Command="{Binding ShowSharedCommand}" IsVisible="{Binding !InShared}" ToolTip.Tip="What others share with you, and invitations to more">
+            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Shared with me" /></StackPanel>
+          </Button>
+          <Button Classes="quiet" Command="{Binding ShowMyFilesCommand}" IsVisible="{Binding InShared}" ToolTip.Tip="Back to your own Drive">
+            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="My files" /></StackPanel>
+          </Button>
           <Button Classes="quiet" Command="{Binding ShowTrashCommand}" ToolTip.Tip="What was removed from your Drive">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="15" Height="15" /><TextBlock Text="Trash" /></StackPanel>
           </Button>
@@ -40,25 +46,60 @@
       </Grid>
 
       <WrapPanel Orientation="Horizontal" IsVisible="{Binding InFolder}">
-        <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}">
+        <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}" IsVisible="{Binding InOwnFolder}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource PlusIcon}" Width="13" Height="13" /><TextBlock Text="New folder" /></StackPanel>
         </Button>
-        <Button Margin="0,0,8,6" Click="Upload">
+        <Button Margin="0,0,8,6" Click="Upload" IsVisible="{Binding InOwnFolder}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource UploadIcon}" Width="13" Height="13" /><TextBlock Text="Upload…" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource DownloadIcon}" Width="13" Height="13" /><TextBlock Text="Download…" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
-        <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" />
-        <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" />
-        <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" />
-        <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" />
-        <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}">
+        <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="Remove from Shared with me…" Command="{Binding AskToLeaveCommand}" IsEnabled="{Binding CanLeaveShared}" IsVisible="{Binding InSharedTop}" />
+        <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}" IsVisible="{Binding InOwnFolder}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource TrashIcon}" Width="13" Height="13" /><TextBlock Text="Move to trash" /></StackPanel>
         </Button>
       </WrapPanel>
       <TextBlock Classes="small muted" Text="{Binding SelectionText}" IsVisible="{Binding HasSeveralSelected}" />
+
+      <!-- What others share with the user: read and downloaded only; invitations to more, to accept or decline. -->
+      <TextBlock Classes="wrap small muted" IsVisible="{Binding InShared}"
+                 Text="What others share with you from their Drives: open folders and download what you need. It is not synced, and nothing here can be changed from DA Drive." />
+      <Border Classes="attention" IsVisible="{Binding IsConfirmingLeave}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="Remove it from Shared with me? You can no longer open it, until it is shared with you again." />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+            <Button Content="Keep it" Command="{Binding CancelLeaveCommand}" />
+            <Button Classes="accent" Content="Remove it" Command="{Binding LeaveSharedCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+      <Border Classes="notice" IsVisible="{Binding HasInvitations}">
+        <StackPanel Spacing="8">
+          <TextBlock Text="Invitations" FontWeight="SemiBold" />
+          <ItemsControl ItemsSource="{Binding Invitations}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:InvitationItemViewModel">
+                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,3">
+                  <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Classes="wrap" Text="{Binding Text, Converter={x:Static services:DisplayText.Converter}}" />
+                    <TextBlock Classes="wrap small error" Text="{Binding Warning}" IsVisible="{Binding HasWarning}" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Margin="8,0,0,0" Content="Decline" VerticalAlignment="Center"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).DeclineInvitationCommand}" CommandParameter="{Binding}" />
+                  <Button Grid.Column="2" Margin="8,0,0,0" Classes="accent" Content="Accept" VerticalAlignment="Center"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).AcceptInvitationCommand}" CommandParameter="{Binding}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
 
       <!-- The Drive's trash: what was removed from the Drive, by sync, on this page or in Proton's own apps. -->
       <StackPanel Spacing="8" IsVisible="{Binding InTrash}">
@@ -183,6 +224,28 @@
               </Grid>
             </Border>
           </StackPanel>
+          <!-- People: invited by their Proton address, as viewers or editors. -->
+          <Separator Margin="0,4" />
+          <TextBlock Text="People" FontWeight="SemiBold" />
+          <ItemsControl ItemsSource="{Binding People}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:PersonItemViewModel">
+                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2">
+                  <TextBlock Text="{Binding Email, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Classes="small muted" Margin="8,0,0,0" Text="{Binding What}" VerticalAlignment="Center" />
+                  <Button Grid.Column="2" Margin="8,0,0,0" Classes="link" Content="Remove" VerticalAlignment="Center"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).RemovePersonCommand}" CommandParameter="{Binding}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Classes="wrap small muted"
+                     Text="Share with someone who has Proton, by their address: they see it under Shared with me once they accept. Their key is the one Proton gives for that address." />
+          <WrapPanel Orientation="Horizontal">
+            <TextBox Margin="0,0,8,6" Width="260" Text="{Binding InviteEmail}" Watermark="Their Proton address" />
+            <ComboBox Margin="0,0,8,6" ItemsSource="{Binding RoleChoices}" SelectedIndex="{Binding InviteRole}" MinWidth="120" />
+            <Button Margin="0,0,8,6" Classes="accent" Content="Share" Command="{Binding InviteCommand}" />
+          </WrapPanel>
           <Button Content="Close" Command="{Binding CancelModeCommand}" HorizontalAlignment="Right" />
         </StackPanel>
       </Border>
