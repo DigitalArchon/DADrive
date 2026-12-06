@@ -2651,7 +2651,8 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         catch (Exception ex) when (ex is not (ServiceException or OperationCanceledException))
         {
-            _logger.LogWarning("A Drive browser request failed: {ExceptionType}", ex.GetType().Name);
+            // With where it failed: the log leaves out an error's text that names a file, and Proton's IDs.
+            _logger.LogWarning(ex, "A Drive browser request failed: {ExceptionType}", ex.GetType().Name);
 
             throw new ServiceException(Failures.Describe(ex));
         }
