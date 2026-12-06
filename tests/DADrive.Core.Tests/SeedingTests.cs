@@ -650,6 +650,9 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
 
         Assert.DoesNotContain(here.Keys, k => k.Contains("Name clash", StringComparison.Ordinal) && here[k]?.Contains("not the same", StringComparison.Ordinal) != true);
         Assert.DoesNotContain(b.GetState().Activity, x => x.Status == ActivityStatus.Failed);
+
+        // Up to date, nothing is shown still on its way: the downloads dropped for files found the same are not "waiting".
+        Assert.DoesNotContain(b.GetState().Activity, x => x.Status is ActivityStatus.Waiting or ActivityStatus.InProgress);
         var versioned = new List<string>();
         foreach (var item in await b.ListDriveAsync(remote, Ct))
         {

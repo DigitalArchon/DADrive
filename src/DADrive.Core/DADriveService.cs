@@ -3925,8 +3925,16 @@ public sealed partial class DADriveService : IAsyncDisposable
         engine.EncryptedInsideChanged += (_, _) => OnChanged();
         engine.OtherSyncFolderInside += (_, id) => _ = Task.Run(() => StopWhereOverlappingAsync(folder.Id, engine, id));
 
-        engine.StatusChanged += (_, _) => OnChanged();
-        engine.LeftWhenIdleChanged += (_, _) => OnChanged();
+        engine.StatusChanged += (_, _) =>
+        {
+            EndWhatIsNoLongerOnItsWay(folder.Id);
+            OnChanged();
+        };
+        engine.LeftWhenIdleChanged += (_, _) =>
+        {
+            EndWhatIsNoLongerOnItsWay(folder.Id);
+            OnChanged();
+        };
         engine.SkippedChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
         engine.WatchingProblem += (_, problem) =>
@@ -6119,6 +6127,33 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// A folder up to date has nothing on its way: its lines still "waiting" or "in progress" are taken off the list. The
+    /// engine says nothing more of a transfer it drops, and one dropped because the file here was found the same as the
+    /// Drive's (copied in while the first download ran) stayed "waiting" for good, beside "up to date" (live, 1.0.0-rc.2).
+    /// </summary>
+    private void EndWhatIsNoLongerOnItsWay(int folderId)
+    {
+        lock (_lock)
+        {
+            if (_folders.Folders.FirstOrDefault(f => f.Id == folderId) is not { } folder || FolderStatusOf(folder) != FolderStatus.UpToDate)
+            {
+                return;
+            }
+
+            for (var node = _activity.First; node is not null;)
+            {
+                var next = node.Next;
+                if (node.Value.FolderId == folderId && node.Value.Status is ActivityStatus.Waiting or ActivityStatus.InProgress)
+                {
+                    _activity.Remove(node);
+                }
+
+                node = next;
+            }
+        }
     }
 
     /// <summary>
