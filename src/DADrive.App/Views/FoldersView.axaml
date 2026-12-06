@@ -163,6 +163,20 @@
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
                     <Button Content="{Binding ShowNotEncryptedLabel}" Command="{Binding ShowNotEncryptedCommand}" IsVisible="{Binding HasNotEncrypted}" HorizontalAlignment="Left" />
+                    <!-- An earlier copy of the folder at its path (a snapshot brought back): the user chooses what is done with it. -->
+                    <WrapPanel Orientation="Horizontal" IsVisible="{Binding OffersEarlierCopyChoice}">
+                      <Button Margin="0,0,8,6" Content="Bring this folder up to date from the Drive" Command="{Binding BringUpToDateFromDriveCommand}"
+                              ToolTip.Tip="What differs here from the Drive goes to the Trash, and the Drive's files come down. Nothing changes on the Drive." />
+                      <Button Margin="0,0,8,6" Content="Put the Drive back as this folder is" Command="{Binding PutDriveBackCommand}"
+                              ToolTip.Tip="What differs here goes up as new versions, and what is only on the Drive goes to its trash (more removals than your limit are asked about first)." />
+                      <Button Margin="0,0,8,6" Content="Keep both" Command="{Binding KeepBothCommand}" IsVisible="{Binding OffersKeepBoth}"
+                              ToolTip.Tip="As when a folder is added again: every file that differs is kept twice, on both sides." />
+                    </WrapPanel>
+                    <WrapPanel Orientation="Horizontal" IsVisible="{Binding AsksToGoAhead}">
+                      <Button Margin="0,0,8,6" Classes="accent" Content="Go ahead" Command="{Binding GoAheadFromDriveCommand}" />
+                      <Button Margin="0,0,8,6" Content="Put the Drive back as this folder is" Command="{Binding PutDriveBackCommand}" />
+                      <Button Margin="0,0,8,6" Content="Keep both" Command="{Binding KeepBothCommand}" IsVisible="{Binding OffersKeepBoth}" />
+                    </WrapPanel>
                     <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasDeclined}">
                       <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
                       <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />

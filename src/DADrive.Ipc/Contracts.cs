@@ -115,11 +115,40 @@ public sealed record FolderInfo(
     DateTime? PausedSinceUtc = null,
     int? ItemsLeft = null,
     int? ItemsToSync = null,
-    bool Checking = false)
+    bool Checking = false,
+    EarlierCopyInfo? EarlierCopy = null)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
 }
+
+/// <summary>
+/// What is at a sync folder's path is an earlier copy of the folder (a btrfs snapshot brought back): the folder waits
+/// for the user to choose what is done with it (<see cref="EarlierCopyChoice"/>).
+/// </summary>
+/// <param name="KeepBothOffered">"Keep both" can be chosen: not for an encrypted folder, whose files cannot be compared with the Drive's without fetching them.</param>
+/// <param name="Working">A choice is being carried out (the folder compared with the Drive, files put in the Trash).</param>
+/// <param name="FilesToTrash">
+/// Bringing the folder up to date from the Drive would put this many files here in the Trash, more than removals are
+/// let through without asking: it waits for "Go ahead" with this number.
+/// </param>
+public sealed record EarlierCopyInfo(bool KeepBothOffered, bool Working = false, int? FilesToTrash = null);
+
+/// <summary>What is done with an earlier copy of a sync folder found at its path.</summary>
+public enum EarlierCopyChoice
+{
+    /// <summary>The folder here is brought up to date from the Drive: what differs here goes to the Trash, and the Drive's comes down.</summary>
+    FromDrive,
+
+    /// <summary>The Drive is put back as the folder here is: what differs here goes up, what is only on the Drive goes to its trash.</summary>
+    ToDrive,
+
+    /// <summary>Both are kept: compared as a folder added again, every file that differs kept twice.</summary>
+    KeepBoth,
+}
+
+/// <param name="FilesToTrash">For <see cref="EarlierCopyChoice.FromDrive"/> once it has said how many files would go to the Trash: that number, as shown.</param>
+public sealed record EarlierCopyAnswer(int FolderId, EarlierCopyChoice Choice, int? FilesToTrash = null);
 
 /// <summary>
 /// An item in an encrypted folder on the Drive that DA Drive did not make for it (put there in Proton's web app, most
@@ -581,6 +610,9 @@ public static class Methods
 
     /// <summary>Moves such an item to the Drive's trash (<see cref="RemoteIdRequest"/>).</summary>
     public const string TrashNotEncrypted = "trashNotEncrypted";
+
+    /// <summary>What is done with an earlier copy of a sync folder found at its path (<see cref="EarlierCopyAnswer"/>).</summary>
+    public const string AnswerEarlierCopy = "answerEarlierCopy";
 
     /// <summary>Stops a transfer from the Drive page, running or waiting (<see cref="TransferIdRequest"/>).</summary>
     public const string CancelTransfer = "cancelTransfer";

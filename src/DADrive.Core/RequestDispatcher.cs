@@ -339,6 +339,13 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartRestoreVersion(request.Id, request.VersionId, request.Name));
             }
 
+            case Methods.AnswerEarlierCopy:
+            {
+                var request = Params<EarlierCopyAnswer>();
+                await service.AnswerEarlierCopyAsync(request.FolderId, request.Choice, request.FilesToTrash, ct);
+                return null;
+            }
+
             case Methods.CancelTransfer:
                 service.CancelTransfer(Params<TransferIdRequest>().Id);
                 return null;

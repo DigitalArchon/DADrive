@@ -1144,7 +1144,7 @@ public sealed class FolderSync : IAsyncDisposable
     /// Thumbnails, photo details and photo tags for uploads. Not made yet: SkiaSharp's native library for Linux
     /// is not part of the build.
     /// </summary>
-    private sealed class NoFileExtras : IThumbnailGenerator, IFileMetadataGenerator, IPhotoTagsGenerator
+    internal sealed class NoFileExtras : IThumbnailGenerator, IFileMetadataGenerator, IPhotoTagsGenerator
     {
         public Task<ReadOnlyMemory<byte>?> TryGenerateThumbnailAsync(string filePath, int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken)
             => Task.FromResult<ReadOnlyMemory<byte>?>(null);

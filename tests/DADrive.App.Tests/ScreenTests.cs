@@ -421,6 +421,49 @@ public sealed class ScreenTests
         Assert.Equal((Methods.AskAgain, (object?)new FolderIdRequest(1)), service.Calls[^1]);
     });
 
+    [Fact]
+    public Task An_earlier_copy_of_a_folder_at_its_path_offers_the_three_ways_and_asks_before_many_files_go_to_the_Trash() => Headless.RunAsync(async () =>
+    {
+        const string Said = "What is at this folder's path now is an earlier copy of it (a snapshot brought back, it looks like): its files are the ones that were synced, as they were then. Nothing is synced until you choose what is to be done with it.";
+        var service = new FakeService { State = FakeService.Busy() };
+        var state = service.State!;
+        void Folder(EarlierCopyInfo? copy, bool encrypted = false, string problem = Said)
+        {
+            service.Set(state with { Folders = [.. state.Folders.Select(f => f.Id == 1 ? f with { Status = FolderStatus.Missing, Problem = problem, EarlierCopy = copy, Encrypted = encrypted } : f)] });
+            Headless.Settle();
+        }
+
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Folders;
+        Folder(new EarlierCopyInfo(KeepBothOffered: true));
+        var folder = model.Folders.Folders.Single(f => f.Info.Id == 1);
+        string[] Shown() => [.. window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && b.DataContext == folder && b.Content is string).Select(b => (string)b.Content!)
+            .Where(label => label is "Bring this folder up to date from the Drive" or "Put the Drive back as this folder is" or "Keep both" or "Go ahead")];
+        Assert.Equal(["Bring this folder up to date from the Drive", "Put the Drive back as this folder is", "Keep both"], Shown());
+        Headless.Screenshot(window, "03m-folder-earlier-copy");
+
+        await folder.PutDriveBackCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AnswerEarlierCopy, (object?)new EarlierCopyAnswer(1, EarlierCopyChoice.ToDrive)), service.Calls[^1]);
+        await folder.BringUpToDateFromDriveCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AnswerEarlierCopy, (object?)new EarlierCopyAnswer(1, EarlierCopyChoice.FromDrive)), service.Calls[^1]);
+
+        // Being carried out: nothing to choose. Then more files to the Trash than the limit: asked with that number.
+        Folder(new EarlierCopyInfo(KeepBothOffered: true, Working: true), problem: "Bringing this folder up to date from the Drive: comparing it with the Drive first. Nothing is changed on the Drive.");
+        folder = model.Folders.Folders.Single(f => f.Info.Id == 1);
+        Assert.Empty(Shown());
+        Folder(new EarlierCopyInfo(KeepBothOffered: true, FilesToTrash: 312), problem: "312 files here are not as they are on the Drive, or are not on the Drive at all: bringing the folder up to date from the Drive puts them in the Trash. Go ahead, or choose another way.");
+        folder = model.Folders.Folders.Single(f => f.Info.Id == 1);
+        Assert.Equal(["Go ahead", "Put the Drive back as this folder is", "Keep both"], Shown());
+        Headless.Screenshot(window, "03n-folder-earlier-copy-go-ahead");
+        await folder.GoAheadFromDriveCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AnswerEarlierCopy, (object?)new EarlierCopyAnswer(1, EarlierCopyChoice.FromDrive, 312)), service.Calls[^1]);
+
+        // An encrypted folder: not "Keep both".
+        Folder(new EarlierCopyInfo(KeepBothOffered: false), encrypted: true);
+        folder = model.Folders.Folders.Single(f => f.Info.Id == 1);
+        Assert.Equal(["Bring this folder up to date from the Drive", "Put the Drive back as this folder is"], Shown());
+    });
+
     /// <summary>
     /// The state comes up to five times a second: a banner stays the same one, where it was, with its question open,
     /// and confirming lets through what the question named, not what is held by then.

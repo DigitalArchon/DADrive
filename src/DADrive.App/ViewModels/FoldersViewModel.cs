@@ -154,6 +154,31 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     [RelayCommand]
     private Task ShowNotEncryptedAsync() => NotEncrypted is { } item ? owner.ShowOnDriveAsync(item) : Task.CompletedTask;
 
+    // --- An earlier copy of the folder at its path (a snapshot brought back): what is to be done with it
+
+    /// <summary>What is at the folder's path is an earlier copy of it, and nothing is being done with it yet: the three ways are offered.</summary>
+    public bool OffersEarlierCopyChoice => Info.EarlierCopy is { Working: false, FilesToTrash: null };
+
+    /// <summary>"Keep both": not for an encrypted folder.</summary>
+    public bool OffersKeepBoth => Info.EarlierCopy is { KeepBothOffered: true };
+
+    /// <summary>Bringing the folder up to date from the Drive waits for "Go ahead" with the number of files it puts in the Trash.</summary>
+    public bool AsksToGoAhead => Info.EarlierCopy is { Working: false, FilesToTrash: not null };
+
+    [RelayCommand]
+    private Task BringUpToDateFromDriveAsync() => owner.AnswerEarlierCopyAsync(Info.Id, EarlierCopyChoice.FromDrive);
+
+    [RelayCommand]
+    private Task PutDriveBackAsync() => owner.AnswerEarlierCopyAsync(Info.Id, EarlierCopyChoice.ToDrive);
+
+    [RelayCommand]
+    private Task KeepBothAsync() => owner.AnswerEarlierCopyAsync(Info.Id, EarlierCopyChoice.KeepBoth);
+
+    [RelayCommand]
+    private Task GoAheadFromDriveAsync() => Info.EarlierCopy?.FilesToTrash is { } files
+        ? owner.AnswerEarlierCopyAsync(Info.Id, EarlierCopyChoice.FromDrive, files)
+        : Task.CompletedTask;
+
     // --- Putting the folder back as it was, from the Drive history
 
     /// <summary>The Drive history is on: the folder can be put back as it was at a moment it recorded.</summary>
@@ -426,6 +451,9 @@ public sealed partial class FoldersViewModel : PageViewModel
     }
 
     internal Task AskAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.AskAgain, new FolderIdRequest(id)));
+
+    internal Task AnswerEarlierCopyAsync(int id, EarlierCopyChoice choice, int? filesToTrash = null) =>
+        TryAsync(() => Service.CallAsync(Methods.AnswerEarlierCopy, new EarlierCopyAnswer(id, choice, filesToTrash), TimeSpan.FromSeconds(30)));
 
     /// <summary>The folder whose moment to go back to is being chosen, or null.</summary>
     internal int? PickingFor { get; private set; }

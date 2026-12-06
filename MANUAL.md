@@ -671,8 +671,29 @@ DA Drive's first rule is not to lose your files.
   file system it is on, so another disk mounted in its place (or the same disk reformatted, or
   a btrfs snapshot rolled back to) is not taken for it, at a start or while it syncs: nothing
   is written into it or taken from it, the folder says "Missing" within seconds, and nothing
-  is synced until the right one is back. (A btrfs snapshot put back in place of a sync folder is
-  for now treated as any other folder: see [What is not done yet](#what-is-not-done-yet).)
+  is synced until the right one is back. A btrfs snapshot of the folder put back in its place
+  is told apart: see the next point.
+- **A snapshot brought back over a sync folder** (snapper rollback, a Timeshift restore of a
+  btrfs subvolume, a subvolume swapped for a snapshot of itself) is told for an earlier copy of
+  the folder, not a stranger: it has the folder's own ID, and files in it are the synced ones
+  as their content was recorded (ID, size and time to the tick). It says "Missing", nothing
+  is synced, and its card asks what is to be done:
+  - **Bring this folder up to date from the Drive.** The folder is compared with the Drive as a
+    folder added again is (by content). What here is not the same as on the Drive, or is not on
+    the Drive at all, goes to the Trash, and the Drive's files come down. Nothing changes on the
+    Drive. If that is more files than the limit on removals, the card asks again with the number
+    ("Go ahead"). An encrypted folder's files cannot be compared without fetching them all:
+    all of them go to the Trash and come down again.
+  - **Put the Drive back as this folder is.** What differs here goes up as new versions, files
+    that came back go up again, and what was made since goes to Proton's trash, held above the
+    limit as any removals are. A file changed on the Drive since you last synced, and older here,
+    is a conflict, kept twice.
+  - **Keep both**, as when a folder is added again: what is the same is taken for one file, and
+    every file that differs is kept twice, on both sides ("Name clash"). Not for an encrypted
+    folder.
+  A snapshot *restored into* the folder (`rsync`, snapper undochange, a file manager's copy)
+  is still taken as your edits: the older versions go up as new ones, and files made since go
+  to Proton's trash, held above the limit. Nothing is lost (Proton keeps versions and its trash).
 - **Conflicts keep both versions.**
 - **Items DA Drive cannot trust are held, not deleted.** See [Held items](#held-items).
 - **What is held stays held.** Removals waiting for your answer, damaged files and held Drive
@@ -1402,14 +1423,10 @@ Nemo, Dolphin and Files, a drive with files on demand (these three are planned i
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
 
-**A btrfs snapshot put back over a sync folder** (snapper rollback, Timeshift) is not yet told
-from any other folder. Swapped in for the folder, it shows "Missing", as another disk would;
-removing the folder from the list and adding it again then keeps both versions of every file
-that differs (one as a "Name clash" copy). Restored into the folder in place (`rsync`, snapper
-undochange), it is taken as your edits: the older versions go up as new ones, and files made
-since go to Proton's trash, held for your answer above the limit. Nothing is lost either way
-(Proton keeps the versions and the trash), but neither "bring this folder up to date from the
-Drive" nor "put the Drive back as this folder is" is offered yet.
+**A snapshot restored into a sync folder** in place (`rsync`, snapper undochange) cannot be
+told from your own edits: the older versions go up as new ones, and files made since go to
+Proton's trash, held above the limit. Only a snapshot brought back *over* the folder (a
+subvolume rolled back or swapped) offers the choice described under Sync folders.
 
 ## What no client can fix
 

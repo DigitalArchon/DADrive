@@ -816,7 +816,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.Encrypted ? _encrypted.GetValueOrDefault(f.RemoteFolderId)?.Folder.Key.Check : null,
                     f.Paused ? f.PausedSinceUtc : null,
                     ItemsLeftIn(f)?.Left,
-                    ItemsLeftIn(f)?.Most))
+                    ItemsLeftIn(f)?.Most,
+                    EarlierCopy: EarlierCopyOf(f)))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
@@ -4150,10 +4151,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Says that a sync folder is not where it was, and has it looked for until it is back or no longer wanted.
     /// Called holding <see cref="_lock"/>.
     /// </summary>
-    /// <param name="sharing">What the folder says instead when it is in place, but shares files on the disk with another sync folder.</param>
-    private void SayMissing(int folderId, string? sharing = null)
+    /// <param name="sharing">What the folder says instead when it is in place, but shares files on the disk with another sync folder; or of the earlier copy of it at its path.</param>
+    /// <param name="earlierCopy">What is at its path is an earlier copy of it (see <see cref="EarlierCopyAt"/>): said as missing, with a choice.</param>
+    private void SayMissing(int folderId, string? sharing = null, bool earlierCopy = false)
     {
-        _folderProblems[folderId] = (sharing ?? NotInPlace, Missing: sharing is null);
+        _folderProblems[folderId] = (sharing ?? NotInPlace, Missing: sharing is null || earlierCopy);
         if (_awaitedBack.Add(folderId))
         {
             _ = Task.Run(() => StartWhenBackAsync(folderId));
@@ -4223,7 +4225,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private async Task StartWhenBackAsync(int folderId)
     {
         var every = _folderOptions.MissingLookEvery ?? MissingLookEvery;
-        Task<string?>? looking = null;
+        Task<(string? Why, ulong? Copy)>? looking = null;
         try
         {
             while (true)
@@ -4234,27 +4236,57 @@ public sealed partial class DADriveService : IAsyncDisposable
                     return;
                 }
 
-                // What keeps it from syncing here, if anything: not in place, or the same files as another's.
-                looking ??= Task.Run(() => !new LinuxRootInspector().IsInPlace(folder.Root) ? NotInPlace
-                    : SharingFilesOnDisk(folder, Volatile.Read(ref _folders).Folders) is { } sharing ? SameFilesText(sharing)
-                    : null);
+                // Not looked at while a choice for an earlier copy of it at its path is carried out.
+                EarlierCopyState? copy;
+                lock (_lock)
+                {
+                    copy = _earlierCopies.GetValueOrDefault(folderId);
+                }
+
+                if (copy is { Working: true })
+                {
+                    continue;
+                }
+
+                // What keeps it from syncing here, if anything: not in place (an earlier copy of it there, or not), or
+                // the same files as another's.
+                looking ??= Task.Run(() => LookAt(folder, copy?.FileSystemId));
                 if (await Task.WhenAny(looking, Task.Delay(MissingLookEvery, _stopping.Token)).ConfigureAwait(false) != looking)
                 {
                     continue;
                 }
 
-                var why = looking.IsCompletedSuccessfully ? looking.Result : NotInPlace;
+                var (why, copyAt) = looking.IsCompletedSuccessfully ? looking.Result : ((string?)NotInPlace, (ulong?)null);
                 looking = null;
                 if (why is not null)
                 {
                     var changed = false;
                     lock (_lock)
                     {
-                        // Said as it is now: in place but sharing files, or shared and gone since.
-                        if (StillAwaitedBack(folderId) is not null && _folderProblems.TryGetValue(folderId, out var said) && said.Message != why)
+                        // Said as it is now: in place but sharing files, or shared and gone since; an earlier copy of
+                        // it come, or gone. One waiting for "Go ahead" keeps saying so while the copy is the same.
+                        if (StillAwaitedBack(folderId) is not null && _folderProblems.TryGetValue(folderId, out var said))
                         {
-                            _folderProblems[folderId] = (why, Missing: why == NotInPlace);
-                            changed = true;
+                            var stays = copyAt is { } at && _earlierCopies.TryGetValue(folderId, out var kept) && kept.FileSystemId == at;
+                            if (copyAt is { } found && !stays)
+                            {
+                                _earlierCopies[folderId] = new EarlierCopyState(found);
+                                _logger.LogInformation("What is at the path of sync folder {FolderId} is an earlier copy of it", folderId);
+                            }
+                            else if (copyAt is null)
+                            {
+                                _earlierCopies.Remove(folderId);
+                            }
+
+                            if (!stays && said.Message != why)
+                            {
+                                _folderProblems[folderId] = (why, Missing: why == NotInPlace || copyAt is not null);
+                                changed = true;
+                            }
+                            else if (!stays && copyAt is not null)
+                            {
+                                changed = true;
+                            }
                         }
                     }
 
@@ -4306,18 +4338,37 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// What keeps a folder that is not syncing from syncing at its path, if anything: not in place (with the earlier copy
+    /// of it there, if that is what is there), or the same files as another sync folder's. Touches the disk.
+    /// </summary>
+    private (string? Why, ulong? Copy) LookAt(SyncFolder folder, ulong? knownCopy)
+    {
+        if (!new LinuxRootInspector().IsInPlace(folder.Root))
+        {
+            return EarlierCopyAt(folder, knownCopy) is { } earlier ? (EarlierCopyText, earlier) : (NotInPlace, null);
+        }
+
+        return SharingFilesOnDisk(folder, Volatile.Read(ref _folders).Folders) is { } sharing ? (SameFilesText(sharing), null) : (null, null);
+    }
+
     /// <summary>The folder, if it is still on the list, not paused, not syncing and said to be missing (or to share files with another); otherwise it is no longer looked for.</summary>
     private SyncFolder? StillAwaitedBack(int folderId)
     {
         lock (_lock)
         {
             var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
-            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && (problem.Message == NotInPlace || IsSameFilesProblem(problem.Message)))
+            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem)
+                && (problem.Message == NotInPlace || IsSameFilesProblem(problem.Message) || _earlierCopies.ContainsKey(folderId)))
             {
                 return folder;
             }
 
             _awaitedBack.Remove(folderId);
+            if (!(folder is { Paused: false } && _earlierCopies.TryGetValue(folderId, out var copy) && copy.Working))
+            {
+                _earlierCopies.Remove(folderId);
+            }
 
             return null;
         }
