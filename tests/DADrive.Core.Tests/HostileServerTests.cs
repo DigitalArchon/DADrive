@@ -511,11 +511,13 @@ public sealed class HostileServerKeyTests : HostileServerTestsBase
         await using var restarted = await Drive.StartServiceAsync(signIn: false);
         await Drive.WaitUntilAsync(() => restarted.GetState().Status == OverallStatus.UpToDate, "up to date after the restart");
         await File.WriteAllTextAsync(copy, "edited here", Ct);
-        await Task.Delay(TimeSpan.FromSeconds(10), Ct);
 
+        // Waited for: the upload refused, which is what a try to send it ends in.
+        await Drive.WaitUntilAsync(
+            () => Drive.Log.Lines.Any(line => line.Contains($"{fileId} could not be verified: its content key is not signed", StringComparison.Ordinal)),
+            "the new version refused");
         Assert.Single(file.Revisions);
         Assert.Equal("edited here", await File.ReadAllTextAsync(copy, Ct));
-        Assert.Contains(Drive.Log.Lines, line => line.Contains($"{fileId} could not be verified: its content key is not signed", StringComparison.Ordinal));
     }
 
     [Fact]
