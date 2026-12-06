@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using Proton.Drive.Shared.Extensions;
 
 namespace DADrive.Core.Sync;
 
@@ -12,9 +13,13 @@ namespace DADrive.Core.Sync;
 /// </summary>
 internal static class DriveSide
 {
-    /// <param name="ToTrash">The items to go to the Trash, by path and file ID (a folder with all that is in it).</param>
+    /// <param name="ToTrash">
+    /// The items to go to the Trash (a folder with all that is in it), as the sync client found them: by path, file ID,
+    /// the folder they are in, and size and time, so that each is moved through the sync client only if it is still
+    /// that item, in the sync folder that was set up (its file ID and file system), when its turn comes.
+    /// </param>
     /// <param name="Files">How many files that is, those in the folders included: what the user is asked about.</param>
-    public sealed record Plan(IReadOnlyList<(string Path, long Id)> ToTrash, int Files);
+    public sealed record Plan(IReadOnlyList<NodeInfo<long>> ToTrash, int Files);
 
     /// <param name="onDrive">The Drive's side; none for an encrypted folder, whose content cannot be compared: everything here goes.</param>
     /// <param name="adoption">What the comparison found to be the same on both sides; none, nothing was.</param>
@@ -27,7 +32,7 @@ internal static class DriveSide
         Adoption? adoption,
         CancellationToken cancellationToken)
     {
-        var toTrash = new List<(string Path, long Id)>();
+        var toTrash = new List<NodeInfo<long>>();
         var files = 0;
         var pending = new Stack<(string Path, long Id, string RemoteId)>();
         pending.Push((localRoot, localRootId, remoteRootId));
@@ -75,7 +80,7 @@ internal static class DriveSide
                     }
                 }
 
-                toTrash.Add((path, mine.Id));
+                toTrash.Add(mine.Copy().WithPath(path).WithParentId(folder.Id));
                 files += mine.IsDirectory() ? await FilesInAsync(here, path, mine.Id, cancellationToken).ConfigureAwait(false) : 1;
             }
         }

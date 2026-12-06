@@ -1467,6 +1467,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             throw new ServiceException(_startEnded ? "No such sync folder" : "DA Drive is still starting. Try again in a moment.");
         }
 
+        await StopEarlierCopyWorkAsync(folderId).ConfigureAwait(false);
         {
             var stopped = await StopEngineAsync(folderId).ConfigureAwait(false);
             lock (_lock)
@@ -1536,6 +1537,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             if (paused)
             {
+                await StopEarlierCopyWorkAsync(folderId).ConfigureAwait(false);
                 await StopEngineAsync(folderId).ConfigureAwait(false);
             }
             else

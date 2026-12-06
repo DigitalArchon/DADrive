@@ -188,6 +188,99 @@ public sealed class EarlierCopyTests : IDisposable
         Assert.Equal(here.Keys, Names(await service.ListDriveAsync(remote, Ct)));
     }
 
+    /// <summary>What went to the Trash, by content.</summary>
+    private List<string> Trashed() => Directory.Exists(Path.Combine(_drive.TrashPath, "files"))
+        ? [.. Directory.GetFiles(Path.Combine(_drive.TrashPath, "files"), "*", SearchOption.AllDirectories).Select(File.ReadAllText)]
+        : [];
+
+    private static readonly SortedDictionary<string, string> AsInTheSnapshot = new(StringComparer.Ordinal)
+    {
+        ["a.txt"] = "a as in the snapshot",
+        ["b.txt"] = "b as in the snapshot",
+        ["c.txt"] = "c as in the snapshot",
+        ["d.txt"] = "d as in the snapshot",
+    };
+
+    private Task FailedAsync(DADriveService service) => _drive.WaitUntilAsync(
+        () => service.GetState().Folders.Single() is { EarlierCopy.Working: false, Problem: { } problem } && problem.Contains("did not work", StringComparison.Ordinal),
+        () => "said not to have worked: " + System.Text.Json.JsonSerializer.Serialize(service.GetState().Folders.Single()));
+
+    [Fact]
+    public async Task Another_copy_put_at_the_path_once_it_was_compared_has_nothing_moved_from_it()
+    {
+        // Found by the review of 6 December (finding 13): a snapshot keeps every file ID of what it was made from, and
+        // the moves were checked by file ID alone.
+        var (service, local, _, folderId, web) = await RolledBackAsync();
+        await using var _ = service;
+        await using var _web = web;
+        var another = _drive.Folder.Combine("another snapshot");
+        Assert.True(Btrfs("subvolume", "snapshot", local, another));
+        service.BeforeEarlierCopyMoves = _ =>
+        {
+            Directory.Move(local, local + ".compared");
+            Directory.Move(another, local);
+
+            return Task.CompletedTask;
+        };
+
+        await service.AnswerEarlierCopyAsync(folderId, EarlierCopyChoice.FromDrive, null, Ct);
+        await FailedAsync(service);
+        Assert.Contains("not the copy that was compared", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+        Assert.Equal(AsInTheSnapshot, Here(local));
+        Assert.Equal(AsInTheSnapshot, Here(local + ".compared"));
+        Assert.Equal(["c as in the snapshot"], Trashed());
+    }
+
+    [Fact]
+    public async Task Paused_while_it_is_compared_nothing_goes_to_the_Trash_and_resumed_it_asks_again()
+    {
+        // Found by the review of 6 December (finding 14): the pause was said done, and the files went to the Trash after.
+        var (service, local, _, folderId, web) = await RolledBackAsync();
+        await using var _ = service;
+        await using var _web = web;
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.BeforeEarlierCopyMoves = async stop =>
+        {
+            reached.TrySetResult();
+            await release.Task.WaitAsync(stop);
+        };
+
+        await service.AnswerEarlierCopyAsync(folderId, EarlierCopyChoice.FromDrive, null, Ct);
+        await reached.Task.WaitAsync(Ct);
+        await service.SetFolderPausedAsync(folderId, true, Ct);
+        release.SetResult();
+        await service.EarlierCopyWork(folderId).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(AsInTheSnapshot, Here(local));
+        Assert.Equal(["c as in the snapshot"], Trashed());
+
+        service.BeforeEarlierCopyMoves = null;
+        await service.SetFolderPausedAsync(folderId, false, Ct);
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single() is { EarlierCopy: { Working: false, FilesToTrash: null }, Problem: { } problem } && problem.Contains("earlier copy", StringComparison.Ordinal),
+            () => "asking again: " + System.Text.Json.JsonSerializer.Serialize(service.GetState().Folders.Single()));
+    }
+
+    [Fact]
+    public async Task A_folder_here_only_that_holds_what_is_never_synced_is_left_whole_and_nothing_moved()
+    {
+        // Found by the review of 6 December (finding 15): the folder went to the Trash whole, link and all, uncounted.
+        var (service, local, _, folderId, web) = await RolledBackAsync();
+        await using var _ = service;
+        await using var _web = web;
+        var only = Directory.CreateDirectory(Path.Combine(local, "only here")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(only, "x.txt"), "x", Ct);
+        File.CreateSymbolicLink(Path.Combine(only, "link"), "/etc/hostname");
+
+        await service.AnswerEarlierCopyAsync(folderId, EarlierCopyChoice.FromDrive, null, Ct);
+        await FailedAsync(service);
+        Assert.Contains("\"only here\"", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+        Assert.NotNull(new FileInfo(Path.Combine(only, "link")).LinkTarget);
+        Assert.Equal("x", await File.ReadAllTextAsync(Path.Combine(only, "x.txt"), Ct));
+        Assert.Equal(AsInTheSnapshot, Here(local));
+        Assert.Equal(["c as in the snapshot"], Trashed());
+    }
+
     [Fact]
     public async Task Another_subvolume_at_the_path_is_not_taken_for_an_earlier_copy()
     {

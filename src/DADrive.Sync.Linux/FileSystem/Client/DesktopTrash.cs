@@ -68,23 +68,6 @@ public sealed unsafe class DesktopTrash
     internal Action? BeforeMove { get; set; }
 
     /// <summary>
-    /// Moves a file at a path to the Trash, if it is still the file that was looked at (by its file ID): for what is
-    /// in no sync folder, a file at the place of one a resumed folder download fetches again.
-    /// </summary>
-    /// <exception cref="LinuxIoException">No usable Trash, it is not there or is another file now, or the move failed.</exception>
-    internal void MoveToTrash(string path, long expectedId)
-    {
-        using var parent = LinuxFs.Open(Libc.AT_FDCWD, Path.GetDirectoryName(path)!, Libc.O_PATH | Libc.O_DIRECTORY, "open");
-        var name = Path.GetFileName(path);
-        if (!LinuxFs.TryDescribeAt(parent.Value, name, out var stat) || stat.Id != expectedId)
-        {
-            throw new LinuxIoException(Libc.ESTALE, "trash");
-        }
-
-        MoveToTrash(parent, name, path, stat.Device, expectedId: expectedId);
-    }
-
-    /// <summary>
     /// Moves the entry <paramref name="name"/> of the open folder <paramref name="parent"/> to the Trash.
     /// </summary>
     /// <param name="originalPath">The entry's full path, recorded so the file manager can put it back.</param>

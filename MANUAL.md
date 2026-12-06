@@ -716,7 +716,14 @@ DA Drive's first rule is not to lose your files.
     the Drive at all, goes to the Trash, and the Drive's files come down. Nothing changes on the
     Drive. If that is more files than the limit on removals, the card asks again with the number
     ("Go ahead"). An encrypted folder's files cannot be compared without fetching them all:
-    all of them go to the Trash and come down again.
+    all of them go to the Trash and come down again. Each item is moved only if the copy at
+    the folder's path is still the one that was compared (by its filesystem, not only its file
+    IDs, which a snapshot shares with what it was made from): another put in its place
+    meanwhile stops it, and nothing more is moved. A folder here that is not on the Drive and
+    holds something sync leaves out (a link, another disk, a name that is not valid text)
+    stops it before anything is moved, and the card names that folder: move that out of it,
+    then choose again. Pausing the folder or removing it stops it too, and is said done only
+    once nothing more goes to the Trash; resumed, the card asks again.
   - **Put the Drive back as this folder is.** What differs here goes up as new versions, files
     that came back go up again, and what was made since goes to Proton's trash, held above the
     limit as any removals are. A file changed on the Drive since you last synced, and older here,

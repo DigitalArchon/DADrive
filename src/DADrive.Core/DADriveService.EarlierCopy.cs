@@ -40,6 +40,64 @@ public sealed partial class DADriveService
 
     private sealed record EarlierCopyState(ulong FileSystemId, bool Working = false, int? FilesToTrash = null);
 
+    /// <summary>
+    /// The work of bringing a folder up to date from the Drive, while it runs, by sync folder: what stops it when the
+    /// folder is paused or taken off the list, and its end. Under <see cref="_lock"/>.
+    /// </summary>
+    private readonly Dictionary<int, (CancellationTokenSource Stop, Task Done)> _earlierCopyWork = [];
+
+    /// <summary>For tests: called once a folder has been compared with the Drive, before anything of it goes to the Trash.</summary>
+    internal Func<CancellationToken, Task>? BeforeEarlierCopyMoves { get; set; }
+
+    /// <summary>How long pausing or removing a folder waits for bringing it up to date from the Drive to end, once stopped.</summary>
+    private static readonly TimeSpan EarlierCopyStopLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Stops bringing a folder up to date from the Drive, if that runs, and waits for it to end: pausing the folder or
+    /// taking it off the list is said done only once nothing more of it goes to the Trash (review of 6 December, finding
+    /// 14). It asks before each move whether it is still wanted, and a move under way is waited for at most a few
+    /// seconds: one stuck on a disk that no longer answers is let go of, and nothing after it is moved. Called holding
+    /// <see cref="_changes"/>, which it waits for at its end without it.
+    /// </summary>
+    private async Task StopEarlierCopyWorkAsync(int folderId)
+    {
+        (CancellationTokenSource Stop, Task Done) work;
+        lock (_lock)
+        {
+            if (!_earlierCopyWork.TryGetValue(folderId, out work))
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            await work.Stop.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ended meanwhile.
+        }
+
+        try
+        {
+            await work.Done.WaitAsync(EarlierCopyStopLimit).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("Bringing sync folder {FolderId} up to date from the Drive did not end in time: let go of, and it moves nothing more", folderId);
+        }
+    }
+
+    /// <summary>For tests: the end of bringing a folder up to date from the Drive, if it runs; done if not.</summary>
+    internal Task EarlierCopyWork(int folderId)
+    {
+        lock (_lock)
+        {
+            return _earlierCopyWork.TryGetValue(folderId, out var work) ? work.Done : Task.CompletedTask;
+        }
+    }
+
     private EarlierCopyInfo? EarlierCopyOf(SyncFolder folder) =>
         _earlierCopies.TryGetValue(folder.Id, out var copy) ? new EarlierCopyInfo(!folder.Encrypted, copy.Working, copy.FilesToTrash) : null;
 
@@ -185,13 +243,14 @@ public sealed partial class DADriveService
                     break;
 
                 case EarlierCopyChoice.FromDrive:
+                    var stop = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                     lock (_lock)
                     {
                         _earlierCopies[folderId] = state with { Working = true, FilesToTrash = null };
                         _folderProblems[folderId] = (EarlierCopyWorkingText, Missing: true);
+                        _earlierCopyWork[folderId] = (stop, Task.Run(() => TakeDriveSideAsync(taken, filesToTrash, stop), CancellationToken.None));
                     }
 
-                    _ = Task.Run(() => TakeDriveSideAsync(taken, filesToTrash), CancellationToken.None);
                     break;
 
                 default:
@@ -236,12 +295,28 @@ public sealed partial class DADriveService
     /// with what is the same taken for synced. More files to the Trash than removals are let through without asking
     /// wait for "Go ahead" with that number. Nothing is removed from the Drive.
     /// </summary>
-    private async Task TakeDriveSideAsync(SyncFolder taken, int? confirmed)
+    private async Task TakeDriveSideAsync(SyncFolder taken, int? confirmed, CancellationTokenSource stop)
     {
         var folderId = taken.Id;
         var comparison = EngineStateOf(folderId) + ".earlier-copy";
+
+        // Asked before each thing moved to the Trash: still this folder, at this path, not paused, the same copy at it,
+        // and the choice still being carried out.
+        void ThrowIfNoLongerWanted()
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                if (!(_earlierCopies.TryGetValue(folderId, out var copy) && copy.Working && copy.FileSystemId == taken.LocalFileSystemId)
+                    || _folders.Folders.SingleOrDefault(f => f.Id == folderId) is not { Paused: false } folder || folder.LocalPath != taken.LocalPath)
+                {
+                    throw new NoLongerWantedException();
+                }
+            }
+        }
         string? failed = null;
         int? held = null;
+        var stopped = false;
         try
         {
             var backend = _backend ?? throw new ServiceException("Not signed in");
@@ -261,8 +336,8 @@ public sealed partial class DADriveService
             IFileSystemClient<string>? onDrive = taken.Encrypted ? null : backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, backend.ShareId));
             var adoption = onDrive is null
                 ? null
-                : await Adoption.CompareAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, comparison, null, null, _stopping.Token).ConfigureAwait(false);
-            var plan = await DriveSide.PlanAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, adoption, _stopping.Token).ConfigureAwait(false);
+                : await Adoption.CompareAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, comparison, null, null, stop.Token).ConfigureAwait(false);
+            var plan = await DriveSide.PlanAsync(here, taken.LocalPath, taken.LocalFolderId, onDrive, taken.RemoteFolderId, adoption, stop.Token).ConfigureAwait(false);
             _logger.LogInformation(
                 "Sync folder {FolderId} compared with the Drive to bring it up to date from there: {Same} files the same, {Items} items here not ({Files} files)",
                 folderId,
@@ -278,18 +353,49 @@ public sealed partial class DADriveService
                 return;
             }
 
-            foreach (var (path, id) in plan.ToTrash)
+            if (BeforeEarlierCopyMoves is { } before)
             {
-                _stopping.Token.ThrowIfCancellationRequested();
-                await Task.Run(() => trash.MoveToTrash(path, id), CancellationToken.None).WaitAsync(LocalCheckLimit, _stopping.Token).ConfigureAwait(false);
+                await before(stop.Token).ConfigureAwait(false);
+            }
+
+            // A folder that goes to the Trash goes whole: one that holds what the sync leaves out (a link, another disk,
+            // a name that is not text) would take that along unseen and uncounted. Each is looked through first, and one
+            // such stops it all before anything is moved (review of 6 December, finding 15).
+            foreach (var item in plan.ToTrash.Where(i => i.IsDirectory()))
+            {
+                ThrowIfNoLongerWanted();
+                var found = await Task.Run(() => NeverSyncedIn(taken.LocalPath, item, stop.Token), CancellationToken.None).WaitAsync(LocalCheckLimit, stop.Token).ConfigureAwait(false);
+                if (found is not null)
+                {
+                    throw new ServiceException($"\"{Path.GetRelativePath(taken.LocalPath, item.Path)}\" is here and not on the Drive, and holds {found}, which never was: it would go to the Trash with the folder, so nothing was moved. Move that out of it, then choose again");
+                }
+            }
+
+            // Each through the sync client made for the copy that was compared: moved only if the folder at the path is
+            // still that copy (by its file ID and file system: a snapshot keeps every file ID of what it was made from),
+            // reached from it without a link, and the item is still what was compared (review of 6 December, finding
+            // 13). Nothing more once the folder is paused or taken off the list (finding 14).
+            foreach (var item in plan.ToTrash)
+            {
+                ThrowIfNoLongerWanted();
+                try
+                {
+                    await Task.Run(() => here.DeleteAsync(item, stop.Token), CancellationToken.None).WaitAsync(LocalCheckLimit, stop.Token).ConfigureAwait(false);
+                }
+                catch (FileSystemClientException<long> ex)
+                {
+                    throw new ServiceException(ex.ErrorCode == FileSystemErrorCode.IdentityMismatch && ex.Message.Contains("sync folder's path", StringComparison.Ordinal)
+                        ? "what is at the folder's path is not the copy that was compared with the Drive any more (another was put in its place), so nothing more of it was moved to the Trash"
+                        : $"\"{Path.GetRelativePath(taken.LocalPath, item.Path)}\" could not be moved to the Trash ({ex.Message.TrimEnd('.')})");
+                }
             }
 
             _logger.LogInformation("Sync folder {FolderId}: {Items} items here that were not as on the Drive went to the Trash; it starts as a folder's first time", folderId, plan.ToTrash.Count);
 
-            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+            await _changes.WaitAsync(stop.Token).ConfigureAwait(false);
             try
             {
-                if (_folders.Folders.SingleOrDefault(f => f.Id == folderId) is not { Paused: false } still || still.LocalPath != taken.LocalPath)
+                if (_folders.Folders.SingleOrDefault(f => f.Id == folderId) is not { Paused: false } still || still.LocalPath != taken.LocalPath || stop.IsCancellationRequested)
                 {
                     return;
                 }
@@ -309,16 +415,20 @@ public sealed partial class DADriveService
                 _changes.Release();
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+        catch (NoLongerWantedException)
+        {
+            stopped = true;
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            stopped = true;
+        }
+        catch (Exception ex)
         {
             _logger.LogWarning("Bringing sync folder {FolderId} up to date from the Drive failed: {ExceptionType}", folderId, ex.GetType().Name);
             failed = ex is ServiceException said ? said.Message
                 : ex is TimeoutException ? "the folder did not answer in time"
                 : Failures.Describe(ex, toDrive: false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
         }
         finally
         {
@@ -335,6 +445,24 @@ public sealed partial class DADriveService
 
             lock (_lock)
             {
+                if (_earlierCopyWork.TryGetValue(folderId, out var work) && work.Stop == stop)
+                {
+                    _earlierCopyWork.Remove(folderId);
+                }
+
+                stop.Dispose();
+
+                if (stopped && _earlierCopies.TryGetValue(folderId, out var left) && left.Working)
+                {
+                    // Paused or taken off the list meanwhile (or the service stopping): a resumed folder is looked at
+                    // again, and asks again.
+                    _earlierCopies.Remove(folderId);
+                    if (_folderProblems.TryGetValue(folderId, out var said) && said.Message == EarlierCopyWorkingText)
+                    {
+                        _folderProblems.Remove(folderId);
+                    }
+                }
+
                 // Waiting for the user's word, or failed: the folder says so and waits for a choice again.
                 if (_earlierCopies.TryGetValue(folderId, out var state) && state.Working)
                 {
@@ -346,4 +474,25 @@ public sealed partial class DADriveService
             OnChanged();
         }
     }
+
+    /// <summary>
+    /// What a folder here that is to go to the Trash whole holds that the sync leaves out, if anything (see
+    /// <see cref="NeverSynced.FindIn"/>): reached from the sync folder without a link, and only if it is still the folder
+    /// that was compared. Touches the disk: not without a limit.
+    /// </summary>
+    private static string? NeverSyncedIn(string localRoot, Proton.Drive.Sdk.Sync.Shared.FileSystem.NodeInfo<long> folder, CancellationToken cancellationToken)
+    {
+        using var below = LinuxFs.OpenDirectoryBelow(localRoot, folder.Path);
+        using var open = LinuxFs.OpenDirectory(below.Value, ".");
+        var stat = LinuxFs.Describe(open);
+        if (stat.Kind != NodeKind.Directory || stat.Id != folder.Id)
+        {
+            throw new ServiceException($"\"{Path.GetRelativePath(localRoot, folder.Path)}\" has changed since the folder was compared with the Drive. Choose again");
+        }
+
+        return NeverSynced.FindIn(open, stat.Device, cancellationToken);
+    }
+
+    /// <summary>Bringing a folder up to date from the Drive is no longer wanted: the folder was paused, taken off the list, or moved since.</summary>
+    private sealed class NoLongerWantedException : Exception;
 }
