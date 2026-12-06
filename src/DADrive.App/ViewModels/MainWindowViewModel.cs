@@ -147,9 +147,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     /// <summary>
     /// Opens the Drive page at an item of a sync folder, given by its path here: what "Show in DA Drive" in a file
-    /// manager asks for (<c>dadrive show</c>).
+    /// manager asks for (<c>dadrive show</c>). With <paramref name="share"/>, its share box is opened too (a file
+    /// manager's "Share…", <c>dadrive share</c>): nothing is shared until the user chooses to there.
     /// </summary>
-    public async Task ShowLocalPathAsync(string path)
+    public async Task ShowLocalPathAsync(string path, bool share = false)
     {
         DriveItemOfPathInfo? where;
         try
@@ -176,6 +177,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         SelectedPage = Drive;
         await Drive.ShowAsync(where.FolderId, where.ItemId);
+        if (share && where.ItemId is { } itemId && Drive.Selected?.Info.Id == itemId)
+        {
+            await Drive.StartShareCommand.ExecuteAsync(null);
+        }
     }
 
     public WelcomeViewModel Welcome { get; }

@@ -5,21 +5,27 @@ namespace DADrive.App;
 /// <summary>
 /// <c>dadrive show &lt;path&gt;</c>: opens DA Drive's window on the Drive page, at an item of a sync folder. It is what a
 /// file manager's "Show in DA Drive" runs. Started while DA Drive runs, it asks that one to show it, as starting it
-/// again always does; otherwise it starts DA Drive with its window open there.
+/// again always does; otherwise it starts DA Drive with its window open there. <c>dadrive share &lt;path&gt;</c> (a file
+/// manager's "Share…") does the same, and opens the item's share box.
 /// </summary>
 internal static class ShowCommand
 {
     public const string Name = "show";
 
+    public const string ShareName = "share";
+
     /// <summary>What the window is started with, followed by the path.</summary>
     public const string Option = "--show";
 
-    public const string Usage = "Usage: dadrive show <path>   (a file or folder in one of your sync folders)";
+    /// <summary>What the window is started with for <c>dadrive share</c>, followed by the path.</summary>
+    public const string ShareOption = "--share";
 
-    /// <summary>The window's arguments for <c>dadrive show &lt;path&gt;</c>; null if it was not given one path.</summary>
+    public const string Usage = "Usage: dadrive show <path>, or dadrive share <path>   (a file or folder in one of your sync folders)";
+
+    /// <summary>The window's arguments for <c>dadrive show|share &lt;path&gt;</c>; null if it was not given one path.</summary>
     public static string[]? WindowArguments(string[] arguments)
     {
-        if (arguments is not [Name, { Length: > 0 } given])
+        if (arguments is not [Name or ShareName, { Length: > 0 } given])
         {
             return null;
         }
@@ -32,7 +38,7 @@ internal static class ShowCommand
                 ? uri.LocalPath
                 : Path.GetFullPath(given);
 
-            return [Option, path];
+            return [arguments[0] == ShareName ? ShareOption : Option, path];
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -40,3 +46,6 @@ internal static class ShowCommand
         }
     }
 }
+
+/// <summary>What a second start of DA Drive asks the one running to show: an item by its path, and whether to open its share box.</summary>
+internal sealed record ShowRequest(string Path, bool Share);

@@ -615,7 +615,8 @@ not running: until it has, nothing in the folder is marked, and then the items a
 syncing until it has read each folder again. In a folder of more than 10,000 items, the first
 10,000 your disk lists are marked.
 Right-click an item and choose **DA Drive**: **Show in DA Drive** opens the Drive page at it,
-and **Why is it marked so?** says why it is not synced, or what the problem is.
+**Share…** opens it there with its share box (a link, or people; nothing is shared until you
+choose to there), and **Why is it marked so?** says why it is not synced, or what the problem is.
 
 Nemo never waits for DA Drive. It shows each item as DA Drive last said, asks again what
 changed, and an answer that has not come within two seconds is given up. The switch shows
@@ -628,7 +629,7 @@ With the AppImage, keep the file where it is: the menu runs it from there.
 
 In **Dolphin** (KDE's file manager), Settings, **Marks and a DA Drive menu in Dolphin**, puts
 the same marks on the items of your sync folders, and adds **DA Drive** to the right-click
-menu: **Show in DA Drive** as in Nemo, and **Is it synced?**, which says in a notification
+menu: **Show in DA Drive** and **Share…** as in Nemo, and **Is it synced?**, which says in a notification
 what DA Drive knows of the item and why. Dolphin has no way to show the menu only in sync
 folders, so it is on every file and folder on this computer; on one outside your sync
 folders, DA Drive says it has nothing to say about it.
@@ -649,7 +650,7 @@ log out.
 
 In **Files** (GNOME's file manager, on Fedora and Ubuntu for instance), Settings, **Marks and a
 DA Drive menu in Files**, does what the switch for Nemo does, with the same extension: the same
-marks, and **DA Drive** in the right-click menu, with **Show in DA Drive** and **Why is it marked
+marks, and **DA Drive** in the right-click menu, with **Show in DA Drive**, **Share…** and **Why is it marked
 so?** (said in a notification). Files needs its Python support for it, which Fedora and Ubuntu
 do not install by default: `nautilus-python` on Fedora, `python3-nautilus` on Ubuntu and Debian,
 `python-nautilus` on Arch. The switch shows wherever Files is installed, and names the package

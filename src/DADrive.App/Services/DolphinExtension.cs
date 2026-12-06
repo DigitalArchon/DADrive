@@ -126,12 +126,17 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         X-KDE-RequiredNumberOfUrls=1
         X-KDE-Submenu=DA Drive
         Icon={Autostart.Value(icon)}
-        Actions=show;state;
+        Actions=show;share;state;
 
         [Desktop Action show]
         Name=Show in DA Drive
         Icon={Autostart.Value(icon)}
         Exec={Autostart.Quote(program)} {ShowCommand.Name} %f
+
+        [Desktop Action share]
+        Name=Share…
+        Icon=emblem-shared
+        Exec={Autostart.Quote(program)} {ShowCommand.ShareName} %f
 
         [Desktop Action state]
         Name=Is it synced?

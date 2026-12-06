@@ -21,6 +21,10 @@ public sealed class ShowInDADriveTests
         Assert.Null(ShowCommand.WindowArguments(["show"]));
         Assert.Null(ShowCommand.WindowArguments(["show", "a", "b"]));
         Assert.Null(ShowCommand.WindowArguments(["show", string.Empty]));
+
+        // "Share…" in a file manager: the same, with the item's share box opened.
+        Assert.Equal([ShowCommand.ShareOption, "/home/jamie/My Sync/a.txt"], ShowCommand.WindowArguments(["share", "file:///home/jamie/My%20Sync/a.txt"])!);
+        Assert.Null(ShowCommand.WindowArguments(["share"]));
     }
 
     [Fact]
@@ -53,6 +57,14 @@ public sealed class ShowInDADriveTests
         await model.ShowLocalPathAsync("/home/jamie/Elsewhere/a.txt");
         Assert.Equal("That is not in one of DA Drive's sync folders.", model.Message);
         Assert.Equal(["My files", "Sync"], model.Drive.Path.Select(c => c.Name));
+
+        // "Share…": the item, with its share box open; nothing shared until the user chooses to.
+        await model.ShowLocalPathAsync("/home/jamie/Sync/Papers/will.odt", share: true);
+        Assert.Equal("will.odt", model.Drive.Selected?.Name);
+        Assert.True(model.Drive.IsSharing);
+        Assert.Equal("Share \"will.odt\"", model.Drive.ShareHeading);
+        Assert.DoesNotContain(service.Calls, c => c.Method is Methods.CreateDriveLink or Methods.ShareWith);
+        model.Drive.CancelModeCommand.Execute(null);
     });
 
     [Fact]

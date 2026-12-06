@@ -45,11 +45,14 @@ public sealed class App : Application
         var appSocket = Path.Combine(runtime, "app.sock");
 
         // "dadrive show <path>" (a file manager's "Show in DA Drive") starts it with this: the Drive page, at that item.
-        var showPath = desktop.Args is { } given && Array.IndexOf(given, ShowCommand.Option) is var at and >= 0 && at + 1 < given.Length ? given[at + 1] : null;
+        // "dadrive share <path>" (a file manager's "Share…"): the same, with the item's share box open.
+        var share = desktop.Args?.Contains(ShowCommand.ShareOption) == true;
+        var option = share ? ShowCommand.ShareOption : ShowCommand.Option;
+        var showPath = desktop.Args is { } given && Array.IndexOf(given, option) is var at and >= 0 && at + 1 < given.Length ? given[at + 1] : null;
         if (ServiceOverride is null && _instance is null)
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            _ = ShowOtherAsync(appSocket, desktop, showPath);
+            _ = ShowOtherAsync(appSocket, desktop, showPath, share);
 
             return;
         }
@@ -115,14 +118,16 @@ public sealed class App : Application
             {
                 if (method == "show")
                 {
-                    // Only a path, and only shown: whatever another program of the user's sends here, it opens a page.
+                    // Only a path, and only shown (its share box opened, at most): whatever another program of the user's
+                    // sends here, it opens a page, and nothing is shared without the user.
                     var path = parameters?["path"]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? parameters["path"]!.GetValue<string>() : null;
+                    var toShare = parameters?["share"]?.GetValueKind() == System.Text.Json.JsonValueKind.True;
                     Dispatcher.UIThread.Post(() =>
                     {
                         Open();
                         if (path is not null)
                         {
-                            _ = model.ShowLocalPathAsync(path);
+                            _ = model.ShowLocalPathAsync(path, toShare);
                         }
                     });
                 }
@@ -144,7 +149,7 @@ public sealed class App : Application
             Dispatcher.UIThread.Post(() =>
             {
                 Open();
-                _ = model.ShowLocalPathAsync(showPath);
+                _ = model.ShowLocalPathAsync(showPath, share);
             });
         }
         _ = SetUpTrayAsync();
@@ -180,7 +185,7 @@ public sealed class App : Application
     /// Asks the app already running to show its window (at an item of a sync folder, if one is given), and leaves;
     /// within a few seconds whatever happens.
     /// </summary>
-    private static async Task ShowOtherAsync(string appSocket, IClassicDesktopStyleApplicationLifetime desktop, string? path)
+    private static async Task ShowOtherAsync(string appSocket, IClassicDesktopStyleApplicationLifetime desktop, string? path, bool share)
     {
         // The other one may have only just started: it holds the lock a moment before its socket is open. Asked again
         // for a while; it ended here without a word.
@@ -191,7 +196,7 @@ public sealed class App : Application
             try
             {
                 await using var other = await IpcClient.ConnectAsync(appSocket, TimeSpan.FromSeconds(3), CancellationToken.None);
-                await other.CallAsync("show", path is null ? null : new LocalPathRequest(path), timeout: TimeSpan.FromSeconds(3));
+                await other.CallAsync("show", path is null ? null : new ShowRequest(path, share), timeout: TimeSpan.FromSeconds(3));
                 shown = true;
             }
             catch (Exception)
