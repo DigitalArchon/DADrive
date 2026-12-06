@@ -331,7 +331,7 @@
       "Proton.Drive.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "++kukFAvj1bVwnebjMy5PMhS5aGzSz79SN98mNaDXgF/MTR6AancSQGlTrM9yt2JbMPluT4EmgAzY3WQAa9f7Q==",
+        "contentHash": "9Oy0MNsS1B7B8H9DMQfA+6EHP6xhP7C4PdPQrEjyQFlcqCVwJLrSYgOZ6S1rheaf0LnMrEsZBGCmvG/c9img/Q==",
         "dependencies": {
           "Microsoft.Extensions.Http": "10.0.13",
           "Microsoft.IO.RecyclableMemoryStream": "3.0.1",

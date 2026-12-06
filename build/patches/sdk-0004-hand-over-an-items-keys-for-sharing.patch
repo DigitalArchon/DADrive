@@ -1,0 +1,75 @@
+# Sharing an item (a share of it, a public link to it) needs the item's key, the session keys of its passphrase
+# and name, and the key of the address it is reached through. The SDK keeps them to itself, and its own sharing only
+# lists shares and leaves them. This adds one public method that hands them over, for DA Drive's sharing to use;
+# nothing else changes.
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+index 0fa5ddf7..5e416a56 100644
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+@@ -287,6 +287,12 @@ public sealed partial class ProtonDriveClient
+         return SharingOperations.LeaveSharedNodeAsync(this, nodeUid, cancellationToken);
+     }
+ 
++    /// <summary>DA Drive: what sharing an item needs of its keys (see <see cref="NodeSharingSecrets"/>).</summary>
++    public ValueTask<NodeSharingSecrets> GetNodeSharingSecretsAsync(NodeUid nodeUid, CancellationToken cancellationToken)
++    {
++        return NodeSharingSecrets.GetAsync(this, nodeUid, cancellationToken);
++    }
++
+     public IAsyncEnumerable<NodeActionResult> TrashNodesAsync(IEnumerable<NodeUid> uids, CancellationToken cancellationToken)
+     {
+         return NodeOperations.TrashAsync(this, uids, cancellationToken);
+diff --git a/client/cs/src/Proton.Drive.Sdk/Shares/NodeSharingSecrets.cs b/client/cs/src/Proton.Drive.Sdk/Shares/NodeSharingSecrets.cs
+new file mode 100644
+index 00000000..5c2b0f71
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Shares/NodeSharingSecrets.cs
+@@ -0,0 +1,47 @@
++using Proton.Cryptography.Pgp;
++using Proton.Drive.Sdk.Nodes;
++
++namespace Proton.Drive.Sdk.Shares;
++
++/// <summary>
++/// DA Drive: what sharing an item needs of its keys, which the SDK otherwise keeps to itself (its own sharing lists
++/// shares and leaves them, and makes none). The item's key and the session keys of its passphrase and name (a share of
++/// it holds them, encrypted to the share's key), and the address it is reached through, with that address's key (a
++/// share is signed with it, and a link's password encrypted to it).
++/// </summary>
++public sealed class NodeSharingSecrets
++{
++    public required PgpPrivateKey NodeKey { get; init; }
++
++    public required PgpSessionKey PassphraseSessionKey { get; init; }
++
++    public required PgpSessionKey NameSessionKey { get; init; }
++
++    public required string AddressId { get; init; }
++
++    public required string AddressEmail { get; init; }
++
++    public required PgpPrivateKey AddressKey { get; init; }
++
++    /// <summary>All of that address's keys, for reading what was encrypted to an older one.</summary>
++    public required IReadOnlyList<PgpPrivateKey> AddressKeys { get; init; }
++
++    internal static async ValueTask<NodeSharingSecrets> GetAsync(ProtonDriveClient client, NodeUid nodeUid, CancellationToken cancellationToken)
++    {
++        var data = await NodeOperations.GetOperationDataAsync(client, nodeUid, cancellationToken).ConfigureAwait(false);
++        var address = await NodeOperations.GetMembershipAddressAsync(client, nodeUid, cancellationToken).ConfigureAwait(false);
++        var addressKey = await client.Account.GetAddressPrimaryPrivateKeyAsync(address.Id, cancellationToken).ConfigureAwait(false);
++        var addressKeys = await client.Account.GetAddressPrivateKeysAsync(address.Id, cancellationToken).ConfigureAwait(false);
++
++        return new NodeSharingSecrets
++        {
++            NodeKey = data.Key ?? throw new InvalidOperationException("The item's key could not be had"),
++            PassphraseSessionKey = data.PassphraseSessionKey ?? throw new InvalidOperationException("The item's passphrase could not be had"),
++            NameSessionKey = data.NameSessionKey ?? throw new InvalidOperationException("The item's name could not be had"),
++            AddressId = address.Id.ToString(),
++            AddressEmail = address.EmailAddress,
++            AddressKey = addressKey,
++            AddressKeys = addressKeys,
++        };
++    }
++}
