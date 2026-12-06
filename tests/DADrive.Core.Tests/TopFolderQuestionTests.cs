@@ -87,7 +87,6 @@ public sealed class TopFolderQuestionTests : EncryptedFolderSyncBase
     {
         // The second of the two openings in point 3: the header left out of a listing once the folder had been seen.
         var (a, _, folder, code) = await FirstComputerAsync(("kept.txt", Secret + "kept"));
-        await using var _a = a;
         var b = await B.StartServiceAsync();
         await b.EnterCodeAsync(code, Ct);
 
@@ -96,7 +95,9 @@ public sealed class TopFolderQuestionTests : EncryptedFolderSyncBase
         Assert.Null(await b.TopFolderQuestionAsync(folder.RemoteFolderId, Ct));
         await b.DisposeAsync();
 
-        // The server hides the header from then on; B starts again, with nothing of the session before.
+        // The server hides the header from then on; B starts again, with nothing of the session before. (A is stopped
+        // first: syncing the folder, it would put the header back, and B would rightly see an encrypted folder.)
+        await a.DisposeAsync();
         var web = await Web.SignInAsync();
         await using var _web = web;
         var header = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
