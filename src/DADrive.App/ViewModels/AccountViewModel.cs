@@ -51,6 +51,13 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
 
     private bool CanSignOut() => !AsksKeptCodeOnSignOut || KeptCodeBeforeSignOut;
 
+    /// <summary>
+    /// Whether the Drive history is on, and so deleted by signing out: the sign-out question says so. (Found by the
+    /// sync-failure review of 6 December: it was deleted unsaid.)
+    /// </summary>
+    [ObservableProperty]
+    public partial bool HistoryGoesOnSignOut { get; set; }
+
     /// <summary>Whether a check of the Drive is under way.</summary>
     [ObservableProperty]
     public partial bool IsChecking { get; set; }
@@ -79,6 +86,7 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         IsTestDrive = state.Account.BackendKind == "test";
         // The code opens the encrypted folders, and it is the key of change records: either way it is about to be forgotten here.
         AsksKeptCodeOnSignOut = state.Code?.Held == true && (state.Folders.Any(folder => folder.Encrypted) || state.Records?.On == true);
+        HistoryGoesOnSignOut = state.Settings.JournalEnabled;
         if (state.Account is { UsedBytes: { } used, TotalBytes: { } total } && total > 0)
         {
             StoragePercent = Math.Clamp(100.0 * used / total, 0, 100);

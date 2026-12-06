@@ -1021,6 +1021,19 @@ public sealed class ScreenTests
         Assert.True(model.Account.SignOutCommand.CanExecute(null));
         model.Account.CancelSignOutCommand.Execute(null);
 
+        // With the Drive history off, the question says nothing of it; on, it says it is deleted too.
+        bool SaysHistoryGoes() => window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.StartsWith("The Drive history kept on this computer is deleted", StringComparison.Ordinal) == true);
+        Assert.False(FakeService.Busy().Settings.JournalEnabled);
+        model.Account.AskToSignOutCommand.Execute(null);
+        Headless.Settle();
+        Assert.False(SaysHistoryGoes());
+        model.Account.CancelSignOutCommand.Execute(null);
+        service.Set(FakeService.Busy() with { Settings = FakeService.Busy().Settings with { JournalEnabled = true } });
+        model.Account.AskToSignOutCommand.Execute(null);
+        Headless.Settle();
+        Assert.True(SaysHistoryGoes());
+        model.Account.CancelSignOutCommand.Execute(null);
+
         // Change records on, and no encrypted folder: the code is their key, and signing out forgets it all the same.
         service.Set(FakeService.Busy() with { Code = new CodeInfo(true, true, "9XQ4", null), Records = new RecordsInfo(true, true, false, "desk", [], null, null, [], 0) });
         model.Account.AskToSignOutCommand.Execute(null);

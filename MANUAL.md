@@ -119,7 +119,8 @@ them is [change records](#change-records).
 **Signing out** ends the session at Proton and removes what DA Drive stored of the account's
 secrets and history: the session and keys, your DA Drive code and the keys of your encrypted
 folders, the client ID Proton sees on uploads (so that another account signed in later is not
-linked to this one), the Drive history and its key, any download for a restore, the detailed
+linked to this one), the Drive history and its key (the sign-out question says so when it is
+on), any download for a restore, the detailed
 log, and files set aside as damaged. Your sync folders stay set up, with DA Drive's record of
 what is synced in them, what was held for your answer and what the
 [change records](#change-records) hold of them, and go on when you sign in to the same account
