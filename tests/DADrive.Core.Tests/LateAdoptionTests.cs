@@ -21,6 +21,9 @@ public sealed class LateAdoptionTests : IDisposable
 {
     private readonly TestFolder _folder = new();
 
+    /// <summary>What the files here held when last synced (their content records), for the layer made by SetupWith.</summary>
+    private Func<long, DADrive.Core.Integrity.ContentRecord?>? _recordOf;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public void Dispose() => _folder.Dispose();
@@ -367,6 +370,89 @@ public sealed class LateAdoptionTests : IDisposable
         return LinuxFs.Describe(fd);
     }
 
+    /// <summary>
+    /// Live (1.0.0-rc.1): the original files copied into a folder while its first download ran wrote over files already
+    /// downloaded, and each went up again as a new version. A synced file written over is compared, once left alone, with
+    /// what it held when last synced: the same bytes are no edit, whatever the time (and the empty file a copy starts
+    /// with is never passed on as one); other bytes of the same size are.
+    /// </summary>
+    [Fact]
+    public async Task A_synced_file_written_over_with_what_it_held_is_no_edit_and_one_written_with_other_bytes_is()
+    {
+        var same = RandomNumberGenerator.GetBytes(50_000);
+        var before = RandomNumberGenerator.GetBytes(50_000);
+        await File.WriteAllBytesAsync(_folder.Combine("same.bin"), same, Ct);
+        await File.WriteAllBytesAsync(_folder.Combine("edited.bin"), before, Ct);
+        var synced = DateTime.UtcNow.AddDays(-1);
+        File.SetLastWriteTimeUtc(_folder.Combine("same.bin"), synced);
+        File.SetLastWriteTimeUtc(_folder.Combine("edited.bin"), synced);
+        var records = new Dictionary<long, DADrive.Core.Integrity.ContentRecord>
+        {
+            [Stat("same.bin").Id] = new(same.Length, synced, SHA256.HashData(same), SHA1.HashData(same), synced, synced),
+            [Stat("edited.bin").Id] = new(before.Length, synced, SHA256.HashData(before), SHA1.HashData(before), synced, synced),
+        };
+        _recordOf = id => records.TryGetValue(id, out var record) ? record : null;
+        var watcher = new Watcher();
+        var witness = new Witness();
+        var (late, _, told, _) = SetupWith(watcher, records.ContainsKey, null, null, null, witness);
+        using var _late = late;
+
+        // As cp writes over a file: emptied first (and told of so), then written, then given its time.
+        foreach (var (name, content) in new[] { ("same.bin", same), ("edited.bin", RandomNumberGenerator.GetBytes(50_000)) })
+        {
+            var path = _folder.Combine(name);
+            await using (var file = new FileStream(path, FileMode.Truncate, FileAccess.Write))
+            {
+                await file.FlushAsync(Ct);
+                watcher.Tell(Changed(name));
+                await file.WriteAsync(content, Ct);
+            }
+
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
+            watcher.Tell(Changed(name));
+        }
+
+        await WaitAsync(() => Told(told, "same.bin") && Told(told, "edited.bin"), "both passed on");
+        lock (told)
+        {
+            var sameTold = Assert.Single(told, e => e.Name == "same.bin");
+            Assert.True(sameTold.ContentUnchanged);
+            Assert.Equal(same.Length, sameTold.Size);
+            var editedTold = Assert.Single(told, e => e.Name == "edited.bin");
+            Assert.False(editedTold.ContentUnchanged);
+            Assert.Equal(50_000, editedTold.Size);
+        }
+
+        // Recorded as it is now: known from here on.
+        Assert.True(witness.Knows(Stat("same.bin").Id, same.Length, File.GetLastWriteTimeUtc(_folder.Combine("same.bin"))));
+    }
+
+    /// <summary>
+    /// The engine's refusals to put the Drive's file in the place of one here found the same as it (a download it had in
+    /// hand before it heard of the file) are no failures, even once the file is recorded; one in the place of a synced file
+    /// that is not the Drive's is.
+    /// </summary>
+    [Fact]
+    public async Task A_refusal_in_the_place_of_a_file_found_the_same_as_the_Drives_is_no_failure()
+    {
+        var same = RandomNumberGenerator.GetBytes(30_000);
+        await File.WriteAllBytesAsync(_folder.Combine("same.bin"), same, Ct);
+        await File.WriteAllBytesAsync(_folder.Combine("synced.bin"), RandomNumberGenerator.GetBytes(10), Ct);
+        await Task.Delay(LateAdoption.SettleFor + TimeSpan.FromMilliseconds(300), Ct);
+        var witness = new Witness();
+        var syncedStat = Stat("synced.bin");
+        witness.Saw(syncedStat.Id, syncedStat.Size, syncedStat.LastWriteTimeUtc, new DADrive.Sync.Linux.FileSystem.Client.ContentHashes([], []));
+        var (late, listing, _, _) = SetupWith(new Watcher(), null, null, null, null, witness, ("same.bin", same, "r1", "rev1"));
+        using var _late = late;
+
+        Assert.Equal(Adoption.VersionOf("r1", "rev1"), (await ListAsync(listing)).Single(e => e.Name == "same.bin").ContentVersionHint);
+        await Task.Delay(LateAdoption.QuietFor, Ct);
+
+        Assert.True(witness.Knows(Stat("same.bin").Id, same.Length, File.GetLastWriteTimeUtc(_folder.Combine("same.bin"))));
+        Assert.True(late.IsWaiting("same.bin"));
+        Assert.False(late.IsWaiting("synced.bin"));
+    }
+
     private static async Task WaitAsync(Func<bool> condition, string what)
     {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -399,7 +485,7 @@ public sealed class LateAdoptionTests : IDisposable
         {
             Children = [.. onDrive.Select(f => DriveFile(f.Name, f.Content, f.Id, f.Revision))],
         };
-        var late = new LateAdoption(() => drive, "root", _folder.Path, (id, size, time) => witness?.Knows(id, size, time) == true, witness, NullLogger.Instance, seenBefore: seenBefore ?? (id => witness?.Has(id) == true))
+        var late = new LateAdoption(() => drive, "root", _folder.Path, (id, size, time) => witness?.Knows(id, size, time) == true, witness, NullLogger.Instance, seenBefore: seenBefore ?? (id => witness?.Has(id) == true), recordOf: _recordOf)
         {
             ListingLifetime = listingLifetime ?? TimeSpan.FromSeconds(20),
             HoldLimit = holdLimit ?? LateAdoption.HoldAtMost,

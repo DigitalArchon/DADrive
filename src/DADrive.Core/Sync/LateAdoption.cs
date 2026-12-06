@@ -132,7 +132,7 @@ internal sealed class LateAdoption : IDisposable
     /// </summary>
     /// <remarks>
     /// So is a file there that the engine does not know yet, not kept back (yet): the engine can be refused in the moment
-    /// between a file being made and the watcher telling of it. That needs one look at the file, on this computer's own
+    /// between a file being made and the watcher telling of it; and one found the same as the Drive's. That needs one look at the file, on this computer's own
     /// disk (sync folders are never on a network share), and nothing of the Drive.
     /// </remarks>
     public bool IsWaiting(string relativePath)
@@ -150,7 +150,11 @@ internal sealed class LateAdoption : IDisposable
             using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(_localRoot, relativePath));
             var stat = LinuxFs.Describe(fd);
 
-            return stat.Kind == NodeKind.File && !_known(stat.Id, stat.Size, stat.LastWriteTimeUtc);
+            // Or one found the same as the Drive's, as it is now: the engine takes the two for one as it hears of it, and a
+            // refusal it had in hand before that is no failure either. Shown, those stayed on the list while a large copy
+            // went on (live, 1.0.0-rc.1: 229 files "failing" for having the same name as themselves).
+            return stat.Kind == NodeKind.File
+                && (!_known(stat.Id, stat.Size, stat.LastWriteTimeUtc) || AdoptedVersion(stat.Id, stat.Size, stat.LastWriteTimeUtc) != 0);
         }
         catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
         {
