@@ -1,0 +1,423 @@
+# Lets an item whose signatures do not check out be used by the sync engine when the user has accepted exactly those
+# parts of it as they are (the SDK's IUnverifiedItemAcceptance, asked by both readers). Every failing part is gathered
+# before deciding, and the held list is told which parts can be accepted. The SDK client gets the same acceptance.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
+index dff00e2..ccb6211 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/IHeldItems.cs
+@@ -9,6 +9,13 @@ public interface IHeldItems
+ {
+     void Hold(string linkId, string? parentLinkId, string reason);
+ 
++    /// <summary>
++    /// DA Drive: held because of signatures that do not check out, each part of which the user may accept as it is
++    /// (<paramref name="acceptable"/>; none when what is wrong cannot be accepted).
++    /// </summary>
++    void Hold(string linkId, string? parentLinkId, string reason, IReadOnlyList<Proton.Drive.Sdk.Nodes.UnverifiedPart> acceptable) =>
++        Hold(linkId, parentLinkId, reason);
++
+     /// <summary>DA Drive: the item was read, and passed every check; if it was held, it is held no longer.</summary>
+     void Passed(string linkId)
+     {
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+index aee50df..c39b272 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+@@ -288,7 +288,7 @@ internal sealed class RemoteEventLogClient : IEventLogClient<string>, IDisposabl
+ 
+                 // DA Drive: one item that cannot be read is held, not allowed to stop the change feed. The engine keeps it
+                 // as it was; the rest of the changes go on.
+-                _heldItems.Hold(item.Link!.Id, item.Link.ParentId, ex.Message);
++                _heldItems.Hold(item.Link!.Id, item.Link.ParentId, ex.Message, (ex as RemoteNodes.UnverifiedNodeException)?.Parts ?? []);
+             }
+         }
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+index 8785e0c..5fd32ee 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteFileSystemClient.cs
+@@ -138,7 +138,7 @@ internal sealed class RemoteFileSystemClient : RemoteFileSystemClientBase, IFile
+                 {
+                     // DA Drive: one item that cannot be read is held, not allowed to end the listing of its folder.
+                     _logger.LogWarning("Holding item with ID={LinkId}: it could not be read ({Reason})", childLink.Id, ex.InnerException.GetType().Name);
+-                    _heldItems.Hold(childLink.Id, childLink.ParentId, ex.InnerException.Message);
++                    _heldItems.Hold(childLink.Id, childLink.ParentId, ex.InnerException.Message, (ex.InnerException as RemoteNodes.UnverifiedNodeException)?.Parts ?? []);
+                     childNode = null;
+                 }
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
+index 61f70c9..2777ad3 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/ExtendedAttributesReader.cs
+@@ -22,7 +22,7 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+         _signatureTimes = signatureTimes ?? new NoSignatureTimes();
+     }
+ 
+-    public async Task<ExtendedAttributes?> ReadAsync(Link link, PgpPrivateKey nodeKey, CancellationToken cancellationToken)
++    public async Task<ExtendedAttributes?> ReadAsync(Link link, PgpPrivateKey nodeKey, List<Proton.Drive.Sdk.Nodes.UnverifiedPart> unverified, CancellationToken cancellationToken)
+     {
+         ExtendedAttributes? extendedAttributes;
+         PgpVerificationStatus verificationStatus;
+@@ -73,11 +73,14 @@ internal sealed class ExtendedAttributesReader : IExtendedAttributesReader
+             return null;
+         }
+ 
+-        // DA Drive: attributes that can be read but are not signed by their author make the item unverified. (Ones
+-        // that cannot be read at all are treated as missing, as before.)
++        // DA Drive: attributes that can be read but are not signed by their author make the item unverified, unless the
++        // user accepted them as they are (decided with the item's other parts). Ones that cannot be read at all are
++        // treated as missing, as before.
+         if (verificationStatus != PgpVerificationStatus.Ok)
+         {
+-            throw new UnverifiedNodeException("link", link.Id, "extended attributes", verificationStatus);
++            unverified.Add(Proton.Drive.Sdk.Nodes.UnverifiedParts.ForDetails(RemoteNodeService.Unarmored(link.ExtendedAttributes)));
++
++            return extendedAttributes;
+         }
+ 
+         // DA Drive: a file's details are signed with each new version. Details signed before those seen last for this file
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/IExtendedAttributesReader.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/IExtendedAttributesReader.cs
+index 604701c..bad5e24 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/IExtendedAttributesReader.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/IExtendedAttributesReader.cs
+@@ -5,5 +5,6 @@ namespace Proton.Drive.Sdk.Sync.Client.RemoteNodes;
+ 
+ internal interface IExtendedAttributesReader
+ {
+-    Task<ExtendedAttributes?> ReadAsync(Link link, PgpPrivateKey nodeKey, CancellationToken cancellationToken);
++    /// <param name="unverified">DA Drive: where details that can be read but are not signed by their author are put, to be decided with the item's other parts.</param>
++    Task<ExtendedAttributes?> ReadAsync(Link link, PgpPrivateKey nodeKey, List<Proton.Drive.Sdk.Nodes.UnverifiedPart> unverified, CancellationToken cancellationToken);
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
+index a98a7ac..cc1cdd0 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
+@@ -3,6 +3,7 @@ using System.Text;
+ using Microsoft.Extensions.Caching.Memory;
+ using Microsoft.Extensions.Logging;
+ using Proton.Cryptography.Pgp;
++using Proton.Drive.Sdk.Nodes;
+ using Proton.Drive.Sdk.Sync.Client.Contracts;
+ using Proton.Drive.Sdk.Sync.Client.Cryptography;
+ using Proton.Drive.Sdk.Sync.Client.Cryptography.Pgp;
+@@ -21,6 +22,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+     private readonly ILogger<RemoteNodeService> _logger;
+ 
+     private readonly ISignatureTimes _signatureTimes;
++    private readonly IUnverifiedItemAcceptance? _acceptance;
+     private readonly AsyncCache<RemoteNodeCacheKey, RemoteNode> _remoteNodeCache;
+     private readonly AsyncCache<ShareCacheKey, Share> _shareCache;
+ 
+@@ -31,9 +33,11 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         IExtendedAttributesReader extendedAttributesReader,
+         IMemoryCache cache,
+         ILogger<RemoteNodeService> logger,
+-        ISignatureTimes? signatureTimes = null)
++        ISignatureTimes? signatureTimes = null,
++        IUnverifiedItemAcceptance? unverifiedItemAcceptance = null)
+     {
+         _signatureTimes = signatureTimes ?? new NoSignatureTimes();
++        _acceptance = unverifiedItemAcceptance;
+         _shareApiClient = shareApiClient;
+         _linkApiClient = linkApiClient;
+         _cryptographyService = cryptographyService;
+@@ -155,23 +159,52 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         return await GetRemoteNodeAsync(parentKeyHolder, link, parentPath, cancellationToken).ConfigureAwait(false);
+     }
+ 
++    /// <summary>
++    /// DA Drive: the item is read with every check, and the parts whose signatures do not check out are gathered as it is,
++    /// then decided all at once: unless the user accepted each as it is, the item is unverified (held, not synced), with
++    /// every part not accepted, so that one answer from the user covers them all. Nothing is cached before.
++    /// </summary>
+     private async Task<RemoteNode> GetRemoteNodeAsync(IPrivateKeyHolder parent, Link link, string? parentPath, CancellationToken cancellationToken)
+     {
+-        RequireConsistentAuthorship(link);
++        var unverified = new List<UnverifiedPart>();
++        var node = await ReadRemoteNodeAsync(parent, link, parentPath, unverified, cancellationToken).ConfigureAwait(false);
++
++        var notAccepted = unverified.Where(part => _acceptance?.IsAccepted(link.Id, part) != true).ToList();
++        if (notAccepted.Count > 0)
++        {
++            // A file's list of blocks is checked only as it is downloaded: offered with the rest, so that one answer does.
++            var manifest = link.FileProperties?.ActiveRevision is { Id.Length: > 0, ManifestSignature.Length: > 0 } revision
++                ? UnverifiedParts.ForManifest(revision.Id, Unarmored(revision.ManifestSignature))
++                : null;
++
++            throw new UnverifiedNodeException("link", link.Id, UnverifiedParts.Offered(notAccepted, manifest, part => _acceptance?.IsAccepted(link.Id, part) == true));
++        }
++
++        if (unverified.Count > 0)
++        {
++            _logger.LogInformation("Using item with ID {Id}, whose unverified signatures the user accepted as they are", link.Id);
++        }
++
++        return node;
++    }
++
++    private async Task<RemoteNode> ReadRemoteNodeAsync(IPrivateKeyHolder parent, Link link, string? parentPath, List<UnverifiedPart> unverified, CancellationToken cancellationToken)
++    {
++        CheckConsistentAuthorship(link, unverified);
+ 
+         var passphraseDecrypter = await _cryptographyService
+             .CreateNodeNameAndKeyPassphraseDecrypterAsync(parent.PrivateKey, link.SignatureEmailAddress, cancellationToken)
+             .ConfigureAwait(false);
+ 
+-        var (passphrase, passphraseSessionKey) = DecryptPassphrase(passphraseDecrypter, link.NodePassphrase, link.NodePassphraseSignature, "link", link.Id);
++        var (passphrase, passphraseSessionKey) = DecryptPassphrase(passphraseDecrypter, link.NodePassphrase, link.NodePassphraseSignature, "link", link.Id, unverified, link);
+ 
+         var nodeKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(link.NodeKey), passphrase.Span, PgpEncoding.AsciiArmor);
+ 
+         // TODO: re-use the decrypter used to decrypt the passphrase
+-        var (name, nameSessionKey) = await DecryptNameAsync(link.Id, link.Name, parent.PrivateKey, link.NameSignatureEmailAddress, cancellationToken)
++        var (name, nameSessionKey) = await DecryptNameAsync(link, parent.PrivateKey, unverified, cancellationToken)
+             .ConfigureAwait(false);
+ 
+-        var extendedAttributes = await _extendedAttributesReader.ReadAsync(link, nodeKey, cancellationToken).ConfigureAwait(false);
++        var extendedAttributes = await _extendedAttributesReader.ReadAsync(link, nodeKey, unverified, cancellationToken).ConfigureAwait(false);
+ 
+         switch (link.Type)
+         {
+@@ -182,6 +215,8 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+                     link.FileProperties!.ContentKeyPacketSignature,
+                     link.SignatureEmailAddress,
+                     nodeKey,
++                    unverified,
++                    link,
+                     cancellationToken).ConfigureAwait(false);
+ 
+                 return new RemoteFile(
+@@ -196,7 +231,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+                     extendedAttributes);
+ 
+             case LinkType.Folder:
+-                var hashKey = await DecryptHashKeyAsync(link, link.FolderProperties?.NodeHashKey ?? string.Empty, nodeKey, cancellationToken).ConfigureAwait(false);
++                var hashKey = await DecryptHashKeyAsync(link, link.FolderProperties?.NodeHashKey ?? string.Empty, nodeKey, unverified, cancellationToken).ConfigureAwait(false);
+ 
+                 return new RemoteFolder(
+                     link,
+@@ -210,7 +245,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+                     extendedAttributes);
+ 
+             case LinkType.Album:
+-                var albumHashKey = await DecryptHashKeyAsync(link, link.AlbumProperties?.NodeHashKey ?? string.Empty, nodeKey, cancellationToken).ConfigureAwait(false);
++                var albumHashKey = await DecryptHashKeyAsync(link, link.AlbumProperties?.NodeHashKey ?? string.Empty, nodeKey, unverified, cancellationToken).ConfigureAwait(false);
+ 
+                 return new RemoteFolder(
+                     link,
+@@ -248,12 +283,14 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+     }
+ 
+     private async Task<(string Name, PgpSessionKey SessionKey)> DecryptNameAsync(
+-        string linkId,
+-        string nameMessage,
++        Link link,
+         PgpPrivateKey decryptionKey,
+-        string? signatureEmailAddress,
++        List<UnverifiedPart> unverified,
+         CancellationToken cancellationToken)
+     {
++        var linkId = link.Id;
++        var nameMessage = link.Name;
++        var signatureEmailAddress = link.NameSignatureEmailAddress;
+         var decrypter = await _cryptographyService.CreateNodeNameAndKeyPassphraseDecrypterAsync(
+             decryptionKey,
+             signatureEmailAddress,
+@@ -272,7 +309,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+             throw ex.ToDecryptionException("link", linkId, "name");
+         }
+ 
+-        RequireVerified(verificationVerdict, "link", linkId, "name");
++        RequireVerified(verificationVerdict, "link", linkId, "name", unverified, () => UnverifiedParts.ForName(Unarmored(link.Name), link.NameSignatureEmailAddress));
+ 
+         // DA Drive: a rename always signs the name anew. One signed before the name seen last for this item is an old
+         // name offered again: the server can do that, as old signatures stay valid.
+@@ -289,7 +326,9 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         string passphraseMessage,
+         string passphraseSignature,
+         string objectType,
+-        string objectId)
++        string objectId,
++        List<UnverifiedPart>? unverified = null,
++        Link? link = null)
+     {
+         ReadOnlyMemory<byte> passphrase;
+         PgpVerificationStatus verificationVerdict;
+@@ -307,12 +346,12 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+             throw ex.ToDecryptionException(objectType, objectId, "passphrase");
+         }
+ 
+-        RequireVerified(verificationVerdict, objectType, objectId, "passphrase");
++        RequireVerified(verificationVerdict, objectType, objectId, "passphrase", unverified, link is null ? null : () => KeyPart(link));
+ 
+         return (passphrase, sessionKey);
+     }
+ 
+-    private async Task<ReadOnlyMemory<byte>> DecryptHashKeyAsync(Link link, string encryptedHashKey, PgpPrivateKey nodeKey, CancellationToken cancellationToken)
++    private async Task<ReadOnlyMemory<byte>> DecryptHashKeyAsync(Link link, string encryptedHashKey, PgpPrivateKey nodeKey, List<UnverifiedPart> unverified, CancellationToken cancellationToken)
+     {
+         var linkId = link.Id;
+ 
+@@ -335,7 +374,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+             throw ex.ToDecryptionException("folder", linkId, "hash key");
+         }
+ 
+-        RequireVerified(verificationVerdict, "folder", linkId, "hash key");
++        RequireVerified(verificationVerdict, "folder", linkId, "hash key", unverified, () => KeyPart(link));
+ 
+         return hashKey;
+     }
+@@ -346,6 +385,8 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         string? signature,
+         string? signatureAddress,
+         PgpPrivateKey nodeKey,
++        List<UnverifiedPart> unverified,
++        Link link,
+         CancellationToken cancellationToken)
+     {
+         var contentSessionKeyDecrypter = await _cryptographyService
+@@ -368,7 +409,10 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         // DA Drive: the content key a new version of the file would be encrypted with must be the one its author made,
+         // not one the server swapped in. (Checked against the file's own key and its author's keys, which since DA
+         // Drive's trusted-key provider are only the user's own: older clients signed with the address key.)
+-        RequireVerified(verificationVerdict, "file", linkId, "content key packet");
++        RequireVerified(verificationVerdict, "file", linkId, "content key packet", unverified, () => UnverifiedParts.ForContentKey(
++            link.FileProperties!.ContentKeyPacket.Span,
++            Unarmored(link.FileProperties.ContentKeyPacketSignature),
++            link.SignatureEmailAddress));
+ 
+         return contentSessionKey;
+     }
+@@ -399,9 +443,16 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+ 
+     /// <summary>
+     /// DA Drive: a signature that does not check out makes the item unverified (it is then held, not synced), instead
+-    /// of being logged and ignored.
++    /// of being logged and ignored. For an item's own parts it is gathered (<paramref name="unverified"/>), to be decided
++    /// with the rest: the user may have accepted it as it is. Anything else (a share) is unverified at once.
+     /// </summary>
+-    private void RequireVerified(PgpVerificationStatus code, string objectType, string objectId, string attributeType)
++    private void RequireVerified(
++        PgpVerificationStatus code,
++        string objectType,
++        string objectId,
++        string attributeType,
++        List<UnverifiedPart>? unverified = null,
++        Func<UnverifiedPart>? part = null)
+     {
+         if (code == PgpVerificationStatus.Ok)
+         {
+@@ -409,13 +460,22 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+         }
+ 
+         _logger.LogWarning(
+-            "Signature problem on {AttributeType} of {ObjectType} with ID {Id}: {Code}; the item is not trusted",
++            "Signature problem on {AttributeType} of {ObjectType} with ID {Id}: {Code}; the item is not trusted unless accepted",
+             attributeType,
+             objectType,
+             objectId,
+             code);
+ 
+-        throw new UnverifiedNodeException(objectType, objectId, attributeType, code);
++        if (unverified is null || part is null)
++        {
++            throw new UnverifiedNodeException(objectType, objectId, attributeType, code);
++        }
++
++        var made = part();
++        if (!unverified.Contains(made))
++        {
++            unverified.Add(made);
++        }
+     }
+ 
+     /// <summary>
+@@ -423,7 +483,7 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+     /// every part of it says so. A mix, such as the user's email on the item but none on its current version, would let
+     /// parts be checked against a key the server made, so it is unverified.
+     /// </summary>
+-    private static void RequireConsistentAuthorship(Link link)
++    private static void CheckConsistentAuthorship(Link link, List<UnverifiedPart> unverified)
+     {
+         var anonymous = string.IsNullOrEmpty(link.SignatureEmailAddress);
+         var nameAnonymous = string.IsNullOrEmpty(link.NameSignatureEmailAddress);
+@@ -431,10 +491,21 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+ 
+         if (anonymous != nameAnonymous || anonymous != revisionAnonymous)
+         {
+-            throw new UnverifiedNodeException("link", link.Id, "it is anonymous in some parts and signed in others");
++            unverified.Add(UnverifiedParts.ForAuthorship(link.SignatureEmailAddress, link.NameSignatureEmailAddress, link.FileProperties?.ActiveRevision?.SignatureEmailAddress));
+         }
+     }
+ 
++    /// <summary>DA Drive: the item's key, as the SDK's reader fingerprints it: from the same fields, unarmored.</summary>
++    private static UnverifiedPart KeyPart(Link link) => UnverifiedParts.ForKey(
++        Unarmored(link.NodePassphrase),
++        Unarmored(link.NodePassphraseSignature),
++        link.SignatureEmailAddress,
++        Unarmored(link.FolderProperties?.NodeHashKey ?? link.AlbumProperties?.NodeHashKey));
++
++    /// <summary>DA Drive: the bytes of an armored message or signature, as the SDK keeps them; none for none.</summary>
++    internal static ReadOnlySpan<byte> Unarmored(string? armored) =>
++        string.IsNullOrEmpty(armored) ? [] : PgpArmorDecoder.Decode(Encoding.ASCII.GetBytes(armored)).AsSpan();
++
+     private record struct RemoteNodeCacheKey(string LinkId);
+ 
+     private record struct ShareCacheKey(string ShareId);
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/UnverifiedNodeException.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/UnverifiedNodeException.cs
+index 6bbf30e..d0ca10e 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/UnverifiedNodeException.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/UnverifiedNodeException.cs
+@@ -20,4 +20,17 @@ public sealed class UnverifiedNodeException : CryptographicException
+         : base($"The {objectType} {objectId} could not be verified: {problem}")
+     {
+     }
++
++    /// <summary>DA Drive: the item's parts whose signatures do not check out and were not accepted, each of which the user may accept.</summary>
++    public UnverifiedNodeException(string objectType, string objectId, IReadOnlyList<Proton.Drive.Sdk.Nodes.UnverifiedPart> parts)
++        : this(objectType, objectId, Proton.Drive.Sdk.Nodes.UnverifiedParts.Describe(parts))
++    {
++        Parts = parts;
++    }
++
++    /// <summary>
++    /// The parts that the user may accept; none when what is wrong is not a signature that can be accepted (a share's key,
++    /// a part that could not be decrypted, or an old name or version offered again).
++    /// </summary>
++    public IReadOnlyList<Proton.Drive.Sdk.Nodes.UnverifiedPart> Parts { get; } = [];
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs
+index d49f149..b998175 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkClientFactory.cs
+@@ -11,6 +11,7 @@ internal sealed class SdkClientFactory : ISdkClientFactory, ISdkPhotosClientFact
+     private readonly IClientInstanceIdentityProvider _clientInstanceIdentityProvider;
+     private readonly SdkFeatureFlagProvider _sdkFeatureFlagProvider;
+     private readonly ITelemetry _sdkDiagnostics;
++    private readonly Proton.Drive.Sdk.Nodes.IUnverifiedItemAcceptance? _unverifiedItemAcceptance;
+ 
+     private DisposableSdkClient<ProtonDriveClient>? _sdkClient;
+     private DisposableSdkClient<ProtonPhotosClient>? _sdkPhotosClient;
+@@ -22,8 +23,10 @@ internal sealed class SdkClientFactory : ISdkClientFactory, ISdkPhotosClientFact
+         IProtonAccountClient accountClient,
+         IClientInstanceIdentityProvider clientInstanceIdentityProvider,
+         SdkFeatureFlagProvider sdkSdkFeatureFlagProvider,
+-        ITelemetry sdkDiagnostics)
++        ITelemetry sdkDiagnostics,
++        Proton.Drive.Sdk.Nodes.IUnverifiedItemAcceptance? unverifiedItemAcceptance = null)
+     {
++        _unverifiedItemAcceptance = unverifiedItemAcceptance;
+         _httpClientFactory = new SdkHttpClientFactoryDecorator(httpClientFactory);
+         _accountClient = accountClient;
+         _clientInstanceIdentityProvider = clientInstanceIdentityProvider;
+@@ -89,6 +92,9 @@ internal sealed class SdkClientFactory : ISdkClientFactory, ISdkPhotosClientFact
+         {
+             BindingsLanguage = "csharp",
+             Uid = _clientInstanceIdentityProvider.GetClientInstanceId(),
++
++            // DA Drive: an item the user accepted, although its signatures do not check out, is accepted for both readers.
++            UnverifiedItemAcceptance = _unverifiedItemAcceptance,
+         };
+     }
+ 

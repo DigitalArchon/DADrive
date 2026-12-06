@@ -227,6 +227,23 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         return true;
     }
 
+    public bool AcceptUnverified(string linkId)
+    {
+        if (HeldItems.FirstOrDefault(item => item.Id == linkId) is not { Acceptable: { Count: > 0 } parts })
+        {
+            return false;
+        }
+
+        _api.AcceptedParts.Accept(linkId, parts);
+        _logger.LogInformation("A held item's {Count} unverified parts are taken as they are, on the user's word", parts.Count);
+
+        return true;
+    }
+
+    public IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)> AcceptedParts => _api.AcceptedParts.All;
+
+    public void RestoreAcceptedParts(IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)> accepted) => _api.AcceptedParts.Restore(accepted);
+
     private async Task RecheckAsync(List<string> held, CancellationToken cancellationToken)
     {
         if (held.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)

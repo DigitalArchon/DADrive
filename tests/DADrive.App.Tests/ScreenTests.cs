@@ -1216,6 +1216,14 @@ public sealed class ScreenTests
             "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything.",
             "My files/Photos/2019",
             IsFolder: true);
+        var old = new HeldDriveItemInfo(
+            "link-11",
+            "unverified",
+            DateTime.UtcNow,
+            "It is not signed by any of your keys. Either it was not made by you, or it is old: signed with a key you no longer have, or made before Proton signed everything. If you know where it came from, you can use it anyway.",
+            "My files/Tax",
+            IsFolder: false,
+            CanAccept: true);
         var restored = new HeldDriveItemInfo(
             "link-10",
             "rolled-back",
@@ -1228,19 +1236,19 @@ public sealed class ScreenTests
         {
             Status = OverallStatus.NeedsAttention,
             DriveCheck = new DriveCheckInfo(false, 57, 1234, new DateTime(2026, 11, 30, 20, 15, 0, DateTimeKind.Utc), null),
-            HeldDriveItems = [held, restored],
+            HeldDriveItems = [held, restored, old],
         });
 
         Assert.False(model.Account.IsChecking);
-        Assert.EndsWith(": 1,234 items in 57 folders; 2 items are held (below).", model.Account.CheckStatus, StringComparison.Ordinal);
-        Assert.Equal(2, model.Account.HeldItems.Count);
+        Assert.EndsWith(": 1,234 items in 57 folders; 3 items are held (below).", model.Account.CheckStatus, StringComparison.Ordinal);
+        Assert.Equal(3, model.Account.HeldItems.Count);
         var row = model.Account.HeldItems[0];
         Assert.Equal("A folder in My files/Photos/2019", row.Title);
 
         // Nothing from the server is shown: not its reason, nor the item's ID.
         Assert.DoesNotContain("link-9", row.Problem + row.Detail, StringComparison.Ordinal);
         Assert.StartsWith("Held since ", row.Detail, StringComparison.Ordinal);
-        Assert.Equal("2 items on your Drive could not be read or verified, and are held.", Assert.Single(model.Banners).Message);
+        Assert.Equal("3 items on your Drive could not be read or verified, and are held.", Assert.Single(model.Banners).Message);
         Headless.Settle();
         Headless.Screenshot(window, "13b-account-drive-check");
         foreach (var scroller in window.GetVisualDescendants().OfType<ScrollViewer>())
@@ -1261,6 +1269,29 @@ public sealed class ScreenTests
         Assert.Equal("A file in My files/Accounts", earlier.Title);
         await model.Account.AcceptHeldItemCommand.ExecuteAsync(earlier);
         Assert.Equal((Methods.AcceptHeldDriveItem, new RemoteIdRequest("link-10")), (service.Calls[^1].Method, (RemoteIdRequest)service.Calls[^1].Parameters!));
+        Assert.False(earlier.CanUseAnyway);
+
+        // An item whose signatures do not check out, which the service says may be accepted, is used anyway only once
+        // the user confirms; one it does not say so of has no button, and asking for it does nothing.
+        Assert.False(row.CanUseAnyway);
+        model.Account.AskToUseHeldItemCommand.Execute(row);
+        Assert.False(model.Account.IsConfirmingUseHeld);
+        var unsigned = model.Account.HeldItems[2];
+        Assert.True(unsigned.CanUseAnyway);
+        Assert.False(unsigned.CanAccept);
+        sent = service.Calls.Count;
+        model.Account.AskToUseHeldItemCommand.Execute(unsigned);
+        Assert.True(model.Account.IsConfirmingUseHeld);
+        Assert.Equal(sent, service.Calls.Count);
+        Headless.Settle();
+        Headless.Screenshot(window, "13b3-account-use-held-item");
+        model.Account.CancelUseHeldItemCommand.Execute(null);
+        Assert.False(model.Account.IsConfirmingUseHeld);
+        Assert.Equal(sent, service.Calls.Count);
+        model.Account.AskToUseHeldItemCommand.Execute(unsigned);
+        await model.Account.UseHeldItemCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.AcceptHeldDriveItem, new RemoteIdRequest("link-11")), (service.Calls[^1].Method, (RemoteIdRequest)service.Calls[^1].Parameters!));
+        Assert.False(model.Account.IsConfirmingUseHeld);
 
         await model.Account.StartCheckCommand.ExecuteAsync(null);
         Assert.Equal(Methods.StartDriveCheck, service.Calls[^1].Method);

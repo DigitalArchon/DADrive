@@ -201,8 +201,20 @@
         </StackPanel>
         <TextBlock FontWeight="SemiBold" Text="Held items" IsVisible="{Binding HasHeldItems}" />
         <TextBlock Classes="wrap small muted" IsVisible="{Binding HasHeldItems}"
-                   Text="These are not synced, and nothing on this computer was changed because of them. Their names are not shown: a name that does not check out cannot be trusted. They are read again every hour; one that checks out then is synced as usual, and leaves this list." />
+                   Text="These are not synced, and nothing on this computer was changed because of them. Their names are not shown: a name that does not check out cannot be trusted. They are read again every hour; one that checks out then is synced as usual, and leaves this list. One that is only not signed by your keys can be used anyway, if you know where it came from." />
         <Button Content="Read them again now" Command="{Binding RecheckCommand}" IsVisible="{Binding HasHeldItems}" />
+        <Border Classes="notice" IsVisible="{Binding IsConfirmingUseHeld}">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="wrap" FontWeight="SemiBold" Text="Use it anyway?" />
+            <TextBlock Classes="wrap" Text="{Binding ConfirmingUseHeld.Title, Converter={x:Static services:DisplayText.Converter}, FallbackValue=''}" />
+            <TextBlock Classes="wrap small"
+                       Text="Only if you know where it came from: an old upload of yours, or one made with a key you no longer have. It is taken exactly as it is now, and syncs like anything else. If anything in it changes on the Drive without your keys, it is held again. What you put into it afterwards is encrypted with its keys: if the server made them, the server can read that." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Classes="accent" Content="Use it" Command="{Binding UseHeldItemCommand}" />
+              <Button Content="Keep it held" Command="{Binding CancelUseHeldItemCommand}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
         <ItemsControl ItemsSource="{Binding HeldItems}" IsVisible="{Binding HasHeldItems}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
@@ -218,9 +230,14 @@
                     <TextBlock Classes="wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" />
                     <TextBlock Classes="wrap small muted" Text="{Binding Detail, Converter={x:Static services:DisplayText.Converter}}" />
                   </StackPanel>
-                  <Button Grid.Column="1" Content="I put it back" VerticalAlignment="Top" Margin="12,0,0,0" IsVisible="{Binding CanAccept}"
-                          ToolTip.Tip="Take this version for the current one, and sync it here"
-                          Command="{Binding $parent[ItemsControl].((vm:AccountViewModel)DataContext).AcceptHeldItemCommand}" CommandParameter="{Binding}" />
+                  <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Top" Margin="12,0,0,0">
+                    <Button Content="I put it back" IsVisible="{Binding CanAccept}"
+                            ToolTip.Tip="Take this version for the current one, and sync it here"
+                            Command="{Binding $parent[ItemsControl].((vm:AccountViewModel)DataContext).AcceptHeldItemCommand}" CommandParameter="{Binding}" />
+                    <Button Content="Use it anyway…" IsVisible="{Binding CanUseAnyway}"
+                            ToolTip.Tip="Take it as it is, if you know where it came from"
+                            Command="{Binding $parent[ItemsControl].((vm:AccountViewModel)DataContext).AskToUseHeldItemCommand}" CommandParameter="{Binding}" />
+                  </StackPanel>
                 </Grid>
               </Border>
             </DataTemplate>

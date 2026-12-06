@@ -22,7 +22,11 @@ public sealed record TrashFailure(string Id, string Problem);
 
 /// <summary>An item on the Drive that could not be read and is held: kept as it was, not synced.</summary>
 /// <param name="SaidGoneUtc">When the Drive answered, as it was read again, that it is not there (it stays held: see <see cref="ProtonAccount.HeldDriveItems.SaidGone"/>).</param>
-public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc, DateTime? SaidGoneUtc = null);
+/// <param name="Acceptable">
+/// For an item held because signatures on it do not check out: those parts, which the user may accept as they are
+/// (<see cref="IDriveBackend.AcceptUnverified"/>). None when what is wrong cannot be accepted.
+/// </param>
+public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, DateTime SinceUtc, DateTime? SaidGoneUtc = null, IReadOnlyList<Proton.Drive.Sdk.Nodes.UnverifiedPart>? Acceptable = null);
 
 /// <summary>The file a download from the Drive page is written to until it is complete and has its name.</summary>
 internal static class DownloadTemporary
@@ -394,6 +398,22 @@ public interface IDriveBackend : IAsyncDisposable
     /// </summary>
     /// <returns>False if the item is not held for that.</returns>
     bool AcceptEarlierVersion(string linkId) => false;
+
+    /// <summary>
+    /// Takes a held item as it is, on the user's word, although signatures on it do not check out (an old upload of theirs,
+    /// or one signed with a key they no longer have): exactly the parts that failed, as they are now. The item passes when
+    /// it is next read (<see cref="RecheckHeldItemAsync"/>); anything the server changes in those parts holds it again.
+    /// </summary>
+    /// <returns>False if the item is not held for signatures the user may accept.</returns>
+    bool AcceptUnverified(string linkId) => false;
+
+    /// <summary>Every part of an item the user accepted, for saving.</summary>
+    IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)> AcceptedParts => [];
+
+    /// <summary>Takes back the parts the user accepted when the service last ran, for this account.</summary>
+    void RestoreAcceptedParts(IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)> accepted)
+    {
+    }
 
     /// <summary>Lists again the items held when the service last ran (they are still not synced). Raises no event.</summary>
     void RestoreHeldItems(IReadOnlyList<HeldDriveItem> items)

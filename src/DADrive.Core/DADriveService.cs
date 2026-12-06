@@ -262,8 +262,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Keeps what is held for the user's answer across restarts; from <see cref="StartAsync"/> on.</summary>
     private SafetyStore? _safety;
 
-    /// <summary>The held Drive items as last known, and the account they are on: kept while no session is open.</summary>
-    private (string AccountId, IReadOnlyList<HeldDriveItem> Items)? _heldItems;
+    /// <summary>
+    /// The held Drive items as last known, the parts of items the user accepted as they are, and the account they are on:
+    /// kept while no session is open.
+    /// </summary>
+    private (string AccountId, IReadOnlyList<HeldDriveItem> Items, IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)> Accepted)? _heldItems;
 
     /// <summary>
     /// Folders whose files are all to be checked for damage again soon: what was found before is not known, as the record
@@ -614,7 +617,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (record.HeldItemsAccountId is { } account)
             {
                 var items = record.HeldDriveItems ?? [];
-                _heldItems = (account, [.. items.Select(h => new HeldDriveItem(h.Id, h.ParentId, h.Reason, h.SinceUtc, h.SaidGoneUtc))]);
+                _heldItems = (
+                    account,
+                    [.. items.Select(h => new HeldDriveItem(h.Id, h.ParentId, h.Reason, h.SinceUtc, h.SaidGoneUtc, [.. (h.Acceptable ?? []).Select(p => new Proton.Drive.Sdk.Nodes.UnverifiedPart(p.Name, p.Fingerprint))]))],
+                    [.. (record.AcceptedParts ?? []).Select(a => (a.Id, new Proton.Drive.Sdk.Nodes.UnverifiedPart(a.Name, a.Fingerprint)))]);
                 foreach (var held in items.Where(h => h.Location is not null))
                 {
                     _heldPlaces[held.Id] = (held.Location!, held.IsFolder ?? false);
@@ -721,6 +727,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    private static IReadOnlyList<UnverifiedPartRecord>? PartRecords(HeldDriveItem item) =>
+        item.Acceptable is { Count: > 0 } parts ? [.. parts.Select(p => new UnverifiedPartRecord(p.Name, p.Fingerprint))] : null;
+
     /// <summary>What is held for the user's answer, as it is now, for saving.</summary>
     private SafetyRecord SafetySnapshot()
     {
@@ -729,7 +738,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             if (_backend is { } backend)
             {
-                _heldItems = (backend.AccountId, backend.HeldItems);
+                _heldItems = (backend.AccountId, backend.HeldItems, backend.AcceptedParts);
             }
 
             return new SafetyRecord
@@ -740,9 +749,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                 HeldItemsAccountId = _heldItems?.AccountId,
                 HeldDriveItems = _heldItems is { } held
                     ? [.. held.Items.Select(h => _heldPlaces.TryGetValue(h.Id, out var place)
-                        ? new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, place.Location, place.IsFolder, h.SaidGoneUtc)
-                        : new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, SaidGoneUtc: h.SaidGoneUtc))]
+                        ? new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, place.Location, place.IsFolder, h.SaidGoneUtc, PartRecords(h))
+                        : new HeldItemRecord(h.Id, h.ParentId, h.Reason, h.SinceUtc, SaidGoneUtc: h.SaidGoneUtc, Acceptable: PartRecords(h)))]
                     : [],
+                AcceptedParts = _heldItems is { } accepted ? [.. accepted.Accepted.Select(a => new AcceptedPartRecord(a.LinkId, a.Part.Name, a.Part.Fingerprint))] : [],
             };
         }
     }
@@ -1592,10 +1602,11 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Takes a held file's version for its current one, on the user's word that they put it back themselves (a version
-    /// restored on the web): only for a file held because an earlier version of it was made the current one. The file is
-    /// read again, in the background, and syncs as any change if nothing else holds it: the version here is replaced with
-    /// that one, and the one replaced goes to the Trash. Answers at once.
+    /// Takes a held item as it is, on the user's word: a file's version for its current one when they put it back
+    /// themselves (a version restored on the web), or an item whose signatures do not check out when they know where it
+    /// came from (an old upload, or one signed with a key they no longer have), exactly as it is now. The item is read
+    /// again, in the background, and syncs as any change if nothing else holds it (for a version put back: the version here
+    /// is replaced with that one, and the one replaced goes to the Trash). Answers at once.
     /// </summary>
     public void AcceptHeldDriveItem(string id)
     {
@@ -1605,11 +1616,17 @@ public sealed partial class DADriveService : IAsyncDisposable
             throw new ServiceException("Not signed in to Proton");
         }
 
-        if (!backend.AcceptEarlierVersion(id))
+        if (!backend.AcceptEarlierVersion(id) && !backend.AcceptUnverified(id))
         {
-            throw new ServiceException("That item is not held for an earlier version put back. Look at the list again.");
+            throw new ServiceException("That item is not held for something you can accept. Look at the list again.");
         }
 
+        lock (_lock)
+        {
+            _heldItems = (backend.AccountId, backend.HeldItems, backend.AcceptedParts);
+        }
+
+        _safety?.Changed();
         _ = RecheckAcceptedAsync(backend, id, _stopping.Token);
     }
 
@@ -3216,6 +3233,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     private void TakeUpHeldItems(IDriveBackend backend)
     {
         IReadOnlyList<HeldDriveItem>? kept = null;
+        IReadOnlyList<(string LinkId, Proton.Drive.Sdk.Nodes.UnverifiedPart Part)>? accepted = null;
         lock (_lock)
         {
             if (_heldItems is { } held && held.AccountId != backend.AccountId)
@@ -3225,7 +3243,14 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             kept = _heldItems?.Items;
-            _heldItems = (backend.AccountId, kept ?? backend.HeldItems);
+            accepted = _heldItems?.Accepted;
+            _heldItems = (backend.AccountId, kept ?? backend.HeldItems, accepted ?? backend.AcceptedParts);
+        }
+
+        // What the user accepted first: the items read from now on are let through on it.
+        if (accepted is { Count: > 0 })
+        {
+            backend.RestoreAcceptedParts(accepted);
         }
 
         if (kept is { Count: > 0 })
@@ -3419,7 +3444,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             if (_backend is { } backend)
             {
-                _heldItems = (backend.AccountId, backend.HeldItems);
+                _heldItems = (backend.AccountId, backend.HeldItems, backend.AcceptedParts);
             }
         }
 
@@ -3476,7 +3501,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 lock (_lock)
                 {
                     // What is held stays listed until the user signs in again (or signs out).
-                    _heldItems = (backend.AccountId, backend.HeldItems);
+                    _heldItems = (backend.AccountId, backend.HeldItems, backend.AcceptedParts);
                     _backend = null;
                     _backendReady = false;
                     _storage = null;

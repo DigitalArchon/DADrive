@@ -12,7 +12,21 @@ namespace DADrive.Core.Configuration;
 public sealed record DamagedFileRecord(int FolderId, long FileId, string Path, IntegrityProblem Problem, DateTime FoundUtc, long? SavedOverBy = null);
 
 /// <summary>An item on the Drive that could not be read or verified and is held, with where it is when that is known.</summary>
-public sealed record HeldItemRecord(string Id, string? ParentId, string Reason, DateTime SinceUtc, string? Location = null, bool? IsFolder = null, DateTime? SaidGoneUtc = null);
+public sealed record HeldItemRecord(
+    string Id,
+    string? ParentId,
+    string Reason,
+    DateTime SinceUtc,
+    string? Location = null,
+    bool? IsFolder = null,
+    DateTime? SaidGoneUtc = null,
+    IReadOnlyList<UnverifiedPartRecord>? Acceptable = null);
+
+/// <summary>A part of an item whose signature does not check out, by a fingerprint of what was signed in it.</summary>
+public sealed record UnverifiedPartRecord(string Name, string Fingerprint);
+
+/// <summary>A part of an item the user accepted as it is, although its signature does not check out.</summary>
+public sealed record AcceptedPartRecord(string Id, string Name, string Fingerprint);
 
 /// <summary>
 /// Everything DA Drive holds for the user's answer, kept so that a restart never lets it through: removals held by the
@@ -32,6 +46,9 @@ public sealed record SafetyRecord
     public string? HeldItemsAccountId { get; init; }
 
     public IReadOnlyList<HeldItemRecord> HeldDriveItems { get; init; } = [];
+
+    /// <summary>The parts of items, on the same account, that the user accepted as they are.</summary>
+    public IReadOnlyList<AcceptedPartRecord> AcceptedParts { get; init; } = [];
 
     /// <summary>
     /// The sync folders whose files are all to be checked for damage again at their next start: those set up when the

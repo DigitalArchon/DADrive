@@ -39,6 +39,8 @@ everything is under **Unreleased**; a release will take its date and version fro
 - A monthly check for silent corruption, with damaged files restored from the Drive.
 - Drive history, and putting a sync folder back to an earlier moment.
 - "Check my Drive" for items that would be held.
+- Held items whose signatures do not check out (old uploads, signed with keys you no longer have) can be used anyway,
+  once you confirm: exactly as they are then, and held again if the server changes them.
 - What sync removes or replaces goes to your desktop's Trash.
 - Proton's coming change of encryption stops syncing at its first sign, with a notice, until DA Drive is updated.
 

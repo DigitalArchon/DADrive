@@ -111,6 +111,12 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
         }
 
         HasHeldItems = HeldItems.Count > 0;
+
+        // The item asked about has left the list (it checked out, or is gone), or can no longer be used as it is.
+        if (ConfirmingUseHeld is { } asked && !HeldItems.Any(row => row.Id == asked.Id && row.CanUseAnyway))
+        {
+            ConfirmingUseHeld = null;
+        }
         UpdateCode(state.Code);
         UpdateRecords(state.Records, state.Code);
     }
@@ -172,6 +178,43 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
     private Task AcceptHeldItemAsync(HeldItemRow row) =>
         row.CanAccept ? TryAsync(() => Service.CallAsync(Methods.AcceptHeldDriveItem, new RemoteIdRequest(row.Id))) : Task.CompletedTask;
 
+    /// <summary>A held item whose signatures do not check out, which the user is asked about before it is used anyway.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsConfirmingUseHeld))]
+    public partial HeldItemRow? ConfirmingUseHeld { get; set; }
+
+    public bool IsConfirmingUseHeld => ConfirmingUseHeld is not null;
+
+    [RelayCommand]
+    private void AskToUseHeldItem(HeldItemRow row)
+    {
+        if (row.CanUseAnyway)
+        {
+            ConfirmingUseHeld = row;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelUseHeldItem() => ConfirmingUseHeld = null;
+
+    /// <summary>
+    /// The user knows where a held item came from: it is taken exactly as it is now. Asked only for the item they were
+    /// asked about; if it has left the list meanwhile, the service says so.
+    /// </summary>
+    [RelayCommand]
+    private async Task UseHeldItemAsync()
+    {
+        if (ConfirmingUseHeld is not { } row)
+        {
+            return;
+        }
+
+        if (await TryAsync(() => Service.CallAsync(Methods.AcceptHeldDriveItem, new RemoteIdRequest(row.Id))))
+        {
+            ConfirmingUseHeld = null;
+        }
+    }
+
     [RelayCommand]
     private void AskToSignOut()
     {
@@ -195,7 +238,8 @@ public sealed partial class AccountViewModel(IServiceClient service, Action<stri
 
 /// <summary>A held item as the Account page lists it.</summary>
 /// <param name="CanAccept">An earlier version of a file put back, which the user may have done: it has an Accept button.</param>
-public sealed record HeldItemRow(string Title, string Problem, string Detail, string Id = "", bool CanAccept = false)
+/// <param name="CanUseAnyway">An item whose signatures do not check out, which the user may know: it can be used anyway, once confirmed.</param>
+public sealed record HeldItemRow(string Title, string Problem, string Detail, string Id = "", bool CanAccept = false, bool CanUseAnyway = false)
 {
     public static HeldItemRow From(HeldDriveItemInfo item)
     {
@@ -214,7 +258,13 @@ public sealed record HeldItemRow(string Title, string Problem, string Detail, st
             _ => "It could not be decrypted.",
         };
 
-        return new HeldItemRow(title, problem, $"Held since {item.SinceUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.", item.Id, item.CanAccept && item.Reason == "rolled-back");
+        return new HeldItemRow(
+            title,
+            problem,
+            $"Held since {item.SinceUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}.",
+            item.Id,
+            item.CanAccept && item.Reason == "rolled-back",
+            item.CanAccept && item.Reason == "unverified");
     }
 }
 

@@ -402,8 +402,9 @@ public sealed record DrivePlaceInfo(string Id, string Name);
 /// <param name="Location">The folder it is in, as a path from "My files", when known.</param>
 /// <param name="IsFolder">Whether it is a folder, when known.</param>
 /// <param name="CanAccept">
-/// A file held because an earlier version of it was made the current one, which the user can do (restoring a version on
-/// the web): <see cref="Methods.AcceptHeldDriveItem"/> takes it on their word.
+/// The user can take it as it is (<see cref="Methods.AcceptHeldDriveItem"/>, on their word): a file held because an
+/// earlier version of it was made the current one, which they can do (restoring a version on the web; Reason
+/// "rolled-back"), or an item whose signatures do not check out (Reason "unverified"), which they may know to be theirs.
 /// </param>
 public sealed record HeldDriveItemInfo(string Id, string Reason, DateTime SinceUtc, string? Problem = null, string? Location = null, bool? IsFolder = null, bool CanAccept = false);
 
@@ -540,10 +541,10 @@ public static class Methods
     public const string RecheckHeldItems = "recheckHeldItems";
 
     /// <summary>
-    /// Takes a held file's version for its current one, on the user's word that they put it back themselves (a version
-    /// restored on the web): only for one the state says may be (<see cref="HeldDriveItemInfo.CanAccept"/>), by its ID
-    /// (<see cref="RemoteIdRequest"/>). The file is read again in the background, and syncs as any change if nothing else
-    /// holds it; answers at once.
+    /// Takes a held item as it is, on the user's word: a file's version put back on the web, or an item whose signatures
+    /// do not check out (exactly as it is now): only for one the state says may be (<see cref="HeldDriveItemInfo.CanAccept"/>),
+    /// by its ID (<see cref="RemoteIdRequest"/>). The item is read again in the background, and syncs as any change if
+    /// nothing else holds it; answers at once.
     /// </summary>
     public const string AcceptHeldDriveItem = "acceptHeldDriveItem";
 

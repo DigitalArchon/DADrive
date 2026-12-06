@@ -1,0 +1,422 @@
+# Lets an item whose signatures do not check out be used when the user has accepted exactly those parts of it as
+# they are: every part that fails (key, name, content key, details, authorship) is gathered with a fingerprint of what
+# was signed, and the item is refused, with all of them, unless each is accepted. Anything the server changes in a part
+# gives another fingerprint. A part that cannot be decrypted, and a share's key, are never accepted.
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+index 61f66e71..04d5a55c 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+@@ -69,7 +69,16 @@ internal sealed partial class RevisionReader
+                 {
+                     LogFailedManifestVerification(_state.Uid, manifestVerificationStatus);
+ 
+-                    throw new CompletedDownloadManifestVerificationException("Cannot verify the author uploaded this file");
++                    // DA Drive: unless the user accepted exactly this version's list of blocks, with the rest of the file.
++                    var accepted = revisionDto.ManifestSignature is { } manifestSignature
++                        && _client.UnverifiedItemAcceptance?.IsAccepted(
++                            _state.Uid.NodeUid.LinkId.ToString(),
++                            UnverifiedParts.ForManifest(revisionDto.Id.ToString(), manifestSignature.Unarmored.Span)) == true;
++
++                    if (!accepted)
++                    {
++                        throw new CompletedDownloadManifestVerificationException("Cannot verify the author uploaded this file");
++                    }
+                 }
+ 
+                 // DA Drive (sdk-0005): and the content as a whole is what the uploader signed of it.
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
+index 8a7046bd..bd29aede 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/DtoToMetadataConverter.cs
+@@ -22,6 +22,8 @@ internal static partial class DtoToMetadataConverter
+         PgpPrivateKey passphraseDecryptionKey,
+         CancellationToken cancellationToken)
+     {
++        // DA Drive: the parts whose signatures do not check out, gathered as the item is read, then all decided at once.
++        var unverified = new List<UnverifiedPart>();
+         var conversionResult = linkDetailsDto.Link.Type switch
+         {
+             LinkType.Folder => NodeMetadataConversionResult.FromFolder(
+@@ -39,6 +41,7 @@ internal static partial class DtoToMetadataConverter
+                     volumeId,
+                     linkDetailsDto,
+                     passphraseDecryptionKey,
++                    unverified,
+                     cancellationToken).ConfigureAwait(false)),
+ 
+             LinkType.Album => NodeMetadataConversionResult.FromFolder(
+@@ -64,7 +67,7 @@ internal static partial class DtoToMetadataConverter
+                 conversionResult.FailedDecryptionFields);
+         }
+ 
+-        RequireVerified(conversionResult.Metadata.Node, linkDetailsDto);
++        RequireVerified(client, conversionResult.Metadata.Node, linkDetailsDto, unverified);
+ 
+         return conversionResult;
+     }
+@@ -72,12 +75,15 @@ internal static partial class DtoToMetadataConverter
+     /// <summary>
+     /// DA Drive: an item is used only if every signature on it checks out: its key's passphrase (and a folder's hash key),
+     /// its name, a file's content key and its readable extended attributes. Otherwise its keys could be ones the server
+-    /// made, and anything encrypted to them would be readable by the server. Thrown before anything is cached.
++    /// made, and anything encrypted to them would be readable by the server. A part that does not check out is let through
++    /// only if the user accepted it as it is (<see cref="IUnverifiedItemAcceptance"/>). Thrown before anything is cached,
++    /// with every part not accepted, so that one answer from the user covers them all.
+     /// </summary>
+-    private static void RequireVerified(Node node, LinkDetailsDto linkDetailsDto)
++    private static void RequireVerified(ProtonDriveClient client, Node node, LinkDetailsDto linkDetailsDto, List<UnverifiedPart> unverified)
+     {
+         var id = node.Uid.ToString();
+         var link = linkDetailsDto.Link;
++        var linkId = link.Id.ToString();
+         var revision = linkDetailsDto.File?.ActiveRevision ?? linkDetailsDto.Photo?.ActiveRevision;
+ 
+         // Anonymous (an upload through a link, checked against the folder's key) only if every part says so: a mix would
+@@ -86,23 +92,53 @@ internal static partial class DtoToMetadataConverter
+         if (anonymous != string.IsNullOrEmpty(link.NameSignatureEmailAddress)
+             || (revision is not null && anonymous != string.IsNullOrEmpty(revision.SignatureEmailAddress)))
+         {
+-            throw new UnverifiedNodeException("item", id, "it is anonymous in some parts and signed in others");
++            unverified.Add(UnverifiedParts.ForAuthorship(link.SignatureEmailAddress, link.NameSignatureEmailAddress, revision?.SignatureEmailAddress));
+         }
+ 
+-        Require(node.KeyAuthor, "key");
+-        Require(node.NameAuthor, "name");
++        var hashKey = linkDetailsDto.Folder?.HashKey.Unarmored ?? linkDetailsDto.Album?.HashKey.Unarmored ?? ReadOnlyMemory<byte>.Empty;
++        Require(node.KeyAuthor, "key", () => UnverifiedParts.ForKey(
++            link.Passphrase.Unarmored.Span,
++            link.PassphraseSignature is { } signature ? signature.Unarmored.Span : [],
++            link.SignatureEmailAddress,
++            hashKey.Span));
++        Require(node.NameAuthor, "name", () => UnverifiedParts.ForName(link.Name.Unarmored.Span, link.NameSignatureEmailAddress));
+ 
+-        if (node is FileNode { ActiveRevision.ContentAuthor: { } contentAuthor })
++        if (node is FileNode { ActiveRevision.ContentAuthor: { } contentAuthor } && (linkDetailsDto.File ?? linkDetailsDto.Photo) is { } file)
+         {
+-            Require(contentAuthor, "content key");
++            Require(contentAuthor, "content key", () => UnverifiedParts.ForContentKey(
++                file.ContentKeyPacket.Span,
++                file.ContentKeySignature is { } contentKeySignature ? contentKeySignature.Unarmored.Span : [],
++                link.SignatureEmailAddress));
+         }
+ 
+-        void Require(Result<Author, SignatureVerificationError> author, string what)
++        var notAccepted = unverified.Where(part => client.UnverifiedItemAcceptance?.IsAccepted(linkId, part) != true).ToList();
++        if (notAccepted.Count > 0)
+         {
+-            if (author.TryGetError(out var error))
++            // A file's list of blocks is checked only as it is downloaded: offered with the rest, so that one answer does.
++            var manifest = revision is { ManifestSignature: { } manifestSignature }
++                ? UnverifiedParts.ForManifest(revision.Id.ToString(), manifestSignature.Unarmored.Span)
++                : null;
++
++            throw new UnverifiedNodeException(
++                "item",
++                id,
++                UnverifiedParts.Offered(notAccepted, manifest, part => client.UnverifiedItemAcceptance?.IsAccepted(linkId, part) == true));
++        }
++
++        void Require(Result<Author, SignatureVerificationError> author, string what, Func<UnverifiedPart> part)
++        {
++            if (!author.TryGetError(out var error))
++            {
++                return;
++            }
++
++            // A part that could not even be decrypted is not a signature to accept: nothing of it can be used.
++            if (error.InnerError is not null)
+             {
+                 throw new UnverifiedNodeException("item", id, $"its {what} is not signed by its author ({error.Message})");
+             }
++
++            unverified.Add(part());
+         }
+     }
+ 
+@@ -111,6 +147,7 @@ internal static partial class DtoToMetadataConverter
+         VolumeId volumeId,
+         LinkDetailsDto linkDetailsDto,
+         PgpPrivateKey passphraseDecryptionKey,
++        List<UnverifiedPart> unverified,
+         CancellationToken cancellationToken)
+     {
+         var linkDto = linkDetailsDto.Link;
+@@ -148,11 +185,12 @@ internal static partial class DtoToMetadataConverter
+         ExtendedAttributes? extendedAttributes = null;
+         if (decryptionResult.ExtendedAttributes.TryGetValue(out var extendedAttributesOutput))
+         {
+-            // DA Drive: details that can be read but are not signed by their author make the item unverified (ones that
+-            // cannot be read at all are treated as missing, as before).
+-            if (extendedAttributesOutput.AuthorshipVerificationFailure is { } attributesVerificationFailure)
++            // DA Drive: details that can be read but are not signed by their author make the item unverified, unless the
++            // user accepted them as they are (decided with the item's other parts). Ones that cannot be read at all are
++            // treated as missing, as before.
++            if (extendedAttributesOutput.AuthorshipVerificationFailure is not null && activeRevisionDto.ExtendedAttributes is { } details)
+             {
+-                throw new UnverifiedNodeException("item", uid.ToString(), $"its details are not signed by its author ({attributesVerificationFailure.Status})");
++                unverified.Add(UnverifiedParts.ForDetails(details.Unarmored.Span));
+             }
+ 
+             extendedAttributes = extendedAttributesOutput.Data;
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/IUnverifiedItemAcceptance.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/IUnverifiedItemAcceptance.cs
+new file mode 100644
+index 00000000..2606d5e6
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/IUnverifiedItemAcceptance.cs
+@@ -0,0 +1,10 @@
++namespace Proton.Drive.Sdk.Nodes;
++
++/// <summary>
++/// DA Drive: the parts of items the user has accepted although their signatures do not check out. Asked by both of
++/// Proton's readers of items (this SDK's, and the sync client's), so that an item accepted for one is accepted for both.
++/// </summary>
++public interface IUnverifiedItemAcceptance
++{
++    bool IsAccepted(string linkId, UnverifiedPart part);
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs
+index 03d4de2c..4c2bd6c0 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedNodeException.cs
+@@ -30,6 +30,19 @@ public sealed class UnverifiedNodeException : CryptographicException
+         ObjectId = objectId;
+     }
+ 
++    /// <summary>DA Drive: the item's parts whose signatures do not check out and were not accepted, each of which the user may accept.</summary>
++    public UnverifiedNodeException(string objectType, string objectId, IReadOnlyList<UnverifiedPart> parts)
++        : this(objectType, objectId, UnverifiedParts.Describe(parts))
++    {
++        Parts = parts;
++    }
++
+     /// <summary>The item's or share's ID, when known.</summary>
+     public string? ObjectId { get; }
++
++    /// <summary>
++    /// The parts that the user may accept; none when what is wrong is not a signature that can be accepted (a share's key,
++    /// a part that could not be decrypted, or an old version offered again).
++    /// </summary>
++    public IReadOnlyList<UnverifiedPart> Parts { get; } = [];
+ }
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedPart.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedPart.cs
+new file mode 100644
+index 00000000..a7a67751
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedPart.cs
+@@ -0,0 +1,8 @@
++namespace Proton.Drive.Sdk.Nodes;
++
++/// <summary>
++/// DA Drive: one part of an item whose signature does not check out (<see cref="UnverifiedParts"/> names them), with a
++/// fingerprint of exactly what was signed in it. The user can accept such a part: it is then taken as it is, and only as
++/// it is, since anything the server changes in it gives another fingerprint.
++/// </summary>
++public sealed record UnverifiedPart(string Name, string Fingerprint);
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedParts.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedParts.cs
+new file mode 100644
+index 00000000..472c5aee
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/UnverifiedParts.cs
+@@ -0,0 +1,141 @@
++using System.Buffers.Binary;
++using System.Security.Cryptography;
++using System.Text;
++
++namespace Proton.Drive.Sdk.Nodes;
++
++/// <summary>
++/// DA Drive: the parts of an item that are signed, and their fingerprints. Both readers make them from the same fields of
++/// the server's answer, unarmored, so they agree: a fingerprint is the SHA-256 of the part's name and each field, each
++/// with its length before it.
++/// </summary>
++public static class UnverifiedParts
++{
++    /// <summary>The item's key: its passphrase, the passphrase's signature, who signed it, and a folder's hash key.</summary>
++    public const string Key = "key";
++
++    /// <summary>The item's name, and who signed it.</summary>
++    public const string Name = "name";
++
++    /// <summary>A file's content key, its signature, and who signed it.</summary>
++    public const string ContentKey = "content key";
++
++    /// <summary>A file's signed details (its modification time, size and SHA-1).</summary>
++    public const string Details = "details";
++
++    /// <summary>Who signed the item: anonymous (an upload through a link) in some parts and signed in others.</summary>
++    public const string Authorship = "authorship";
++
++    /// <summary>
++    /// A file's current version's list of blocks: checked only when it is downloaded, so it is offered with a file's other
++    /// parts that fail (signed with the same keys, as a rule), and counts only if the download's check fails.
++    /// </summary>
++    public const string Manifest = "manifest";
++
++    public static UnverifiedPart ForKey(
++        ReadOnlySpan<byte> passphrase,
++        ReadOnlySpan<byte> passphraseSignature,
++        string? signatureEmailAddress,
++        ReadOnlySpan<byte> hashKey)
++    {
++        using var hash = Start(Key);
++        Add(hash, passphrase);
++        Add(hash, passphraseSignature);
++        Add(hash, signatureEmailAddress);
++        Add(hash, hashKey);
++
++        return new UnverifiedPart(Key, Finish(hash));
++    }
++
++    public static UnverifiedPart ForName(ReadOnlySpan<byte> name, string? nameSignatureEmailAddress)
++    {
++        using var hash = Start(Name);
++        Add(hash, name);
++        Add(hash, nameSignatureEmailAddress);
++
++        return new UnverifiedPart(Name, Finish(hash));
++    }
++
++    public static UnverifiedPart ForContentKey(
++        ReadOnlySpan<byte> contentKeyPacket,
++        ReadOnlySpan<byte> contentKeySignature,
++        string? signatureEmailAddress)
++    {
++        using var hash = Start(ContentKey);
++        Add(hash, contentKeyPacket);
++        Add(hash, contentKeySignature);
++        Add(hash, signatureEmailAddress);
++
++        return new UnverifiedPart(ContentKey, Finish(hash));
++    }
++
++    public static UnverifiedPart ForDetails(ReadOnlySpan<byte> extendedAttributes)
++    {
++        using var hash = Start(Details);
++        Add(hash, extendedAttributes);
++
++        return new UnverifiedPart(Details, Finish(hash));
++    }
++
++    public static UnverifiedPart ForAuthorship(
++        string? signatureEmailAddress,
++        string? nameSignatureEmailAddress,
++        string? revisionSignatureEmailAddress)
++    {
++        using var hash = Start(Authorship);
++        Add(hash, signatureEmailAddress);
++        Add(hash, nameSignatureEmailAddress);
++        Add(hash, revisionSignatureEmailAddress);
++
++        return new UnverifiedPart(Authorship, Finish(hash));
++    }
++
++    public static UnverifiedPart ForManifest(string revisionId, ReadOnlySpan<byte> manifestSignature)
++    {
++        using var hash = Start(Manifest);
++        Add(hash, revisionId);
++        Add(hash, manifestSignature);
++
++        return new UnverifiedPart(Manifest, Finish(hash));
++    }
++
++    /// <summary>
++    /// The parts to offer the user for an item with <paramref name="notAccepted"/> parts that fail: those, and for a file
++    /// its current version's list of blocks (<paramref name="manifest"/>), unless that was accepted already.
++    /// </summary>
++    public static IReadOnlyList<UnverifiedPart> Offered(
++        IReadOnlyList<UnverifiedPart> notAccepted,
++        UnverifiedPart? manifest,
++        Func<UnverifiedPart, bool> isAccepted) =>
++        manifest is { } part && !isAccepted(part) && !notAccepted.Contains(part) ? [.. notAccepted, part] : notAccepted;
++
++    /// <summary>What is said of the parts in a held item's reason.</summary>
++    public static string Describe(IReadOnlyList<UnverifiedPart> parts) =>
++        string.Join(", ", parts.Select(part => part.Name switch
++        {
++            Authorship => "it is anonymous in some parts and signed in others",
++            Details => "its details are not signed by its author",
++            Manifest => "its list of blocks may not be signed by its author",
++            var name => $"its {name} is not signed by its author",
++        }));
++
++    private static IncrementalHash Start(string part)
++    {
++        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
++        Add(hash, part);
++
++        return hash;
++    }
++
++    private static void Add(IncrementalHash hash, string? text) => Add(hash, Encoding.UTF8.GetBytes(text ?? string.Empty));
++
++    private static void Add(IncrementalHash hash, ReadOnlySpan<byte> field)
++    {
++        Span<byte> length = stackalloc byte[4];
++        BinaryPrimitives.WriteInt32BigEndian(length, field.Length);
++        hash.AppendData(length);
++        hash.AppendData(field);
++    }
++
++    private static string Finish(IncrementalHash hash) => Convert.ToHexStringLower(hash.GetHashAndReset());
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+index 5e416a56..4f721773 100644
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+@@ -105,6 +105,7 @@ public sealed partial class ProtonDriveClient
+             nodeProviderFactory: null,
+             defaultApiHttpClient: parameters.DefaultApiHttpClient)
+     {
++        UnverifiedItemAcceptance = parameters.UnverifiedItemAcceptance;
+     }
+ 
+     internal static RecyclableMemoryStreamManager MemoryStreamManager { get; } =
+@@ -123,6 +124,9 @@ public sealed partial class ProtonDriveClient
+ 
+     internal INodeProvider NodeProvider { get; }
+ 
++    /// <summary>DA Drive: the parts of items the user accepted although their signatures do not check out; none if not set.</summary>
++    internal Nodes.IUnverifiedItemAcceptance? UnverifiedItemAcceptance { get; }
++
+     internal TransferQueue UploadQueue { get; }
+     internal TransferQueue DownloadQueue { get; }
+     internal TransferQueue ThumbnailDownloadQueue { get; }
+@@ -390,7 +394,8 @@ public sealed partial class ProtonDriveClient
+         Proton.Sdk.Storage.IBinaryKeyValueStore? SearchIndexStore = null,
+ #endif
+         string? Uid = null,
+-        int? DegreeOfBlockTransferParallelism = null)
++        int? DegreeOfBlockTransferParallelism = null,
++        Nodes.IUnverifiedItemAcceptance? UnverifiedItemAcceptance = null)
+     {
+         public static CreationParameters Create(
+             IHttpClientFactory httpClientFactory,
+@@ -420,7 +425,8 @@ public sealed partial class ProtonDriveClient
+                 options?.SearchIndexStore,
+ #endif
+                 options?.Uid,
+-                options?.DegreeOfBlockTransferParallelismOverride);
++                options?.DegreeOfBlockTransferParallelismOverride,
++                options?.UnverifiedItemAcceptance);
+         }
+     }
+ }
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClientOptions.DADrive.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClientOptions.DADrive.cs
+new file mode 100644
+index 00000000..d7932010
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClientOptions.DADrive.cs
+@@ -0,0 +1,12 @@
++using Proton.Drive.Sdk.Nodes;
++
++namespace Proton.Drive.Sdk;
++
++public partial record struct ProtonDriveClientOptions
++{
++    /// <summary>
++    /// DA Drive: the parts of items the user accepted although their signatures do not check out. When not set, no such
++    /// item is used.
++    /// </summary>
++    public IUnverifiedItemAcceptance? UnverifiedItemAcceptance { get; set; }
++}

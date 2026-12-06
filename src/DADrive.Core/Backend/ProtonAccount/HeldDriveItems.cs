@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using Proton.Drive.Sdk.Nodes;
 using Proton.Drive.Sdk.Sync.Client;
 
 namespace DADrive.Core.Backend.ProtonAccount;
@@ -93,14 +94,30 @@ internal sealed class HeldDriveItems : IHeldItems
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public void Hold(string linkId, string? parentLinkId, string reason)
+    public void Hold(string linkId, string? parentLinkId, string reason) => Hold(linkId, parentLinkId, reason, []);
+
+    /// <summary>
+    /// Held, with the parts of it the user may accept as they are (none when what is wrong cannot be accepted). Held again
+    /// (found in a later listing), it stays as first found, unless those parts changed: then they, and the reason, are
+    /// what it is held for now (accepting older ones would not let it through).
+    /// </summary>
+    public void Hold(string linkId, string? parentLinkId, string reason, IReadOnlyList<UnverifiedPart> acceptable)
     {
         lock (_lock)
         {
-            // Held again (found in a later listing): it stays as first found.
-            if (!_items.TryAdd(linkId, new HeldDriveItem(linkId, parentLinkId, reason, DateTime.UtcNow)))
+            if (_items.TryGetValue(linkId, out var held))
             {
-                return;
+                if ((held.Acceptable ?? []).SequenceEqual(acceptable))
+                {
+                    return;
+                }
+
+                // What it is held for now, and why, with when it was first held kept.
+                _items[linkId] = held with { Reason = reason, Acceptable = acceptable };
+            }
+            else
+            {
+                _items[linkId] = new HeldDriveItem(linkId, parentLinkId, reason, DateTime.UtcNow, Acceptable: acceptable);
             }
         }
 

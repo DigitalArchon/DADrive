@@ -1004,6 +1004,19 @@ and leaves the list. One removed from the Drive leaves it too. A file held only 
 earlier version of it was made the current one, which you may have done yourself on the web,
 can be taken as it is with **I put it back** (see [Versions of a file](#the-drive-page)).
 
+**Using a held item anyway.** An item held only because signatures on it do not check out (an
+old upload, signed with a key you no longer have or made before Proton signed everything) has
+**Use it anyway…** on the Account page. Proton's own apps use such items with a warning; DA
+Drive asks first, and you decide. It is taken exactly as it is when you say so: DA Drive keeps
+a fingerprint of each part that failed (its key, name, content key, signed details and, for a
+file, its current version's list of blocks), on this computer, and the item then syncs,
+downloads and takes new versions like any other. If the server later changes any of those
+parts without your keys, the item is held again, and you are asked again. Keep in mind what
+it means: what you put into it afterwards (a new version of a file, or files in a folder) is
+encrypted with its keys, and if the server made them, the server can read that. An item that
+cannot be decrypted at all, a shared folder whose own key is not signed by its owner, and an
+earlier name put back, cannot be used anyway: only a server makes those.
+
 **Downloads are checked whole.** A file whose block list is unsigned, signed by a key that is
 not trusted, or does not match the blocks that arrived is refused, and nothing of it is left
 in your sync folder. So is one that is not as its signed details say: each block as long as

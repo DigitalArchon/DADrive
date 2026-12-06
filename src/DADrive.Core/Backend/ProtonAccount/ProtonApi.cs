@@ -116,6 +116,9 @@ internal sealed class ProtonApi : IAsyncDisposable
     /// <summary>Items Proton's client code could not read and held.</summary>
     public HeldDriveItems HeldItems { get; }
 
+    /// <summary>Parts of held items the user accepted although their signatures do not check out.</summary>
+    internal AcceptedParts AcceptedParts { get; private init; } = new();
+
     /// <summary>Other people's keys, as first seen: what is shared with the user is checked against these.</summary>
     internal PinnedKeys Pins { get; }
 
@@ -176,6 +179,10 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Items that cannot be read are held, and DA Drive is told of them (a DA Drive addition to Proton's code).
         var heldItems = new HeldDriveItems();
         services.AddSingleton<IHeldItems>(heldItems);
+
+        // Parts of held items the user accepted as they are, asked by both of Proton's readers of items.
+        var acceptedParts = new AcceptedParts();
+        services.AddSingleton<Proton.Drive.Sdk.Nodes.IUnverifiedItemAcceptance>(acceptedParts);
 
         // A name or version signed before one seen earlier for the same item is an old one offered again: held.
         var signatureTimes = new SignatureTimes(vault, loggerFactory.CreateLogger<SignatureTimes>());
@@ -250,7 +257,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes };
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes, AcceptedParts = acceptedParts };
     }
 
     public async ValueTask DisposeAsync()

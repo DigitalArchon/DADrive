@@ -98,10 +98,27 @@ public sealed partial class DADriveService
     private HeldDriveItemInfo DescribeHeldItem(HeldDriveItem item)
     {
         var place = _heldPlaces.TryGetValue(item.Id, out var known) ? known : ((string Location, bool IsFolder)?)null;
-        var problem = item.SaidGoneUtc is null ? DescribeHeld(item.Reason) : $"{DescribeHeld(item.Reason)} {Backend.ProtonAccount.HeldDriveItems.SaidGoneNote}";
+        var acceptable = item.Acceptable is { Count: > 0 } && item.SaidGoneUtc is null;
+        var problem = acceptable ? $"{DescribeHeld(item.Reason)} {AcceptableNote}" : DescribeHeld(item.Reason);
 
-        return new HeldDriveItemInfo(item.Id, HeldCode(item.Reason), item.SinceUtc, problem, place?.Location, place?.IsFolder, Backend.ProtonAccount.HeldDriveItems.IsEarlierVersion(item.Reason));
+        if (item.SaidGoneUtc is not null)
+        {
+            problem += $" {Backend.ProtonAccount.HeldDriveItems.SaidGoneNote}";
+        }
+
+        return new HeldDriveItemInfo(
+            item.Id,
+            HeldCode(item.Reason),
+            item.SinceUtc,
+            problem,
+            place?.Location,
+            place?.IsFolder,
+            Backend.ProtonAccount.HeldDriveItems.IsEarlierVersion(item.Reason) || acceptable);
     }
+
+    /// <summary>Said of a held item the user may accept as it is.</summary>
+    internal const string AcceptableNote =
+        "If you know where it came from, you can use it anyway: it is taken exactly as it is now, and if anything in it changes on the Drive without your keys, it is held again. What you put into it afterwards (a new version of a file, or files in a folder) is encrypted with its keys: if the server made them, the server can read that. If you do not know it, leave it held.";
 
     /// <summary>The most folders one check reads, and the longest path it follows: far beyond any real Drive.</summary>
     private const int DriveCheckMostFolders = 2_000_000;
