@@ -72,7 +72,7 @@ internal sealed class ProtonApi : IAsyncDisposable
     public const string Release = "1.0.0";
 
     /// <summary>Which build of that release, before it is final ("rc.1"); empty for the release itself.</summary>
-    public const string Prerelease = "rc.2";
+    public const string Prerelease = "rc.3";
 
     /// <summary>This app's version, as it is named everywhere (src/Directory.Build.props).</summary>
     public const string Version = $"{Release}-{Prerelease}";

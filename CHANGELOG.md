@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-06
+
+### Fixed
+
+- Recent Activity no longer shows downloads as "waiting" for good once their folder is up to date. Those were files
+  found to be the same as the Drive's, which had nothing left to download.
+
 ## [1.0.0-rc.2] - 2026-12-06
 
 ### Fixed
