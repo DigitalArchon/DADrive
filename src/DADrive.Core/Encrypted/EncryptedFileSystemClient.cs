@@ -531,8 +531,14 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         public async Task WriteContentAsync(Stream source, FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
         {
+            // The plain content's SHA-1, when the uploader worked it out before reading (the Drive page does): what is
+            // read is held against it. Proton's client compares an upload with it, but here it is given the encrypted
+            // content, which has no such SHA-1 to compare: only the size was left, and a rewrite of the same size during
+            // the read went up as a file that never existed (sync-failure review of 6 December, item 95).
+            var hashing = expectedChecksum.Sha1 is null ? null : new HashingReadStream(source);
+
             // The source is the engine's to close.
-            var encrypting = new EncryptingReadStream(source, folder.Key, plainSize, leaveOpen: true);
+            var encrypting = new EncryptingReadStream(hashing ?? source, folder.Key, plainSize, leaveOpen: true);
             await using (encrypting.ConfigureAwait(false))
             {
                 try
@@ -543,9 +549,18 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
                 {
                     // The file changed under the upload (whatever the uploader made of the failed read): the engine takes
                     // it up again, as a new upload with a new salt.
-                    throw new FileSystemClientException<string>("The file changed while it was being encrypted for upload", FileSystemErrorCode.TransferAbortedDueToFileChange, upload.FileInfo.Id);
+                    throw Changed();
                 }
             }
+
+            if (hashing is not null && !hashing.Matches(expectedChecksum.Sha1!.Value.Span))
+            {
+                // Never finished: the Drive keeps no version of it.
+                throw Changed();
+            }
+
+            FileSystemClientException<string> Changed() =>
+                new("The file changed while it was being encrypted for upload", FileSystemErrorCode.TransferAbortedDueToFileChange, upload.FileInfo.Id);
         }
 
         public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
@@ -633,5 +648,101 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
         public void Dispose() => source.Dispose();
 
         public ValueTask DisposeAsync() => source.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// Passes a stream's content on as it is read, and works out its SHA-1 on the way: each byte once, the first time it is
+/// read, from the start on (a reader may go back to the start and read again; what it reads then is not counted twice).
+/// </summary>
+internal sealed class HashingReadStream(Stream inner) : Stream
+{
+    private readonly System.Security.Cryptography.IncrementalHash _sha1 = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA1);
+
+    // From where the content stands when it is handed over.
+    private long _position = inner.CanSeek ? inner.Position : 0;
+    private long _hashed = inner.CanSeek ? inner.Position : 0;
+    private bool _gap;
+
+    /// <summary>Whether what was read, from the start to the end, has this SHA-1. Not if part of it was never read in turn.</summary>
+    public bool Matches(ReadOnlySpan<byte> sha1) => !_gap && _hashed == _position && _sha1.GetCurrentHash().AsSpan().SequenceEqual(sha1);
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => inner.CanSeek;
+
+    public override bool CanWrite => false;
+
+    public override long Length => inner.Length;
+
+    public override long Position
+    {
+        get => _position;
+        set => Seek(value, SeekOrigin.Begin);
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        var read = inner.Read(buffer);
+        Take(buffer[..read]);
+
+        return read;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        Take(buffer.Span[..read]);
+
+        return read;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        _position = inner.Seek(offset, origin);
+
+        return _position;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _sha1.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void Take(ReadOnlySpan<byte> read)
+    {
+        var start = _position;
+        _position += read.Length;
+        if (start > _hashed)
+        {
+            // Read past what was hashed: what lies between was never seen.
+            _gap = true;
+
+            return;
+        }
+
+        if (_position > _hashed)
+        {
+            _sha1.AppendData(read[(int)(_hashed - start)..]);
+            _hashed = _position;
+        }
     }
 }

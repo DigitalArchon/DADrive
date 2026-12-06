@@ -166,8 +166,10 @@ public sealed class EncryptionLayerTests : IDisposable
             extras,
             null,
             Ct);
-        await upload.WriteContentAsync(new MemoryStream(plain), new FileContentChecksum { Sha1 = new byte[20], Sha1Verified = true }, Ct);
-        var done = await upload.FinishAsync(new FileContentChecksum { Sha1 = new byte[20] }, Ct);
+        // The plain content's SHA-1, as the Drive page gives it: held against what is read, and never sent.
+        var plainSha1 = System.Security.Cryptography.SHA1.HashData(plain);
+        await upload.WriteContentAsync(new MemoryStream(plain), new FileContentChecksum { Sha1 = plainSha1, Sha1Verified = true }, Ct);
+        var done = await upload.FinishAsync(new FileContentChecksum { Sha1 = plainSha1 }, Ct);
 
         // Above: the plain name and size, with the new item's ID.
         Assert.Equal(("holiday.jpg", (long)plain.Length, "made-1", "rev-1"), (done.Name, done.Size, done.Id, done.RevisionId));
@@ -243,6 +245,44 @@ public sealed class EncryptionLayerTests : IDisposable
 
         // A size not known cannot be turned into an encrypted one: refused before anything goes down.
         await Assert.ThrowsAsync<FileSystemClientException<string>>(() => _client.CreateFileAsync(NodeInfo<string>.File().WithParentId(Root).WithName("c.bin"), null, new Extras(default), new Extras(default), null, Ct));
+    }
+
+    /// <summary>
+    /// Sync-failure review of 6 December, item 95: an upload into an encrypted folder was checked for its size only, so a
+    /// file rewritten with as many bytes while it was read went up as a file that never existed. The plain content's
+    /// SHA-1, as the Drive page works it out before reading, is held against what is read.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task A_file_rewritten_with_as_many_bytes_while_it_is_read_for_an_upload_ends_the_upload()
+    {
+        var plain = EncryptionVectors.Pattern(ContentFormat.FirstPlainSegmentSize + 5000);
+        var checksum = new FileContentChecksum { Sha1 = System.Security.Cryptography.SHA1.HashData(plain) };
+
+        // As it was when its SHA-1 was worked out: it goes up.
+        await using (var upload = await _client.CreateFileAsync(NodeInfo<string>.File().WithParentId(Root).WithName("same.bin").WithSize(plain.Length), null, new Extras(default), new Extras(default), null, Ct))
+        {
+            await upload.WriteContentAsync(new MemoryStream(plain), checksum, Ct);
+            await upload.FinishAsync(checksum, Ct);
+        }
+
+        Assert.True(Same(plain, await EncryptionFormatTests.DecryptByReadingAsync(_drive.Uploads[^1].Content, _key)));
+
+        // Rewritten, with as many bytes, after its SHA-1 was worked out: the upload ends, and is never finished.
+        var rewritten = (byte[])plain.Clone();
+        rewritten[100] ^= 0xff;
+        await using var changed = await _client.CreateFileAsync(NodeInfo<string>.File().WithParentId(Root).WithName("rewritten.bin").WithSize(plain.Length), null, new Extras(default), new Extras(default), null, Ct);
+        var refused = await Assert.ThrowsAsync<FileSystemClientException<string>>(() => changed.WriteContentAsync(new MemoryStream(rewritten), checksum, Ct));
+        Assert.Equal(FileSystemErrorCode.TransferAbortedDueToFileChange, refused.ErrorCode);
+
+        // Read twice by the uploader, as Proton's does for a small upload: each byte counted once.
+        _drive.ReadTwice = true;
+        await using (var again = await _client.CreateFileAsync(NodeInfo<string>.File().WithParentId(Root).WithName("twice.bin").WithSize(plain.Length), null, new Extras(default), new Extras(default), null, Ct))
+        {
+            await again.WriteContentAsync(new MemoryStream(plain), checksum, Ct);
+        }
+
+        Assert.True(Same(plain, await EncryptionFormatTests.DecryptByReadingAsync(_drive.Uploads[^1].Content, _key)));
     }
 
     [Fact]
