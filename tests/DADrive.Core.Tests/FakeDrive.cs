@@ -19,7 +19,7 @@ namespace DADrive.Core.Tests;
 /// are numbers, required members, paging) follow Proton's client code; where the real server's behaviour had to be
 /// guessed, the guess is the strict one.
 /// </remarks>
-internal sealed class FakeDrive
+internal sealed partial class FakeDrive
 {
     public const string VolumeId = "volume-1";
     public const string ShareId = "share-1";
@@ -198,6 +198,11 @@ internal sealed class FakeDrive
         }
 
         var json = body is { Length: > 0 } ? JsonNode.Parse(body) as JsonObject : null;
+
+        if (SharingAnswer(method, parts, query, json) is { } sharing)
+        {
+            return sharing;
+        }
 
         return (method, parts) switch
         {
@@ -789,7 +794,7 @@ internal sealed class FakeDrive
             ["Folder"] = n.Type != LinkType.Folder ? null : new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr },
             ["Photo"] = null,
             ["Album"] = null,
-            ["Sharing"] = (n.SharedAs ?? (n.Id == RootId ? ShareId : null)) is { } sharedAs ? new JsonObject { ["ShareID"] = sharedAs, ["ShareURLID"] = null } : null,
+            ["Sharing"] = SharingOf(n.Id) ?? ((n.SharedAs ?? (n.Id == RootId ? ShareId : null)) is { } sharedAs ? new JsonObject { ["ShareID"] = sharedAs, ["ShareURLID"] = null } : null),
             ["Membership"] = null,
         };
     }

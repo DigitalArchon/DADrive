@@ -284,7 +284,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
 
     private async Task<(string Modulus, string Id)> ModulusAsync(CancellationToken cancellationToken)
     {
-        using var answer = await SendAsync(HttpMethod.Get, "auth/modulus", null, cancellationToken, core: true).ConfigureAwait(false);
+        using var answer = await SendAsync(HttpMethod.Get, "v4/auth/modulus", null, cancellationToken, core: true).ConfigureAwait(false);
         var root = answer.RootElement;
 
         return root.TryGetProperty("Modulus", out var modulus) && modulus.GetString() is { Length: > 0 } signed
@@ -297,7 +297,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     private static DriveLink ToLink(JsonElement url, NodeSharingSecrets secrets)
     {
         var armored = url.TryGetProperty("Password", out var password) ? password.GetString() : null;
-        var flags = url.TryGetProperty("Flags", out var flagsValue) && flagsValue.TryGetInt32(out var f) ? f : 0;
+        var flags = Number(url, "Flags") is { } f and >= 0 and <= int.MaxValue ? (int)f : 0;
         if (armored is not { Length: > 0 })
         {
             throw new InvalidDataException("Proton's answer holds no link password");
@@ -305,15 +305,20 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
 
         var plain = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(armored), new PgpPrivateKeyRing([.. secrets.AddressKeys])));
         var generated = flags is FlagsGenerated or FlagsGeneratedAndCustom && plain.Length >= GeneratedPasswordLength ? plain[..GeneratedPasswordLength] : plain;
-        DateTime? expires = url.TryGetProperty("ExpirationTime", out var expiry) && expiry.TryGetInt64(out var seconds) && seconds > 0
+        // A link that does not expire has its time as null: a number is read only where there is one.
+        DateTime? expires = Number(url, "ExpirationTime") is { } seconds and > 0 and < 253402300800
             ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
             : null;
-        var created = url.TryGetProperty("CreateTime", out var createTime) && createTime.TryGetInt64(out var made) && made > 0
+        var created = Number(url, "CreateTime") is { } made and > 0 and < 253402300800
             ? DateTimeOffset.FromUnixTimeSeconds(made).UtcDateTime
             : DateTime.UtcNow;
 
         return new DriveLink($"{PublicUrlOf(url)}#{generated}", created, expires, flags == FlagsGeneratedAndCustom);
     }
+
+    /// <summary>A whole number in an answer, if the answer has one there (null, a string or nothing at all are not).</summary>
+    private static long? Number(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number) ? number : null;
 
     /// <summary>The link's address on Proton's site: only one of Proton's own, over HTTPS.</summary>
     private static string PublicUrlOf(JsonElement url)
@@ -429,7 +434,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         var document = limited.Length > 0 ? JsonDocument.Parse(limited.ToArray()) : JsonDocument.Parse("{}");
         if (!response.IsSuccessStatusCode)
         {
-            var code = document.RootElement.TryGetProperty("Code", out var c) && c.TryGetInt32(out var number) ? number : (int)response.StatusCode;
+            var code = Number(document.RootElement, "Code") is { } number and > 0 and < int.MaxValue ? (int)number : (int)response.StatusCode;
             document.Dispose();
             throw new ServiceException($"Proton refused it (its answer: {code}).");
         }

@@ -16,7 +16,7 @@ namespace DADrive.Core.Tests;
 /// feed, and (once the client has made its volume) the Drive itself, in <see cref="Drive"/>. The keys are real,
 /// locked with the key password the browser hands over.
 /// </summary>
-internal sealed class FakeProton : HttpMessageHandler
+internal sealed partial class FakeProton : HttpMessageHandler
 {
     public const string Email = "dadrive-test@proton.invalid";
     public const string KeyPassword = "key-password-from-the-browser";
@@ -176,6 +176,7 @@ internal sealed class FakeProton : HttpMessageHandler
                 ("GET", var feed) when feed.StartsWith("/drive/volumes/volume-1/events/", StringComparison.Ordinal) =>
                     Authenticated(request, () => Changes(feed["/drive/volumes/volume-1/events/".Length..])),
                 ("GET", "/core/v4/keys/all") => PublicKeys(request),
+                ("GET", "/core/v4/auth/modulus") => Authenticated(request, () => new JsonObject { ["Code"] = 1000, ["Modulus"] = SignedModulus, ["ModulusID"] = ModulusId }),
                 _ => DriveAnswer(request, body, bytes) ?? NotHere(request),
             };
         }
