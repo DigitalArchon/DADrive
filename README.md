@@ -106,6 +106,10 @@ Some of this is still in progress, and some of it no client can do. The
   until you say so.
 - A sync folder that goes missing is never taken as "delete everything".
 - When two versions conflict, both are kept.
+- With the Drive history on (off unless you turn it on), a sync folder can be put back as it
+  was at an earlier moment, after ransomware or a mistake that touched many files: old
+  versions given back, what was trashed brought back, what was made since moved to Proton's
+  trash. You see what it would do first, and nothing is deleted for good.
 
 **It notices silent corruption.** ext4, the usual Linux file system, keeps no checksums of
 file contents: a file can rot on disk without its size or date changing, and the next edit

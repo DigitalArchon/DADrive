@@ -203,6 +203,108 @@ public sealed class ChangeJournalTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_view_of_a_moment_says_which_folders_it_knew_whole_and_when_each_item_now_there_came()
+    {
+        // The root listed whole, then a folder seen only by a change in it.
+        _journal.RecordPresent("a", "root", "a.txt", isFolder: false, "r1", null, null);
+        _journal.RecordPresent("docs", "root", "docs", isFolder: true, null, null, null);
+        _journal.RecordListing("root", ["a", "docs"]);
+        _journal.RecordPresent("d1", "docs", "d1.txt", isFolder: false, "r1", null, null);
+        await Flush();
+        var then = Tick();
+
+        // Since: a file made, one removed and back (from the trash), a new version.
+        _journal.RecordPresent("new", "root", "new.txt", isFolder: false, "r1", null, null);
+        _journal.RecordRemoved("d1");
+        await Flush();
+        var made = Tick();
+        _journal.RecordPresent("d1", "docs", "d1.txt", isFolder: false, "r1", null, null);
+        _journal.RecordPresent("a", "root", "a.txt", isFolder: false, "r2", null, null);
+        await Flush();
+        Tick();
+
+        var view = _journal.ViewAt(then);
+        Assert.Equal(then.AddSeconds(-1), view.Begins);
+        Assert.Equal(["a", "d1", "docs"], view.State.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("r1", view.State["a"].RevisionId);
+        Assert.Equal(["root"], view.KnownFolders);
+        Assert.Equal(["a.txt", "docs", "docs/d1.txt"], view.TreeOf("root").Keys);
+
+        // When each came: before the moment for what was there all along, after it for what came since, and for
+        // what came back.
+        Assert.True(view.Arrived["a"].At < then);
+        Assert.Equal(("root", true), (view.Arrived["new"].ParentId, view.Arrived["new"].At > then));
+        Assert.True(view.Arrived["d1"].At > made);
+        Assert.Empty(view.GapsAfter);
+    }
+
+    [Fact]
+    public async Task A_gap_makes_every_folder_unknown_until_it_is_listed_again()
+    {
+        _journal.RecordPresent("docs", "root", "docs", isFolder: true, null, null, null);
+        _journal.RecordListing("root", ["docs"]);
+        _journal.RecordListing("docs", []);
+        await Flush();
+        var known = Tick();
+
+        _journal.RecordGap();
+        await Flush();
+        var gap = Tick();
+
+        _journal.RecordListing("root", ["docs"]);
+        await Flush();
+        var relisted = Tick();
+
+        Assert.Equal(["docs", "root"], _journal.ViewAt(known).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Single(_journal.ViewAt(known).GapsAfter);
+        Assert.Empty(_journal.ViewAt(gap).KnownFolders);
+        Assert.Equal(["root"], _journal.ViewAt(relisted).KnownFolders);
+    }
+
+    [Fact]
+    public async Task A_folder_seen_being_made_is_known_whole_from_then_and_one_moved_in_only_once_listed()
+    {
+        _journal.RecordListing("root", []);
+        _journal.RecordPresent("made", "root", "New folder", isFolder: true, null, null, null, made: true);
+        _journal.RecordPresent("moved", "root", "Moved in", isFolder: true, null, null, null);
+        await Flush();
+        var before = Tick();
+        _journal.RecordListing("moved", ["x"]);
+        await Flush();
+        var listed = Tick();
+        _journal.RecordRemoved("made");
+        await Flush();
+        var removed = Tick();
+
+        Assert.Equal(["made", "root"], _journal.ViewAt(before).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Equal(["made", "moved", "root"], _journal.ViewAt(listed).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Equal(["moved", "root"], _journal.ViewAt(removed).KnownFolders.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Folding_old_history_into_the_checkpoint_keeps_which_folders_were_known_whole()
+    {
+        await _journal.DisposeAsync();
+        _journal = Open(new ChangeJournalOptions { Retention = TimeSpan.FromDays(2) });
+        _journal.RecordPresent("docs", "root", "docs", isFolder: true, null, null, null);
+        _journal.RecordPresent("a", "docs", "a.txt", isFolder: false, "r1", null, null);
+        _journal.RecordListing("root", ["docs"]);
+        _journal.RecordListing("docs", ["a"]);
+        await Flush();
+        _time.Advance(TimeSpan.FromDays(5));
+        _journal.RecordPresent("b", "docs", "b.txt", isFolder: false, "r1", null, null);
+        await Flush();
+        var now = Tick();
+
+        await _journal.PruneAsync(Ct);
+
+        var view = _journal.ViewAt(now);
+        Assert.Equal(["docs", "root"], view.KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Equal(["docs", "docs/a.txt", "docs/b.txt"], view.TreeOf("root").Keys);
+        Assert.True(view.Arrived["b"].At > view.Arrived["a"].At);
+    }
+
+    [Fact]
     public async Task Wiping_removes_the_journal_entirely()
     {
         _journal.RecordPresent("a", "root", "a", isFolder: false, "r", null, null);

@@ -636,15 +636,58 @@ lost, and the next change from a device with the right time goes through.
 
 Proton keeps old versions of each file, but not of the Drive as a whole: after a mistake or
 an attack that touched many files, there is no "put everything back as it was on Monday".
-The Drive history (called the change journal before) is the groundwork for that, and is not
-the same as change records on the Account page, which check each change as it comes, across
-your computers. When it is on, it records which version of
-each item was where, from moment to moment, for 90 days (adjustable). The record holds the
-names of your files and folders and when they changed, which is private in itself, so it is
-encrypted, stays on your computer and is off unless you turn it on. History older than the
-period kept is dropped once a day. If the journal cannot be opened (its key or files
-damaged), it stops recording and the app says so; nothing else is affected, and wiping it in
-Settings starts it afresh. Putting the Drive back to an earlier time from it is not built yet.
+The Drive history (called the change journal before) gives you that for your sync folders. It
+is not the same as change records on the Account page, which check each change as it comes,
+across your computers. When it is on, it records which version of each item was where, from
+moment to moment, for 90 days (adjustable). The record holds the names of your files and
+folders and when they changed, which is private in itself, so it is encrypted, stays on your
+computer and is off unless you turn it on. History older than the period kept is dropped once
+a day. If the journal cannot be opened (its key or files damaged), it stops recording and the
+app says so; nothing else is affected, and wiping it in Settings starts it afresh.
+
+When you turn it on, it reads each sync folder on the Drive through once, so that it knows
+every folder whole from then on; a folder added later is known whole from its first sync.
+
+#### Putting a folder back as it was
+
+On the Folders page, **Put back as it was…** on a sync folder's card (shown while the Drive
+history is on). Choose the day and time, and **Look**: DA Drive works out what it would do and
+says so, with examples, before anything is changed. **Put back** then does it; **Stop** stops it
+part-way (what was done stays done).
+
+- **A file with another version since** is given the version it had then, as a new version,
+  made and signed now. The versions since stay in its history on the Drive, so this too can be
+  undone. (Not by making the old version current again, as Proton's web app does: DA Drive and
+  your other computers would take that for a server rolling the file back, and hold it.)
+- **An item moved or renamed since** is moved and renamed back. An item that has its place now
+  is renamed first, with "(put aside)" in its name.
+- **An item trashed since** is brought back from Proton's trash, with what was in it.
+- **A folder deleted for good** is made again, and what is still on the Drive of what was in it
+  is moved back into it. A file deleted for good cannot be put back: it is listed.
+- **Anything made since** goes to Proton's trash, from where you can bring it back.
+
+Nothing is deleted for good. Everything is done on the Drive, as the Drive page does it, and
+your folder here follows as it follows any change on the Drive: files given their old version
+are downloaded, what went to the trash is removed here (to the desktop Trash, and held for
+your answer if there are many, as any large removal is). Put a folder back while it syncs: if
+it is paused, what changed here meanwhile meets what was put back on the Drive as a conflict,
+and both are kept.
+
+What it acts on is only what the history knows:
+
+- **What was made since** is told by the history having known the whole folder at that moment.
+  Where it did not (it was turned on later, or DA Drive could not follow every change just
+  before), it cannot tell an item made since from one that was there all along, unseen: such
+  items are left as they are, and the look says so. So is anything the history never saw, and
+  anything that was elsewhere on your Drive then and was moved into the folder since.
+- **Changes missed since then** (the history says when it could not follow every change) are
+  said too: it may not know everything that changed.
+- **A version Proton no longer keeps** cannot be put back: Proton keeps old versions for a
+  time that depends on your plan. Such files are listed.
+- Items held by DA Drive's checks, and the file that marks an encrypted folder, are never
+  touched.
+- It puts back one sync folder at a time, and only sync folders: the history records what
+  syncing sees.
 
 ## Silent corruption
 

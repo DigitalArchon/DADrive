@@ -167,6 +167,28 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.AcceptHeldChangesAsync([.. Params<HeldChangesRequest>().Changes.Select(c => (c.Id, c.Token))], ct);
                 return null;
 
+            case Methods.LookForRestore:
+            {
+                var request = Params<RestoreRequest>();
+                service.LookForRestore(request.FolderId, request.MomentUtc);
+                return null;
+            }
+
+            case Methods.StartRestore:
+                service.StartRestore(Params<FolderIdRequest>().FolderId);
+                return null;
+
+            case Methods.StopRestore:
+                service.StopRestore();
+                return null;
+
+            case Methods.DismissRestore:
+                service.DismissRestore();
+                return null;
+
+            case Methods.HistoryBegins:
+                return await service.HistoryBeginsAsync(ct) is { } begins ? JsonValue.Create(begins) : null;
+
             case Methods.SyncWithoutRecordsCheck:
                 await service.SyncWithoutRecordsCheckAsync(ct);
                 return null;

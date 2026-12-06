@@ -167,9 +167,47 @@
                       <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding Declined}" />
                       <Button Grid.Column="1" Margin="12,0,0,0" Content="Ask me again" Command="{Binding AskAgainCommand}" />
                     </Grid>
+                    <!-- Putting the folder back as it was, from the Drive history: the moment, what it would do, and doing it. -->
+                    <Border Classes="notice" IsVisible="{Binding IsPickingMoment}">
+                      <StackPanel Spacing="10">
+                        <TextBlock Classes="wrap" Text="Put this folder back as it was at an earlier moment, from the Drive history. You see what it would do before anything is changed." />
+                        <TextBlock Classes="wrap small muted" Text="{Binding HistoryBeginsText}" IsVisible="{Binding HistoryBeginsText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                        <WrapPanel Orientation="Horizontal">
+                          <CalendarDatePicker SelectedDate="{Binding RestoreDate}" Margin="0,0,8,8" />
+                          <TimePicker SelectedTime="{Binding RestoreTime}" ClockIdentifier="24HourClock" Margin="0,0,8,8" />
+                        </WrapPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                          <Button Content="Cancel" Command="{Binding CancelPickCommand}" />
+                          <Button Classes="accent" Content="Look" Command="{Binding LookCommand}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                    <Border Classes="notice" IsVisible="{Binding HasRestore}">
+                      <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="Auto,*">
+                          <controls:BusyDots IsActive="{Binding IsRestoreBusy}" IsVisible="{Binding IsRestoreBusy}" Margin="0,0,8,0" VerticalAlignment="Top" />
+                          <TextBlock Grid.Column="1" Classes="wrap" Text="{Binding RestoreText, Converter={x:Static services:DisplayText.Converter}}" />
+                        </Grid>
+                        <ProgressBar Value="{Binding RestorePercent}" Maximum="100" Height="4" IsVisible="{Binding IsRestoreRunning}" />
+                        <ItemsControl ItemsSource="{Binding RestoreDetails}" IsVisible="{Binding HasRestoreDetails}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="x:String">
+                              <TextBlock Classes="wrap small muted" Text="{Binding ., Converter={x:Static services:DisplayText.Converter}}" />
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                          <Button Content="Stop" Command="{Binding StopRestoreCommand}" IsVisible="{Binding IsRestoreBusy}" />
+                          <Button Content="Cancel" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
+                          <Button Classes="accent" Content="Put back" Command="{Binding StartRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
+                          <Button Content="OK" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreFinished}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
                     <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
                       <Button Content="Open folder" Command="{Binding OpenCommand}" />
                       <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
+                      <Button Content="Put back as it was…" Command="{Binding PickMomentCommand}" IsVisible="{Binding CanPutBack}" />
                       <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />
                     </StackPanel>
                     <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">

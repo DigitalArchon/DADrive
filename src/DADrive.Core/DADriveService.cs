@@ -863,7 +863,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 records,
                 DescribeCode(),
                 reminder,
-                DescribeProtonChange());
+                DescribeProtonChange(),
+                DescribeRestore());
         }
     }
 
@@ -1103,6 +1104,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 _heldItems = null;
                 ForgetDriveCheck();
+                _restore?.Cancel.Cancel();
+                _restore = null;
             }
 
             ForgetListings();
@@ -1704,6 +1707,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             ApplyJournalSetting();
+            if (!journalWasOn && _journal is not null)
+            {
+                // Turned on: it reads every sync folder through once, to know each whole from now.
+                HistoryStartingPoint = Task.Run(RecordHistoryStartingPointAsync);
+            }
         }
         finally
         {
@@ -1728,6 +1736,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             ChangeJournal.Wipe(_paths.JournalDirectory);
             _vault?.Delete(ChangeJournal.KeyName);
             ApplyJournalSetting();
+            if (_journal is not null)
+            {
+                // Started afresh: it reads every sync folder through once, to know each whole from now.
+                HistoryStartingPoint = Task.Run(RecordHistoryStartingPointAsync);
+            }
         }
         finally
         {

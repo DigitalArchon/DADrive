@@ -153,6 +153,88 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     [RelayCommand]
     private Task ShowNotEncryptedAsync() => NotEncrypted is { } item ? owner.ShowOnDriveAsync(item) : Task.CompletedTask;
+
+    // --- Putting the folder back as it was, from the Drive history
+
+    /// <summary>The Drive history is on: the folder can be put back as it was at a moment it recorded.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanPutBack))]
+    public partial bool HistoryOn { get; set; }
+
+    /// <summary>The restore the service says is for this folder (looked at, running or done), or null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment))]
+    public partial RestoreInfo? Restore { get; set; }
+
+    public bool HasRestore => Restore is not null;
+
+    public bool CanPutBack => HistoryOn && Restore is null && !IsPickingMoment;
+
+    /// <summary>The moment is being chosen, on this card.</summary>
+    public bool IsPickingMoment => owner.PickingFor == Info.Id && Restore is null;
+
+    public string? HistoryBeginsText => owner.HistoryBeginsText;
+
+    public DateTime? RestoreDate
+    {
+        get => owner.RestoreDate;
+        set => owner.RestoreDate = value;
+    }
+
+    public TimeSpan? RestoreTime
+    {
+        get => owner.RestoreTime;
+        set => owner.RestoreTime = value;
+    }
+
+    public string RestoreText => Restore?.Text ?? string.Empty;
+
+    public IReadOnlyList<string> RestoreDetails => Restore?.Details ?? [];
+
+    public bool HasRestoreDetails => Restore?.Details is { Count: > 0 };
+
+    public bool IsRestoreBusy => Restore?.Stage is "looking" or "running";
+
+    public bool IsRestoreReady => Restore?.Stage == "ready";
+
+    public bool IsRestoreRunning => Restore?.Stage == "running";
+
+    public bool IsRestoreFinished => Restore?.Stage is "done" or "failed" or "stopped";
+
+    public double RestorePercent => (Restore?.Progress ?? 0) * 100;
+
+    internal void SetRestore(bool historyOn, RestoreInfo? restore)
+    {
+        HistoryOn = historyOn;
+        Restore = restore;
+    }
+
+    internal void PickingChanged()
+    {
+        OnPropertyChanged(nameof(IsPickingMoment));
+        OnPropertyChanged(nameof(CanPutBack));
+        OnPropertyChanged(nameof(HistoryBeginsText));
+        OnPropertyChanged(nameof(RestoreDate));
+        OnPropertyChanged(nameof(RestoreTime));
+    }
+
+    [RelayCommand]
+    private Task PickMomentAsync() => owner.PickMomentAsync(Info.Id);
+
+    [RelayCommand]
+    private void CancelPick() => owner.CancelPick();
+
+    [RelayCommand]
+    private Task LookAsync() => owner.LookForRestoreAsync(Info.Id);
+
+    [RelayCommand]
+    private Task StartRestoreAsync() => owner.CallRestoreAsync(Methods.StartRestore, new FolderIdRequest(Info.Id));
+
+    [RelayCommand]
+    private Task StopRestoreAsync() => owner.CallRestoreAsync(Methods.StopRestore, null);
+
+    [RelayCommand]
+    private Task DismissRestoreAsync() => owner.CallRestoreAsync(Methods.DismissRestore, null);
 }
 
 /// <summary>The sync folders, and adding one: a local folder, a Drive folder, and a look at what will happen.</summary>
@@ -329,10 +411,84 @@ public sealed partial class FoldersViewModel : PageViewModel
             Folders[i].SetProgress(state.Folders[i].ItemsLeft, state.Folders[i].ItemsToSync);
         }
 
+        foreach (var card in Folders)
+        {
+            card.SetRestore(state.Settings.JournalEnabled, state.Restore is { } restore && restore.FolderId == card.Info.Id ? restore : null);
+        }
+
+        if (state.Restore is not null || !state.Settings.JournalEnabled)
+        {
+            // Looked at (or no history to look in): the moment is no longer being chosen.
+            CancelPick();
+        }
+
         HasFolders = Folders.Count > 0;
     }
 
     internal Task AskAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.AskAgain, new FolderIdRequest(id)));
+
+    /// <summary>The folder whose moment to go back to is being chosen, or null.</summary>
+    internal int? PickingFor { get; private set; }
+
+    /// <summary>How far back the Drive history goes, said beside the moment being chosen.</summary>
+    internal string? HistoryBeginsText { get; private set; }
+
+    internal DateTime? RestoreDate { get; set; }
+
+    internal TimeSpan? RestoreTime { get; set; }
+
+    internal async Task PickMomentAsync(int folderId)
+    {
+        PickingFor = folderId;
+        var now = DateTime.Now;
+        RestoreDate = now.Date;
+        RestoreTime = new TimeSpan(now.Hour, now.Minute, 0);
+        HistoryBeginsText = null;
+        TellPicking();
+        await TryAsync(async () =>
+        {
+            var begins = await Service.CallAsync<DateTime?>(Methods.HistoryBegins);
+            HistoryBeginsText = begins is { } utc
+                ? $"The Drive history goes back to {utc.ToLocalTime().ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture)}."
+                : "The Drive history has recorded nothing yet.";
+        });
+        TellPicking();
+    }
+
+    internal void CancelPick()
+    {
+        if (PickingFor is null)
+        {
+            return;
+        }
+
+        PickingFor = null;
+        TellPicking();
+    }
+
+    internal Task LookForRestoreAsync(int folderId)
+    {
+        if (RestoreDate is not { } date)
+        {
+            Report("Choose a day to put the folder back to.");
+
+            return Task.CompletedTask;
+        }
+
+        var local = DateTime.SpecifyKind(date.Date + (RestoreTime ?? TimeSpan.Zero), DateTimeKind.Local);
+
+        return TryAsync(() => Service.CallAsync(Methods.LookForRestore, new RestoreRequest(folderId, local.ToUniversalTime())));
+    }
+
+    internal Task CallRestoreAsync(string method, object? request) => TryAsync(() => Service.CallAsync(method, request));
+
+    private void TellPicking()
+    {
+        foreach (var card in Folders)
+        {
+            card.PickingChanged();
+        }
+    }
 
     internal Task SetPausedAsync(int id, bool paused) => TryAsync(() => Service.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(id, paused)));
 

@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Sync.Journal;
+
+namespace DADrive.Core.Restore;
+
+/// <summary>An item in a sync folder on the Drive now, as read for putting the folder back.</summary>
+/// <param name="Held">Held by DA Drive's checks: left as it is.</param>
+internal sealed record DriveNow(string Id, string ParentId, string Name, bool IsFolder, string? RevisionId, bool Held = false);
+
+/// <summary>An item in the Drive's trash.</summary>
+/// <param name="ParentId">The folder it goes back to when it is brought back.</param>
+internal sealed record Trashed(string Id, string? ParentId, string Name);
+
+internal enum RestoreStepKind
+{
+    /// <summary>Brought back from the Drive's trash (it goes back to the folder it was in when it was trashed).</summary>
+    BringBack,
+
+    /// <summary>Renamed where it is, to free the place of an item that goes back there.</summary>
+    PutAside,
+
+    /// <summary>A folder deleted for good, made again: a new folder, with the name it had.</summary>
+    MakeFolder,
+
+    /// <summary>Moved back into the folder it was in (keeping its name).</summary>
+    Move,
+
+    /// <summary>Renamed back to what it was called (where it is).</summary>
+    Rename,
+
+    /// <summary>Made since (or come since): moved to the Drive's trash, from where it can be brought back.</summary>
+    Trash,
+
+    /// <summary>The version a file had then is made its newest version again (the ones since stay in its history).</summary>
+    PutBackVersion,
+}
+
+/// <summary>One step of putting a folder back.</summary>
+/// <param name="Id">
+/// The item. For <see cref="RestoreStepKind.MakeFolder"/>, the folder's ID then: steps after it that name that ID as a
+/// parent mean the folder made.
+/// </param>
+/// <param name="ParentId">Where it goes (an ID then, as above); null for steps that do not move.</param>
+/// <param name="Name">The name it gets; null for steps that do not name.</param>
+/// <param name="Path">The item, as it was then in the sync folder (or as it is now, for what was not there), for saying.</param>
+internal sealed record RestoreStep(RestoreStepKind Kind, string Id, string? ParentId, string? Name, string? RevisionId, string Path);
+
+/// <summary>What putting a sync folder back as it was at a moment comes to.</summary>
+/// <param name="Steps">In the order they are taken.</param>
+/// <param name="ComesBack">Items that come back from the trash with a folder brought back (not counted in <paramref name="Steps"/>).</param>
+/// <param name="Lost">
+/// Files that were there then and are deleted for good, so no version of them is left to put back; and items still
+/// in the trash after they were to be brought back.
+/// </param>
+/// <param name="LeftAsTheyAre">
+/// Items there now that the history cannot say were not there then (it did not know the whole folder then, or never
+/// saw them), items that were elsewhere on the Drive then and came since, and folders made since that hold any of
+/// those: left where they are.
+/// </param>
+/// <param name="Held">Items held by DA Drive's checks: left as they are.</param>
+/// <param name="Complete">The history knew everything in the folder at that moment.</param>
+internal sealed record RestorePlan(
+    IReadOnlyList<RestoreStep> Steps,
+    int ComesBack,
+    IReadOnlyList<string> Lost,
+    IReadOnlyList<string> LeftAsTheyAre,
+    IReadOnlyList<string> Held,
+    bool Complete)
+{
+    /// <summary>How many items steps of these kinds are for (an item moved and renamed counts once).</summary>
+    public int Count(params RestoreStepKind[] kinds) => Steps.Where(s => kinds.Contains(s.Kind)).Select(s => s.Id).Distinct(StringComparer.Ordinal).Count();
+
+    /// <summary>The first round brings items back from the trash; the rest is worked out again once they are back.</summary>
+    public bool BringsBackFirst => Steps.Any(s => s.Kind == RestoreStepKind.BringBack);
+}
+
+/// <summary>
+/// Works out how to put a sync folder on the Drive back as it was at a moment, from what the Drive history knew of
+/// that moment and what is on the Drive now. Nothing is deleted for good: a file is given its old version as a new one
+/// (those since stay in its history), what was made since goes to the Drive's trash, and what was trashed comes back
+/// from it. Only what the history knows is acted on.
+/// </summary>
+/// <remarks>
+/// What was made since is told by the history knowing the whole folder then: every folder in it listed, and no change
+/// missed between the listing and the moment. An item the history did not have in the folder then, in a folder it knew
+/// whole, was not there. Where it did not know the folder whole (it was turned on later, or changes may have been
+/// missed), an item it does not have might have been there all along, unknown to it: it is left as it is. So is one
+/// it never saw, and one that was elsewhere on the Drive then and came into the folder since.
+/// </remarks>
+internal static class RestorePlanner
+{
+    /// <summary>The name of the file that marks an encrypted folder: never moved, made or put back by a restore.</summary>
+    private static readonly string HeaderName = DADrive.Encryption.FolderHeader.FileName;
+
+    /// <param name="bringBack">
+    /// Plan bringing back from the trash what is there (the first round); false once that was done, when what is still
+    /// in the trash could not be brought back.
+    /// </param>
+    /// <param name="leaveAlone">Items never touched, then or now, nor said anything of (DA Drive's own, such as the folder of change records).</param>
+    public static RestorePlan Plan(JournalView view, string rootId, IReadOnlyDictionary<string, DriveNow> now, IReadOnlyDictionary<string, Trashed> trash, bool bringBack, Func<string, string?, string, bool>? leaveAlone = null)
+    {
+        var then = new SortedDictionary<string, JournalNode>(StringComparer.Ordinal);
+        var dropped = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (path, node) in view.TreeOf(rootId))
+        {
+            // What is below an item left alone is left alone with it.
+            if ((node.ParentId is { } above && dropped.Contains(above)) || leaveAlone?.Invoke(node.Id, node.ParentId, node.Name) == true)
+            {
+                dropped.Add(node.Id);
+                continue;
+            }
+
+            then[path] = node;
+        }
+
+        if (leaveAlone is not null)
+        {
+            var kept = new Dictionary<string, DriveNow>(StringComparer.Ordinal);
+            foreach (var item in now.Values.Where(i => !leaveAlone(i.Id, i.ParentId, i.Name)))
+            {
+                kept[item.Id] = item;
+            }
+
+            foreach (var item in now.Values.Where(i => kept.ContainsKey(i.Id) && RestorePlanner.Above(i.Id, now).Any(a => now.ContainsKey(a) && !kept.ContainsKey(a))).ToList())
+            {
+                kept.Remove(item.Id);
+            }
+
+            now = kept;
+        }
+
+        var thenIds = then.Values.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var ordered = then.OrderBy(p => p.Key.Count(c => c == '/')).ThenBy(p => p.Key, StringComparer.Ordinal).ToList();
+        var lost = new List<string>();
+        var left = new List<string>();
+        var held = new List<string>();
+        var comesBack = 0;
+
+        // The history knew everything in the folder then: the folder and every folder in it were listed, with nothing missed since.
+        var complete = view.KnownFolders.Contains(rootId) && then.Values.Where(n => n.IsFolder).All(n => view.KnownFolders.Contains(n.Id));
+
+        var bringing = bringBack && then.Values.Any(n => !now.ContainsKey(n.Id) && trash.ContainsKey(n.Id));
+        var places = new Places(now.Values, then.Values);
+        var steps = new List<RestoreStep>();
+        var comingBack = new HashSet<string>(StringComparer.Ordinal);
+
+        // What was there then, from the top down: each goes into a folder already in its place.
+        foreach (var (path, node) in ordered)
+        {
+            if (node.Name == HeaderName || node.ParentId is not { } parent)
+            {
+                continue;
+            }
+
+            if (comingBack.Contains(parent))
+            {
+                // Comes back with its folder, if it was trashed with it; if not, it is found missing in the next round.
+                comingBack.Add(node.Id);
+                comesBack++;
+                continue;
+            }
+
+            if (now.TryGetValue(node.Id, out var item))
+            {
+                if (item.Held)
+                {
+                    held.Add(path);
+                }
+                else if (!bringing)
+                {
+                    places.PlaceAt(node.Id, parent, node.Name, path, steps);
+                }
+
+                continue;
+            }
+
+            if (trash.TryGetValue(node.Id, out var trashed))
+            {
+                if (bringing)
+                {
+                    steps.Add(new RestoreStep(RestoreStepKind.BringBack, node.Id, trashed.ParentId, trashed.Name, null, path));
+                    comingBack.Add(node.Id);
+                }
+                else
+                {
+                    lost.Add(path);
+                }
+
+                continue;
+            }
+
+            if (bringing)
+            {
+                continue;
+            }
+
+            if (node.IsFolder)
+            {
+                places.Make(node.Id, parent, node.Name, path, steps);
+                continue;
+            }
+
+            lost.Add(path);
+        }
+
+        if (bringing)
+        {
+            // Only what comes back is done in the first round: where everything goes is worked out once it is back.
+            return new RestorePlan(steps, comesBack, lost, left, held, complete);
+        }
+
+        // What came since: to the trash, the topmost of it, once what was there then has been moved out of it.
+        var newcomers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in now.Values.Where(i => i.Id != rootId && !thenIds.Contains(i.Id)))
+        {
+            if (item.Held)
+            {
+                held.Add(PathNow(item.Id, now, rootId));
+            }
+            else if (complete && !view.State.ContainsKey(item.Id) && view.Arrived.TryGetValue(item.Id, out var arrived) && arrived.At > view.At)
+            {
+                newcomers.Add(item.Id);
+            }
+            else
+            {
+                left.Add(PathNow(item.Id, now, rootId));
+            }
+        }
+
+        // A folder that holds anything that stays (left as it is, or held) stays too: it would take that to the trash.
+        var holdsWhatStays = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in now.Values.Where(i => i.Id != rootId && !thenIds.Contains(i.Id) && !newcomers.Contains(i.Id)))
+        {
+            foreach (var above in Above(item.Id, now))
+            {
+                if (!holdsWhatStays.Add(above))
+                {
+                    break;
+                }
+            }
+        }
+
+        var going = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in newcomers.OrderBy(i => Above(i, now).Count()).ThenBy(i => i, StringComparer.Ordinal))
+        {
+            if (Above(id, now).Any(going.Contains))
+            {
+                // Goes with the folder above it.
+                continue;
+            }
+
+            if (holdsWhatStays.Contains(id))
+            {
+                left.Add(PathNow(id, now, rootId));
+                continue;
+            }
+
+            going.Add(id);
+            steps.Add(new RestoreStep(RestoreStepKind.Trash, id, null, null, null, PathNow(id, now, rootId)));
+        }
+
+        // Each file's version then, where it has had another since.
+        foreach (var (path, node) in ordered)
+        {
+            if (!node.IsFolder && now.TryGetValue(node.Id, out var item) && !item.Held && node.Name != HeaderName
+                && node.RevisionId is { Length: > 0 } revision && !view.IsSameVersion(item.RevisionId, revision))
+            {
+                steps.Add(new RestoreStep(RestoreStepKind.PutBackVersion, node.Id, null, null, revision, path));
+            }
+        }
+
+        return new RestorePlan(steps, comesBack, lost, left, held, complete);
+    }
+
+    /// <summary>The folders above an item now, nearest first.</summary>
+    internal static IEnumerable<string> Above(string id, IReadOnlyDictionary<string, DriveNow> now)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal) { id };
+        while (now.TryGetValue(id, out var item) && now.ContainsKey(item.ParentId) && seen.Add(item.ParentId))
+        {
+            id = item.ParentId;
+            yield return id;
+        }
+    }
+
+    /// <summary>Where an item is now in the sync folder, for saying.</summary>
+    internal static string PathNow(string id, IReadOnlyDictionary<string, DriveNow> now, string rootId)
+    {
+        var parts = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (id != rootId && now.TryGetValue(id, out var item) && seen.Add(id))
+        {
+            parts.Add(item.Name);
+            id = item.ParentId;
+        }
+
+        parts.Reverse();
+
+        return string.Join('/', parts);
+    }
+
+    /// <summary>Where each item is, and which item has each place, as the steps planned so far leave them.</summary>
+    private sealed class Places
+    {
+        private readonly Dictionary<(string Parent, string Name), string> _occupant = [];
+        private readonly Dictionary<string, (string Parent, string Name)> _place = new(StringComparer.Ordinal);
+        private readonly ILookup<string, string> _namesThen;
+
+        public Places(IEnumerable<DriveNow> now, IEnumerable<JournalNode> then)
+        {
+            foreach (var item in now)
+            {
+                _occupant[(item.ParentId, item.Name)] = item.Id;
+                _place[item.Id] = (item.ParentId, item.Name);
+            }
+
+            _namesThen = then.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, n => n.Name, StringComparer.Ordinal);
+        }
+
+        /// <summary>A folder made again, in its place (a place no item has: what had it is put aside first).</summary>
+        public void Make(string id, string parent, string name, string path, List<RestoreStep> steps)
+        {
+            FreePlace(parent, name, id, steps);
+            steps.Add(new RestoreStep(RestoreStepKind.MakeFolder, id, parent, name, null, path));
+            Set(id, parent, name);
+        }
+
+        /// <summary>An item moved, renamed or both, to its place then; what has that place is put aside first.</summary>
+        public void PlaceAt(string id, string parent, string name, string path, List<RestoreStep> steps)
+        {
+            var (atParent, atName) = _place[id];
+            if ((atParent, atName) == (parent, name))
+            {
+                return;
+            }
+
+            FreePlace(parent, name, id, steps);
+            if (atParent == parent)
+            {
+                Rename(id, name, path, steps);
+            }
+            else if (atName == name)
+            {
+                Move(id, parent, path, steps);
+            }
+            else if (!_occupant.ContainsKey((atParent, name)))
+            {
+                Rename(id, name, path, steps);
+                Move(id, parent, path, steps);
+            }
+            else if (!_occupant.ContainsKey((parent, atName)))
+            {
+                Move(id, parent, path, steps);
+                Rename(id, name, path, steps);
+            }
+            else
+            {
+                // Its name is taken where it goes, and the name it goes by is taken where it is: by way of a third.
+                Rename(id, FreeName(atParent, atName, also: parent), path, steps);
+                Move(id, parent, path, steps);
+                Rename(id, name, path, steps);
+            }
+        }
+
+        private void FreePlace(string parent, string name, string id, List<RestoreStep> steps)
+        {
+            if (_occupant.TryGetValue((parent, name), out var other) && other != id)
+            {
+                var free = FreeName(parent, name);
+                steps.Add(new RestoreStep(RestoreStepKind.PutAside, other, null, free, null, name));
+                Set(other, parent, free);
+            }
+        }
+
+        private void Rename(string id, string name, string path, List<RestoreStep> steps)
+        {
+            steps.Add(new RestoreStep(RestoreStepKind.Rename, id, null, name, null, path));
+            Set(id, _place[id].Parent, name);
+        }
+
+        private void Move(string id, string parent, string path, List<RestoreStep> steps)
+        {
+            steps.Add(new RestoreStep(RestoreStepKind.Move, id, parent, null, null, path));
+            Set(id, parent, _place[id].Name);
+        }
+
+        private void Set(string id, string parent, string name)
+        {
+            if (_place.TryGetValue(id, out var was) && _occupant.TryGetValue(was, out var there) && there == id)
+            {
+                _occupant.Remove(was);
+            }
+
+            _place[id] = (parent, name);
+            _occupant[(parent, name)] = id;
+        }
+
+        /// <summary>A name that nothing has in the folder now (nor in <paramref name="also"/>) and nothing had then: the name, put aside.</summary>
+        private string FreeName(string parent, string name, string? also = null)
+        {
+            var extension = Path.GetExtension(name);
+            var stem = extension.Length > 0 && extension.Length < name.Length ? name[..^extension.Length] : name;
+            if (stem == name)
+            {
+                extension = string.Empty;
+            }
+
+            for (var n = 1; ; n++)
+            {
+                var candidate = n == 1 ? $"{stem} (put aside){extension}" : $"{stem} (put aside {n}){extension}";
+                if (!_occupant.ContainsKey((parent, candidate)) && !_namesThen[parent].Contains(candidate, StringComparer.Ordinal)
+                    && (also is null || (!_occupant.ContainsKey((also, candidate)) && !_namesThen[also].Contains(candidate, StringComparer.Ordinal))))
+                {
+                    return candidate;
+                }
+            }
+        }
+    }
+}

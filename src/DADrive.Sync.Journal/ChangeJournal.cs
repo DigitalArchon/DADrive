@@ -119,9 +119,16 @@ public sealed class ChangeJournal : IAsyncDisposable
         Directory.Delete(directory);
     }
 
-    public void RecordPresent(string id, string? parentId, string name, bool isFolder, string? revisionId, long? size, DateTime? lastWriteTimeUtc)
+    /// <param name="made">The Drive said the item was made just then (see <see cref="JournalRecord.Made"/>).</param>
+    public void RecordPresent(string id, string? parentId, string name, bool isFolder, string? revisionId, long? size, DateTime? lastWriteTimeUtc, bool made = false)
     {
-        Enqueue(new JournalRecord(Now(), JournalRecordKind.Present, id, parentId, name, isFolder, revisionId, size, lastWriteTimeUtc));
+        Enqueue(new JournalRecord(Now(), JournalRecordKind.Present, id, parentId, name, isFolder, revisionId, size, lastWriteTimeUtc, Made: made ? true : null));
+    }
+
+    /// <summary>A file's version holds what an earlier one held: DA Drive put that one back as a new version.</summary>
+    public void RecordSameVersion(string id, string revisionId, string sameAs)
+    {
+        Enqueue(new JournalRecord(Now(), JournalRecordKind.SameVersion, id, RevisionId: revisionId, SameAs: sameAs));
     }
 
     public void RecordRemoved(string id)
@@ -156,6 +163,23 @@ public sealed class ChangeJournal : IAsyncDisposable
         }
 
         return true;
+    }
+
+    /// <summary>When the journal's history begins: the time of its oldest record; null when it holds none.</summary>
+    public DateTime? BeginsUtc()
+    {
+        lock (_fileLock)
+        {
+            foreach (var name in FilesInOrder())
+            {
+                if (ReadFile(name, out _) is [var first, ..])
+                {
+                    return first.At;
+                }
+            }
+
+            return null;
+        }
     }
 
     /// <summary>Every record, oldest first, starting with the checkpoint. Records that cannot be read end their file.</summary>
@@ -218,6 +242,65 @@ public sealed class ChangeJournal : IAsyncDisposable
         return result;
     }
 
+    /// <summary>
+    /// What the journal knew of the moment <paramref name="utc"/>, and of what came after: what it takes to put things
+    /// back as they were then, and to tell what it is sure of. Read in one pass over the whole journal.
+    /// </summary>
+    public JournalView ViewAt(DateTime utc)
+    {
+        var then = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        var current = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+        var arrived = new Dictionary<string, (DateTime At, string? ParentId)>(StringComparer.Ordinal);
+        var gaps = new List<DateTime>();
+        var same = new Dictionary<string, string>(StringComparer.Ordinal);
+        DateTime? begins = null;
+
+        foreach (var record in ReadAll())
+        {
+            begins ??= record.At;
+            if (record.At <= utc)
+            {
+                Apply(then, record);
+                Know(known, record);
+            }
+            else if (record.Kind == JournalRecordKind.Gap)
+            {
+                gaps.Add(record.At);
+            }
+
+            if (record is { Kind: JournalRecordKind.SameVersion, RevisionId: { } version, SameAs: { } earlier })
+            {
+                same[version] = earlier;
+            }
+
+            // When each item now present came to be present: the first sign of it since it was last gone.
+            switch (record.Kind)
+            {
+                case JournalRecordKind.Present when record.Id is not null && !current.ContainsKey(record.Id):
+                    arrived[record.Id] = (record.At, record.ParentId);
+                    break;
+
+                case JournalRecordKind.Removed when record.Id is not null:
+                    arrived.Remove(record.Id);
+                    break;
+
+                case JournalRecordKind.Listing when record.Id is not null && record.Children is not null:
+                    var listed = record.Children.ToHashSet(StringComparer.Ordinal);
+                    foreach (var gone in current.Values.Where(n => n.ParentId == record.Id && !listed.Contains(n.Id)))
+                    {
+                        arrived.Remove(gone.Id);
+                    }
+
+                    break;
+            }
+
+            Apply(current, record);
+        }
+
+        return new JournalView(utc, begins, then, known, arrived, gaps, same);
+    }
+
     /// <summary>The moments after <paramref name="sinceUtc"/> at which changes may have been missed.</summary>
     public List<DateTime> GapsSince(DateTime sinceUtc)
     {
@@ -247,18 +330,30 @@ public sealed class ChangeJournal : IAsyncDisposable
                 return;
             }
 
-            // Everything up to the start of the first day kept, folded into one state.
+            // Everything up to the start of the first day kept, folded into one state, with the folders whose whole
+            // contents were known then (listed, and no changes missed since) kept as listings: without them, nothing
+            // older than the cut-off could tell an item made since from one never seen.
             var state = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+            var known = new HashSet<string>(StringComparer.Ordinal);
+            var same = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var name in new[] { CheckpointName }.Concat(old!))
             {
                 foreach (var record in ReadFile(name!, out _))
                 {
                     Apply(state, record);
+                    Know(known, record);
+                    if (record is { Kind: JournalRecordKind.SameVersion, RevisionId: { } version, SameAs: { } earlier })
+                    {
+                        same[version] = earlier;
+                    }
                 }
             }
 
+            var children = state.Values.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, StringComparer.Ordinal);
             var checkpoint = state.Values
                 .Select(n => new JournalRecord(keepFrom, JournalRecordKind.Present, n.Id, n.ParentId, n.Name, n.IsFolder, n.RevisionId, n.Size, n.LastWriteTimeUtc))
+                .Concat(same.Select(p => new JournalRecord(keepFrom, JournalRecordKind.SameVersion, RevisionId: p.Key, SameAs: p.Value)))
+                .Concat(known.Order(StringComparer.Ordinal).Select(id => new JournalRecord(keepFrom, JournalRecordKind.Listing, id, Children: [.. children[id].Select(c => c.Id)])))
                 .ToList();
 
             WriteWholeFile(CheckpointName, checkpoint);
@@ -286,6 +381,32 @@ public sealed class ChangeJournal : IAsyncDisposable
             // Quitting must not wait on the journal. What was not written is lost; a gap is not noticeable from
             // the outside, but the next session starts with listings anyway.
             _logger.LogWarning("The change journal did not finish writing in time");
+        }
+    }
+
+    /// <summary>
+    /// Which folders' whole contents are known, as a record goes: one listed, or seen being made (empty), is known from
+    /// then; after a gap (changes may have been missed) none is until listed again.
+    /// </summary>
+    private static void Know(HashSet<string> known, JournalRecord record)
+    {
+        switch (record.Kind)
+        {
+            case JournalRecordKind.Listing when record.Id is not null:
+                known.Add(record.Id);
+                break;
+
+            case JournalRecordKind.Present when record.Made == true && record.IsFolder && record.Id is not null:
+                known.Add(record.Id);
+                break;
+
+            case JournalRecordKind.Removed when record.Id is not null:
+                known.Remove(record.Id);
+                break;
+
+            case JournalRecordKind.Gap:
+                known.Clear();
+                break;
         }
     }
 

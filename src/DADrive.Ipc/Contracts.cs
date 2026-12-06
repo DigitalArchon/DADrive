@@ -199,7 +199,8 @@ public sealed record ServiceState(
     RecordsInfo? Records = null,
     CodeInfo? Code = null,
     string? Reminder = null,
-    ProtonChangeInfo? ProtonChange = null)
+    ProtonChangeInfo? ProtonChange = null,
+    RestoreInfo? Restore = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -207,6 +208,22 @@ public sealed record ServiceState(
     /// </summary>
     public const int ListedAtMost = 100;
 }
+
+/// <summary>
+/// Putting a sync folder on the Drive back as it was at a moment, from the Drive history: looked at first (what it
+/// would do), then done on the user's word. One at a time.
+/// </summary>
+/// <param name="Stage">
+/// "looking" (working out what to do), "ready" (said in <paramref name="Text"/>, waiting for the user's word),
+/// "running", "done", "stopped" or "failed".
+/// </param>
+/// <param name="Text">What it would do, is doing or did, in words for the user.</param>
+/// <param name="Details">Items it names (what could not be done, examples of what it would do), at most <see cref="ServiceState.ListedAtMost"/>.</param>
+/// <param name="Progress">How far it has got, from 0 to 1, while running.</param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress);
+
+/// <summary>A sync folder and a moment to put it back to.</summary>
+public sealed record RestoreRequest(int FolderId, DateTime MomentUtc);
 
 /// <summary>
 /// Proton changed something this build of DA Drive cannot follow (its encryption model, above all): syncing waits for
@@ -485,6 +502,24 @@ public static class Methods
     /// them (they are then off here, as if turned off).
     /// </summary>
     public const string SyncWithoutRecordsCheck = "syncWithoutRecordsCheck";
+
+    /// <summary>
+    /// Works out what putting a sync folder back as it was at a moment would do (<see cref="RestoreRequest"/>), from the
+    /// Drive history; the answer comes in <see cref="ServiceState.Restore"/>. Nothing is changed.
+    /// </summary>
+    public const string LookForRestore = "lookForRestore";
+
+    /// <summary>Does what <see cref="LookForRestore"/> found, for the folder it was for (<see cref="FolderIdRequest"/>).</summary>
+    public const string StartRestore = "startRestore";
+
+    /// <summary>Stops looking, or putting back (what was done stays done).</summary>
+    public const string StopRestore = "stopRestore";
+
+    /// <summary>Takes away what is said of the last restore.</summary>
+    public const string DismissRestore = "dismissRestore";
+
+    /// <summary>How far back the Drive history goes: a moment (UTC), or null when it holds nothing.</summary>
+    public const string HistoryBegins = "historyBegins";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";

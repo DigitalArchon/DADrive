@@ -126,7 +126,8 @@ public sealed class JournalingRemoteEventLogClientFactory(IRemoteEventLogClientF
                         entry.Attributes.HasFlag(FileAttributes.Directory),
                         entry.RevisionId,
                         entry.Size,
-                        entry.LastWriteTimeUtc == default ? null : entry.LastWriteTimeUtc);
+                        entry.LastWriteTimeUtc == default ? null : entry.LastWriteTimeUtc,
+                        made: entry.ChangeType is EventLogChangeType.Created or EventLogChangeType.CreatedOrMovedTo);
                     break;
             }
         }

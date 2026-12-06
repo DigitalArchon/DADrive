@@ -1,0 +1,712 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Globalization;
+using DADrive.Core.Backend;
+using DADrive.Core.Configuration;
+using DADrive.Core.Encrypted;
+using DADrive.Core.Restore;
+using DADrive.Ipc;
+using DADrive.Sync.Journal;
+using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+
+namespace DADrive.Core;
+
+/// <summary>
+/// Putting a sync folder back as it was at a moment, from the Drive history (<see cref="ChangeJournal"/>): what it
+/// would do is worked out and shown first (<see cref="LookForRestore"/>), and done on the user's word
+/// (<see cref="StartRestore"/>). See <see cref="RestorePlanner"/> for what is done, and what is left as it is.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Everything is done on the Drive, as the Drive page does it, and the sync folder follows as it follows any change on
+/// the Drive. Nothing is deleted for good: a file gets its old version as a new one (made and signed now, as
+/// <see cref="StartRestoreVersion"/> does, so that no DA Drive takes it for a server rolling the file back), what was
+/// made since goes to the Drive's trash, and what was trashed comes back from it.
+/// </para>
+/// <para>
+/// The history knows a folder whole from the moment it has read all of it: when the folder was first synced with the
+/// history on, or when the history was turned on (it then reads every sync folder on the Drive once, as change records
+/// do for their starting point).
+/// </para>
+/// </remarks>
+public sealed partial class DADriveService
+{
+    /// <summary>How long one folder's listing may take, as for the change records' starting point.</summary>
+    private static readonly TimeSpan RestoreListingLimit = TimeSpan.FromMinutes(2);
+
+    private sealed class RestoreJob(int folderId, DateTime momentUtc)
+    {
+        public int FolderId { get; } = folderId;
+
+        public DateTime MomentUtc { get; } = momentUtc;
+
+        public CancellationTokenSource Cancel { get; } = new();
+
+        public string Stage { get; set; } = "looking";
+
+        public string Text { get; set; } = "Looking at the Drive history and at the folder on the Drive…";
+
+        public IReadOnlyList<string> Details { get; set; } = [];
+
+        public double? Progress { get; set; }
+
+        public RestorePlan? Plan { get; set; }
+    }
+
+    /// <summary>The restore looked at, running or last done; guarded by <see cref="_lock"/>.</summary>
+    private RestoreJob? _restore;
+
+    /// <summary>The Drive history's reading of the sync folders when it was last turned on (for tests to wait on).</summary>
+    internal Task HistoryStartingPoint { get; private set; } = Task.CompletedTask;
+
+    /// <summary>How far back the Drive history goes; null when it is off or holds nothing.</summary>
+    public async Task<DateTime?> HistoryBeginsAsync(CancellationToken cancellationToken)
+    {
+        if (_journal is not { } journal)
+        {
+            return null;
+        }
+
+        return await Task.Run(journal.BeginsUtc, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Works out, in the background, what putting a sync folder back as it was at <paramref name="momentUtc"/> would do.
+    /// Nothing is changed; what it would do comes in the state, for the user's word.
+    /// </summary>
+    public void LookForRestore(int folderId, DateTime momentUtc)
+    {
+        var moment = momentUtc.Kind == DateTimeKind.Local ? momentUtc.ToUniversalTime() : DateTime.SpecifyKind(momentUtc, DateTimeKind.Utc);
+        if (_journal is null)
+        {
+            throw new ServiceException("The Drive history is off, so there is nothing to put a folder back from. Turn it on in Settings: from then on, folders can be put back to any moment it has recorded.");
+        }
+
+        if (moment > DateTime.UtcNow)
+        {
+            throw new ServiceException("That moment has not come yet.");
+        }
+
+        var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId) ?? throw new ServiceException("That sync folder is not on the list any more.");
+        var job = new RestoreJob(folderId, moment);
+        lock (_lock)
+        {
+            if (_restore is { Stage: "looking" or "running" })
+            {
+                throw new ServiceException("A folder is being put back already. Wait until it is done, or stop it.");
+            }
+
+            _restore = job;
+        }
+
+        OnChanged();
+        _ = Task.Run(() => LookAsync(job, folder));
+    }
+
+    /// <summary>Does what was worked out for the folder, on the user's word.</summary>
+    public void StartRestore(int folderId)
+    {
+        RestoreJob job;
+        lock (_lock)
+        {
+            if (_restore is not { Stage: "ready", Plan: not null } ready || ready.FolderId != folderId)
+            {
+                throw new ServiceException("Look at what putting the folder back would do first.");
+            }
+
+            job = ready;
+            job.Stage = "running";
+            job.Progress = 0;
+            job.Text = "Putting the folder back…";
+        }
+
+        var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+        if (folder is null)
+        {
+            lock (_lock)
+            {
+                job.Stage = "failed";
+                job.Text = "That sync folder is not on the list any more.";
+            }
+
+            OnChanged();
+
+            return;
+        }
+
+        OnChanged();
+        _ = Task.Run(() => RunRestoreAsync(job, folder));
+    }
+
+    /// <summary>Stops looking or putting back; what was done stays done.</summary>
+    public void StopRestore()
+    {
+        RestoreJob? job;
+        lock (_lock)
+        {
+            job = _restore;
+        }
+
+        job?.Cancel.Cancel();
+    }
+
+    /// <summary>Takes away what is said of a restore that is not under way.</summary>
+    public void DismissRestore()
+    {
+        lock (_lock)
+        {
+            if (_restore is { Stage: not ("looking" or "running") })
+            {
+                _restore = null;
+            }
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>What the app shows of the restore; called under the lock.</summary>
+    private RestoreInfo? DescribeRestore() => _restore is { } job
+        ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress)
+        : null;
+
+    private void SetRestore(RestoreJob job, string stage, string text, IReadOnlyList<string>? details = null, double? progress = null)
+    {
+        lock (_lock)
+        {
+            job.Stage = stage;
+            job.Text = text;
+            job.Details = details ?? job.Details;
+            job.Progress = progress;
+        }
+
+        OnChanged();
+    }
+
+    private async Task LookAsync(RestoreJob job, SyncFolder folder)
+    {
+        try
+        {
+            var backend = _backend ?? throw new ServiceException("Sign in first.");
+            var journal = _journal ?? throw new ServiceException("The Drive history is off.");
+
+            // What syncing has seen up to now goes into the history first.
+            await journal.FlushAsync(TimeSpan.FromSeconds(10), job.Cancel.Token).ConfigureAwait(false);
+            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
+            if (view.Begins is not { } begins || begins > job.MomentUtc)
+            {
+                throw new ServiceException(view.Begins is { } first
+                    ? $"The Drive history goes back to {Shown(first)}; it knows nothing of an earlier moment."
+                    : "The Drive history has recorded nothing yet.");
+            }
+
+            var (now, trash) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
+            var plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: true, LeftAloneBy(backend));
+            if (!view.TreeOf(folder.RemoteFolderId).Any() && now.Count > 0 && !plan.Complete)
+            {
+                throw new ServiceException($"The Drive history knows nothing of what was in this folder on {Shown(job.MomentUtc)}: it was not recording it then.");
+            }
+
+            // What comes back from the trash is done first, and the rest worked out once it is back: shown as it would
+            // be, with it back where it was.
+            var rest = plan.BringsBackFirst
+                ? RestorePlanner.Plan(view, folder.RemoteFolderId, AssumingBack(view, folder.RemoteFolderId, now, plan), trash.Where(t => !plan.Steps.Any(s => s.Id == t.Key)).ToDictionary(), bringBack: false, LeftAloneBy(backend))
+                : null;
+
+            lock (_lock)
+            {
+                job.Plan = plan;
+            }
+
+            var (text, details) = DescribePlan(job.MomentUtc, plan, rest, view);
+            SetRestore(job, "ready", text, details);
+        }
+        catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
+        {
+            SetRestore(job, "stopped", "Stopped. Nothing was changed.", []);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Working out how to put a folder back failed: {ExceptionType}", ex.GetType().Name);
+            SetRestore(job, "failed", ex is ServiceException ? ex.Message : $"Could not work out how to put the folder back: {Failures.Describe(ex)}. Nothing was changed.", []);
+        }
+    }
+
+    /// <summary>The folder on the Drive now, and the Drive's trash, read for a restore.</summary>
+    private async Task<(Dictionary<string, DriveNow> Now, Dictionary<string, Trashed> Trash)> ReadForRestoreAsync(RestoreJob job, SyncFolder folder, IDriveBackend backend)
+    {
+        var now = await ReadSyncFolderAsync(folder, backend, null, count =>
+        {
+            if (count % 500 == 0)
+            {
+                lock (_lock)
+                {
+                    job.Text = $"Reading the folder on the Drive: {count:N0} items so far…";
+                }
+
+                OnChanged();
+            }
+        }, job.Cancel.Token).ConfigureAwait(false);
+
+        var trash = new Dictionary<string, Trashed>(StringComparer.Ordinal);
+        var browser = Browser();
+        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(job.Cancel.Token);
+        stalled.CancelAfter(ListingStallLimit);
+        try
+        {
+            await foreach (var item in browser.EnumerateTrashAsync(stalled.Token).ConfigureAwait(false))
+            {
+                stalled.CancelAfter(ListingStallLimit);
+                trash[item.Id] = new Trashed(item.Id, item.ParentId, item.Name);
+            }
+        }
+        catch (OperationCanceledException) when (!job.Cancel.IsCancellationRequested)
+        {
+            throw new ServiceException("The Drive's trash could not be read in time, so what is in it could not be told. Nothing was changed. Try again.");
+        }
+
+        return (now, trash);
+    }
+
+    /// <summary>
+    /// What a restore never touches: the folder of change records' files, DA Drive's own (a sync folder may be the
+    /// Drive's top), then or now.
+    /// </summary>
+    private Func<string, string?, string, bool> LeftAloneBy(IDriveBackend backend)
+    {
+        var records = _records?.RecordsFolderId;
+        var top = backend.RootFolderId;
+
+        return (id, parent, name) => id == records || (parent == top && name == RecordsFolderName);
+    }
+
+    /// <summary>
+    /// Reads a sync folder on the Drive through, as its engine reads it (in plain for an encrypted folder, with what is
+    /// held marked); into the Drive history too, when one is given: every item, and each folder whole.
+    /// </summary>
+    private async Task<Dictionary<string, DriveNow>> ReadSyncFolderAsync(SyncFolder folder, IDriveBackend backend, ChangeJournal? history, Action<int>? counted, CancellationToken cancellationToken)
+    {
+        await backend.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+        IFileSystemClient<string> client = RawClient(backend);
+        if (folder.Encrypted)
+        {
+            var key = KeptKeyOf(folder) ?? throw new ServiceException("This encrypted folder's key is not on this computer: paste your DA Drive code first (Account page).");
+            client = new EncryptedFileSystemClient(client, new OneEncryptedFolder(key), null);
+        }
+
+        var items = new Dictionary<string, DriveNow>(StringComparer.Ordinal);
+        var pending = new Stack<string>([folder.RemoteFolderId]);
+        while (pending.TryPop(out var current))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(RestoreListingLimit);
+            var listed = new List<string>();
+            try
+            {
+                await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(current), limit.Token).ConfigureAwait(false))
+                {
+                    if (child.Id is not { Length: > 0 } id)
+                    {
+                        continue;
+                    }
+
+                    var isFolder = child.Attributes.HasFlag(FileAttributes.Directory);
+                    items[id] = new DriveNow(id, current, child.Name, isFolder, isFolder ? null : child.RevisionId, child.IsHeld);
+                    listed.Add(id);
+                    if (!child.IsHeld && child.Name.Length > 0)
+                    {
+                        history?.RecordPresent(id, current, child.Name, isFolder, child.RevisionId, child.Size >= 0 ? child.Size : null, child.LastWriteTimeUtc == default ? null : child.LastWriteTimeUtc);
+                    }
+
+                    if (isFolder && !child.IsHeld)
+                    {
+                        pending.Push(id);
+                    }
+
+                    counted?.Invoke(items.Count);
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new ServiceException("A folder on the Drive could not be read in time. Nothing was changed. Try again.");
+            }
+
+            history?.RecordListing(current, listed);
+        }
+
+        return items;
+    }
+
+    private async Task RunRestoreAsync(RestoreJob job, SyncFolder folder)
+    {
+        var done = new Dictionary<RestoreStepKind, HashSet<string>>();
+        var failures = new List<string>();
+        var failed = new HashSet<string>(StringComparer.Ordinal);
+        var plan = job.Plan!;
+        var comesBack = 0;
+        try
+        {
+            var backend = _backend ?? throw new ServiceException("Sign in first.");
+            var journal = _journal ?? throw new ServiceException("The Drive history is off.");
+            ThrowIfClockHeld();
+            var browser = Browser();
+
+            // All of it read again, the history too: it may have learned of more since it was looked at, and the
+            // Drive may have changed.
+            await journal.FlushAsync(TimeSpan.FromSeconds(10), job.Cancel.Token).ConfigureAwait(false);
+            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
+            var (now, trashNow) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
+            plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trashNow, bringBack: true, LeftAloneBy(backend));
+
+            if (plan.BringsBackFirst)
+            {
+                // From the trash first: where the rest goes is worked out once it is back.
+                var asked = plan.Steps.Where(s => s.Kind == RestoreStepKind.BringBack).ToList();
+                foreach (var batch in asked.Chunk(TrashActionMost))
+                {
+                    job.Cancel.Token.ThrowIfCancellationRequested();
+                    var refused = await browser.RestoreFromTrashAsync([.. batch.Select(s => s.Id)], job.Cancel.Token).WaitAsync(BrowserCallLimit, job.Cancel.Token).ConfigureAwait(false);
+                    var refusedIds = refused.ToDictionary(r => r.Id, r => r.Problem, StringComparer.Ordinal);
+                    foreach (var step in batch)
+                    {
+                        if (refusedIds.TryGetValue(step.Id, out var problem))
+                        {
+                            failures.Add($"{step.Path}: not brought back from the trash ({problem})");
+                        }
+                        else
+                        {
+                            Done(step);
+                        }
+                    }
+                }
+
+                comesBack = plan.ComesBack;
+                LookSoon();
+                SetRestore(job, "running", "Brought back from the trash; reading the folder again…", progress: 0.1);
+                var (read, trash) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
+                now = read;
+                plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: false, LeftAloneBy(backend));
+            }
+
+            var made = new Dictionary<string, string>(StringComparer.Ordinal);
+            string Actual(string id) => made.TryGetValue(id, out var madeId) ? madeId : id;
+            var steps = plan.Steps;
+            for (var i = 0; i < steps.Count; i++)
+            {
+                job.Cancel.Token.ThrowIfCancellationRequested();
+                var step = steps[i];
+                lock (_lock)
+                {
+                    job.Progress = 0.1 + (0.9 * i / steps.Count);
+                    job.Text = $"Putting the folder back: {i:N0} of {steps.Count:N0} steps…";
+                }
+
+                OnChanged();
+                if (failed.Contains(step.Id) || (step.ParentId is { } parent && failed.Contains(parent)))
+                {
+                    // An earlier step for it, or for the folder it goes into, could not be taken.
+                    failed.Add(step.Id);
+                    continue;
+                }
+
+                try
+                {
+                    switch (step.Kind)
+                    {
+                        case RestoreStepKind.PutAside or RestoreStepKind.Rename:
+                            await browser.RenameAsync(step.Id, step.Name!, job.Cancel.Token).WaitAsync(BrowserCallLimit, job.Cancel.Token).ConfigureAwait(false);
+                            break;
+
+                        case RestoreStepKind.MakeFolder:
+                            made[step.Id] = await browser.CreateFolderAsync(Actual(step.ParentId!), step.Name!, job.Cancel.Token).WaitAsync(BrowserCallLimit, job.Cancel.Token).ConfigureAwait(false);
+                            break;
+
+                        case RestoreStepKind.Move:
+                            await browser.MoveAsync(step.Id, Actual(step.ParentId!), job.Cancel.Token).WaitAsync(BrowserCallLimit, job.Cancel.Token).ConfigureAwait(false);
+                            break;
+
+                        case RestoreStepKind.Trash:
+                            if (failed.Any(f => RestorePlanner.Above(f, now).Contains(step.Id)))
+                            {
+                                // What was there then could not all be moved out of it: it stays, so as not to take that along.
+                                failures.Add($"{step.Path}: left where it is, as it still holds something that could not be moved back");
+                                failed.Add(step.Id);
+                                continue;
+                            }
+
+                            await browser.TrashAsync(step.Id, job.Cancel.Token).WaitAsync(BrowserCallLimit, job.Cancel.Token).ConfigureAwait(false);
+                            break;
+
+                        case RestoreStepKind.PutBackVersion:
+                            await PutBackVersionAsync(browser, journal, step, job.Cancel.Token).ConfigureAwait(false);
+                            break;
+                    }
+
+                    Done(step);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !job.Cancel.IsCancellationRequested)
+                {
+                    _logger.LogInformation("A step of putting a folder back failed ({Kind}): {ExceptionType}", step.Kind, ex.GetType().Name);
+                    failed.Add(step.Id);
+                    failures.Add($"{step.Path}: {(ex is ServiceException ? ex.Message : ex is TimeoutException ? "the Drive did not answer in time" : Failures.Describe(ex))}");
+                }
+            }
+
+            LookSoon();
+            var summary = Summary(job.MomentUtc, done, comesBack, plan, failures.Count);
+            SetRestore(job, failures.Count == 0 ? "done" : "failed", summary, [.. failures, .. plan.Lost.Select(p => $"{p}: deleted from the Drive for good, so it cannot be put back")], progress: null);
+        }
+        catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
+        {
+            LookSoon();
+            SetRestore(job, "stopped", "Stopped. " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true), failures, progress: null);
+        }
+        catch (Exception ex)
+        {
+            LookSoon();
+            _logger.LogWarning("Putting a folder back failed: {ExceptionType}", ex.GetType().Name);
+            SetRestore(job, "failed", (ex is ServiceException ? ex.Message : $"Putting the folder back stopped: {Failures.Describe(ex)}.") + " " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true), failures, progress: null);
+        }
+
+        void Done(RestoreStep step)
+        {
+            if (!done.TryGetValue(step.Kind, out var ids))
+            {
+                done[step.Kind] = ids = new HashSet<string>(StringComparer.Ordinal);
+            }
+
+            ids.Add(step.Id);
+        }
+    }
+
+    /// <summary>A file's version from then, made its newest again: downloaded (and checked) and put up as a new version.</summary>
+    private async Task PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, RestoreStep step, CancellationToken cancellationToken)
+    {
+        var versions = await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+        if (versions?.Any(v => v.Id == step.RevisionId) != true)
+        {
+            throw new ServiceException("the version it had then is no longer kept by the Drive");
+        }
+
+        Directory.CreateDirectory(_paths.RestoreDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var fetched = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
+        try
+        {
+            await WatchedAsync(new Progress<double>(), cancellationToken, (watched, limited) => browser.DownloadVersionAsync(step.Id, step.RevisionId!, fetched, watched, limited), restoring: true).ConfigureAwait(false);
+            // Stop is not kept waiting by an upload that does not take notice of it.
+            await browser.UploadNewVersionAsync(step.Id, fetched, null, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            // Noted in the history: the new version is the one from then, and the file is as it was then.
+            try
+            {
+                if ((await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false))?.FirstOrDefault(v => v.Current) is { } current)
+                {
+                    journal.RecordSameVersion(step.Id, current.Id, step.RevisionId!);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Put back all the same: only a later look would offer it again.
+                _logger.LogInformation("The version put back could not be noted in the Drive history: {ExceptionType}", ex.GetType().Name);
+            }
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(fetched);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Cleared at the next start with the rest of the folder.
+            }
+        }
+    }
+
+    /// <summary>
+    /// The folder as it would be with what comes back from the trash back where it was (and what was in it with it),
+    /// for showing what the rest of putting it back would do.
+    /// </summary>
+    private static Dictionary<string, DriveNow> AssumingBack(JournalView view, string rootId, Dictionary<string, DriveNow> now, RestorePlan plan)
+    {
+        var back = plan.Steps.Where(s => s.Kind == RestoreStepKind.BringBack).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var assumed = new Dictionary<string, DriveNow>(now, StringComparer.Ordinal);
+        foreach (var (_, node) in view.TreeOf(rootId).OrderBy(p => p.Key.Count(c => c == '/')))
+        {
+            if (!now.ContainsKey(node.Id) && node.ParentId is { } parent && (back.Contains(node.Id) || (assumed.ContainsKey(parent) && !now.ContainsKey(parent))))
+            {
+                assumed[node.Id] = new DriveNow(node.Id, parent, node.Name, node.IsFolder, node.RevisionId);
+            }
+        }
+
+        return assumed;
+    }
+
+    /// <summary>What putting the folder back would do, in words, with examples.</summary>
+    /// <param name="rest">With items to bring back from the trash first: what the rest would be, once they are.</param>
+    private static (string Text, List<string> Details) DescribePlan(DateTime moment, RestorePlan plan, RestorePlan? rest, JournalView view)
+    {
+        var parts = new List<string>();
+        var details = new List<string>();
+        if (plan.BringsBackFirst)
+        {
+            var count = plan.Count(RestoreStepKind.BringBack);
+            parts.Add($"{Items(count)} brought back from the Drive's trash{(plan.ComesBack > 0 ? $" (with {Items(plan.ComesBack)} in them)" : string.Empty)}");
+            details.AddRange(plan.Steps.Take(10).Select(s => $"Brought back from the trash: {s.Path}"));
+        }
+
+        var shown = rest ?? plan;
+        Add(shown.Count(RestoreStepKind.PutBackVersion), "file", "files", "given back the version they had then", "Version from then:");
+        Add(shown.Count(RestoreStepKind.Move, RestoreStepKind.Rename), "item", "items", "moved or renamed back", "Moved or renamed back:");
+        Add(shown.Count(RestoreStepKind.MakeFolder), "folder deleted for good", "folders deleted for good", "made again (without what was in them, unless that is still on the Drive)", "Made again:");
+        Add(shown.Count(RestoreStepKind.Trash), "item made since", "items made since", "moved to the Drive's trash (with what is in them)", "To the trash:");
+        if (shown.Count(RestoreStepKind.PutAside) is var aside and > 0)
+        {
+            parts.Add($"{Items(aside)} in the way renamed, with \"(put aside)\" in the name");
+        }
+
+        plan = shown;
+
+        var text = parts.Count == 0
+            ? $"The folder on the Drive is as it was on {Shown(moment)}, as far as the Drive history knows: there is nothing to put back."
+            : $"Putting the folder back as it was on {Shown(moment)}: {string.Join("; ", parts)}. Your folder here then follows, as it follows any change on the Drive.";
+
+        var notes = new List<string>();
+        if (plan.Lost.Count > 0)
+        {
+            notes.Add($"{Items(plan.Lost.Count)} deleted from the Drive for good cannot be put back.");
+            details.AddRange(plan.Lost.Take(10).Select(p => $"Deleted for good: {p}"));
+        }
+
+        if (!plan.Complete)
+        {
+            notes.Add($"The Drive history did not know everything in this folder at that moment (it was turned on later, or changes may have been missed just before), so it cannot tell what was made since from what was there all along: what it does not know of is left as it is{(plan.LeftAsTheyAre.Count > 0 ? $" ({Items(plan.LeftAsTheyAre.Count)})" : string.Empty)}.");
+        }
+        else if (plan.LeftAsTheyAre.Count > 0)
+        {
+            notes.Add($"{Items(plan.LeftAsTheyAre.Count)} the Drive history never saw, or that came from elsewhere on the Drive, are left as they are.");
+        }
+
+        details.AddRange(plan.LeftAsTheyAre.Take(10).Select(p => $"Left as it is: {p}"));
+
+        if (plan.Held.Count > 0)
+        {
+            notes.Add($"{Items(plan.Held.Count)} held by DA Drive's checks are left as they are.");
+        }
+
+        if (view.GapsAfter.Count > 0)
+        {
+            notes.Add("Changes may have been missed since then (DA Drive could not follow every change at times), so the history may not know of everything that changed.");
+        }
+
+        if (parts.Count > 0)
+        {
+            notes.Add("Nothing is deleted for good: the versions since stay in each file's history, and what goes to the trash can be brought back from it.");
+        }
+
+        return (notes.Count > 0 ? text + " " + string.Join(" ", notes) : text, details);
+
+        void Add(int count, string one, string many, string what, string label)
+        {
+            if (count > 0)
+            {
+                parts.Add($"{count:N0} {(count == 1 ? one : many)} {what}");
+                details.AddRange(shown.Steps.Where(s => label switch
+                {
+                    "Version from then:" => s.Kind == RestoreStepKind.PutBackVersion,
+                    "Moved or renamed back:" => s.Kind is RestoreStepKind.Move or RestoreStepKind.Rename,
+                    "Made again:" => s.Kind == RestoreStepKind.MakeFolder,
+                    _ => s.Kind == RestoreStepKind.Trash,
+                }).Select(s => s.Path).Distinct(StringComparer.Ordinal).Take(10).Select(p => $"{label} {p}"));
+            }
+        }
+    }
+
+    private static string Summary(DateTime moment, Dictionary<RestoreStepKind, HashSet<string>> done, int comesBack, RestorePlan plan, int failures, bool stopped = false)
+    {
+        int Count(params RestoreStepKind[] kinds) => kinds.SelectMany(k => done.GetValueOrDefault(k) ?? []).Distinct(StringComparer.Ordinal).Count();
+
+        var parts = new List<string>();
+        if (Count(RestoreStepKind.BringBack) is var back and > 0)
+        {
+            parts.Add($"{Items(back)} brought back from the trash{(comesBack > 0 ? $" (with what was in them)" : string.Empty)}");
+        }
+
+        if (Count(RestoreStepKind.PutBackVersion) is var versions and > 0)
+        {
+            parts.Add($"{versions:N0} {(versions == 1 ? "file" : "files")} given back the version from then");
+        }
+
+        if (Count(RestoreStepKind.Move, RestoreStepKind.Rename) is var moved and > 0)
+        {
+            parts.Add($"{Items(moved)} moved or renamed back");
+        }
+
+        if (Count(RestoreStepKind.MakeFolder) is var made and > 0)
+        {
+            parts.Add($"{made:N0} {(made == 1 ? "folder" : "folders")} made again");
+        }
+
+        if (Count(RestoreStepKind.Trash) is var trashed and > 0)
+        {
+            parts.Add($"{Items(trashed)} made since moved to the Drive's trash");
+        }
+
+        var what = parts.Count > 0 ? string.Join("; ", parts) : "nothing changed";
+        var head = stopped ? $"Done so far: {what}." : $"Put back as it was on {Shown(moment)}: {what}.";
+        if (failures > 0)
+        {
+            head += $" {Items(failures)} could not be put back (listed below).";
+        }
+
+        if (!stopped && plan.LeftAsTheyAre.Count > 0)
+        {
+            head += $" {Items(plan.LeftAsTheyAre.Count)} the history did not know of were left as they are.";
+        }
+
+        return head + " Your folder here follows as it syncs.";
+    }
+
+    private static string Items(int count) => $"{count:N0} {(count == 1 ? "item" : "items")}";
+
+    private static string Shown(DateTime utc) => utc.ToLocalTime().ToString("d MMM yyyy, HH:mm", CultureInfo.CurrentCulture);
+
+    /// <summary>
+    /// The Drive history was just turned on (or started afresh): it reads every sync folder on the Drive once, so that
+    /// it knows each whole from now on, as it does a folder first synced while it is on.
+    /// </summary>
+    private async Task RecordHistoryStartingPointAsync()
+    {
+        try
+        {
+            if (_backend is not { } backend || _journal is not { } journal)
+            {
+                return;
+            }
+
+            await backend.WaitUntilReadyAsync(_stopping.Token).ConfigureAwait(false);
+            foreach (var folder in _folders.Folders.ToList())
+            {
+                if (_journal != journal)
+                {
+                    return;
+                }
+
+                try
+                {
+                    await ReadSyncFolderAsync(folder, backend, journal, null, _stopping.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Known whole from its next full reading by sync instead.
+                    _logger.LogInformation("The Drive history could not read sync folder {FolderId} through: {ExceptionType}", folder.Id, ex.GetType().Name);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+    }
+}

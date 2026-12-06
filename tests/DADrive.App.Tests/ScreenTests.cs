@@ -1056,6 +1056,66 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task A_folder_is_put_back_as_it_was_from_its_card_after_a_look_at_what_it_would_do() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        var busy = FakeService.Busy();
+        service.Set(busy with { Settings = busy.Settings with { JournalEnabled = false } });
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Folders;
+        var card = model.Folders.Folders[0];
+
+        // Only with the Drive history on.
+        Assert.False(card.CanPutBack);
+        service.Set(busy with { Settings = busy.Settings with { JournalEnabled = true } });
+        card = model.Folders.Folders[0];
+        Assert.True(card.CanPutBack);
+
+        // The moment: today, now, to begin with; what the history goes back to is said.
+        await card.PickMomentCommand.ExecuteAsync(null);
+        Assert.True(card.IsPickingMoment);
+        Assert.False(model.Folders.Folders[1].IsPickingMoment);
+        Assert.Equal(DateTime.Now.Date, card.RestoreDate);
+        Assert.StartsWith("The Drive history goes back to 20 Nov 2026", card.HistoryBeginsText, StringComparison.Ordinal);
+        card.RestoreDate = new DateTime(2026, 12, 1);
+        card.RestoreTime = new TimeSpan(9, 30, 0);
+        Headless.Settle();
+        Headless.Screenshot(window, "06c-folder-put-back-moment");
+        await card.LookCommand.ExecuteAsync(null);
+        var asked = Assert.IsType<RestoreRequest>(service.Calls[^1].Parameters);
+        Assert.Equal((Methods.LookForRestore, 1, new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Local).ToUniversalTime()), (service.Calls[^1].Method, asked.FolderId, asked.MomentUtc));
+
+        // What it would do, then the user's word.
+        var moment = asked.MomentUtc;
+        var history = busy.Settings with { JournalEnabled = true };
+        service.Set(busy with
+        {
+            Settings = history,
+            Restore = new RestoreInfo(1, moment, "ready", "Putting the folder back as it was on 1 Dec 2026, 09:30: 3 files given back the version they had then; 1 item made since moved to the Drive's trash (with what is in them).", ["Version from then: report.odt", "To the trash: README_DECRYPT.txt"], null),
+        });
+        card = model.Folders.Folders[0];
+        Assert.False(card.IsPickingMoment);
+        Assert.True(card.IsRestoreReady);
+        Assert.False(model.Folders.Folders[1].HasRestore);
+        Headless.Settle();
+        Headless.Screenshot(window, "06d-folder-put-back-look");
+        await card.StartRestoreCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.StartRestore, service.Calls[^1].Method);
+
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "running", "Putting the folder back: 2 of 4 steps…", [], 0.5) });
+        card = model.Folders.Folders[0];
+        Assert.Equal((true, true, 50.0), (card.IsRestoreRunning, card.IsRestoreBusy, card.RestorePercent));
+        await card.StopRestoreCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.StopRestore, service.Calls[^1].Method);
+
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "Put back as it was on 1 Dec 2026, 09:30.", [], null) });
+        card = model.Folders.Folders[0];
+        Assert.True(card.IsRestoreFinished);
+        await card.DismissRestoreCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.DismissRestore, service.Calls[^1].Method);
+    });
+
+    [Fact]
     public Task Checking_the_drive_shows_progress_then_the_held_items_and_where_they_are() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() with { DriveCheck = new DriveCheckInfo(true, 12, 340, null, null) } };

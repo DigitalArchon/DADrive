@@ -141,6 +141,7 @@ internal sealed class FakeService : IServiceClient
             Methods.CreateDriveFolder => "new-folder",
             Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
             Methods.ShowRecoverySheet => new RecoverySheet(Code, [new RecoverySheetFolder("Private", new string('h', 110))]),
+            Methods.HistoryBegins => HistoryBegins,
             _ => null,
         };
 
@@ -158,6 +159,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>The folders from "My files" down to a folder, by the folder's ID.</summary>
     public Dictionary<string, DrivePathInfo> Paths { get; } = [];
+
+    /// <summary>How far back the Drive history goes, as the service says it.</summary>
+    public DateTime? HistoryBegins { get; set; } = new DateTime(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc);
 
     /// <summary>The versions the Drive keeps of a file, by the file's ID, the newest first.</summary>
     public Dictionary<string, List<DriveVersionInfo>> Versions { get; } = [];

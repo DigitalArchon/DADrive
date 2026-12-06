@@ -97,7 +97,7 @@
                 <TextBlock Classes="h3" Text="Drive history" />
                 <TextBlock Classes="wrap" FontWeight="SemiBold" Text="For going back: how your Drive looked, from day to day." />
                 <TextBlock Classes="desc"
-                           Text="Keeps a record of which version of each file was where on your Drive, from moment to moment, so that a later version of DA Drive can put things back as they were on an earlier day. Proton keeps old versions of each file, but not of the Drive as a whole. Not the same as change records (Account page), which check each change as it comes, across your computers." />
+                           Text="Keeps a record of which version of each file was where on your Drive, from moment to moment, so that a sync folder can be put back as it was at an earlier moment (Folders page, Put back as it was). Proton keeps old versions of each file, but not of the Drive as a whole. Not the same as change records (Account page), which check each change as it comes, across your computers." />
               </StackPanel>
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding JournalEnabled}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
