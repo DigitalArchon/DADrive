@@ -319,6 +319,19 @@ internal static unsafe class LinuxFs
     /// What tells the file system an open descriptor is on from any other (its <c>f_fsid</c>): another disk, or the same
     /// disk reformatted, or another btrfs subvolume (a snapshot rolled back to, say), gives another value.
     /// </summary>
+    /// <summary>The ID of the mount an open descriptor was reached through, as /proc/self/mountinfo numbers mounts; null if the kernel does not say (before Linux 5.8).</summary>
+    public static ulong? GetMountId(SafeFd fd)
+    {
+        Libc.StatxBuffer buffer;
+        var emptyPath = stackalloc byte[1];
+        if (Libc.Statx(fd.Value, emptyPath, Libc.AT_EMPTY_PATH | Libc.AT_SYMLINK_NOFOLLOW | Libc.AT_NO_AUTOMOUNT, Libc.STATX_MNT_ID, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
+        }
+
+        return (buffer.Mask & Libc.STATX_MNT_ID) == 0 ? null : buffer.MountId;
+    }
+
     public static ulong GetFileSystemId(SafeFd fd)
     {
         Libc.StatFsBuffer buffer;

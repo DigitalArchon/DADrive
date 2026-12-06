@@ -147,12 +147,15 @@ off the list again), and nothing is synced. Some details:
 - **Two sync folders never share files.** A folder that is a sync folder already, lies in
   one, or holds one is refused, and so is one of DA Drive's own folders (its settings,
   records and log). That is checked by what the folders are, not only by how their paths are
-  written, so a path that leads to the same place through a link is refused as well.
-  **One case is not caught: a bind mount of a sync folder's own subfolder elsewhere.** If you
-  have mounted a folder from inside a sync folder at a second place (`mount --bind`), DA Drive
-  cannot tell that the second place is the same folder when you add it. Do not add it: two
-  sync folders would then sync the same files, and what one removes the other takes for a
-  removal of yours. (A bind mount *inside* a sync folder is left out; see below.)
+  written, so a path that leads to the same place through a link is refused as well. So is a
+  folder shown at a second place by a bind mount (`mount --bind`): DA Drive looks where each
+  folder lies on its disk, so a mount of a folder from inside a sync folder, or of a folder
+  that holds one, is refused when you add it, and a mount of any other folder is as free as
+  any folder. This is looked at again at every start: should two sync folders come to share
+  files later (a mounted folder moved into another sync folder while DA Drive was not
+  running), both say so and are not synced until they are apart again (unmounted, or one
+  taken off the list), when they sync again by themselves. (A bind mount *inside* a sync
+  folder is left out; see below.)
   The same holds on the Drive: a Drive folder that is synced already, lies in one, or holds
   one, is refused. Should one sync folder's Drive folder be moved into another's later, on
   the web or by another computer, both stop as soon as DA Drive sees it (at once while it

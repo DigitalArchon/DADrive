@@ -38,6 +38,9 @@ internal static unsafe partial class Libc
     /// <summary>The status change time is in the answer.</summary>
     public const uint STATX_CTIME = 0x80;
 
+    /// <summary>Asks statx for the ID of the mount a file is reached through, as /proc/self/mountinfo numbers mounts (Linux 5.8).</summary>
+    public const uint STATX_MNT_ID = 0x1000;
+
     /// <summary>In <c>stx_attributes</c>: the object is the root of a mount.</summary>
     public const ulong STATX_ATTR_MOUNT_ROOT = 0x2000;
 
@@ -253,6 +256,7 @@ internal static unsafe partial class Libc
         [FieldOffset(120)] public uint ModificationTimeNanoseconds;
         [FieldOffset(136)] public uint DeviceMajor;
         [FieldOffset(140)] public uint DeviceMinor;
+        [FieldOffset(144)] public ulong MountId;
     }
 
     /// <summary><c>struct statfs</c> on 64-bit Linux; only the fields used here are named.</summary>

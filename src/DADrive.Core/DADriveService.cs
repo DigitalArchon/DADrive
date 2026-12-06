@@ -57,6 +57,14 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private static bool IsApartProblem(string message) => message.EndsWith(OverlapEnd, StringComparison.Ordinal);
 
+    /// <summary>How a sync folder that shares files on the disk with another says so (ends it, as <see cref="IsSameFilesProblem"/> knows it).</summary>
+    private const string SameFilesEnd = "Two sync folders would then sync the same files, so this one is not synced. Unmount it, or remove one of the two from the list, and syncing goes on by itself.";
+
+    private static string SameFilesText(SyncFolder other) =>
+        $"This folder and {other.LocalPath} share files on the disk: one of the two is shown inside the other, or at a second place, by a mount (“mount --bind”). {SameFilesEnd}";
+
+    private static bool IsSameFilesProblem(string message) => message.EndsWith(SameFilesEnd, StringComparison.Ordinal);
+
     private const int PreviewCountLimit = 10_000;
 
     /// <summary>How long an engine is given to stop before it is let go of (and kept track of until it has stopped).</summary>
@@ -2356,9 +2364,14 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         foreach (var other in _folders.Folders)
         {
-            if (Overlap(path, other.LocalPath))
+            if (IsSameOrInside(path, other.LocalPath) || IsSameOrInside(other.LocalPath, path) || IsInsideByIdentity(path, other.LocalPath) || IsInsideByIdentity(other.LocalPath, path))
             {
                 return $"That folder overlaps one that is already synced ({other.LocalPath}).";
+            }
+
+            if (OverlapOnDisk(path, other.LocalPath))
+            {
+                return $"That folder overlaps one that is already synced ({other.LocalPath}): on the disk, one of the two is inside the other, shown at another place by a mount (“mount --bind”).";
             }
 
             if (other.RemoteFolderId == remoteFolderId)
@@ -2387,7 +2400,39 @@ public sealed partial class DADriveService : IAsyncDisposable
         // it ("~/Documents" leading to "/data/Documents") is the same folder under another path, and went past every
         // comparison of texts.
         static bool Overlap(string one, string other) =>
-            IsSameOrInside(one, other) || IsSameOrInside(other, one) || IsInsideByIdentity(one, other) || IsInsideByIdentity(other, one);
+            IsSameOrInside(one, other) || IsSameOrInside(other, one) || IsInsideByIdentity(one, other) || IsInsideByIdentity(other, one)
+            || OverlapOnDisk(one, other);
+    }
+
+    /// <summary>
+    /// Whether two folders are one inside the other on their disk, whatever paths they are reached by: a folder shown at
+    /// a second path by a bind mount (<c>mount --bind</c>) is where it is on the disk, which neither its file ID nor the
+    /// folders above the second path tell. Touches the disk: not under the lock, and not without a limit.
+    /// </summary>
+    private static bool OverlapOnDisk(string one, string other) =>
+        DiskPlace.TryFind(one, out var first) && DiskPlace.TryFind(other, out var second)
+        && (first.IsSameOrInside(second) || second.IsSameOrInside(first));
+
+    /// <summary>
+    /// The other sync folder this one shares files with on the disk (a bind mount of one inside the other, made or
+    /// moved after they were set up), if any. Asked at every start. Touches the disk: not under the lock.
+    /// </summary>
+    private static SyncFolder? SharingFilesOnDisk(SyncFolder folder, IEnumerable<SyncFolder> folders)
+    {
+        if (!DiskPlace.TryFind(folder.LocalPath, out var place))
+        {
+            return null;
+        }
+
+        foreach (var other in folders)
+        {
+            if (other.Id != folder.Id && DiskPlace.TryFind(other.LocalPath, out var otherPlace) && (place.IsSameOrInside(otherPlace) || otherPlace.IsSameOrInside(place)))
+            {
+                return other;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -3668,6 +3713,14 @@ public sealed partial class DADriveService : IAsyncDisposable
         // did not, and a removed folder's state folder was made again, and its content record opened again.
         whileWanted.ThrowIfCancellationRequested();
 
+        // The same files on the disk as another sync folder: a bind mount of one inside the other, made (or its folder
+        // moved) since the two were set up. Neither path nor file ID says so, where each lies on its disk does. Looked
+        // at again with the folder's own path (StartWhenBackAsync) until the two are apart.
+        if (SharingFilesOnDisk(folder, Volatile.Read(ref _folders).Folders) is { } sharing)
+        {
+            return new PreparedEngine(folder, null, null, Started: false, InPlace: false, null, SameFilesText(sharing));
+        }
+
         // Proton's engine starts on a folder that is in the Drive's trash as on any other, and then says nothing and
         // syncs nothing: asked first, and said.
         if (await DriveFolderStateAsync(folder.RemoteFolderId, backend, cancellationToken).ConfigureAwait(false) == DriveFolderState.Gone)
@@ -3866,6 +3919,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                     SayApart(folder.Id, prepared.Problem!);
                     _ = Task.Run(() => HoldAlsoWhenFreeAsync(outer.Id, folder, otherInside: false));
                 }
+                else if (prepared.Problem is { } sharing && IsSameFilesProblem(sharing))
+                {
+                    SayMissing(folder.Id, sharing);
+                }
                 else if (prepared.Problem is { } why)
                 {
                     _folderProblems[folder.Id] = (why, Missing: false);
@@ -3879,6 +3936,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _logger.LogWarning(
                 prepared.Problem is null ? "Sync folder {FolderId} is not the folder that was set up; it is not synced"
                 : prepared.Inside is not null ? "The Drive folder of sync folder {FolderId} is inside another sync folder's; neither is synced"
+                : IsSameFilesProblem(prepared.Problem) ? "Sync folder {FolderId} shares files on the disk with another sync folder (a bind mount); it is not synced"
                 : "Sync folder {FolderId} cannot be synced as things are",
                 folder.Id);
 
@@ -4022,9 +4080,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Says that a sync folder is not where it was, and has it looked for until it is back or no longer wanted.
     /// Called holding <see cref="_lock"/>.
     /// </summary>
-    private void SayMissing(int folderId)
+    /// <param name="sharing">What the folder says instead when it is in place, but shares files on the disk with another sync folder.</param>
+    private void SayMissing(int folderId, string? sharing = null)
     {
-        _folderProblems[folderId] = (NotInPlace, Missing: true);
+        _folderProblems[folderId] = (sharing ?? NotInPlace, Missing: sharing is null);
         if (_awaitedBack.Add(folderId))
         {
             _ = Task.Run(() => StartWhenBackAsync(folderId));
@@ -4087,12 +4146,14 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>
     /// Looks every few seconds for a sync folder that is not where it was, and starts syncing it once the folder that
     /// was set up is at its path again. A disk that does not answer is given a limited time, and is not asked a second
-    /// time while the first look is still out. Ends when the folder syncs, is paused or is taken off the list.
+    /// time while the first look is still out. Ends when the folder syncs, is paused or is taken off the list. A folder
+    /// that shares files on the disk with another sync folder is looked at the same way, until the two are apart (one
+    /// unmounted, or taken off the list).
     /// </summary>
     private async Task StartWhenBackAsync(int folderId)
     {
         var every = _folderOptions.MissingLookEvery ?? MissingLookEvery;
-        Task<bool>? looking = null;
+        Task<string?>? looking = null;
         try
         {
             while (true)
@@ -4103,16 +4164,35 @@ public sealed partial class DADriveService : IAsyncDisposable
                     return;
                 }
 
-                looking ??= Task.Run(() => new LinuxRootInspector().IsInPlace(folder.Root));
+                // What keeps it from syncing here, if anything: not in place, or the same files as another's.
+                looking ??= Task.Run(() => !new LinuxRootInspector().IsInPlace(folder.Root) ? NotInPlace
+                    : SharingFilesOnDisk(folder, Volatile.Read(ref _folders).Folders) is { } sharing ? SameFilesText(sharing)
+                    : null);
                 if (await Task.WhenAny(looking, Task.Delay(MissingLookEvery, _stopping.Token)).ConfigureAwait(false) != looking)
                 {
                     continue;
                 }
 
-                var back = looking.IsCompletedSuccessfully && looking.Result;
+                var why = looking.IsCompletedSuccessfully ? looking.Result : NotInPlace;
                 looking = null;
-                if (!back)
+                if (why is not null)
                 {
+                    var changed = false;
+                    lock (_lock)
+                    {
+                        // Said as it is now: in place but sharing files, or shared and gone since.
+                        if (StillAwaitedBack(folderId) is not null && _folderProblems.TryGetValue(folderId, out var said) && said.Message != why)
+                        {
+                            _folderProblems[folderId] = (why, Missing: why == NotInPlace);
+                            changed = true;
+                        }
+                    }
+
+                    if (changed)
+                    {
+                        OnChanged();
+                    }
+
                     continue;
                 }
 
@@ -4156,13 +4236,13 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
-    /// <summary>The folder, if it is still on the list, not paused, not syncing and said to be missing; otherwise it is no longer looked for.</summary>
+    /// <summary>The folder, if it is still on the list, not paused, not syncing and said to be missing (or to share files with another); otherwise it is no longer looked for.</summary>
     private SyncFolder? StillAwaitedBack(int folderId)
     {
         lock (_lock)
         {
             var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
-            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && problem.Message == NotInPlace)
+            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && (problem.Message == NotInPlace || IsSameFilesProblem(problem.Message)))
             {
                 return folder;
             }
