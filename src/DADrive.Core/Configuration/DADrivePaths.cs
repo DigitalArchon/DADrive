@@ -25,6 +25,9 @@ public sealed record DADrivePaths(string ConfigDirectory, string DataDirectory, 
     /// <summary>Where the Drive's copy of a damaged file is downloaded before it is put back; emptied at each start.</summary>
     public string RestoreDirectory => Path.Combine(DataDirectory, "restore");
 
+    /// <summary>What each folder download from the Drive page has brought, while its folder has its working name: what lets it be resumed.</summary>
+    public string FolderDownloadsDirectory => Path.Combine(DataDirectory, "folder-downloads");
+
     /// <summary>The socket the app talks to the sync service through.</summary>
     public string SocketPath => Path.Combine(RuntimeDirectory, "daemon.sock");
 

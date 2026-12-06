@@ -14,7 +14,8 @@ public sealed record StorageUse(long UsedBytes, long TotalBytes);
 /// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as the Drive says (for show).</param>
 /// <param name="Location">For an item in the Drive's trash, where the Drive gives it with the listing: the folder it was in and goes back to, as a path from "My files". Null where it has to be asked for (by <see cref="ParentId"/>), as with Proton.</param>
 /// <param name="NameInPlain">The name is one DA Drive encrypted, shown in plain: on the Drive it is another.</param>
-public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, bool NameInPlain = false);
+/// <param name="RevisionId">A file's current version on the Drive, as the Drive names it; null if it does not say.</param>
+public sealed record DriveItem(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, bool NameInPlain = false, string? RevisionId = null);
 
 /// <summary>An item in the Drive's trash that could not be restored, or deleted, and why (in words for the user).</summary>
 public sealed record TrashFailure(string Id, string Problem);
@@ -206,8 +207,11 @@ public interface IDriveBrowser
     Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive takes a file only under its own name");
 
-    /// <summary>Downloads a file to a local path that does not exist yet; it appears there only once complete.</summary>
-    Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken);
+    /// <summary>
+    /// Downloads a file to a local path that does not exist yet; it appears there only once complete. Returns the
+    /// SHA-1 of what was written there (lowercase hex), for a folder download to know it by when it is resumed.
+    /// </summary>
+    Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken);
 }
 
 /// <summary>The Drive account the app works with: Proton, or the in-memory stand-in used for development and tests.</summary>

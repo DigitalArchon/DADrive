@@ -324,11 +324,23 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
   all of it has arrived, so a folder under its real name is the whole folder.
 - If some files could not be fetched (each is tried twice), or you press **Cancel**, what did
   arrive stays in `Name.part`, and the transfer's line says so and names the first file that
-  is missing. To try again, move or remove `Name.part` first: DA Drive does not write into a
-  folder that is there. After ten failures in a row the download gives up instead of asking
-  for every remaining file.
-- Nothing is written over. If something called `Name` or `Name.part` is already in the folder
-  you chose, the download is refused before anything is fetched.
+  is missing. After ten failures in a row the download gives up instead of asking for every
+  remaining file.
+- **Resume** on that line (or downloading the same folder into the same place again, after a
+  restart too) goes on from there: only what is missing, or changed since, is fetched, so a
+  disk with room for one copy of the folder is enough. DA Drive keeps a record of each file
+  it brought (which file on the Drive, which version of it, and a checksum of what was
+  written), and keeps a file only if the Drive still has that version and the file here is
+  still exactly what was written. A file changed here since, or one the Drive has a newer
+  version of, goes to the Trash and is fetched again; a file the Drive no longer has goes to
+  the Trash if it is as it came; files of your own put into `Name.part` stay. The record is
+  kept with DA Drive's own data, not in the folder, and goes when the folder gets its name,
+  when `Name.part` is gone, and when you sign out.
+- Nothing is written over. If something called `Name` is already in the folder you chose, the
+  download is refused before anything is fetched. So is a `Name.part` that this download did
+  not leave: one made by hand, by another account, by a download of another Drive folder, or
+  by a version of DA Drive from before it kept records, and one put in the place of the
+  folder it made (DA Drive knows its own by the folder's file ID).
 - An [encrypted folder](#encrypted-folders) comes down decrypted, with your own file names,
   on a computer that has its code. Without the code nothing is fetched. Items in an encrypted
   folder that DA Drive did not make are left out and counted in the transfer's line; so are

@@ -525,6 +525,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         _paths.EnsureExist();
         ClearRestoreDownloads();
+
+        // Records of folder downloads whose folder is gone (removed, or given its name by hand): nothing to resume.
+        // The folders may be on a share that no longer answers: not waited for.
+        _ = Task.Run(() => FolderDownloadRecord.ForgetGone(_paths.FolderDownloadsDirectory), CancellationToken.None);
         var (settings, settingsAside, _) = await ReadOwnFileAsync<AppSettings>(_paths.SettingsFile, _ => true, cancellationToken).ConfigureAwait(false);
         _settings = (settings ?? new AppSettings()).Validated();
         _detailedLog?.Set(_settings.DetailedLog);
@@ -1174,6 +1178,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             _vault?.Delete(ChangeJournal.KeyName);
             ApplyJournalSetting();
             ClearRestoreDownloads();
+            ClearFolderDownloadRecords();
             _detailedLog?.Set(false);
             _detailedLog?.Set(_settings.DetailedLog);
         }
@@ -2059,12 +2064,72 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <see cref="FolderDownload"/>): the folder appears there under its name once all of it has arrived, and under
     /// that name with ".part" behind it until then. Nothing that is there is written over.
     /// </summary>
+    /// <remarks>
+    /// A download that did not all arrive keeps what it brought, and a record of it (<see cref="FolderDownloadRecord"/>):
+    /// started again into the same folder, by <see cref="ResumeTransfer"/> or as a new download, it goes on from there.
+    /// </remarks>
     public int StartDownloadFolder(string id, string name, string localFolder)
     {
         ThrowIfBadName(name);
-        var download = new FolderDownload(Browser(), _folderFileSlots, ListingStallLimit, DownloadStallLimit);
+        var browser = Browser();
+        var records = _backend is { } backend
+            ? new FolderDownloadRecords(_paths.FolderDownloadsDirectory, backend.AccountId, _folderDownloadsUnderWay, _folderOptions.Trash ?? new DesktopTrash())
+            : null;
+        var download = new FolderDownload(browser, _folderFileSlots, ListingStallLimit, DownloadStallLimit, records);
 
-        return StartTransfer(name, TransferDirection.Download, (progress, ct) => download.RunAsync(id, name, localFolder, progress, ct), () => download.StoppedNote, download.LetGo);
+        var transfer = StartTransfer(
+            name,
+            TransferDirection.Download,
+            async (progress, ct) =>
+            {
+                await download.RunAsync(id, name, localFolder, progress, ct).ConfigureAwait(false);
+                if (download.Kept > 0)
+                {
+                    _logger.LogInformation("A folder download was resumed: {Kept} files an earlier run had brought were kept", download.Kept);
+                }
+            },
+            () => download.StoppedNote,
+            download.LetGo,
+            canResume: () => download.CanResume);
+        lock (_lock)
+        {
+            _folderDownloads[transfer] = (id, name, localFolder);
+        }
+
+        return transfer;
+    }
+
+    /// <summary>The working folders of the folder downloads under way: one download at a time into each.</summary>
+    private readonly HashSet<string> _folderDownloadsUnderWay = new(StringComparer.Ordinal);
+
+    /// <summary>What each folder download on the list was asked for, by its transfer: what resuming it starts again. Under <see cref="_lock"/>.</summary>
+    private readonly Dictionary<int, (string Id, string Name, string LocalFolder)> _folderDownloads = [];
+
+    /// <summary>
+    /// Starts a folder download that did not all arrive again, into the same folder: what it brought is kept where it is
+    /// as it came and the Drive still has it, and the rest is fetched. Its line on the list is taken by the new one's.
+    /// </summary>
+    public int ResumeTransfer(int id)
+    {
+        (string Id, string Name, string LocalFolder) asked;
+        lock (_lock)
+        {
+            if (!_transfers.TryGetValue(id, out var transfer) || !transfer.CanResume || !_folderDownloads.TryGetValue(id, out asked))
+            {
+                throw new ServiceException("That download cannot be resumed.");
+            }
+        }
+
+        var resumed = StartDownloadFolder(asked.Id, asked.Name, asked.LocalFolder);
+        lock (_lock)
+        {
+            _transfers.Remove(id);
+            _folderDownloads.Remove(id);
+        }
+
+        OnChanged();
+
+        return resumed;
     }
 
     // --- Versions of a file
@@ -2601,7 +2666,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Whether the transfer has gone past the point where Stop can still end it (a restore that is putting the file
     /// right): it is then waited for to its end, and its line says how it ended, not "Stopped".
     /// </param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null)
+    /// <param name="canResume">Asked when the transfer was stopped or failed: whether it can be started again from where it got to.</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null)
     {
         int id;
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
@@ -2663,13 +2729,15 @@ public sealed partial class DADriveService : IAsyncDisposable
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
                 // Shown as stopped already, if it was stopped from the Drive page: what there is to say of it is added.
-                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Cancelled, Error = t.Error ?? stoppedNote?.Invoke() } : t);
+                var resumable = canResume?.Invoke() == true;
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Cancelled, Error = t.Error ?? stoppedNote?.Invoke(), CanResume = resumable } : t);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
                 var tooLate = pastStopping?.Invoke() == true;
-                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }) } : t);
+                var resumable = canResume?.Invoke() == true;
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }), CanResume = resumable } : t);
             }
             finally
             {
@@ -2735,6 +2803,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             foreach (var done in _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)).ToList())
             {
                 _transfers.Remove(done.Id);
+                _folderDownloads.Remove(done.Id);
             }
         }
 
@@ -2957,6 +3026,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _vault?.Delete(ChangeJournal.KeyName);
         ApplyJournalSetting();
         ClearRestoreDownloads();
+        ClearFolderDownloadRecords();
         _detailedLog?.Set(false);
         _detailedLog?.Set(_settings.DetailedLog);
     }
@@ -5088,6 +5158,25 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     // --- Damaged files
+
+    /// <summary>
+    /// The records of folder downloads that did not all arrive (the names of what they brought): they go with the
+    /// account. A folder download is not resumed after a sign-out; what it brought stays where it is.
+    /// </summary>
+    private void ClearFolderDownloadRecords()
+    {
+        try
+        {
+            if (Directory.Exists(_paths.FolderDownloadsDirectory))
+            {
+                Directory.Delete(_paths.FolderDownloadsDirectory, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The records of folder downloads could not be deleted ({ExceptionType})", ex.GetType().Name);
+        }
+    }
 
     /// <summary>Downloads for restores that a crash or a stop left behind: plain content, so not kept.</summary>
     private void ClearRestoreDownloads()

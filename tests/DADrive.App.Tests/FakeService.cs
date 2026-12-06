@@ -135,6 +135,7 @@ internal sealed class FakeService : IServiceClient
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
+            Methods.ResumeTransfer => 9,
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),

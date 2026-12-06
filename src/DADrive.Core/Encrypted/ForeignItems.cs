@@ -118,7 +118,7 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
     }
 
     /// <summary>Downloads the file as Proton has it, to a local path that does not exist yet.</summary>
-    public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var item = await FindAsync(id, cancellationToken).ConfigureAwait(false);
         if (item.IsFolder)
@@ -126,7 +126,7 @@ internal sealed class ForeignItems(IFileSystemClient<string> drive, IEncryptedFo
             throw new ServiceException("A folder cannot be downloaded here.");
         }
 
-        await ProtonDriveBrowser.DownloadToAsync(drive, item.OnDrive, localFilePath, progress, cancellationToken).ConfigureAwait(false);
+        return await ProtonDriveBrowser.DownloadToAsync(drive, item.OnDrive, localFilePath, progress, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Moves the item to the Drive's trash, from where it can be restored.</summary>

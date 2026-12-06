@@ -174,7 +174,8 @@ public sealed record SettingsInfo(
 public sealed record DamagedFileInfo(int FolderId, string Path, string Problem, DateTime SinceUtc, bool Restoring = false);
 
 /// <summary>A download or upload started from the Drive browser.</summary>
-public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error);
+/// <param name="CanResume">A folder download that did not all arrive, and kept what it brought: it can be started again from there.</param>
+public sealed record TransferInfo(int Id, string Name, TransferDirection Direction, ActivityStatus Status, double Progress, string? Error, bool CanResume = false);
 
 /// <summary>Everything the app shows, sent whenever it changes.</summary>
 /// <param name="Problem">Something that stops the service from working properly, in words for the user.</param>
@@ -583,6 +584,9 @@ public static class Methods
 
     /// <summary>Stops a transfer from the Drive page, running or waiting (<see cref="TransferIdRequest"/>).</summary>
     public const string CancelTransfer = "cancelTransfer";
+
+    /// <summary>Starts a folder download that did not all arrive again from where it got to (<see cref="TransferIdRequest"/>; returns the new transfer's ID).</summary>
+    public const string ResumeTransfer = "resumeTransfer";
 
     /// <summary>Takes finished transfers, failed ones included, off the list.</summary>
     public const string ClearTransfers = "clearTransfers";

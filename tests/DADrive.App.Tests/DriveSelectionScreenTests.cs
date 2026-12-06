@@ -78,6 +78,19 @@ public sealed class DriveSelectionScreenTests
             new TransferInfo(2, "a.txt", TransferDirection.Download, ActivityStatus.Done, 1, null),
             new TransferInfo(3, "b.txt", TransferDirection.Download, ActivityStatus.InProgress, 0.7, null));
         Assert.False(photos.IsConfirmingCancel);
+
+        // A folder download that did not all arrive and kept what it brought: Resume, on its line alone, starts it again.
+        Transfers(
+            new TransferInfo(1, "Photos", TransferDirection.Download, ActivityStatus.Cancelled, 0.4, "What had arrived is in \"Photos.part\", in the folder you chose.", CanResume: true),
+            new TransferInfo(2, "a.txt", TransferDirection.Download, ActivityStatus.Failed, 0, "It did not work"),
+            new TransferInfo(3, "b.txt", TransferDirection.Download, ActivityStatus.Done, 1, null));
+        var resume = window.GetVisualDescendants().OfType<Button>().Where(b => b.Content as string == "Resume" && b.IsEffectivelyVisible).ToList();
+        Assert.Equal([1], resume.Select(b => ((TransferItemViewModel)b.DataContext!).Id));
+        Headless.Screenshot(window, "10m-drive-transfer-resume");
+        service.Calls.Clear();
+        await photos.ResumeCommand.ExecuteAsync(null);
+        Assert.Equal([new TransferIdRequest(1)], Sent(service, Methods.ResumeTransfer));
+        Assert.False(photos.CanResume);
     });
 
     [Fact]

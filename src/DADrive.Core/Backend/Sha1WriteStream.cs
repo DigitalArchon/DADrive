@@ -120,8 +120,11 @@ internal sealed class Sha1WriteStream(Stream inner, long? atMost = null, DiskRoo
     /// Whether what was written is what was signed for. True where nothing was signed (an old file without a digest):
     /// there is then nothing to hold it against, as for a download by sync.
     /// </summary>
-    public bool Matches(ReadOnlyMemory<byte>? signedSha1) =>
-        signedSha1 is not { Length: > 0 } expected || CryptographicOperations.FixedTimeEquals(Digest(), expected.Span);
+    public bool Matches(ReadOnlyMemory<byte>? signedSha1) => Matches(Digest(), signedSha1);
+
+    /// <summary>Whether a SHA-1 is the one signed for, as <see cref="Matches(ReadOnlyMemory{byte}?)"/> says it.</summary>
+    public static bool Matches(byte[] digest, ReadOnlyMemory<byte>? signedSha1) =>
+        signedSha1 is not { Length: > 0 } expected || CryptographicOperations.FixedTimeEquals(digest, expected.Span);
 
     public override bool CanRead => false;
 

@@ -361,23 +361,25 @@ internal sealed class ProtonDriveBrowser(
         progress?.Report(1);
     }
 
-    public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
-        await DownloadToAsync(client, current, localFilePath, progress, cancellationToken).ConfigureAwait(false);
+
+        return await DownloadToAsync(client, current, localFilePath, progress, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// A file's content, read through a client, to a local path that does not exist yet: it appears there only once
-    /// complete, and never over something that is there.
+    /// complete, and never over something that is there. Returns the SHA-1 of what was written (lowercase hex).
     /// </summary>
-    internal static async Task DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    internal static async Task<string> DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var temporary = DownloadTemporary.For(localFilePath);
         DownloadTemporary.RemoveLeftOver(temporary);
         var created = false;
         var named = false;
+        string digest;
 
         try
         {
@@ -408,7 +410,9 @@ internal sealed class ProtonDriveBrowser(
                 // All of it has come (said only now: the size it was said to have is the server's word where the file
                 // has no signed details, and may be more or less than what comes): what is left is the disk's part.
                 progress?.Report(1);
-                if (!written.Matches(signed.Sha1))
+                var sha1 = written.Digest();
+                digest = Convert.ToHexStringLower(sha1);
+                if (!Sha1WriteStream.Matches(sha1, signed.Sha1))
                 {
                     throw new FileSystemClientException<string>("The content that came is not what was signed for this version of the file", FileSystemErrorCode.IntegrityFailure, current.Id);
                 }
@@ -441,6 +445,8 @@ internal sealed class ProtonDriveBrowser(
         }
 
         progress?.Report(1);
+
+        return digest;
     }
 
     private static DriveItem ToItem(NodeInfo<string> info, string id, string folderId)
@@ -453,7 +459,8 @@ internal sealed class ProtonDriveBrowser(
             info.Name,
             isFolder,
             isFolder || info.Size < 0 ? null : info.Size,
-            info.LastWriteTimeUtc == default ? null : info.LastWriteTimeUtc);
+            info.LastWriteTimeUtc == default ? null : info.LastWriteTimeUtc,
+            RevisionId: isFolder ? null : info.RevisionId);
     }
 
     private static async Task<ReadOnlyMemory<byte>> Sha1Async(string path, CancellationToken cancellationToken)

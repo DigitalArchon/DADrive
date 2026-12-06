@@ -123,7 +123,7 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         Assert.Equal(ActivityStatus.Cancelled, a.GetState().Transfers.Single(t => t.Id == download).Status);
         await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == download).Error is not null, "the stopped download saying where what had arrived is");
         var stopped = a.GetState().Transfers.Single(t => t.Id == download);
-        Assert.Equal((ActivityStatus.Cancelled, "What had arrived is in \"Films.part\", in the folder you chose."), (stopped.Status, stopped.Error));
+        Assert.Equal((ActivityStatus.Cancelled, "What had arrived is in \"Films.part\", in the folder you chose. Resume, or a download of it into the same folder again, goes on from there.", true), (stopped.Status, stopped.Error, stopped.CanResume));
 
         // Whatever the Drive sends after that is not written: the two that arrived, whole, and no half file.
         var askedFor = Volatile.Read(ref sent);
@@ -135,6 +135,71 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         Assert.False(Directory.Exists(Path.Combine(downloads, "Films")));
         Assert.InRange(askedFor, 3, 2 + Backend.FolderDownload.FilesAtOnce);
         Assert.Equal(askedFor, Volatile.Read(ref sent));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stopped_folder_download_is_resumed_from_its_line_and_fetches_only_what_had_not_arrived(bool encrypted)
+    {
+        DADriveService a;
+        string top;
+        if (encrypted)
+        {
+            (a, _, var folder, _) = await FirstComputerAsync([.. Enumerable.Range(0, 6).Select(i => ($"film {i}.mkv", $"film {i}"))]);
+            top = folder.RemoteFolderId;
+        }
+        else
+        {
+            a = await A.StartServiceAsync();
+            top = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Films", Ct);
+            var sources = Directory.CreateDirectory(A.Folder.Combine("sources")).FullName;
+            var uploads = new List<int>();
+            for (var i = 0; i < 6; i++)
+            {
+                await File.WriteAllTextAsync(Path.Combine(sources, $"film {i}.mkv"), $"film {i}", Ct);
+                uploads.Add(a.StartUpload(Path.Combine(sources, $"film {i}.mkv"), top));
+            }
+
+            foreach (var upload in uploads)
+            {
+                Assert.Equal(ActivityStatus.Done, (await EndedAsync(A, a, upload)).Status);
+            }
+        }
+
+        await using var _a = a;
+
+        // Two files arrive, and the download is stopped.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        A.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
+        var downloads = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
+        var part = Path.Combine(downloads, "Films.part");
+        var download = a.StartDownloadFolder(top, "Films", downloads);
+        await A.WaitUntilAsync(() => Directory.Exists(part) && Directory.GetFiles(part, "film *").Length == 2 && Volatile.Read(ref sent) > 2, "two files arrived, and a third asked for");
+        a.CancelTransfer(download);
+        await A.WaitUntilAsync(() => a.GetState().Transfers.Single(t => t.Id == download) is { Status: ActivityStatus.Cancelled, CanResume: true }, "the stopped download offering to resume");
+        A.Proton.HoldAnswer = null;
+        release.SetResult();
+        await A.WaitUntilAsync(() => Directory.GetFiles(part, ".~*").Length == 0, "no half file left");
+        var arrived = Directory.GetFiles(part).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(2, arrived.Count);
+
+        // Resumed from its line: its line goes, the new one is the download's, and only the other four are fetched.
+        var blobsBefore = A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal));
+        var resumed = a.ResumeTransfer(download);
+        Assert.DoesNotContain(a.GetState().Transfers, t => t.Id == download);
+        var done = await EndedAsync(A, a, resumed);
+        Assert.Equal((ActivityStatus.Done, null, false), (done.Status, done.Error, done.CanResume));
+        Assert.Equal(4, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
+        Assert.Equal(
+            Enumerable.Range(0, 6).ToDictionary(i => $"film {i}.mkv", i => $"film {i}"),
+            Files(Path.Combine(downloads, "Films")));
+        Assert.False(Directory.Exists(part));
+
+        // Done, it is not resumed again; nor is a line that is no folder download's.
+        Assert.Throws<ServiceException>(() => a.ResumeTransfer(resumed));
+        Assert.Empty(A.Proton.Unexpected);
     }
 
     [Fact]

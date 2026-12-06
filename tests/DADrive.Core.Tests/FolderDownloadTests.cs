@@ -665,6 +665,164 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal(FolderDownload.FilesAtOnce, _slots.CurrentCount);
     }
 
+    private readonly HashSet<string> _underWay = new(StringComparer.Ordinal);
+
+    /// <summary>A download that keeps what it brings, so that it can be resumed (as the service makes them).</summary>
+    private FolderDownload Resumable(string account = "account") => new(
+        _drive,
+        _slots,
+        TimeSpan.FromSeconds(30),
+        records: new FolderDownloadRecords(_folder.Combine("records"), account, _underWay, new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))));
+
+    /// <summary>What is in the Trash, by name, with its text.</summary>
+    private SortedDictionary<string, string?> Trashed() =>
+        Directory.Exists(_folder.Combine("Trash", "files")) ? Tree(_folder.Combine("Trash", "files")) : [];
+
+    [Fact]
+    public async Task A_download_that_did_not_all_arrive_goes_on_from_where_it_got_to_and_fetches_only_what_is_missing_or_changed()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var sub = _drive.Folder(top, "2025");
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 1; i <= 6; i++)
+        {
+            ids[$"a{i}.txt"] = _drive.File(top, $"a{i}.txt", $"a{i}");
+            ids[$"b{i}.txt"] = _drive.File(sub, $"b{i}.txt", $"b{i}");
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var part = Path.Combine(into, "Archive.part");
+
+        // The first time, three files cannot be fetched: what did arrive stays under the working name, and can be gone on from.
+        foreach (var missing in new[] { "a6.txt", "b5.txt", "b6.txt" })
+        {
+            _drive.FailuresLeft[ids[missing]] = int.MaxValue;
+        }
+
+        var first = Resumable();
+        await Assert.ThrowsAsync<ServiceException>(() => first.RunAsync(top, "Archive", into, null, Ct));
+        Assert.True(first.CanResume);
+        Assert.Equal(9, Directory.GetFiles(part, "*", SearchOption.AllDirectories).Length);
+
+        // Meanwhile: one that arrived is changed here, one is changed on the Drive, one is removed there (and is as it
+        // came, here), and a file of the user's own is put beside them.
+        await File.WriteAllTextAsync(Path.Combine(part, "a2.txt"), "a2, edited here", Ct);
+        _drive.Edit(ids["a3.txt"], "a3, edited on the web");
+        _drive.Remove(ids["a4.txt"]);
+        await File.WriteAllTextAsync(Path.Combine(part, "mine.txt"), "my own", Ct);
+        _drive.FailuresLeft.Clear();
+        _drive.Asked.Clear();
+
+        // Again, into the same place: only what is missing or changed is fetched.
+        var second = Resumable();
+        await second.RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal(
+            new[] { ids["a2.txt"], ids["a3.txt"], ids["a6.txt"], ids["b5.txt"], ids["b6.txt"] }.Order(StringComparer.Ordinal),
+            _drive.Asked.Order(StringComparer.Ordinal));
+        Assert.Equal(6, second.Kept);
+
+        // The folder is the Drive's as it is now, with the user's own file kept; nothing of what was here is lost: what
+        // was not as the Drive has it now went to the Trash, the edit made here included.
+        var expected = new SortedDictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["2025/"] = null,
+            ["a1.txt"] = "a1",
+            ["a2.txt"] = "a2",
+            ["a3.txt"] = "a3, edited on the web",
+            ["a5.txt"] = "a5",
+            ["a6.txt"] = "a6",
+            ["mine.txt"] = "my own",
+        };
+        for (var i = 1; i <= 6; i++)
+        {
+            expected[$"2025/b{i}.txt"] = $"b{i}";
+        }
+
+        Assert.False(Directory.Exists(part));
+        Assert.Equal(expected, Tree(Path.Combine(into, "Archive")));
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a2.txt"] = "a2, edited here", ["a3.txt"] = "a3", ["a4.txt"] = "a4" },
+            Trashed());
+
+        // Nothing is left to resume.
+        Assert.Empty(Directory.GetFiles(_folder.Combine("records")));
+        Assert.False(second.CanResume);
+    }
+
+    [Fact]
+    public async Task A_folder_of_the_working_name_that_this_download_did_not_leave_is_still_refused_and_left_as_it_is()
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        var c = _drive.File(top, "c.txt", "c");
+        var other = _drive.Folder("root", "Other");
+        _drive.File(other, "b.txt", "b");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var part = Path.Combine(into, "Archive.part");
+        const string Refused = "There is already something called \"Archive.part\" in that folder";
+
+        // Made by hand: no download's.
+        Directory.CreateDirectory(part);
+        await File.WriteAllTextAsync(Path.Combine(part, "a.txt"), "someone else's", Ct);
+        Assert.StartsWith(Refused, (await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Archive", into, null, Ct))).Message, StringComparison.Ordinal);
+        Assert.Equal("someone else's", await File.ReadAllTextAsync(Path.Combine(part, "a.txt"), Ct));
+        Directory.Delete(part, recursive: true);
+
+        // Left by this download, which did not all arrive.
+        _drive.FailuresLeft[c] = int.MaxValue;
+        await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Archive", into, null, Ct));
+        Assert.Equal(["a.txt"], Directory.GetFiles(part).Select(Path.GetFileName));
+        _drive.FailuresLeft.Clear();
+        _drive.Asked.Clear();
+
+        // Another Drive folder downloaded under the same name, and the same one by another account: not theirs.
+        Assert.StartsWith(Refused, (await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(other, "Archive", into, null, Ct))).Message, StringComparison.Ordinal);
+        Assert.StartsWith(Refused, (await Assert.ThrowsAsync<ServiceException>(() => Resumable("another account").RunAsync(top, "Archive", into, null, Ct))).Message, StringComparison.Ordinal);
+
+        // Moved away and another folder of its name made in its place, with the same in it: not the folder it made.
+        Directory.Move(part, Path.Combine(into, "aside"));
+        Directory.CreateDirectory(part);
+        File.Copy(Path.Combine(into, "aside", "a.txt"), Path.Combine(part, "a.txt"));
+        Assert.StartsWith(Refused, (await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Archive", into, null, Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(_drive.Asked);
+        Assert.Equal(["a.txt"], Directory.GetFiles(part).Select(Path.GetFileName));
+
+        // Put back: its own again, and resumed.
+        Directory.Delete(part, recursive: true);
+        Directory.Move(Path.Combine(into, "aside"), part);
+        await Resumable().RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal([c], _drive.Asked);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a.txt"] = "a", ["c.txt"] = "c" }, Tree(Path.Combine(into, "Archive")));
+    }
+
+    [Fact]
+    public async Task A_second_download_of_a_folder_into_the_same_place_does_not_run_beside_the_first()
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeDownload = (_, ct) => release.Task.WaitAsync(ct);
+
+        var first = Resumable().RunAsync(top, "Archive", into, null, Ct);
+        await WaitUntilAsync(() => !_drive.Asked.IsEmpty);
+        Assert.Contains("under way already", (await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Archive", into, null, Ct))).Message, StringComparison.Ordinal);
+
+        release.SetResult();
+        await first;
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a.txt"] = "a" }, Tree(Path.Combine(into, "Archive")));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        while (!condition())
+        {
+            await Task.Delay(10, limit.Token);
+        }
+    }
+
     [Fact]
     public void The_working_name_is_a_name_a_disk_takes_however_long_the_folders_own_is()
     {
@@ -738,9 +896,33 @@ public sealed class FolderDownloadTests : IDisposable
         {
             var id = $"file-{Interlocked.Increment(ref _next)}";
             _files[id] = (name, content);
-            _folders[parentId].Add(new DriveItem(id, parentId, name, false, Encoding.UTF8.GetByteCount(content), new DateTime(2026, 5, 1, 12, 0, 0, DateTimeKind.Utc)));
+            _folders[parentId].Add(new DriveItem(id, parentId, name, false, Encoding.UTF8.GetByteCount(content), new DateTime(2026, 5, 1, 12, 0, 0, DateTimeKind.Utc), RevisionId: $"revision-{Interlocked.Increment(ref _next)}"));
 
             return id;
+        }
+
+        /// <summary>A new version of a file, as an edit on the web makes.</summary>
+        public void Edit(string id, string content)
+        {
+            var name = _files[id].Name;
+            _files[id] = (name, content);
+            foreach (var items in _folders.Values)
+            {
+                var at = items.FindIndex(i => i.Id == id);
+                if (at >= 0)
+                {
+                    items[at] = items[at] with { Size = Encoding.UTF8.GetByteCount(content), RevisionId = $"revision-{Interlocked.Increment(ref _next)}" };
+                }
+            }
+        }
+
+        /// <summary>A file taken off the Drive (to its trash).</summary>
+        public void Remove(string id)
+        {
+            foreach (var items in _folders.Values)
+            {
+                items.RemoveAll(i => i.Id == id);
+            }
         }
 
         public void Add(string parentId, DriveItem item) => _folders[parentId].Add(item);
@@ -758,7 +940,7 @@ public sealed class FolderDownloadTests : IDisposable
             return [.. _folders[folderId]];
         }
 
-        public async Task DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+        public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
         {
             try
             {
@@ -801,6 +983,10 @@ public sealed class FolderDownloadTests : IDisposable
                     await after(id, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
+
+#pragma warning disable CA5350 // The Drive's own checksum.
+                return Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(_files[id].Content)));
+#pragma warning restore CA5350
             }
             finally
             {

@@ -343,6 +343,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.CancelTransfer(Params<TransferIdRequest>().Id);
                 return null;
 
+            case Methods.ResumeTransfer:
+                return JsonValue.Create(service.ResumeTransfer(Params<TransferIdRequest>().Id));
+
             case Methods.ClearTransfers:
                 service.ClearTransfers();
                 return null;

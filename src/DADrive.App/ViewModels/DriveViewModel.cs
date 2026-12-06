@@ -142,10 +142,13 @@ public sealed class VersionItemViewModel(DriveVersionInfo info, string fileName)
 public sealed partial class TransferItemViewModel : ObservableObject
 {
     private readonly Func<Task> _cancel;
+    private readonly Func<Task>? _resume;
 
-    public TransferItemViewModel(TransferInfo info, Func<Task> cancel)
+    /// <param name="resume">Starts a folder download that did not all arrive again from where it got to.</param>
+    public TransferItemViewModel(TransferInfo info, Func<Task> cancel, Func<Task>? resume = null)
     {
         _cancel = cancel;
+        _resume = resume;
         Id = info.Id;
         Name = info.Name;
         Icon = info.Direction == TransferDirection.Upload ? "UploadIcon" : "DownloadIcon";
@@ -188,6 +191,10 @@ public sealed partial class TransferItemViewModel : ObservableObject
 
     public bool ShowCancel => CanCancel && !IsConfirmingCancel;
 
+    /// <summary>A folder download that did not all arrive, and kept what it brought: Resume goes on from there.</summary>
+    [ObservableProperty]
+    public partial bool CanResume { get; private set; }
+
     /// <summary>Takes in what the service says of the transfer now.</summary>
     internal void Update(TransferInfo info)
     {
@@ -209,6 +216,7 @@ public sealed partial class TransferItemViewModel : ObservableObject
         InProgress = info.Status == ActivityStatus.InProgress;
         Failed = info.Status == ActivityStatus.Failed;
         CanCancel = info.Status is ActivityStatus.InProgress or ActivityStatus.Waiting;
+        CanResume = info.CanResume && info.Status is ActivityStatus.Failed or ActivityStatus.Cancelled && _resume is not null;
         if (!CanCancel)
         {
             IsConfirmingCancel = false;
@@ -226,6 +234,16 @@ public sealed partial class TransferItemViewModel : ObservableObject
     {
         IsConfirmingCancel = false;
         await _cancel();
+    }
+
+    [RelayCommand]
+    private async Task ResumeAsync()
+    {
+        if (CanResume && _resume is not null)
+        {
+            CanResume = false;
+            await _resume();
+        }
     }
 }
 
@@ -729,7 +747,10 @@ public sealed partial class DriveViewModel : PageViewModel
             Transfers,
             [.. shown.Select(t => t.Id)],
             line => line.Id,
-            id => new TransferItemViewModel(shown.First(t => t.Id == id), () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id)))));
+            id => new TransferItemViewModel(
+                shown.First(t => t.Id == id),
+                () => TryAsync(() => Service.CallAsync(Methods.CancelTransfer, new TransferIdRequest(id))),
+                () => TryAsync(() => Service.CallAsync<int>(Methods.ResumeTransfer, new TransferIdRequest(id)))));
         foreach (var line in Transfers)
         {
             line.Update(shown.First(t => t.Id == line.Id));

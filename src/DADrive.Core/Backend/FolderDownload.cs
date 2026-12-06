@@ -18,7 +18,8 @@ namespace DADrive.Core.Backend;
 /// <param name="fileSlots">How many files of folder downloads are fetched at once, all folder downloads together.</param>
 /// <param name="stallLimit">How long the Drive may take to send the next item of a folder before the reading is given up.</param>
 /// <param name="downloadStallLimit">How long a file's download may bring nothing before it is given up (and counts as a file that could not be fetched).</param>
-internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSlots, TimeSpan stallLimit, TimeSpan? downloadStallLimit = null)
+/// <param name="records">Where what a download has brought is kept, so that one that did not all arrive can be resumed; none, not resumed.</param>
+internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSlots, TimeSpan stallLimit, TimeSpan? downloadStallLimit = null, FolderDownloadRecords? records = null)
 {
     private readonly TimeSpan _downloadStallLimit = downloadStallLimit ?? TimeSpan.FromMinutes(5);
 
@@ -128,9 +129,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     private volatile string? _where;
     private int _arrived;
 
+    /// <summary>How a download that kept what it brought says that it can go on from there.</summary>
+    private const string ResumeNote = ". Resume, or a download of it into the same folder again, goes on from there";
+
     /// <summary>What to say of a download that was stopped: where what had arrived is, or what was left. Null if nothing was.</summary>
     public string? StoppedNote => _where is not { } where ? null
-        : Volatile.Read(ref _arrived) > 0 ? $"What had arrived is in {where}."
+        : Volatile.Read(ref _arrived) > 0 ? $"What had arrived is in {where}{(CanResume ? ResumeNote : string.Empty)}."
         : _workingLeft ? $"Nothing had arrived, and {LeftBehind(where)}"
         : null;
 
@@ -153,6 +157,14 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         return kept.String + WorkingEnding;
     }
 
+    /// <summary>Whether a download that did not all arrive left what lets it be resumed: its folder, and the record of what is in it.</summary>
+    public bool CanResume { get; private set; }
+
+    /// <summary>How many files an earlier run of this download had brought, which were kept: none if it was not resumed.</summary>
+    public int Kept => Volatile.Read(ref _kept);
+
+    private int _kept;
+
     public async Task RunAsync(string folderId, string name, string localFolder, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(localFolder))
@@ -168,32 +180,72 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             throw new ServiceException($"There is already something called \"{name}\" in that folder, and DA Drive does not write over it. Download into another folder.");
         }
 
-        if (File.Exists(working) || Directory.Exists(working))
+        // One download at a time into one working folder: a second of the same folder into the same place would take
+        // up the first one's record and fetch beside it.
+        if (records is not null && !records.Claim(working))
         {
-            throw new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, or something else of that name. Move it away or remove it, then download again.");
+            throw new ServiceException($"A download of \"{name}\" into that folder is under way already.");
         }
 
+        FolderDownloadRecord? record = null;
+        try
+        {
+            // What an earlier run of this download left, when it did not all arrive: taken up again, if the folder of
+            // that name is the one it made (by its file ID). Anything else of that name is not this download's.
+            if (File.Exists(working) || Directory.Exists(working))
+            {
+                record = records?.Resume(folderId, working);
+                if (record is null)
+                {
+                    throw new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive (one DA Drive cannot take up again, from before it kept what it brought, or with another account), or something else of that name. Move it away or remove it, then download again.");
+                }
+            }
+
+            await RunAsync(folderId, name, localFolder, target, workingName, working, record, progress, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            record?.Dispose();
+            records?.Release(working);
+        }
+    }
+
+    private async Task RunAsync(string folderId, string name, string localFolder, string target, string workingName, string working, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
         // A reading of whole trees that changes nothing on the Drive: not remembered by the Drive page.
         using var bulk = Encrypted.BulkListing.Begin();
 
         // The whole of it read first: nothing is made on this computer for a folder that cannot be read to the end.
         var plan = await ReadAsync(folderId, cancellationToken).ConfigureAwait(false);
-        ThrowIfNoRoom(plan, localFolder);
+        ThrowIfNoRoom(plan, localFolder, earlier);
 
-        // Made here, and only if nothing is there: checked above, but the whole Drive folder was read since, and
-        // another download of it into this folder may have claimed the name meanwhile (third review, U23).
-        if (!MadeNew(working, out var errno))
+        var made = new List<(string Path, long Id)>();
+        FolderDownloadRecord? record = earlier;
+        if (earlier is null)
         {
-            throw errno == DADrive.Sync.Linux.Interop.Libc.EEXIST
-                ? new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, another download of it under way, or something else of that name. Move it away or remove it, then download again.")
-                : new ServiceException($"The folder \"{workingName}\" could not be made in that folder ({Why(ExceptionOf(errno))})");
+            // Made here, and only if nothing is there: checked above, but the whole Drive folder was read since, and
+            // another download of it into this folder may have claimed the name meanwhile (third review, U23).
+            if (!MadeNew(working, out var errno))
+            {
+                throw errno == DADrive.Sync.Linux.Interop.Libc.EEXIST
+                    ? new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, another download of it under way, or something else of that name. Move it away or remove it, then download again.")
+                    : new ServiceException($"The folder \"{workingName}\" could not be made in that folder ({Why(ExceptionOf(errno))})");
+            }
+
+            // The folders this download made, by place and file ID: only these are removed again if nothing arrives. One that
+            // could not be made (something of its name there already) is not the download's, and neither is one put in the
+            // place of one it made: an empty folder of someone else's was removed with the rest (review of 2026-12-05).
+            Made(made, working);
+            try
+            {
+                record = records?.Begin(folderId, working);
+            }
+            catch (IOException)
+            {
+                // Not resumable then, and downloaded all the same.
+            }
         }
 
-        // The folders this download made, by place and file ID: only these are removed again if nothing arrives. One that
-        // could not be made (something of its name there already) is not the download's, and neither is one put in the
-        // place of one it made: an empty folder of someone else's was removed with the rest (review of 2026-12-05).
-        var made = new List<(string Path, long Id)>();
-        Made(made, working);
         AfterMakingItsFolder?.Invoke(working);
         var where = _where = $"\"{workingName}\", in the folder you chose";
         try
@@ -213,8 +265,15 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
                 // Only a folder of its own: on a disk that does not tell names apart by case (a vfat or exFAT stick), "A"
                 // and "a" from the Drive were one folder here, and what was in both went into it (third review, U23).
+                // Resumed, a folder the earlier run made is its own still (and one it did not make, a case twin of one,
+                // is not).
                 if (!MadeNew(Path.Combine(working, folder), out var folderErrno))
                 {
+                    if (folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST && earlier is not null && earlier.Folders.Contains(folder) && IsFolderHere(Path.Combine(working, folder)))
+                    {
+                        continue;
+                    }
+
                     notMade[folder] = folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST
                         ? "A folder of the same name, but for upper and lower case, is there already: this disk does not tell such names apart."
                         : Why(ExceptionOf(folderErrno));
@@ -222,11 +281,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 else
                 {
                     Made(made, Path.Combine(working, folder));
+                    record?.Made(folder);
                 }
             }
 
-            var failed = await FetchAsync(plan, working, notMade, progress, cancellationToken).ConfigureAwait(false);
+            var failed = await FetchAsync(plan, working, notMade, progress, record, earlier, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Resumed: what the earlier run brought that is no longer in the folder on the Drive (removed or renamed
+            // there since) goes to the Trash, as it came; a file changed here since is the user's, and stays.
+            if (earlier is not null && failed.Files.Count == 0 && !failed.GaveUp)
+            {
+                await TrashGoneAsync(plan, working, earlier, cancellationToken).ConfigureAwait(false);
+            }
 
             if (failed.Files.Count > 0 || failed.GaveUp || plan.LeftOut > 0 || notMade.Count > 0)
             {
@@ -248,6 +315,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 throw new ServiceException($"All of it arrived, and is in {where}, but it could not be given its name \"{name}\" there.");
             }
 
+            // Nothing is left to resume.
+            record?.Forget();
+
             try
             {
                 DownloadTemporary.WriteThrough(target);
@@ -263,14 +333,22 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         {
             // What arrived stays where it is. A download that brought nothing leaves nothing: the empty folders it made
             // go, once the files' downloads let go of have ended and taken their temporaries with them.
-            if (Volatile.Read(ref _arrived) == 0)
+            if (Volatile.Read(ref _arrived) == 0 && earlier is null)
             {
                 _workingLeft = !await RemoveEmptyAsync(made, working).ConfigureAwait(false);
+                if (!_workingLeft)
+                {
+                    record?.Forget();
+                }
             }
+
+            // What it holds is kept, and so is the record of it: downloading the folder again into the same place
+            // goes on from there.
+            CanResume = record is not null && (earlier is not null || Volatile.Read(ref _arrived) > 0 || _workingLeft);
 
             if (ex is NotAllArrivedException notAll)
             {
-                throw new ServiceException(Incomplete(plan, notAll.Failed, notAll.NotMade, Volatile.Read(ref _arrived), where, _workingLeft));
+                throw new ServiceException(Incomplete(plan, notAll.Failed, notAll.NotMade, Volatile.Read(ref _arrived), where, _workingLeft, CanResume));
             }
 
             throw;
@@ -319,13 +397,20 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     {
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            file.Write(System.Text.Encoding.UTF8.GetBytes(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note));
+            file.Write(PlaceholderBytes);
         }
 
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
     }
 
-    private sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false);
+    private sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null)
+    {
+        /// <summary>
+        /// What tells this version of the file from another, for a resumed download: the Drive's name for the version.
+        /// A Proton Doc or Sheet whose version the Drive does not name has only its placeholder, which is always the same.
+        /// </summary>
+        public string? Version => RevisionId ?? (LooksLikeDocument ? "document" : null);
+    }
 
     private sealed record Failed(List<(string Relative, string Why)> Files, bool GaveUp);
 
@@ -364,7 +449,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     // or unknown size are not enough: a file of the user's can have both (one with no signed details
                     // has no size known here), and its content would not have been fetched. Asked when its turn comes.
                     var looksLikeDocument = ProtonDocuments.LooksLike(item.Name, item.Size, isFolder: false) is not null;
-                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, looksLikeDocument));
+                    plan.Files.Add(new PlannedFile(item.Id, Path.Combine(folder.Relative, item.Name), size, looksLikeDocument, item.RevisionId));
                     plan.Bytes = Added(plan.Bytes, size);
                 }
                 else if (folder.Depth >= Deepest || !seen.Add(item.Id))
@@ -437,7 +522,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private static void ThrowIfNoRoom(Plan plan, string localFolder)
+    /// <param name="earlier">What an earlier run of this download brought: the files it holds of the same versions need no room again.</param>
+    private static void ThrowIfNoRoom(Plan plan, string localFolder, FolderDownloadRecord? earlier)
     {
         long free, whole;
         try
@@ -457,11 +543,27 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             return;
         }
 
+        // Resumed: what is there already, of the versions the Drive has now, is not fetched again (when it is as it
+        // came): a disk with room for one copy of the folder is enough to resume on.
+        var needed = plan.Bytes;
+        if (earlier is not null)
+        {
+            foreach (var file in plan.Files)
+            {
+                if (earlier.Files.TryGetValue(file.Relative, out var was) && was.L == file.Id && was.R == file.Version)
+                {
+                    needed -= Math.Min(needed, Math.Max(0, file.Size));
+                }
+            }
+        }
+
         // The same room each file's download is held to as it is written (a download never fills a disk): passed
         // here and refused there, every file failed one after another.
-        if (plan.Bytes > free - DiskRoom.LeftFree(whole))
+        if (needed > free - DiskRoom.LeftFree(whole))
         {
-            throw new ServiceException($"This folder is {Size(plan.Bytes)} on the Drive, and the disk you chose has {Size(free)} free, of which a download leaves {Size(DiskRoom.LeftFree(whole))}. Nothing was downloaded.");
+            throw new ServiceException(earlier is null
+                ? $"This folder is {Size(plan.Bytes)} on the Drive, and the disk you chose has {Size(free)} free, of which a download leaves {Size(DiskRoom.LeftFree(whole))}. Nothing was downloaded."
+                : $"What is still to come of this folder is {Size(needed)}, and the disk you chose has {Size(free)} free, of which a download leaves {Size(DiskRoom.LeftFree(whole))}. Nothing more was downloaded.");
         }
     }
 
@@ -521,7 +623,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         exception is PathTooLongException ? "Its path is longer than this computer takes." : Failures.Describe(exception, toDrive: false);
 
     /// <param name="notMade">The folders that could not be made on this computer, each with the reason: what is in them is not asked for.</param>
-    private async Task<Failed> FetchAsync(Plan plan, string working, Dictionary<string, string> notMade, IProgress<double>? progress, CancellationToken cancellationToken)
+    /// <param name="record">Where each file that arrives is noted, for a resumed download; none, not noted.</param>
+    /// <param name="earlier">What an earlier run of this download brought, when it is resumed: a file of it that is as it came, and of the version the Drive has now, is kept.</param>
+    private async Task<Failed> FetchAsync(Plan plan, string working, Dictionary<string, string> notMade, IProgress<double>? progress, FolderDownloadRecord? record, FolderDownloadRecord? earlier, CancellationToken cancellationToken)
     {
         var meter = new Meter(plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(1, f.Size))), progress);
         var failed = new List<(PlannedFile File, string Why)>();
@@ -558,18 +662,25 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 try
                 {
-                    if (file.LooksLikeDocument && await IsDocumentAsync(file, stalled.Token).ConfigureAwait(false))
+                    var local = Path.Combine(working, file.Relative);
+                    if (earlier is not null && await KeptAsync(file, local, earlier, stalled, cancellationToken).ConfigureAwait(false))
+                    {
+                        // Brought by the earlier run, and as it came: not fetched again.
+                        Interlocked.Increment(ref _kept);
+                    }
+                    else if (file.LooksLikeDocument && await IsDocumentAsync(file, stalled.Token).ConfigureAwait(false))
                     {
                         // A Proton Doc or Sheet has no content on the Drive: what a sync folder holds for one is
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
-                        await Task.Run(() => WritePlaceholder(Path.Combine(working, file.Relative)), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
+                        await Task.Run(() => WritePlaceholder(local), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
+                        record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length);
                     }
                     else
                     {
                         // Not waited for beyond the limit: a write to a share that has gone never returns. The file then
                         // counts as failed and its place is given back; the download checks the same token before it
                         // gives the file its name, so whatever it does later comes to nothing.
-                        var running = browser.DownloadAsync(file.Id, Path.Combine(working, file.Relative), new StallWatch(part, stalled, _downloadStallLimit, FinishLimit), stalled.Token);
+                        var running = browser.DownloadAsync(file.Id, local, new StallWatch(part, stalled, _downloadStallLimit, FinishLimit), stalled.Token);
                         _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                         lock (_downloads)
                         {
@@ -577,7 +688,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                             _downloads.Add(running);
                         }
 
-                        await running.WaitAsync(stalled.Token).ConfigureAwait(false);
+                        var sha1 = await running.WaitAsync(stalled.Token).ConfigureAwait(false);
+                        record?.Arrived(file.Relative, file.Id, file.Version, sha1, file.Size);
                     }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -644,6 +756,174 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         return new Failed([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
     }
 
+    private static readonly byte[] PlaceholderBytes = Encoding.UTF8.GetBytes(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note);
+
+#pragma warning disable CA5350 // What the record knows a file by, as the Drive does: against corruption, not tampering.
+    private static readonly string PlaceholderSha1 = Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(PlaceholderBytes));
+#pragma warning restore CA5350
+
+    /// <summary>
+    /// Whether a file of a resumed download is there as the earlier run brought it, and of the version the Drive has
+    /// now: then it is kept. Something else at its place (a file changed here since, another version, a file DA Drive
+    /// did not bring) goes to the Trash, and the file is fetched again; nothing is written over. Reading it is held to
+    /// the file's limit, which each part read puts off: a disk that stops answering fails the file, not the download.
+    /// </summary>
+    private async Task<bool> KeptAsync(PlannedFile file, string local, FolderDownloadRecord earlier, CancellationTokenSource stalled, CancellationToken cancellationToken)
+    {
+        var looking = Task.Run(() => IsAsCame(file, local, earlier, () => Rearm(stalled), stalled.Token), CancellationToken.None);
+        _ = looking.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+
+        return await looking.WaitAsync(stalled.Token).ConfigureAwait(false);
+
+        void Rearm(CancellationTokenSource limit)
+        {
+            try
+            {
+                limit.CancelAfter(_downloadStallLimit);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private bool IsAsCame(PlannedFile file, string local, FolderDownloadRecord earlier, Action readSome, CancellationToken cancellationToken)
+    {
+        DADrive.Sync.Linux.FileSystem.SafeFd fd;
+        try
+        {
+            // Never a link's target, and never left waiting at a pipe.
+            fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(
+                DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, local, DADrive.Sync.Linux.Interop.Libc.O_RDONLY | DADrive.Sync.Linux.Interop.Libc.O_NOFOLLOW | DADrive.Sync.Linux.Interop.Libc.O_NONBLOCK, "open");
+        }
+        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException ex) when (ex.Errno == DADrive.Sync.Linux.Interop.Libc.ENOENT)
+        {
+            return false;
+        }
+        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException ex) when (ex.Errno is DADrive.Sync.Linux.Interop.Libc.ELOOP or DADrive.Sync.Linux.Interop.Libc.EISDIR)
+        {
+            throw new ServiceException("Something that is not a file is at its place in the download's folder, and DA Drive does not write over it.");
+        }
+
+        long id;
+        using (fd)
+        {
+            var stat = DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd);
+            if (stat.Kind != DADrive.Sync.Linux.FileSystem.NodeKind.File)
+            {
+                throw new ServiceException("Something that is not a file is at its place in the download's folder, and DA Drive does not write over it.");
+            }
+
+            id = stat.Id;
+            if (earlier.Files.TryGetValue(file.Relative, out var was) && file.Version is { } version && was.L == file.Id && was.R == version && was.N == stat.Size
+                && Sha1Of(fd, stat.Size, readSome, cancellationToken) == was.S)
+            {
+                return true;
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            records!.Trash.MoveToTrash(local, id);
+        }
+        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+        {
+            throw new ServiceException("What is at its place in the download's folder is not as it came, and could not be moved to the Trash to make room for it.");
+        }
+
+        return false;
+    }
+
+    /// <summary>The SHA-1 of an open file's content (lowercase hex), read in parts, each of which is said.</summary>
+    private static string Sha1Of(DADrive.Sync.Linux.FileSystem.SafeFd fd, long size, Action readSome, CancellationToken cancellationToken)
+    {
+        using var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle(fd.DangerousGetHandle(), ownsHandle: false);
+#pragma warning disable CA5350 // What the record knows a file by, as the Drive does: against corruption, not tampering.
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA1);
+#pragma warning restore CA5350
+        var buffer = new byte[1 << 20];
+        for (long at = 0; ;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = RandomAccess.Read(handle, buffer, at);
+            if (read == 0)
+            {
+                break;
+            }
+
+            hash.AppendData(buffer, 0, read);
+            at += read;
+            readSome();
+        }
+
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    /// <summary>
+    /// What an earlier run of a resumed download brought that the folder on the Drive no longer has at that place
+    /// (removed or renamed there since) goes to the Trash, if it is as it came: the folder is to be the Drive's as it is
+    /// now. One changed here since is the user's, and stays; so does anything DA Drive did not bring.
+    /// </summary>
+    private async Task TrashGoneAsync(Plan plan, string working, FolderDownloadRecord earlier, CancellationToken cancellationToken)
+    {
+        var planned = plan.Files.Select(f => f.Relative).ToHashSet(StringComparer.Ordinal);
+        foreach (var (relative, was) in earlier.Files)
+        {
+            if (planned.Contains(relative))
+            {
+                continue;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(_downloadStallLimit);
+            var local = Path.Combine(working, relative);
+            var trashing = Task.Run(() => TrashIfAsCame(local, was, () => limit.CancelAfter(_downloadStallLimit), limit.Token), CancellationToken.None);
+            _ = trashing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            try
+            {
+                await trashing.WaitAsync(limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // Left where it is: the folder holds a file more than the Drive's, which is no loss.
+            }
+        }
+    }
+
+    private void TrashIfAsCame(string local, FolderDownloadRecord.Line was, Action readSome, CancellationToken cancellationToken)
+    {
+        DADrive.Sync.Linux.FileSystem.SafeFd fd;
+        try
+        {
+            fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(
+                DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, local, DADrive.Sync.Linux.Interop.Libc.O_RDONLY | DADrive.Sync.Linux.Interop.Libc.O_NOFOLLOW | DADrive.Sync.Linux.Interop.Libc.O_NONBLOCK, "open");
+        }
+        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+        {
+            return;
+        }
+
+        long id;
+        using (fd)
+        {
+            var stat = DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd);
+            if (stat.Kind != DADrive.Sync.Linux.FileSystem.NodeKind.File || stat.Size != was.N || Sha1Of(fd, stat.Size, readSome, cancellationToken) != was.S)
+            {
+                return;
+            }
+
+            id = stat.Id;
+        }
+
+        records!.Trash.MoveToTrash(local, id);
+    }
+
+    /// <summary>Whether a folder (not a link to one) is at a path.</summary>
+    private static bool IsFolderHere(string path) =>
+        DADrive.Sync.Linux.FileSystem.LinuxFs.TryDescribeAt(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, out var stat) && stat.Kind == DADrive.Sync.Linux.FileSystem.NodeKind.Directory;
+
     /// <summary>The most files one download asks the Drive about, whether each is a Proton Doc or Sheet.</summary>
     internal const int MostDocumentQuestions = 1000;
 
@@ -673,7 +953,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <summary>Why the folder keeps its working name: what is missing from it, in words for the user.</summary>
-    private static string Incomplete(Plan plan, Failed failed, Dictionary<string, string> notMade, int arrived, string where, bool workingLeft)
+    private static string Incomplete(Plan plan, Failed failed, Dictionary<string, string> notMade, int arrived, string where, bool workingLeft, bool resumable)
     {
         var said = new List<string>();
         if (notMade.Count > 0)
@@ -713,7 +993,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             said.Add($"{Counted(plan.TooDeep, "folder")} in it {(plan.TooDeep == 1 ? "lies" : "lie")} more than {Deepest} folders deep, or inside {(plan.TooDeep == 1 ? "itself" : "themselves")}, and {WasOrWere(plan.TooDeep)} left out.");
         }
 
-        said.Add(arrived > 0 ? $"What did arrive is in {where}: it keeps that name because it is not the whole folder."
+        said.Add(arrived > 0 ? $"What did arrive is in {where}: it keeps that name because it is not the whole folder{(resumable ? ResumeNote : string.Empty)}."
             : workingLeft ? $"Nothing arrived, and {LeftBehind(where)}"
             : "Nothing arrived, and nothing was left on this computer.");
 

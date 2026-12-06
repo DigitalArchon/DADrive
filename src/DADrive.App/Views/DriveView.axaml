@@ -236,6 +236,7 @@
                   <ProgressBar Width="120" Value="{Binding Progress}" Maximum="100" IsVisible="{Binding InProgress}" VerticalAlignment="Center" />
                   <TextBlock Classes="small" Classes.muted="{Binding !Failed}" Text="{Binding What, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" />
                   <Button Classes="link" Content="Cancel" Command="{Binding CancelCommand}" IsVisible="{Binding ShowCancel}" />
+                  <Button Classes="link" Content="Resume" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}" ToolTip.Tip="Go on from where it got to: what arrived is kept, and only what is missing or changed is fetched." />
                   <!-- Asked once more: Keep takes Cancel's place, so a second click there by mistake keeps it going. -->
                   <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsConfirmingCancel}">
                     <TextBlock Classes="small" Text="Stop it?" VerticalAlignment="Center" />
