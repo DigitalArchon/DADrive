@@ -75,6 +75,35 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         ProtonClock.Shared.SkewChanged += OnClockChanged;
         api.Reach.Changed += OnReachChanged;
         api.Changes.Changed += OnClockChanged;
+        api.HeldItems.Released += OnHeldItemReleased;
+    }
+
+    /// <summary>How long handing a released item back to the sync folders may take before it is left to the hourly recheck.</summary>
+    private static readonly TimeSpan HandBackLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// A held item reads correctly now. Whoever read it (the Drive page, "Check my Drive", another sync folder's engine),
+    /// the sync folder that held it is told, as the hourly recheck tells it: through the change feed, which every sync
+    /// folder reads. Otherwise that folder kept the version from before the hold, said nothing, and a later edit here
+    /// went up over the newer one (sync-failure review of 6 December, item 19). Told again when the folder itself read it
+    /// (it then sees nothing new), and for an item the feed said was removed (it is not there to be told of).
+    /// </summary>
+    private void OnHeldItemReleased(object? sender, string linkId)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+                limit.CancelAfter(HandBackLimit);
+                await RecheckAsync([linkId], limit.Token).WaitAsync(HandBackLimit + TimeSpan.FromSeconds(5), limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Read again with the held ones at the next recheck only if held again; the item reads correctly now.
+                _logger.LogInformation("An item released from being held could not be handed to the sync folders: {ExceptionType}", ex.GetType().Name);
+            }
+        });
     }
 
     /// <summary>What is said while a started session gets no answer from Proton.</summary>
@@ -169,10 +198,10 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     /// feed as changed. One that passes leaves the list, and the engine takes it up as any change; one that does not
     /// stays held. One the Drive says is not there stays too, saying so, until the feed's removal of it comes.
     /// </summary>
-    public Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => RecheckAsync([.. HeldItems.Take(RecheckedAtOnce)], cancellationToken);
+    public Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => RecheckAsync([.. HeldItems.Take(RecheckedAtOnce).Select(item => item.Id)], cancellationToken);
 
     public Task RecheckHeldItemAsync(string linkId, CancellationToken cancellationToken) =>
-        RecheckAsync([.. HeldItems.Where(item => item.Id == linkId)], cancellationToken);
+        RecheckAsync([.. HeldItems.Where(item => item.Id == linkId).Select(item => item.Id)], cancellationToken);
 
     public bool AcceptEarlierVersion(string linkId)
     {
@@ -188,7 +217,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         return true;
     }
 
-    private async Task RecheckAsync(List<HeldDriveItem> held, CancellationToken cancellationToken)
+    private async Task RecheckAsync(List<string> held, CancellationToken cancellationToken)
     {
         if (held.Count == 0 || _api.Services.GetRequiredService<IVolumeEventClient>() is not SharedVolumeEventClient feed)
         {
@@ -198,22 +227,22 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _api.Services.GetRequiredService<IAddressKeyProvider>().ClearUserAddressesCache();
         var links = _api.Services.GetRequiredService<ILinkApiClient>();
         var items = new List<EventListItem>();
-        foreach (var item in held)
+        foreach (var id in held)
         {
             try
             {
                 // Read for its code: Proton says "not found" with an error status, which the client otherwise throws as
                 // an exception of its own. That is the server's word alone, and taking the item off the list on it let
                 // a server switch the warning off: it stays, said to be gone, until the feed's removal of it comes.
-                var response = await links.GetLinkAsync(ShareId, item.Id, cancellationToken).Safe().ConfigureAwait(false);
+                var response = await links.GetLinkAsync(ShareId, id, cancellationToken).Safe().ConfigureAwait(false);
                 if (response.Code == ResponseCode.DoesNotExist)
                 {
-                    _api.HeldItems.SaidGone(item.Id);
+                    _api.HeldItems.SaidGone(id);
 
                     continue;
                 }
 
-                if (response.Link is not { } link || !string.Equals(link.Id, item.Id, StringComparison.Ordinal))
+                if (response.Link is not { } link || !string.Equals(link.Id, id, StringComparison.Ordinal))
                 {
                     // Tried again at the next round.
                     _logger.LogInformation("A held item was answered for with code {Code} and no item of its own", (int)response.Code);
@@ -223,7 +252,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
                 items.Add(new EventListItem
                 {
-                    Id = "dadrive-recheck-" + item.Id,
+                    Id = "dadrive-recheck-" + id,
                     Type = EventType.UpdateMetadata,
                     CreateTime = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                     Link = link,
@@ -293,6 +322,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         _api.Reach.Changed -= OnReachChanged;
         _api.Changes.Changed -= OnClockChanged;
         _authentication.SessionEndedImplicitly -= OnSessionEnded;
+        _api.HeldItems.Released -= OnHeldItemReleased;
         await _stopping.CancelAsync().ConfigureAwait(false);
         _ready.TrySetCanceled();
         _sharedEvents.Dispose();

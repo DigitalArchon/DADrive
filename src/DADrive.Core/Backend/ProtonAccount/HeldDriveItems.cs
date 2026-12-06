@@ -16,6 +16,12 @@ internal sealed class HeldDriveItems : IHeldItems
 
     public event EventHandler? Changed;
 
+    /// <summary>
+    /// An item that was held reads correctly now, or the change feed says it was removed: with its link ID. Whoever read
+    /// it, the sync folder that holds it may not have (see <see cref="ProtonDriveBackend"/>, which hands it back).
+    /// </summary>
+    public event EventHandler<string>? Released;
+
     public IReadOnlyList<HeldDriveItem> Items
     {
         get
@@ -51,6 +57,7 @@ internal sealed class HeldDriveItems : IHeldItems
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
+        Released?.Invoke(this, linkId);
     }
 
     /// <summary>

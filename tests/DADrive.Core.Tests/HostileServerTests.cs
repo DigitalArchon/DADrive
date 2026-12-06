@@ -1057,6 +1057,39 @@ public sealed class HostileServerPlantedTests : HostileServerTestsBase
     }
 
     [Fact]
+    [Trait("Attack", "R1")]
+    public async Task A_held_change_that_reads_correctly_on_the_Drive_page_reaches_the_sync_folder_too()
+    {
+        await using var service = await Drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var (fileId, _) = await UploadAsync(service, remote, "Plan.ods", blocks: 1);
+        var local = Directory.CreateDirectory(Drive.Folder.Combine("Sync here")).FullName;
+        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await Drive.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Plan.ods")) && service.GetState().Status == OverallStatus.UpToDate, "synced");
+        var folderId = service.GetState().Folders.Single().Id;
+
+        // A new version from another computer comes while the file cannot be read here, for a cause that passes (a
+        // passphrase that does not open for a while): held, and the sync folder's place in the change feed moves on.
+        await service.SetFolderPausedAsync(folderId, true, Ct);
+        await using var web = await Drive.SignInAsync();
+        var (source, edited) = await SourceAsync("Plan v2.ods", blocks: 1);
+        await web.Browser.UploadNewVersionAsync(fileId, source, null, Ct);
+        using var serverKey = ServerCrypto.NewKey("server@proton.invalid");
+        var file = Server.Find(fileId)!;
+        var good = file.NodePassphrase;
+        file.NodePassphrase = ServerCrypto.EncryptTo(serverKey.ToPublic(), Encoding.UTF8.GetBytes("not the right passphrase"));
+        await service.SetFolderPausedAsync(folderId, false, Ct);
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the new version held");
+
+        // The cause passes, and the Drive page is the first to read the file again: it leaves the list there, and the
+        // sync folder used to keep the version from before with no word (sync-failure review of 6 December, item 19).
+        file.NodePassphrase = good;
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Id == fileId && !i.Held), "the file read correctly on the Drive page");
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems is null or { Count: 0 }, "the held list empty");
+        await Drive.WaitUntilAsync(() => File.ReadAllBytes(Path.Combine(local, "Plan.ods")).AsSpan().SequenceEqual(edited), "the new version in the sync folder");
+    }
+
+    [Fact]
     [Trait("Attack", "H20")]
     public async Task H20_a_held_item_the_server_says_is_not_there_when_read_again_stays_listed_until_its_removal_comes()
     {
