@@ -55,7 +55,8 @@ internal readonly record struct NodeStat(
     DateTime LastWriteTimeUtc,
     ulong Device,
     uint Mode,
-    uint LinkCount);
+    uint LinkCount,
+    bool MountRoot = false);
 
 /// <summary>
 /// Thin, exact wrappers over the Linux file calls. Every lookup is relative to an open directory
@@ -188,7 +189,10 @@ internal static unsafe class LinuxFs
             ToDateTime(buffer.ModificationTimeSeconds, buffer.ModificationTimeNanoseconds),
             device,
             buffer.Mode,
-            buffer.LinkCount);
+            buffer.LinkCount,
+            // The top of a mount, a bind mount of a folder on the same file system included: it has the same device
+            // number as what holds it, and only this says it is somewhere else (Linux 5.8 and later).
+            (buffer.AttributesMask & Libc.STATX_ATTR_MOUNT_ROOT) != 0 && (buffer.Attributes & Libc.STATX_ATTR_MOUNT_ROOT) != 0);
     }
 
     /// <summary>

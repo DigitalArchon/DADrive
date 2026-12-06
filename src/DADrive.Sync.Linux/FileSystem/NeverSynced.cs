@@ -38,8 +38,10 @@ internal static class NeverSynced
                 continue;
             }
 
-            if (entry.Device != device)
+            if (entry.Device != device || entry.MountRoot)
             {
+                // A mount at a folder inside, a bind mount of a folder of the same disk included: what is in it is not
+                // this folder's, and goes nowhere with it.
                 return "another disk or file system";
             }
 

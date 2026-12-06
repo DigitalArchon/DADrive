@@ -229,6 +229,13 @@ public sealed unsafe class DesktopTrash
     {
         using var source = LinuxFs.Open(fromFolder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
         var stat = LinuxFs.Describe(source);
+        if (stat.MountRoot)
+        {
+            // Another file system mounted here (a bind mount of a folder elsewhere on the disk, say): copied and then
+            // removed, its files would be removed where they really are. Nothing is removed.
+            throw new LinuxIoException(Libc.EXDEV, "trash");
+        }
+
         switch (stat.Kind)
         {
             case NodeKind.Directory:

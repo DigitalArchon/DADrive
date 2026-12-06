@@ -24,8 +24,9 @@ internal static class SyncExclusions
     /// <param name="inSyncRoot">Whether the folder is the sync folder itself.</param>
     public static bool IsSyncable(string name, NodeStat entry, ulong containingDevice, bool inSyncRoot)
     {
-        // Not a link or special file, not the start of another file system or btrfs subvolume, not the Trash.
-        return entry.Kind != NodeKind.Other && entry.Device == containingDevice && !(inSyncRoot && IsDesktopTrash(name));
+        // Not a link or special file, not the start of another file system, btrfs subvolume or mount (a bind mount of
+        // a folder on the same disk has the same device number), not the Trash.
+        return entry.Kind != NodeKind.Other && entry.Device == containingDevice && !entry.MountRoot && !(inSyncRoot && IsDesktopTrash(name));
     }
 
     /// <summary>
@@ -56,7 +57,7 @@ internal static class SyncExclusions
 
         if (!IsSyncable(name, stat, containingDevice, inSyncRoot))
         {
-            elsewhere = stat.Kind == NodeKind.Directory && stat.Device != containingDevice;
+            elsewhere = stat.Kind == NodeKind.Directory && (stat.Device != containingDevice || stat.MountRoot);
 
             return false;
         }

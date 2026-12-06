@@ -147,10 +147,11 @@ off the list again), and nothing is synced. Some details:
   one, or holds one is refused, and so is one of DA Drive's own folders (its settings,
   records and log). That is checked by what the folders are, not only by how their paths are
   written, so a path that leads to the same place through a link is refused as well.
-  **One case is not caught: a bind mount.** If you have mounted a folder from inside a sync
-  folder at a second place (`mount --bind`), DA Drive cannot tell that the second place is
-  the same folder. Do not add it: two sync folders would then sync the same files, and what
-  one removes the other takes for a removal of yours.
+  **One case is not caught: a bind mount of a sync folder's own subfolder elsewhere.** If you
+  have mounted a folder from inside a sync folder at a second place (`mount --bind`), DA Drive
+  cannot tell that the second place is the same folder when you add it. Do not add it: two
+  sync folders would then sync the same files, and what one removes the other takes for a
+  removal of yours. (A bind mount *inside* a sync folder is left out; see below.)
 - **Pause**, **Remove** and signing out stop a folder at once, also while it is still at the
   comparison before its first sync: the comparison ends, nothing more is asked of the Drive
   for it, and no syncing starts. Resumed, it is compared from where it had got to.
@@ -186,9 +187,12 @@ off the list again), and nothing is synced. Some details:
     desktop Trash of a disk lives; and `$Temp` and `$Backup` in any case, which Proton's own
     app keeps for itself there. Anywhere below, these are ordinary names.
   - symbolic links, special files, and other disks or btrfs subvolumes mounted inside a sync
-    folder (FUSE mounts such as Cryptomator or sshfs, and network shares, included). The
-    folder's card names a folder that is left out for being another disk or a subvolume:
-    what is in it is yours all the same, and it is not backed up through this sync folder.
+    folder (FUSE mounts such as Cryptomator or sshfs, network shares, and bind mounts of
+    folders elsewhere on the same disk, included). The folder's card names a folder that is
+    left out for being another disk or a subvolume: what is in it is yours all the same, and
+    it is not backed up through this sync folder. A folder that holds such a mount is never
+    removed by sync, even when the Drive removes it: taken to the Trash with the mount still in
+    it, emptying the Trash would delete the mounted folder's own files.
   - folders you cannot read, such as `lost+found` at the top of a disk, or another user's
     folder; and names that are not valid text (UTF-8), common in old archives (Latin-1 or
     Shift-JIS names). The folder's card says what of these it holds, also when such a name
