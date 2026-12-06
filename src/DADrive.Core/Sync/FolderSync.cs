@@ -579,10 +579,19 @@ public sealed class FolderSync : IAsyncDisposable
     /// <returns>Whether it stopped in time.</returns>
     public async Task<bool> StopAsync(TimeSpan limit)
     {
-        var agent = Interlocked.Exchange(ref _agent, null);
-        if (agent is null)
+        // No query of the engine's records begins from now on, and those under way are waited for before its databases
+        // are closed (see TryBeginQuery).
+        SyncAgent? agent;
+        Task queriesEnded;
+        lock (_queryGate)
         {
-            return true;
+            agent = Interlocked.Exchange(ref _agent, null);
+            if (agent is null)
+            {
+                return true;
+            }
+
+            queriesEnded = _queriesInFlight == 0 ? Task.CompletedTask : (_queriesEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
 
         // Whatever of the engine's was waiting on the guard's reading of the Drive is let go.
@@ -595,7 +604,7 @@ public sealed class FolderSync : IAsyncDisposable
         // after the next start. Briefly, within fixed limits; uploads may finish again once the engine has stopped.
         using var quiet = await _backend.QuietUploadsAsync().ConfigureAwait(false);
 
-        var stopping = agent.StopAsync();
+        var stopping = StopWhenQueriesEndedAsync(agent, queriesEnded);
         try
         {
             await stopping.WaitAsync(limit).ConfigureAwait(false);
@@ -609,6 +618,78 @@ public sealed class FolderSync : IAsyncDisposable
             StillStopping = stopping.ContinueWith(_ => agent.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
             return false;
+        }
+    }
+
+    /// <summary>The engine stopped (its databases closed) once no query of its records is under way.</summary>
+    private static async Task<bool> StopWhenQueriesEndedAsync(SyncAgent agent, Task queriesEnded)
+    {
+        await queriesEnded.ConfigureAwait(false);
+
+        return await agent.StopAsync().ConfigureAwait(false);
+    }
+
+    private readonly Lock _queryGate = new();
+    private int _queriesInFlight;
+    private TaskCompletionSource? _queriesEnded;
+
+    /// <summary>
+    /// Counts a query of the engine's records made from outside its own work (which items are synced, what is left),
+    /// while <paramref name="agent"/> is still the running engine: false if it is not (stopping, or another). A stop
+    /// closes the engine's databases, and one closed under a query in flight failed the stop (a NullReferenceException in
+    /// SQLite's command list, seen on the lab machine) or, with the query's transaction open, ended the whole process in
+    /// SQLite's rollback hook (seen once at the end of a test run): a stop waits for the queries counted, within its limit.
+    /// </summary>
+    private bool TryBeginQuery(SyncAgent agent)
+    {
+        lock (_queryGate)
+        {
+            if (!ReferenceEquals(Volatile.Read(ref _agent), agent))
+            {
+                return false;
+            }
+
+            _queriesInFlight++;
+
+            return true;
+        }
+    }
+
+    private void EndQuery()
+    {
+        lock (_queryGate)
+        {
+            if (--_queriesInFlight == 0)
+            {
+                _queriesEnded?.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>For tests: awaited by each query of the engine's records once it is counted, before it is asked.</summary>
+    internal Func<Task>? DuringQuery { get; set; }
+
+    /// <summary>A query of the engine's records, counted until it has ended (see <see cref="TryBeginQuery"/>).</summary>
+    /// <exception cref="ObjectDisposedException">The engine is stopping, or is not this one any more.</exception>
+    private async Task<T> QueryAsync<T>(SyncAgent agent, Func<SyncAgent, Task<T>> query)
+    {
+        if (!TryBeginQuery(agent))
+        {
+            throw new ObjectDisposedException(nameof(SyncAgent), "The sync engine is stopping");
+        }
+
+        try
+        {
+            if (DuringQuery is { } during)
+            {
+                await during().ConfigureAwait(false);
+            }
+
+            return await query(agent).ConfigureAwait(false);
+        }
+        finally
+        {
+            EndQuery();
         }
     }
 
@@ -708,12 +789,12 @@ public sealed class FolderSync : IAsyncDisposable
     /// What the engine has left: the changes it has found and not carried over, counted up to <paramref name="most"/>,
     /// and whether either side still has something to read (a folder, or a change reported and not taken in yet).
     /// </summary>
-    private static async Task<(int Found, bool ToRead)> LeftOfAsync(SyncAgent agent, int most)
+    private Task<(int Found, bool ToRead)> LeftOfAsync(SyncAgent agent, int most) => QueryAsync(agent, async a =>
     {
-        var found = await agent.CountChangesToSyncAsync(most, CancellationToken.None).ConfigureAwait(false);
+        var found = await a.CountChangesToSyncAsync(most, CancellationToken.None).ConfigureAwait(false);
 
-        return (found, await agent.HasChangesToReadAsync(CancellationToken.None).ConfigureAwait(false));
-    }
+        return (found, await a.HasChangesToReadAsync(CancellationToken.None).ConfigureAwait(false));
+    });
 
     /// <summary>The watcher has looked through the whole folder: the engine's last count of what is left may be from before.</summary>
     private void OnScanned()
@@ -858,7 +939,15 @@ public sealed class FolderSync : IAsyncDisposable
                 return null;
             }
 
-            return (await agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, id), cancellationToken).ConfigureAwait(false))?.ItemId;
+            try
+            {
+                return (await QueryAsync(agent, a => a.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, id), cancellationToken)).ConfigureAwait(false))?.ItemId;
+            }
+            catch (ObjectDisposedException)
+            {
+                // The engine is stopping: nothing to say, as when it is not running.
+                return null;
+            }
         },
         cancellationToken);
 
@@ -897,7 +986,7 @@ public sealed class FolderSync : IAsyncDisposable
 
             try
             {
-                return await agent.GetItemStatesOrDefaultAsync((LocalVolumeId, id), most, cancellationToken).ConfigureAwait(false);
+                return await QueryAsync(agent, a => a.GetItemStatesOrDefaultAsync((LocalVolumeId, id), most, cancellationToken)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
             {
@@ -988,11 +1077,11 @@ public sealed class FolderSync : IAsyncDisposable
                 return;
             }
 
-            if (RemoteIdOf(agent, folderId) is { } remoteFolderId)
+            if (RemoteIdOf(owner, agent, folderId) is { } remoteFolderId)
             {
                 owner._gate.RecordWitnessedRemoval(remoteFolderId);
             }
-            else if (parentId != 0 && name is not null && RemoteIdOf(agent, parentId) is { } inRemoteFolder)
+            else if (parentId != 0 && name is not null && RemoteIdOf(owner, agent, parentId) is { } inRemoteFolder)
             {
                 // No Drive folder is known for it: one made moments ago, still on its way up. Its removal was seen
                 // all the same. It is remembered by where it was and what it was called, and said when the engine
@@ -1001,11 +1090,12 @@ public sealed class FolderSync : IAsyncDisposable
             }
         }
 
-        private static string? RemoteIdOf(SyncAgent agent, long localId)
+        private static string? RemoteIdOf(FolderSync owner, SyncAgent agent, long localId)
         {
             try
             {
-                var lookup = agent.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, localId), CancellationToken.None);
+                // Counted until it ends, even when not waited for that long: the engine's records stay open under it.
+                var lookup = owner.QueryAsync(agent, a => a.GetRemoteIdFromLocalIdOrDefaultAsync((LocalVolumeId, localId), CancellationToken.None));
 
                 return lookup.Wait(TimeSpan.FromSeconds(5)) ? lookup.Result?.ItemId : null;
             }

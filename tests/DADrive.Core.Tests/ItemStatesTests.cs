@@ -176,6 +176,43 @@ public sealed class ItemStatesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_paused_while_its_items_are_asked_about_closes_its_records_only_once_the_question_is_answered()
+    {
+        // Seen on the lab machine: the engine's records were closed under a question in flight, which failed the pause
+        // (and, with the question's transaction open, once ended the whole process in SQLite's rollback hook).
+        var (service, local) = await SyncedFolderAsync();
+        await using var _ = service;
+        var folderId = service.GetState().Folders.Single().Id;
+        var engine = service.EngineOf(folderId)!;
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.DuringQuery = () =>
+        {
+            asked.TrySetResult();
+
+            return answer.Task;
+        };
+
+        var reported = new ConcurrentQueue<Proton.Drive.Sdk.Sync.Shared.SyncActivity.SyncStatus>();
+        engine.StatusChanged += (_, status) => reported.Enqueue(status);
+
+        var question = engine.ItemStatesAsync(local, 100, Ct);
+        await asked.Task.WaitAsync(Ct);
+        Assert.False(await engine.StopAsync(TimeSpan.FromMilliseconds(200)));
+
+        // The engine's own stop (which says "terminating" the moment it begins, and closes its records at its end) has
+        // not begun while the question is under way.
+        Assert.DoesNotContain(Proton.Drive.Sdk.Sync.Shared.SyncActivity.SyncStatus.Terminating, reported);
+        Assert.False(engine.StillStopping.IsCompleted);
+
+        // No question begins once the stop has; the one under way is answered from records still open, and the stop ends.
+        Assert.Null(await engine.ItemStatesAsync(local, 100, Ct));
+        answer.SetResult();
+        Assert.NotNull(await question.WaitAsync(Ct));
+        await engine.StillStopping.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+    }
+
+    [Fact]
     public async Task A_sync_folder_taken_off_the_list_is_told_so_that_the_file_managers_let_go_of_its_marks()
     {
         // Listened to from the start, as the service's socket does.
