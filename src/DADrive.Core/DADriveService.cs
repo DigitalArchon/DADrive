@@ -815,7 +815,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 [.. _folders.Folders.Where(f => f.Paused).Select(f => (Path.GetFileName(Path.TrimEndingDirectorySeparator(f.LocalPath)), f.PausedSinceUtc))]);
 
             var allHeldFolders = Gate.HeldFolderRemovals;
-            var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
+            var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc, h.FolderId)).ToList();
             var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced, h.Shown)).ToList();
 
             // Before the session has started, why it has not; once it has, that Proton does not answer any more.

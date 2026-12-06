@@ -79,7 +79,7 @@ internal sealed class FakeService : IServiceClient
     public static ServiceState NeedsAttention() => Busy() with
     {
         Status = OverallStatus.NeedsAttention,
-        HeldFolderRemovals = [new HeldFolderRemovalInfo("taxes", "Taxes", Now.AddMinutes(-1))],
+        HeldFolderRemovals = [new HeldFolderRemovalInfo("taxes", "Taxes", Now.AddMinutes(-1), FolderId: 1)],
         HeldMassRemovals = [new HeldMassRemovalInfo("ToDrive", 1, 37, 412, Now.AddMinutes(-2))],
     };
 

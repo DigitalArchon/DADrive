@@ -276,7 +276,7 @@ public sealed class ScreenTests
         var (window, model) = Headless.Open(service);
 
         Assert.Equal(2, model.Banners.Count);
-        Assert.Contains("\"Taxes\" is missing here", model.Banners[0].Message);
+        Assert.Contains("\"Taxes\" in \"Documents\" is missing here", model.Banners[0].Message);
         Assert.Contains("412+", model.Banners[1].Message);
         Assert.Contains("in \"Documents\"", model.Banners[1].Message);
         Assert.Equal("Something needs your attention", model.Overview.Headline);

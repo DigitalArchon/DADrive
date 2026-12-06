@@ -147,7 +147,8 @@ public sealed record ActivityInfo(
     string? OldName = null,
     string? OldFolder = null);
 
-public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc);
+/// <param name="FolderId">The sync folder it is in; 0 where not known (held before this was kept).</param>
+public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc, int FolderId = 0);
 
 /// <param name="Direction">"ToDrive" or "ToLocal".</param>
 /// <param name="FolderId">The sync folder the removals are in.</param>

@@ -515,9 +515,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         foreach (var held in state.HeldFolderRemovals.Take(FolderBanners))
         {
             var request = new RemoteIdRequest(held.RemoteFolderId);
+
+            // Which sync folder it is in: two missing folders of one name in two sync folders looked the same (found by
+            // the sync-failure review of 6 December, item 185).
+            var inFolder = state.Folders.FirstOrDefault(f => f.Id == held.FolderId) is { } syncFolder ? $" in \"{Path.GetFileName(syncFolder.LocalPath)}\"" : string.Empty;
             wanted.Add((
                 "folder-removal:" + held.RemoteFolderId,
-                $"The folder \"{held.Name}\" is missing here, but it was not seen being deleted.",
+                $"The folder \"{held.Name}\"{inFolder} is missing here, but it was not seen being deleted.",
                 "It stays on your Drive until you say otherwise. If it was deleted by mistake, restore it from the Trash and nothing more happens.",
                 new BannerAction(
                     "Remove it from the Drive too",
