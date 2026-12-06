@@ -333,9 +333,14 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
   written), and keeps a file only if the Drive still has that version and the file here is
   still exactly what was written. A file changed here since, or one the Drive has a newer
   version of, goes to the Trash and is fetched again; a file the Drive no longer has goes to
-  the Trash if it is as it came; files of your own put into `Name.part` stay. The record is
-  kept with DA Drive's own data, not in the folder, and goes when the folder gets its name,
-  when `Name.part` is gone, and when you sign out.
+  the Trash if it is as it came. Only what the Drive lists in full counts as gone: a file or
+  folder it lists but cannot give now (held back) stays, and so does what is in it. Files of
+  your own put into `Name.part` stay, and one of yours at the place of a file still to come
+  is left as it is: the transfer's line names it, and Resume goes on once you have moved it
+  out of the way. Only `Name.part` itself is looked in: a link put in place of a folder in it
+  is not followed. The record is kept with DA Drive's own data, not in the folder, and goes
+  when the folder gets its name, when `Name.part` is gone, and when you sign out; not while
+  the disk it is on is unplugged or not mounted, so it can be resumed when the disk is back.
 - Nothing is written over. If something called `Name` is already in the folder you chose, the
   download is refused before anything is fetched. So is a `Name.part` that this download did
   not leave: one made by hand, by another account, by a download of another Drive folder, or

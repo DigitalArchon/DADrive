@@ -49,12 +49,20 @@ internal sealed class FolderDownloadRecord : IDisposable
     private readonly Lock _gate = new();
     private FileStream? _writer;
 
-    private FolderDownloadRecord(string path, Dictionary<string, Line> files, HashSet<string> folders)
+    private FolderDownloadRecord(string path, Dictionary<string, Line> files, HashSet<string> folders, long workingId, ulong workingFs)
     {
         _path = path;
         Files = files;
         Folders = folders;
+        WorkingId = workingId;
+        WorkingFs = workingFs;
     }
+
+    /// <summary>The file ID of the download's folder: what is done in it is done only in the folder of this ID.</summary>
+    public long WorkingId { get; }
+
+    /// <summary>The file system the download's folder is on.</summary>
+    public ulong WorkingFs { get; }
 
     /// <summary>The files an earlier run of this download brought, by their paths in its folder.</summary>
     public IReadOnlyDictionary<string, Line> Files { get; }
@@ -83,7 +91,7 @@ internal sealed class FolderDownloadRecord : IDisposable
         }
 
         var path = FileFor(directory, account, working);
-        var record = new FolderDownloadRecord(path, [], []);
+        var record = new FolderDownloadRecord(path, [], [], id, fs);
         record._writer = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
         record.Write(JsonSerializer.Serialize(new Header(Format, account, folderId, working, id, fs), Json));
 
@@ -141,7 +149,7 @@ internal sealed class FolderDownloadRecord : IDisposable
                 }
             }
 
-            var record = new FolderDownloadRecord(path, files, folders);
+            var record = new FolderDownloadRecord(path, files, folders, header.Id, header.Fs);
             record._writer = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
 
             return record;
@@ -210,8 +218,10 @@ internal sealed class FolderDownloadRecord : IDisposable
 
     /// <summary>
     /// Removes the records whose download's folder is gone, or is another folder by now (removed by the user, given its
-    /// name by hand): nothing is left of those to resume. Called at the service's start. Touches the disk, the folders'
-    /// own included: not without a limit.
+    /// name by hand): nothing is left of those to resume. Called at the service's start. A record whose folder cannot be
+    /// looked at now (its disk unplugged, a share not mounted yet or not answering) is kept: when the folder is back,
+    /// a resume knows it by its file ID and file system, as ever. Touches the disk, the folders' own included: not
+    /// without a limit.
     /// </summary>
     public static void ForgetGone(string directory)
     {
@@ -229,10 +239,13 @@ internal sealed class FolderDownloadRecord : IDisposable
         {
             try
             {
-                using var reader = new StreamReader(path);
-                var header = reader.ReadLine() is { } first ? JsonSerializer.Deserialize<Header>(first, Json) : null;
-                reader.Dispose();
-                if (header is null || !TryIdentify(header.Working, out var id, out var fs) || id != header.Id || fs != header.Fs)
+                Header? header;
+                using (var reader = new StreamReader(path))
+                {
+                    header = reader.ReadLine() is { } first ? JsonSerializer.Deserialize<Header>(first, Json) : null;
+                }
+
+                if (header is null || IsGone(header))
                 {
                     File.Delete(path);
                 }
@@ -240,6 +253,36 @@ internal sealed class FolderDownloadRecord : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
             }
+        }
+    }
+
+    /// <summary>
+    /// Whether a download's folder is gone for certain: the folder it was made in is there, on the disk it was made on,
+    /// and holds nothing of its name, or another folder or file in its place. Away is not gone: a disk that is not there
+    /// leaves the folder it is mounted on there, empty, and that folder is on another disk.
+    /// </summary>
+    private static bool IsGone(Header header)
+    {
+        if (Path.GetDirectoryName(header.Working) is not { Length: > 0 } parent || !TryIdentify(parent, out _, out var parentFs) || parentFs != header.Fs)
+        {
+            return false;
+        }
+
+        SafeFd fd;
+        try
+        {
+            fd = LinuxFs.Open(Libc.AT_FDCWD, header.Working, Libc.O_PATH | Libc.O_NOFOLLOW, "open");
+        }
+        catch (LinuxIoException ex)
+        {
+            return ex.Errno == Libc.ENOENT;
+        }
+
+        using (fd)
+        {
+            var stat = LinuxFs.Describe(fd);
+
+            return stat.Kind != NodeKind.Directory || stat.Id != header.Id;
         }
     }
 

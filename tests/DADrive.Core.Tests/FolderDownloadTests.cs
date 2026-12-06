@@ -837,6 +837,126 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a.txt"] = "a", ["b.txt"] = "b" }, Tree(Path.Combine(into, "Archive")));
     }
 
+    /// <summary>A first run of a download into "Downloads" in which the files named fail: it is left to resume.</summary>
+    private async Task<(string Into, string Part)> FirstRunWithoutAsync(string top, params string[] failing)
+    {
+        foreach (var id in failing)
+        {
+            _drive.FailuresLeft[id] = int.MaxValue;
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var first = Resumable();
+        await Assert.ThrowsAsync<ServiceException>(() => first.RunAsync(top, "Archive", into, null, Ct));
+        Assert.True(first.CanResume);
+        _drive.FailuresLeft.Clear();
+        _drive.Asked.Clear();
+
+        return (into, Path.Combine(into, "Archive.part"));
+    }
+
+    [Fact]
+    public async Task What_the_Drive_holds_back_on_a_resume_is_not_taken_for_removed_and_stays()
+    {
+        // Found by the review of 6 December (finding 10): the held file's copy here went to the Trash.
+        var top = _drive.Folder("root", "Archive");
+        var a = _drive.File(top, "a.txt", "a");
+        var b = _drive.File(top, "b.txt", "b");
+        var sub = _drive.Folder(top, "Sub");
+        _drive.File(sub, "s.txt", "s");
+        var (into, part) = await FirstRunWithoutAsync(top, b);
+
+        // The Drive still lists the file and the folder, but cannot give them now.
+        _drive.Hold(a);
+        _drive.Hold(sub);
+        var message = (await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Archive", into, null, Ct))).Message;
+        Assert.Contains("cannot be read here", message, StringComparison.Ordinal);
+
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["Sub/"] = null, ["Sub/s.txt"] = "s", ["a.txt"] = "a", ["b.txt"] = "b" },
+            Tree(part));
+        Assert.Empty(Trashed());
+    }
+
+    [Fact]
+    public async Task A_file_of_the_users_at_the_place_of_one_still_to_come_is_left_as_it_is_and_named()
+    {
+        // Found by the review of 6 December (finding 11): it went to the Trash, and the Drive's took its place.
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        var b = _drive.File(top, "b.txt", "b");
+        var (into, part) = await FirstRunWithoutAsync(top, b);
+        await File.WriteAllTextAsync(Path.Combine(part, "b.txt"), "my own b", Ct);
+
+        var resumed = Resumable();
+        var message = (await Assert.ThrowsAsync<ServiceException>(() => resumed.RunAsync(top, "Archive", into, null, Ct))).Message;
+        Assert.Contains("b.txt", message, StringComparison.Ordinal);
+        Assert.Contains("DA Drive did not bring", message, StringComparison.Ordinal);
+        Assert.True(resumed.CanResume);
+        Assert.Equal("my own b", await File.ReadAllTextAsync(Path.Combine(part, "b.txt"), Ct));
+        Assert.Empty(Trashed());
+
+        // Moved out of the way: the resume ends.
+        File.Move(Path.Combine(part, "b.txt"), Path.Combine(into, "my b.txt"));
+        await Resumable().RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a.txt"] = "a", ["b.txt"] = "b" }, Tree(Path.Combine(into, "Archive")));
+    }
+
+    [Fact]
+    public async Task What_a_resume_moves_to_the_Trash_is_looked_for_only_inside_the_downloads_folder()
+    {
+        // Found by the review of 6 December (finding 9): a link in place of a folder on the way led the Trash elsewhere.
+        var top = _drive.Folder("root", "Archive");
+        var sub = _drive.Folder(top, "Sub");
+        _drive.File(sub, "s.txt", "s");
+        _drive.File(top, "a.txt", "a");
+        var b = _drive.File(top, "b.txt", "b");
+        var (into, part) = await FirstRunWithoutAsync(top, b);
+
+        // The folder goes from the Drive; here it is moved elsewhere, and a link to it left in its place.
+        _drive.Remove(sub);
+        var elsewhere = Directory.CreateDirectory(_folder.Combine("elsewhere")).FullName;
+        Directory.Move(Path.Combine(part, "Sub"), Path.Combine(elsewhere, "Sub"));
+        File.CreateSymbolicLink(Path.Combine(part, "Sub"), Path.Combine(elsewhere, "Sub"));
+
+        await Resumable().RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal("s", await File.ReadAllTextAsync(Path.Combine(elsewhere, "Sub", "s.txt"), Ct));
+        Assert.Empty(Trashed());
+    }
+
+    [Fact]
+    public async Task The_record_of_a_download_whose_disk_is_away_at_the_start_is_kept_for_when_it_is_back()
+    {
+        // Found by the review of 6 December (finding 12): the record went, and the folder could not be resumed.
+        var top = _drive.Folder("root", "Archive");
+        var a = _drive.File(top, "a.txt", "a");
+        var b = _drive.File(top, "b.txt", "b");
+        var (into, part) = await FirstRunWithoutAsync(top, b);
+        var records = _folder.Combine("records");
+
+        // Away: the folder it was downloaded into is not there (a disk unplugged, a share not mounted yet).
+        Directory.Move(into, into + " (away)");
+        FolderDownloadRecord.ForgetGone(records);
+        Directory.Move(into + " (away)", into);
+        Assert.Single(Directory.GetFiles(records));
+
+        var resumed = Resumable();
+        await resumed.RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal(1, resumed.Kept);
+        Assert.DoesNotContain(a, _drive.Asked);
+
+        // Gone from a folder that is there: nothing is left to resume, and the record goes.
+        var other = _drive.Folder("root", "Other");
+        var c = _drive.File(other, "c.txt", "c");
+        _drive.File(other, "d.txt", "d");
+        _drive.FailuresLeft[c] = int.MaxValue;
+        await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(other, "Other", into, null, Ct));
+        Assert.Single(Directory.GetFiles(records));
+        Directory.Delete(Path.Combine(into, "Other.part"), recursive: true);
+        FolderDownloadRecord.ForgetGone(records);
+        Assert.Empty(Directory.GetFiles(records));
+    }
+
     [Fact]
     public async Task A_second_download_of_a_folder_into_the_same_place_does_not_run_beside_the_first()
     {
@@ -964,6 +1084,19 @@ public sealed class FolderDownloadTests : IDisposable
             foreach (var items in _folders.Values)
             {
                 items.RemoveAll(i => i.Id == id);
+            }
+        }
+
+        /// <summary>An item the Drive still lists, but cannot give (its signature fails, say): held back.</summary>
+        public void Hold(string id)
+        {
+            foreach (var items in _folders.Values)
+            {
+                var at = items.FindIndex(i => i.Id == id);
+                if (at >= 0)
+                {
+                    items[at] = items[at] with { Held = true };
+                }
             }
         }
 
