@@ -52,7 +52,12 @@ public sealed record SyncFolder(int Id, string LocalPath, long LocalFolderId, st
 /// <param name="AccountId">The account the folders are synced with; folders are never synced with another one.</param>
 /// <param name="AccountName">That account's address, as it was when it last signed in here: to say whose the folders are when another account signs in.</param>
 /// <param name="SignedOutSinceUtc">When the account was signed out with these folders kept; null while signed in.</param>
-public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null, string? AccountName = null, DateTime? SignedOutSinceUtc = null)
+/// <param name="RecordsWereOn">
+/// Change records were on for these folders when the account signed out (which forgets them and their code): the
+/// folders are not synced again until the records are joined again, or the user says to sync without them. Signing out
+/// takes nothing the user chose away by itself.
+/// </param>
+public sealed record SyncFolderList(int NextId, IReadOnlyList<SyncFolder> Folders, string? AccountId = null, string? AccountName = null, DateTime? SignedOutSinceUtc = null, bool RecordsWereOn = false)
 {
     public static SyncFolderList Empty { get; } = new(1, []);
 }

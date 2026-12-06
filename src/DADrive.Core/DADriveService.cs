@@ -777,7 +777,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                         ? comparing.Waiting
                             ? $"The files here could not all be compared with those already on your Drive: Proton could not be reached, or a folder could not be read. DA Drive goes on with it shortly, by itself. Nothing in this folder is synced until it is done, so that nothing is sent again or kept twice ({comparing.Compared:N0} compared so far)."
                             : $"Comparing the files here with those already on your Drive, so that what is the same is not sent again or kept twice: {comparing.Compared:N0} compared so far, {comparing.Same:N0} of them the same. Syncing starts when this is done."
-                        : _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message : null,
+                        : _folderProblems.TryGetValue(f.Id, out var problem) ? problem.Message
+                        : !f.Paused && !_engines.ContainsKey(f.Id) && _backend is not null && RecordsWaitOf(f) is { } wait ? wait.Text
+                        : null,
                     declined.GetValueOrDefault(f.Id),
                     NotSyncedIn(f.Id),
                     f.Encrypted,
@@ -1033,8 +1035,21 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
 
+            // The code goes, as every secret does. Change records stay with the folders that stay, as what is synced in
+            // them does: the folders do not sync again until the code is pasted again and the records go on where they
+            // were (a change made on the Drive meanwhile is then held like any other), or the user says to sync without
+            // them. Forgotten, as they were, a change made meanwhile was taken as found when they were joined again.
+            var recordsWereOn = !forgetSetUp && (_folders.RecordsWereOn || _records is not null || _recordsKeptUnusable || RecordsKeptFor(backend));
             ForgetLeftovers(engineRecordsToo: forgetSetUp);
-            ForgetRecords();
+            if (forgetSetUp)
+            {
+                ForgetRecords();
+            }
+            else
+            {
+                KeepRecordsForNextSignIn(backend);
+            }
+
             ForgetCodeKept();
             LetGoOfEncryptedFolders(forget: true);
 
@@ -1053,12 +1068,13 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
 
-            SaveFolders(forgetSetUp ? SyncFolderList.Empty with { NextId = _folders.NextId } : _folders with { SignedOutSinceUtc = DateTime.UtcNow });
+            SaveFolders(forgetSetUp ? SyncFolderList.Empty with { NextId = _folders.NextId } : _folders with { SignedOutSinceUtc = DateTime.UtcNow, RecordsWereOn = recordsWereOn });
 
             lock (_lock)
             {
                 _records = null;
                 ClearRecordsRunState();
+                _recordsKeptUnusable = false;
                 _code = null;
                 _codeProblem = null;
                 _backend = null;
@@ -2180,6 +2196,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (_folderProblems.TryGetValue(folder.Id, out var problem))
         {
             return problem.Missing ? FolderStatus.Missing : FolderStatus.Failed;
+        }
+
+        if (!_engines.ContainsKey(folder.Id) && _backend is not null && RecordsWaitOf(folder) is { } wait)
+        {
+            // Reading the starting point is on the way to syncing; records not running is for the user to answer.
+            return wait.Learning ? FolderStatus.Starting : FolderStatus.Incomplete;
         }
 
         if (!_engines.TryGetValue(folder.Id, out var engine))
@@ -3454,6 +3476,13 @@ public sealed partial class DADriveService : IAsyncDisposable
             if (_restoresLetGo.ContainsKey(folder.Id))
             {
                 // A restored file is still being put in place: started once it has (LetGoOfRestore).
+                return;
+            }
+
+            if (RecordsWaitOf(folder) is not null)
+            {
+                // Its change records' starting point is being read, or records were on and are not now: started once
+                // it no longer waits (StartFoldersWaitingForRecordsAsync), or by the user's word (SyncWithoutRecordsCheckAsync).
                 return;
             }
         }

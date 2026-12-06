@@ -121,8 +121,10 @@ secrets and history: the session and keys, your DA Drive code and the keys of yo
 folders, the client ID Proton sees on uploads (so that another account signed in later is not
 linked to this one), the Drive history and its key, any download for a restore, the detailed
 log, and files set aside as damaged. Your sync folders stay set up, with DA Drive's record of
-what is synced in them and what was held for your answer, and go on when you sign in to the
-same account again; the app says meanwhile that nothing is being synced. Tick "Also take my
+what is synced in them, what was held for your answer and what the
+[change records](#change-records) hold of them, and go on when you sign in to the same account
+again (with change records on, once you have pasted your DA Drive code again); the app says
+meanwhile that nothing is being synced. Tick "Also take my
 sync folders off this computer's list" in the sign-out question to remove those too, as when
 the computer is to be given away. The normal log stays; it names no files and no account. If Proton
 does not answer within ten seconds, DA Drive signs out here all the same and says so: the
@@ -855,8 +857,24 @@ whatever is on the Drive as found.
 
 When records are turned on, joined, or a sync folder is added, DA Drive reads everything in
 that sync folder on the Drive and takes it as found: from then on, changes are checked. Until
-it has read it all, the Account page says so and changes there are not checked. If the Drive
-cannot be read through, DA Drive keeps trying, a little later each time, and says that too.
+it has read a folder through, **that folder is not synced**, in either direction: what the
+Drive showed it meanwhile would otherwise go through unchecked, for as long as the reading
+takes. Each folder starts syncing as soon as it has been read, whatever becomes of the others.
+If the Drive cannot be read through, DA Drive keeps trying, a little later each time, and the
+Account page says so, with **Sync now, unchecked until then**: the folders that wait are then
+synced as with records off, and checked from the moment each has been read. That choice lasts
+until DA Drive is restarted.
+
+**Signing out** forgets the code with every other secret. What the records hold stays, with
+the sync folders that stay set up (locked in the vault, as the folders' own records are), and
+the folders are **not synced again until you paste the code again**: the records then go on
+where they were, and a change made on the Drive while you were signed out is held like any
+other, not passed through. If you no longer want them, **Sync without change records** on the
+Account page turns them off here and syncs the folders. A different code does not take them
+up (they are of record files it does not open): they are forgotten, and the folders wait until
+you turn records on or join them with that code. The same holds when this computer no longer
+has the code for any other reason, or cannot read what it kept of the records. Signing out with
+"Also take my sync folders off this computer's list" ticked forgets the records too.
 
 **What is held, and accepting.** The Account page lists each held change: the item's name,
 the sync folder, and what changed (new, a new or earlier version, renamed or moved, removed,

@@ -138,10 +138,9 @@ public sealed class DADriveCodeTests : IDisposable
         Assert.False(service.GetState().Records!.On);
         Assert.Contains("no longer has the DA Drive code", service.GetState().Records!.Problem, StringComparison.Ordinal);
 
-        // Pasted again and joined, they are on again and the problem is gone.
+        // Pasted again, they are taken up again as they were (no joining afresh): on, and the problem gone.
         await service.EnterCodeAsync(code, Ct);
-        await service.JoinRecordsAsync(Ct);
-        await _harness.WaitUntilAsync(() => service.GetState().Records is { On: true, Problem: null }, "joined again");
+        await _harness.WaitUntilAsync(() => service.GetState().Records is { On: true, Problem: null }, "on again");
 
         await service.SignOutAsync(Ct);
         Assert.NotEqual(true, service.GetState().Code?.Held);

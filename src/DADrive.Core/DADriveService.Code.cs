@@ -50,6 +50,7 @@ public sealed partial class DADriveService
 
             var code = DADriveCode.New();
             KeepCode(code, backend);
+            TakeUpRecordsKeptWithoutCode(backend);
             shown = code.ToString();
         }
         finally
@@ -88,6 +89,7 @@ public sealed partial class DADriveService
             // theirs, and the recovery sheet would pair it with headers it does not open.
             ThrowIfNotTheCodeOfFoldersHere(code);
             KeepCode(code, backend);
+            TakeUpRecordsKeptWithoutCode(backend);
 
         }
         finally
@@ -98,7 +100,8 @@ public sealed partial class DADriveService
         OnChanged();
 
         // An encrypted folder that was not synced for want of the code (or of its key, which the code gets back) is
-        // now: started by itself, not while whoever pasted the code waits.
+        // now: started by itself, not while whoever pasted the code waits. So is a folder that waited for change records
+        // kept from before (a sign-out), taken up again with the code.
         _ = Task.Run(StartEncryptedFoldersWaitingAsync);
     }
 
@@ -125,6 +128,8 @@ public sealed partial class DADriveService
             {
                 await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
             }
+
+            await StartWaitingFoldersAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {

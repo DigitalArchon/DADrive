@@ -50,6 +50,18 @@ public sealed partial class AccountViewModel
     [ObservableProperty]
     public partial bool RecordsNeedCode { get; set; }
 
+    /// <summary>Why sync folders wait for the change records, or empty (<see cref="RecordsInfo.Waiting"/>).</summary>
+    [ObservableProperty]
+    public partial string RecordsWaiting { get; set; } = string.Empty;
+
+    /// <summary>What the button that syncs them all the same says.</summary>
+    [ObservableProperty]
+    public partial string SyncWithoutRecordsText { get; set; } = string.Empty;
+
+    /// <summary>The user is asked to confirm syncing without the records' check.</summary>
+    [ObservableProperty]
+    public partial bool IsConfirmingSyncWithoutRecords { get; set; }
+
     private void UpdateRecords(RecordsInfo? records, CodeInfo? code)
     {
         RecordsAvailable = records?.Available == true;
@@ -58,6 +70,13 @@ public sealed partial class AccountViewModel
         RecordsOn = records?.On == true;
         RecordsProblem = records?.Problem ?? string.Empty;
         RecordsStatus = DescribeRecords(records);
+        RecordsWaiting = records?.Waiting ?? string.Empty;
+        SyncWithoutRecordsText = records?.WaitingForJoin == true ? "Sync without change records…" : "Sync now, unchecked until then…";
+        if (RecordsWaiting.Length == 0)
+        {
+            IsConfirmingSyncWithoutRecords = false;
+        }
+
         if (!RecordsOn)
         {
             IsConfirmingRecordsOff = false;
@@ -100,7 +119,7 @@ public sealed partial class AccountViewModel
 
         if (records.Busy)
         {
-            return records.Progress ?? "Reading what is in your sync folders on the Drive. Until that is done, changes there are not checked.";
+            return records.Progress ?? "Reading what is in your sync folders on the Drive.";
         }
 
         var others = records.OtherComputers switch
@@ -111,6 +130,26 @@ public sealed partial class AccountViewModel
         };
 
         return $"On. This computer is {records.ComputerName}. {others}";
+    }
+
+    /// <summary>What is asked before syncing without the records' check.</summary>
+    public string SyncWithoutRecordsQuestion => SyncWithoutRecordsText.StartsWith("Sync without", StringComparison.Ordinal)
+        ? "Sync without change records? They are then off on this computer: a change on the Drive that none of your computers made, while you were signed out or from now on, goes through here unseen. You can turn them on or join them again later."
+        : "Sync now? Until these folders have been read on the Drive, a change there that none of your computers made goes through here unseen, as it would with change records off.";
+
+    partial void OnSyncWithoutRecordsTextChanged(string value) => OnPropertyChanged(nameof(SyncWithoutRecordsQuestion));
+
+    [RelayCommand]
+    private void AskSyncWithoutRecords() => IsConfirmingSyncWithoutRecords = true;
+
+    [RelayCommand]
+    private void CancelSyncWithoutRecords() => IsConfirmingSyncWithoutRecords = false;
+
+    [RelayCommand]
+    private async Task SyncWithoutRecordsAsync()
+    {
+        IsConfirmingSyncWithoutRecords = false;
+        await TryAsync(() => Service.CallAsync(Methods.SyncWithoutRecordsCheck));
     }
 
     [RelayCommand]

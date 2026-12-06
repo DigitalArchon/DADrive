@@ -29,6 +29,12 @@ public sealed partial class DADriveService
     private const string RecordsStateItem = "records-state";
     private const string RecordsAccountItem = "records-account";
 
+    /// <summary>
+    /// The check of the code the records kept over a sign-out are locked with (<see cref="DADriveCode.Check"/>, which says
+    /// nothing of the code): taken up again only with that code.
+    /// </summary>
+    private const string RecordsCodeCheckItem = "records-code-check";
+
     private static readonly TimeSpan RecordsTransferLimit = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan RecordsSaveLimit = TimeSpan.FromSeconds(10);
 
@@ -62,8 +68,26 @@ public sealed partial class DADriveService
     /// <summary>The change records in use; null while they are off. Every layer looks it up at each use.</summary>
     private ChangeRecords? _records;
 
-    /// <summary>Sync folders whose starting point is being read: their engines are not held to the records until it is.</summary>
+    /// <summary>
+    /// Sync folders whose starting point is being read: they are not synced until it is (what the Drive showed meanwhile
+    /// would be taken as found, unchecked), unless the user said to (<see cref="_recordsUnchecked"/>).
+    /// </summary>
     private readonly HashSet<int> _recordsLearning = [];
+
+    /// <summary>Sync folders of <see cref="_recordsLearning"/> the user said to sync all the same, unchecked until their starting point is read.</summary>
+    private readonly HashSet<int> _recordsUnchecked = [];
+
+    /// <summary>
+    /// Change records are kept here for this account but cannot be used (their code is not here, or they cannot be
+    /// read): the sync folders wait, as after a sign-out with records on (<see cref="SyncFolderList.RecordsWereOn"/>).
+    /// </summary>
+    private bool _recordsKeptUnusable;
+
+    /// <summary>Said on a sync folder that waits until change records are joined again.</summary>
+    internal const string RecordsMissingText = "Change records were on for this folder, and are not running on this computer now, so it is not synced: what the server changed meanwhile would go unchecked. Join the records again on the Account page, or choose to sync without them there.";
+
+    /// <summary>Said on a sync folder that waits for its starting point to be read.</summary>
+    internal const string RecordsLearningText = "Reading this folder on the Drive for the change records first; it is synced once that is done, so that nothing changed on the Drive meanwhile goes unchecked.";
 
     private readonly SemaphoreSlim _recordsTransfer = new(1, 1);
     private readonly Dictionary<string, string> _recordsProblems = new(StringComparer.Ordinal);
@@ -162,6 +186,9 @@ public sealed partial class DADriveService
         records.ReleaseWanted -= OnRecordsReleaseWanted;
         ForgetRecords();
         OnChanged();
+
+        // Nothing waits for them any more: folders whose starting point was still being read are synced.
+        _ = Task.Run(StartFoldersWaitingForRecordsAsync);
 
         // What was held only by the records goes on to the engines as it is: kept here, the records being gone, and
         // passed on go by go until the Drive has answered for each. In one go, what the go did not reach (a long list,
@@ -303,6 +330,7 @@ public sealed partial class DADriveService
     private void ClearRecordsRunState()
     {
         _recordsLearning.Clear();
+        _recordsUnchecked.Clear();
         _recordsProblems.Clear();
         _recordsAltered.Clear();
         _recordsReplayed.Clear();
@@ -413,16 +441,34 @@ public sealed partial class DADriveService
             _vault!.Write(RecordsComputerItem, computer.ToByteArray(bigEndian: true));
             _vault.WriteString(RecordsAccountItem, backend.AccountId);
 
-            // What this computer does is recorded from now; what is on the Drive now is read as found, and only then
-            // are the engines held to the records.
+            // What this computer does is recorded from now; what is on the Drive now is read as found, and the folders
+            // are not synced until it is: what the Drive showed them meanwhile would be taken as found too, unchecked,
+            // for as long as the reading takes (a large tree, a folder that cannot be read: for good).
             lock (_lock)
             {
                 _records = records;
                 _recordsProblems.Clear();
+                _recordsKeptUnusable = false;
                 foreach (var folder in _folders.Folders)
                 {
                     _recordsLearning.Add(folder.Id);
                 }
+            }
+
+            if (_folders.RecordsWereOn)
+            {
+                SaveFolders(_folders with { RecordsWereOn = false });
+            }
+
+            List<int> running;
+            lock (_lock)
+            {
+                running = [.. _folders.Folders.Where(f => _engines.ContainsKey(f.Id)).Select(f => f.Id)];
+            }
+
+            foreach (var folderId in running)
+            {
+                await StopEngineAsync(folderId).ConfigureAwait(false);
             }
 
             records.Changed += OnRecordsChanged;
@@ -439,13 +485,16 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
-    /// Reads every item in the given sync folders on the Drive and takes it as found, then holds the folders' engines to
-    /// the records. Runs in the background; until it is done the engines take what they see as found too.
+    /// Reads every item in the given sync folders on the Drive and takes it as found, then syncs each folder, held to the
+    /// records, as soon as its own reading is done. Runs in the background. A folder that cannot be read keeps none of
+    /// the others waiting: it alone is tried again, later each time, and waits meanwhile (unless the user said to sync
+    /// it unchecked).
     /// </summary>
     private async Task ReadStartingPointAsync(ChangeRecords records, IDriveBackend backend, IReadOnlyList<SyncFolder> folders, bool turningOn, int attempt = 0)
     {
         var count = 0;
-        var withoutKey = false;
+        var read = 0;
+        var failed = new List<SyncFolder>();
         try
         {
             await backend.WaitUntilReadyAsync(_stopping.Token).ConfigureAwait(false);
@@ -454,80 +503,67 @@ public sealed partial class DADriveService
             {
                 // An encrypted folder is read as its engine reads it: in plain, without its header, and with what
                 // DA Drive did not make there left out (it comes up held, and is no part of the starting point).
-                // One whose key is not here is not synced at all, and is left for later: it does not keep the folders
-                // after it from their starting point.
+                // One whose key is not here is not synced at all, and is left for later.
                 if (folder.Encrypted && KeptKeyOf(folder) is null)
                 {
                     _logger.LogWarning("Encrypted sync folder {FolderId} has no key here; it is left out of the change records' starting point for now", folder.Id);
-                    withoutKey = true;
+                    failed.Add(folder);
 
                     continue;
                 }
 
-                var client = folder.Encrypted
-                    ? new EncryptedFileSystemClient(drive, new OneEncryptedFolder(KeptKeyOf(folder)!), null)
-                    : drive;
-                var pending = new Stack<string>([folder.RemoteFolderId]);
-                while (pending.TryPop(out var current))
+                try
                 {
-                    _stopping.Token.ThrowIfCancellationRequested();
-                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
-                    limit.CancelAfter(RecordsTransferLimit);
-                    await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(current), limit.Token).ConfigureAwait(false))
-                    {
-                        if (child.Id is not { Length: > 0 } id || child.IsHeld || id == records.RecordsFolderId)
-                        {
-                            continue;
-                        }
+                    count += await ReadStartingPointOfAsync(records, drive, folder, count).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+                {
+                    _logger.LogWarning("The starting point of sync folder {FolderId} could not be read for the change records: {ExceptionType}", folder.Id, ex.GetType().Name);
+                    failed.Add(folder);
 
-                        var isFolder = child.Attributes.HasFlag(FileAttributes.Directory);
-                        // As in the folder it was listed in, which is where the engine has it, whatever parent the Drive names for it.
-                        records.AddStarting(id, current, child.Name, isFolder, child.RevisionId);
-                        if (isFolder)
-                        {
-                            pending.Push(id);
-                        }
-
-                        if (++count % 500 == 0)
-                        {
-                            lock (_lock)
-                            {
-                                _recordsProgress = $"Reading the sync folders on the Drive: {count:N0} items so far";
-                            }
-
-                            OnChanged();
-                        }
-                    }
+                    continue;
                 }
 
                 records.MarkStarted(folder.RemoteFolderId);
+                read++;
                 lock (_lock)
                 {
                     _recordsLearning.Remove(folder.Id);
+                    _recordsUnchecked.Remove(folder.Id);
                 }
-            }
 
-            if (withoutKey)
-            {
-                // Read when its key is here again: tried again like a folder that could not be read.
-                throw new IOException("An encrypted folder's key is not here");
+                _ = Task.Run(StartFoldersWaitingForRecordsAsync);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
         {
+            // The backend never became ready: every folder not read yet is tried again.
             _logger.LogWarning("The starting point of the change records could not be read: {ExceptionType}", ex.GetType().Name);
+            lock (_lock)
+            {
+                failed = [.. folders.Where(f => _recordsLearning.Contains(f.Id))];
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (failed.Count > 0)
+        {
             lock (_lock)
             {
                 _recordsProgress = null;
                 if (_records == records)
                 {
-                    _recordsProblems["starting"] = "Not all of the sync folders could be read on the Drive, so changes in them are not checked against the change records yet. DA Drive keeps trying.";
+                    _recordsProblems["starting"] = "Not all of the sync folders could be read on the Drive for the change records. DA Drive keeps trying; until then those folders are not synced, unless you choose to sync them unchecked.";
                 }
             }
 
             OnChanged();
 
-            // Tried again, later each time: until a folder has been read through, its engine is not held to the records.
+            // Tried again, later each time: until a folder has been read through, it is not synced (or, by the user's
+            // word, not held to the records).
             var delay = TimeSpan.FromTicks(Math.Min(RecordsStartingRetryDelay.Ticks << Math.Min(attempt, 5), TimeSpan.FromMinutes(15).Ticks));
             _ = Task.Run(async () =>
             {
@@ -554,11 +590,10 @@ public sealed partial class DADriveService
                 }
             });
 
-            return;
-        }
-        catch (OperationCanceledException)
-        {
-            return;
+            if (read == 0)
+            {
+                return;
+            }
         }
 
         lock (_lock)
@@ -568,10 +603,16 @@ public sealed partial class DADriveService
                 return;
             }
 
-            _recordsProgress = null;
+            if (failed.Count == 0)
+            {
+                _recordsProgress = null;
+            }
         }
 
-        ClearRecordsProblem("starting");
+        if (failed.Count == 0)
+        {
+            ClearRecordsProblem("starting");
+        }
 
         _logger.LogInformation("Change records: the starting point read ({Count} items)", count);
         OnRecordsChanged(records, EventArgs.Empty);
@@ -581,6 +622,164 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+    }
+
+    /// <summary>Reads one sync folder's starting point; how many items it held.</summary>
+    private async Task<int> ReadStartingPointOfAsync(ChangeRecords records, IFileSystemClient<string> drive, SyncFolder folder, int countBefore)
+    {
+        var count = 0;
+        var client = folder.Encrypted
+            ? new EncryptedFileSystemClient(drive, new OneEncryptedFolder(KeptKeyOf(folder)!), null)
+            : drive;
+        var pending = new Stack<string>([folder.RemoteFolderId]);
+        while (pending.TryPop(out var current))
+        {
+            _stopping.Token.ThrowIfCancellationRequested();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            limit.CancelAfter(RecordsTransferLimit);
+            await foreach (var child in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(current), limit.Token).ConfigureAwait(false))
+            {
+                if (child.Id is not { Length: > 0 } id || child.IsHeld || id == records.RecordsFolderId)
+                {
+                    continue;
+                }
+
+                var isFolder = child.Attributes.HasFlag(FileAttributes.Directory);
+                // As in the folder it was listed in, which is where the engine has it, whatever parent the Drive names for it.
+                records.AddStarting(id, current, child.Name, isFolder, child.RevisionId);
+                if (isFolder)
+                {
+                    pending.Push(id);
+                }
+
+                if ((countBefore + ++count) % 500 == 0)
+                {
+                    lock (_lock)
+                    {
+                        _recordsProgress = $"Reading the sync folders on the Drive: {countBefore + count:N0} items so far";
+                    }
+
+                    OnChanged();
+                }
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Why a sync folder is not synced for the change records' sake, or null: its starting point is being read, or
+    /// records were on before and are not now. Called under the lock.
+    /// </summary>
+    private (string Text, bool Learning)? RecordsWaitOf(SyncFolder folder)
+    {
+        if (_records is null)
+        {
+            return _folders.RecordsWereOn || _recordsKeptUnusable ? (RecordsMissingText, false) : null;
+        }
+
+        return _recordsLearning.Contains(folder.Id) && !_recordsUnchecked.Contains(folder.Id) ? (RecordsLearningText, true) : null;
+    }
+
+    /// <summary>
+    /// The user's word: the sync folders that wait for the change records are synced all the same. Those whose starting
+    /// point is still being read are synced unchecked until it is (then held to the records, as the others). Where records
+    /// were on before and are not now, they are off from here on, as if turned off: the folders sync without them.
+    /// </summary>
+    public async Task SyncWithoutRecordsCheckAsync(CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_records is null)
+            {
+                if (_folders.RecordsWereOn)
+                {
+                    SaveFolders(_folders with { RecordsWereOn = false });
+                }
+
+                if (_recordsKeptUnusable)
+                {
+                    ForgetRecords();
+                    lock (_lock)
+                    {
+                        _recordsKeptUnusable = false;
+                        _recordsProblems.Remove("kept");
+                    }
+                }
+
+                _logger.LogWarning("The user chose to sync without the change records that were on before");
+            }
+            else
+            {
+                lock (_lock)
+                {
+                    _recordsUnchecked.UnionWith(_recordsLearning);
+                }
+
+                _logger.LogWarning("The user chose to sync the folders whose starting point is being read, unchecked until it is");
+            }
+
+            await StartWaitingFoldersAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>Starts every sync folder that should be syncing and is not, now that it no longer waits for the records.</summary>
+    private async Task StartFoldersWaitingForRecordsAsync()
+    {
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            await StartWaitingFoldersAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("A sync folder could not be started once it no longer waited for the change records: {ExceptionType}", ex.GetType().Name);
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>Starts the folders that do not wait for the records and are not running. Called holding <see cref="_changes"/>.</summary>
+    private async Task StartWaitingFoldersAsync()
+    {
+        if (_backend is null || !_backendReady)
+        {
+            return;
+        }
+
+        List<SyncFolder> waiting;
+        lock (_lock)
+        {
+            waiting = [.. _folders.Folders.Where(f => !f.Paused && !_engines.ContainsKey(f.Id) && RecordsWaitOf(f) is null)];
+        }
+
+        foreach (var folder in waiting)
+        {
+            await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+        }
     }
 
     /// <summary>At start, with an account signed in: change records kept from before are taken up again.</summary>
@@ -609,8 +808,34 @@ public sealed partial class DADriveService
 
             if (_code is not { } code)
             {
-                // Kept on, but the code they are locked with is not here (it could not be read, or is gone).
-                SetRecordsProblem("kept", "Change records were on, but this computer no longer has the DA Drive code they are locked with, so nothing is checked against them. Paste the code again (Account, DA Drive code), then join.");
+                // Kept on, but the code they are locked with is not here (forgotten at sign-out, or gone): the folders
+                // wait until it is pasted again (EnterCodeAsync takes them up then).
+                lock (_lock)
+                {
+                    _recordsKeptUnusable = true;
+                }
+
+                SetRecordsProblem("kept", "Change records were on, and this computer no longer has the DA Drive code they are locked with (signing out forgets it), so nothing can be checked against them. Paste the code (Account, DA Drive code) to go on with them, or sync without them.");
+
+                return;
+            }
+
+            if (_vault.ReadString(RecordsCodeCheckItem) is { } check && check != code.Check)
+            {
+                // Kept under another code than the one pasted: what they say is of record files this code does not
+                // open. Forgotten; the folders wait until records are turned on or joined with this code.
+                _logger.LogWarning("The change records kept here are of another DA Drive code than the one pasted; they are forgotten");
+                ForgetRecords();
+                lock (_lock)
+                {
+                    _recordsKeptUnusable = false;
+                    _recordsProblems.Remove("kept");
+                }
+
+                if (!_folders.RecordsWereOn)
+                {
+                    SaveFolders(_folders with { RecordsWereOn = true });
+                }
 
                 return;
             }
@@ -626,10 +851,18 @@ public sealed partial class DADriveService
             lock (_lock)
             {
                 _records = records;
+                _recordsKeptUnusable = false;
+                _recordsProblems.Remove("kept");
                 foreach (var folder in unstarted)
                 {
                     _recordsLearning.Add(folder.Id);
                 }
+            }
+
+            _vault.Delete(RecordsCodeCheckItem);
+            if (_folders.RecordsWereOn)
+            {
+                SaveFolders(_folders with { RecordsWereOn = false });
             }
 
             records.Changed += OnRecordsChanged;
@@ -665,7 +898,79 @@ public sealed partial class DADriveService
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or Secrets.VaultItemUnreadableException)
         {
             _logger.LogWarning("The change records kept here could not be read: {ExceptionType}", ex.GetType().Name);
-            SetRecordsProblem("kept", "The change records kept on this computer could not be read, so nothing is checked against them. Join them again.");
+            lock (_lock)
+            {
+                _recordsKeptUnusable = true;
+            }
+
+            SetRecordsProblem("kept", "The change records kept on this computer could not be read, so nothing can be checked against them. Join them again, or sync without them.");
+        }
+    }
+
+    /// <summary>
+    /// Signing out with the sync folders kept: the change records are saved and let go of, with the check of their code,
+    /// and taken up again when the code is pasted after the next sign-in to this account (<see cref="TakeUpRecords"/>).
+    /// Called holding <see cref="_changes"/>.
+    /// </summary>
+    private void KeepRecordsForNextSignIn(IDriveBackend backend)
+    {
+        if (_records is { } records)
+        {
+            SaveRecords();
+            records.Changed -= OnRecordsChanged;
+            records.HeldChanged -= OnRecordsHeldChanged;
+            records.ReleaseWanted -= OnRecordsReleaseWanted;
+        }
+
+        try
+        {
+            if (_code is { } code && RecordsKeptFor(backend))
+            {
+                _vault?.WriteString(RecordsCodeCheckItem, code.Check);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Taken up again with whatever code is pasted, as before this was kept: the record files on the Drive say
+            // whether it opens them.
+            _logger.LogWarning("The check of the change records' code could not be kept ({ExceptionType})", ex.GetType().Name);
+        }
+
+        lock (_lock)
+        {
+            _records = null;
+            ClearRecordsRunState();
+        }
+    }
+
+    /// <summary>Whether change records are kept in the vault for this account (on, or set up and not usable now).</summary>
+    private bool RecordsKeptFor(IDriveBackend backend)
+    {
+        try
+        {
+            return _vault is not null && _vault.Read(RecordsComputerItem) is { Length: 16 } && _vault.ReadString(RecordsAccountItem) == backend.AccountId;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Secrets.VaultItemUnreadableException)
+        {
+            // Kept, as far as can be told: the folders wait rather than go on unchecked.
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The code is here now: change records kept without it (over a sign-out) are taken up again, as they were. Called
+    /// holding <see cref="_changes"/>.
+    /// </summary>
+    private void TakeUpRecordsKeptWithoutCode(IDriveBackend backend)
+    {
+        if (_records is null && _recordsKeptUnusable && backend.Kind == "proton")
+        {
+            lock (_lock)
+            {
+                _recordsProblems.Remove("kept");
+            }
+
+            TakeUpRecords(backend);
         }
     }
 
@@ -1670,9 +1975,21 @@ public sealed partial class DADriveService
         var records = _records;
         var folders = _folders.Folders.ToDictionary(f => f.Id, f => f.LocalPath);
         var problem = RecordsProblemOrder.Select(kind => _recordsProblems.GetValueOrDefault(kind)).FirstOrDefault(text => text is not null);
+        var waiting = _folders.Folders.Where(f => !f.Paused).Select(f => RecordsWaitOf(f)).Where(w => w is not null).ToList();
         if (records is null)
         {
-            return new RecordsInfo(RecordsAvailable, false, false, null, [], problem, null, [], 0);
+            return new RecordsInfo(
+                RecordsAvailable,
+                false,
+                false,
+                null,
+                [],
+                problem,
+                null,
+                [],
+                0,
+                waiting.Count > 0 ? "Change records were on before, and are not running on this computer now, so the sync folders are not synced: what the server changed meanwhile would go unchecked. Join the records again (paste your DA Drive code above first, if it asks for it), or sync without them." : null,
+                waiting.Count > 0);
         }
 
         var shownBefore = DateTime.UtcNow - HeldChangeGrace;
@@ -1687,7 +2004,13 @@ public sealed partial class DADriveService
             problem,
             _recordsProgress,
             [.. held.Take(ServiceState.ListedAtMost).Select(h => new HeldChangeInfo(h.Id, h.FolderId, folders[h.FolderId], h.Name, Describe(h.Kind), h.SinceUtc, h.Token))],
-            held.Count);
+            held.Count,
+            waiting.Count switch
+            {
+                0 => null,
+                1 => "One sync folder is not synced until it has been read on the Drive for the change records, so that nothing changed there meanwhile goes unchecked. You can sync it now, unchecked until then.",
+                _ => $"{waiting.Count} sync folders are not synced until they have been read on the Drive for the change records, so that nothing changed there meanwhile goes unchecked. You can sync them now, unchecked until then.",
+            });
 
         static string Describe(HeldChangeKind kind) => kind switch
         {

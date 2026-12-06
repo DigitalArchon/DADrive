@@ -238,6 +238,12 @@ public sealed record CodeInfo(bool Available, bool Held, string? Check, string? 
 /// <param name="Problem">What is wrong, in words for the user, or null.</param>
 /// <param name="Progress">How far reading the starting point has got, in words, or null.</param>
 /// <param name="HeldChanges">The first of the held changes shown (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="HeldChangeCount"/> says how many.</param>
+/// <param name="Waiting">
+/// Why sync folders are not synced for the records' sake, in words for the user, or null: their starting point is still
+/// being read, or records were on before and are not now. <see cref="Methods.SyncWithoutRecordsCheck"/> syncs them all
+/// the same.
+/// </param>
+/// <param name="WaitingForJoin">The folders wait because records were on before and are not now (not for a starting point).</param>
 public sealed record RecordsInfo(
     bool Available,
     bool On,
@@ -247,7 +253,9 @@ public sealed record RecordsInfo(
     string? Problem,
     string? Progress,
     IReadOnlyList<HeldChangeInfo> HeldChanges,
-    int HeldChangeCount);
+    int HeldChangeCount,
+    string? Waiting = null,
+    bool WaitingForJoin = false);
 
 /// <param name="LastReadUtc">When its records were last read here.</param>
 public sealed record RecordsComputerInfo(string Name, DateTime LastReadUtc);
@@ -470,6 +478,13 @@ public static class Methods
     /// <summary>Accepts the held changes that were shown, each as it was shown (<see cref="HeldChangesRequest"/>).</summary>
     public const string AcceptHeldChanges = "acceptHeldChanges";
     public const string ReadRecordsNow = "readRecordsNow";
+
+    /// <summary>
+    /// Syncs the folders that wait for the change records (<see cref="RecordsInfo.Waiting"/>) all the same: those whose
+    /// starting point is being read, unchecked until it is; or, where records were on before and are not now, without
+    /// them (they are then off here, as if turned off).
+    /// </summary>
+    public const string SyncWithoutRecordsCheck = "syncWithoutRecordsCheck";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";

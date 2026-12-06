@@ -167,6 +167,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.AcceptHeldChangesAsync([.. Params<HeldChangesRequest>().Changes.Select(c => (c.Id, c.Token))], ct);
                 return null;
 
+            case Methods.SyncWithoutRecordsCheck:
+                await service.SyncWithoutRecordsCheckAsync(ct);
+                return null;
+
             case Methods.ReadRecordsNow:
                 service.ReadRecordsNow();
                 return null;
