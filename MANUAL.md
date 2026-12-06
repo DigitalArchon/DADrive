@@ -357,6 +357,34 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
   is). A file whose size is not known to DA Drive (one with no signed details) can otherwise
   be as large as the server likes.
 
+**Sharing.** With one item of your own selected, **Share…** opens its share box. Items in an
+[encrypted folder](#encrypted-folders) are not shared: whoever you share them with would get
+names and content they cannot read, as Proton has them (share a copy from outside it).
+
+- **A link** lets anyone who has it see and download the item, read only, without a Proton
+  account. Choose how long it works (never, a day, a week or 30 days) and, if you like, a
+  password of your own that is asked for besides the link; then **Make a link**, and **Copy**.
+  What opens the item is the part of the link after `#`, which Proton never sees: the
+  item's key is locked with it, and Proton is given only what lets it check a visitor knows
+  it. Change the expiry or the password later with **Change** (the link stays the same), or
+  **Remove the link**. The link's password is also kept on your Drive, locked to your own
+  key, so that the link can be shown again here or in Proton's apps.
+- **People:** type someone's Proton address, choose **Can view** or **Can edit**, and
+  **Share**. They are invited, and see the item under **Shared with me** in Proton's apps or
+  in DA Drive once they accept. The item's key goes to the key Proton gives for their
+  address, signed by you. DA Drive cannot check that key is theirs: Proton's own apps check
+  it against Proton's key transparency, which DA Drive does not have yet, so a server that
+  wanted to could give its own. The item's name is not sent along for Proton's invitation
+  email (Proton would see it in plain): the email says only that you share something.
+  **Remove** takes someone off, or withdraws an invitation not accepted yet.
+- **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
+- **Shared with me**, at the top of the Drive page, shows invitations from others, to
+  **Accept** or **Decline**: one whose signature is not that of the address it says it is
+  from (by the keys Proton has for it) says so. Below them is what others share with you:
+  open folders and download files and folders as anywhere on the Drive page (each file is
+  checked as any download is). Nothing there is synced, and nothing can be changed from DA
+  Drive; **Remove from Shared with me…** takes an item away from your list.
+
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose
 **Versions…** to see them, the newest first, with the time and size Proton gives for each.
@@ -1408,8 +1436,9 @@ metadata, and guards for what already passed. Still to do:
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
   are, so a later swap by the server is held again.
-- **Other people's keys,** before any sharing is built: pinned the first time they are seen,
-  with a change treated as a warning.
+- **Other people's keys,** now that sharing is built: pinned the first time they are seen,
+  with a change treated as a warning (today the key Proton gives is used as it is; see
+  Sharing).
 
 **Before running a current build against an older account:** items signed by keys that can
 no longer be checked will be held until accepting is built, and so would items from Proton
@@ -1418,8 +1447,9 @@ Drive's early days that were never signed (names before 2021, folder hash keys b
 account shows none, and neither did either of the accounts DA Drive was tested on, once DA
 Drive accepted folders signed the way Proton's older apps signed them.
 
-Other things not built yet: thumbnails, sharing, marks and menus in file managers other than
-Nemo, Dolphin and Files, a drive with files on demand (these three are planned in
+Other things not built yet: thumbnails, editing what others share with you (it is read
+only here), marks and menus in file managers other than Nemo, Dolphin and Files, a drive
+with files on demand (these three are planned in
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
 
