@@ -233,12 +233,51 @@ public sealed partial class DADriveService
         OnChanged();
     }
 
+    /// <summary>
+    /// The record's writes, one after another in the order they were made. One let go of (past its limit, or at a stop)
+    /// still lands before the next, and a stop waits for the last (within the same limit): a write of a run that was
+    /// stopped landed after the next run had read the record, which then held a hold nothing would let go of (seen on a
+    /// busy test machine, 2026-12-06).
+    /// </summary>
+    private Task _protonChangeWrites = Task.CompletedTask;
+
+    private readonly Lock _protonChangeWritesLock = new();
+
+    private Task WriteProtonChangeRecord(Action write)
+    {
+        lock (_protonChangeWritesLock)
+        {
+            _protonChangeWrites = _protonChangeWrites.ContinueWith(_ => write(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+
+            return _protonChangeWrites;
+        }
+    }
+
+    /// <summary>At a stop: waits for the record's last write, within its limit.</summary>
+    private async Task ProtonChangeWrittenAsync()
+    {
+        Task last;
+        lock (_protonChangeWritesLock)
+        {
+            last = _protonChangeWrites;
+        }
+
+        try
+        {
+            await last.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            // Said when it was made; one still stuck is let go of.
+        }
+    }
+
     /// <summary>Removes the hold's record, within a limit as <see cref="SaveProtonChangeAsync"/> writes it.</summary>
     private async Task RemoveProtonChangeAsync()
     {
         try
         {
-            await Task.Run(() => File.Delete(ProtonChangeFile), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10), _stopping.Token).ConfigureAwait(false);
+            await WriteProtonChangeRecord(() => File.Delete(ProtonChangeFile)).WaitAsync(TimeSpan.FromSeconds(10), _stopping.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
         {
@@ -252,7 +291,7 @@ public sealed partial class DADriveService
     {
         try
         {
-            await Task.Run(() => JsonFile.Write(ProtonChangeFile, record), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10), _stopping.Token).ConfigureAwait(false);
+            await WriteProtonChangeRecord(() => JsonFile.Write(ProtonChangeFile, record)).WaitAsync(TimeSpan.FromSeconds(10), _stopping.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
         {

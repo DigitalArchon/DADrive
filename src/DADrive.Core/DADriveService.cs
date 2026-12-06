@@ -743,6 +743,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         await StopEnginesAsync().ConfigureAwait(false);
 
+        // A change of Proton's being written down lands now, not in the next run.
+        await ProtonChangeWrittenAsync().ConfigureAwait(false);
+
         // What was recorded since the last save is kept (within a limit); it goes to the Drive at the next start.
         SaveRecords();
 
