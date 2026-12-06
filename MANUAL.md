@@ -347,8 +347,8 @@ how many, is Proton's to decide and depends on your plan). Select a file and cho
 - **Download…** asks where to save that version and under what name. The name offered is the
   file's with the version's time in it (`Budget (2026-11-28 09.30.15).ods`), so that it can
   stand beside the file; as with any download, nothing that is there is written over. It is
-  checked as any download is: every block against what your account signed when the version
-  was made.
+  checked as any download is: every block, and the whole of it, against what was signed when
+  the version was made.
 - **Restore** makes an earlier version the file's newest again, after asking. DA Drive
   downloads the old version and puts it on your Drive as a *new* version: the ones in between
   stay, so a restore can itself be undone, and the file changes in every sync folder that
@@ -885,8 +885,11 @@ can be taken as it is with **I put it back** (see [Versions of a file](#the-driv
 
 **Downloads are checked whole.** A file whose block list is unsigned, signed by a key that is
 not trusted, or does not match the blocks that arrived is refused, and nothing of it is left
-in your sync folder. The sync engine also compares the whole file's SHA-1 with the one in its
-signed details.
+in your sync folder. So is one that is not as its signed details say: each block as long as
+its uploader made it, and the whole file as long, and with the same SHA-1. (The block list's
+signature covers a picture's thumbnails and then its blocks, in one run, so without this a
+server could list a thumbnail as the first block and have it put in front of the file.) This
+holds for every download: sync, the Drive page, and an earlier version.
 
 **The network is fixed.** Every request goes over HTTPS to `proton.me` or a subdomain of it,
 whatever address the server hands out for file blocks. Anything else is refused before it is
@@ -1556,10 +1559,17 @@ in numbers. It names no files, no folders and not your account.
   21. saying, for the items of one folder, which are synced, for the marks a file manager
       shows (read from the engine's own records; nothing the engine does is changed);
   22. saying, for a move or a rename, where the item was, for the history;
-  and three to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
+  23. and 24. taking a file the change feed tells of, or an upload the Drive took and the
+      engine never recorded, for the same file on the other side when the two are the same;
+  25. recording what was done also when a pause comes at that moment;
+  26. taking a file put in place of another (a new file ID at the same place) for a change of
+      content, even with the same size and time;
+  and five to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full; refusing a downloaded block larger than any block can be, before it
-  fills the memory. One to its cryptography library binds the signature details (their
-  times) its native code already gives.
+  fills the memory; handing over an item's keys for sharing it; checking a download against
+  its signed details (each block's length, the whole length and SHA-1). One to its
+  cryptography library binds the signature details (their times) its native code already
+  gives.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
   the trusted-key provider and the network rule; and the file managers' parts: Nemo's

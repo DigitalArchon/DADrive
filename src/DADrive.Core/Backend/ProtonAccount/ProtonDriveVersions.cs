@@ -32,10 +32,12 @@ internal interface IDriveVersions
 /// other change this computer makes.
 /// </para>
 /// <para>
-/// Not compared with the SHA-1 in the version's signed details, as the current version is (third review, H15): those
+/// Its content is compared with the version's own signed details as it is read (patch sdk-0005): each block's length,
+/// and the whole length and SHA-1. That does not show it to be the version asked for (third review, H15): those
 /// details come in the same answer as the version's blocks, so a server that hands out another version for this one
-/// hands out that version's details with it, and they agree. (The current version's SHA-1 is read with the file, in
-/// another answer than its blocks, which is why the comparison catches a mismatch there.)
+/// hands out that version's details with it, and they agree. It shows the content to be the one its uploader made,
+/// which the manifest alone did not: a thumbnail listed as the first block passed it (sync-failure review of
+/// 6 December, item 106).
 /// </para>
 /// </remarks>
 internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDriveVersions

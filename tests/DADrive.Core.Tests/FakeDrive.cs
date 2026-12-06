@@ -619,6 +619,13 @@ internal sealed class FakeDrive
     /// <summary>As a server can: every page of the trash's listing is answered with the first, whatever page is asked for.</summary>
     public bool TrashNeverPages { get; set; }
 
+    /// <summary>
+    /// As a hostile server can: a version's thumbnails listed as its first blocks, and no thumbnails. The manifest the
+    /// uploader signed (the thumbnails' digests, then the blocks') is the same run of bytes either way (sync-failure
+    /// review of 6 December, item 106).
+    /// </summary>
+    public bool ThumbnailsAsBlocks { get; set; }
+
     /// <summary>As a server can: items listed as being in the trash that are not (they are there, in use).</summary>
     public HashSet<string> SaidTrashed { get; } = [];
 
@@ -1026,7 +1033,15 @@ internal sealed class FakeDrive
 
         var from = int.Parse(query.GetValueOrDefault("FromBlockIndex", "1"), CultureInfo.InvariantCulture);
         var size = int.Parse(query.GetValueOrDefault("PageSize", BlockPageLimit.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
-        var blocks = revision.Blocks.Values.Where(b => b.Index >= from).OrderBy(b => b.Index).Take(size);
+        var thumbnails = revision.Thumbnails.Values.OrderBy(t => t.Type).ToList();
+        var listed = ThumbnailsAsBlocks
+            ? [.. thumbnails.Select((t, i) => (Index: i + 1, BlobId: t.BlobId!, EncSignature: (string?)null)), .. revision.Blocks.Values.OrderBy(b => b.Index).Select(b => (Index: b.Index + thumbnails.Count, b.BlobId, b.EncSignature))]
+            : revision.Blocks.Values.OrderBy(b => b.Index).Select(b => (b.Index, b.BlobId, b.EncSignature)).ToList();
+        var blocks = listed.Where(b => b.Index >= from).Take(size);
+        if (ThumbnailsAsBlocks)
+        {
+            thumbnails = [];
+        }
 
         return Ok(new JsonObject
         {
@@ -1040,7 +1055,7 @@ internal sealed class FakeDrive
                 ["ManifestSignature"] = revision.ManifestSignature,
                 ["SignatureEmail"] = revision.SignatureEmail,
                 ["XAttr"] = revision.XAttr,
-                ["Thumbnails"] = new JsonArray([.. revision.Thumbnails.Values.Select(t => (JsonNode)new JsonObject
+                ["Thumbnails"] = new JsonArray([.. thumbnails.Select(t => (JsonNode)new JsonObject
                 {
                     ["ThumbnailID"] = t.Id,
                     ["Type"] = t.Type,
