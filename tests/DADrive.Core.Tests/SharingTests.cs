@@ -143,6 +143,39 @@ public sealed class SharingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_links_password_of_the_users_is_never_put_in_its_address_whatever_the_server_says_of_it()
+    {
+        // Found by the review of 6 December (finding 2): flags that said "legacy" put the whole of what was kept, the
+        // user's own password after the generated one, into the address for the clipboard.
+        var (service, fileId, folderId) = await FileOnDriveAsync();
+        await using var _s = service;
+        var protectedLink = await service.CreateDriveLinkAsync(fileId, null, "hunter2", Ct);
+        var plainLink = await service.CreateDriveLinkAsync(folderId, null, null, Ct);
+        var drive = _drive.Proton.Drive;
+
+        foreach (var flags in new JsonNode?[] { 0, 1, 2, 7, -1, null, "3" })
+        {
+            drive.ShowUrlOtherwise = url => url["Flags"] = flags?.DeepClone();
+            try
+            {
+                var shown = await service.GetDriveLinkAsync(fileId, Ct);
+                Assert.DoesNotContain("hunter2", shown!.Url, StringComparison.Ordinal);
+            }
+            catch (ServiceException ex)
+            {
+                Assert.Contains("do not fit together", ex.Message, StringComparison.Ordinal);
+            }
+        }
+
+        // What the generated password alone fits: a link without one of the user's, said to be of the older kind, is
+        // shown as it is (nothing past the generated part is there to show).
+        drive.ShowUrlOtherwise = url => url["Flags"] = 0;
+        Assert.Equal(plainLink.Url, (await service.GetDriveLinkAsync(folderId, Ct))!.Url);
+        drive.ShowUrlOtherwise = null;
+        Assert.Equal(protectedLink.Url, (await service.GetDriveLinkAsync(fileId, Ct))!.Url);
+    }
+
+    [Fact]
     public async Task A_file_at_the_top_of_the_Drive_is_shared_too()
     {
         // Seen on the test account: the check for an encrypted folder asked the file itself for a header, and was refused.

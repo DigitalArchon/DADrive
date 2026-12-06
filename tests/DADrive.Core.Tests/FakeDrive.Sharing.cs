@@ -57,10 +57,27 @@ internal sealed partial class FakeDrive
 
     private int _nextShare;
 
+    /// <summary>As a server can: the share an item is said to be the top of, by the item's ID (another item's share).</summary>
+    public Dictionary<string, string> SharingSaidOf { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>As a server can: the item a share is said to be of, when it is read, by the share's ID.</summary>
+    public Dictionary<string, string> ShareSaidToBeOf { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>As a server can: changes each link as it is listed (its flags, say), not as stored.</summary>
+    public Action<JsonObject>? ShowUrlOtherwise { get; set; }
+
     private JsonObject? SharingOf(string linkId) =>
-        ItemShares.Values.FirstOrDefault(s => s.RootLinkId == linkId) is { } share
+        (SharingSaidOf.TryGetValue(linkId, out var said) && ItemShares.TryGetValue(said, out var claimed) ? claimed : ItemShares.Values.FirstOrDefault(s => s.RootLinkId == linkId)) is { } share
             ? new JsonObject { ["ShareID"] = share.Id, ["ShareURLID"] = share.Urls.Keys.FirstOrDefault() }
             : null;
+
+    private JsonNode ListedUrl(JsonObject url)
+    {
+        var shown = (JsonObject)url.DeepClone();
+        ShowUrlOtherwise?.Invoke(shown);
+
+        return shown;
+    }
 
     private HttpResponseMessage? SharingAnswer(string method, string[] parts, Dictionary<string, string> query, JsonObject? json)
     {
@@ -70,7 +87,7 @@ internal sealed partial class FakeDrive
             ("GET", ["drive", "shares", var id]) when ItemShares.TryGetValue(id, out var share) => Ok(ItemShareAnswer(share)),
             ("DELETE", ["drive", "shares", var id]) when ItemShares.TryGetValue(id, out var share) => DeleteItemShare(share, query.GetValueOrDefault("Force") == "1"),
             ("POST", ["drive", "shares", var id, "urls"]) when ItemShares.TryGetValue(id, out var share) => CreateUrl(share, json!),
-            ("GET", ["drive", "shares", var id, "urls"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["ShareURLs"] = new JsonArray([.. share.Urls.Values.Select(u => (JsonNode)u.DeepClone())]) }),
+            ("GET", ["drive", "shares", var id, "urls"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["ShareURLs"] = new JsonArray([.. share.Urls.Values.Select(ListedUrl)]) }),
             ("PUT", ["drive", "shares", var id, "urls", var url]) when ItemShares.TryGetValue(id, out var share) && share.Urls.ContainsKey(url) => UpdateUrl(share, url, json!),
             ("DELETE", ["drive", "shares", var id, "urls", var url]) when ItemShares.TryGetValue(id, out var share) && share.Urls.Remove(url) => Ok(new JsonObject()),
             ("POST", ["drive", "v2", "shares", var id, "invitations"]) when ItemShares.TryGetValue(id, out var share) => Invite(share, json!),
@@ -139,7 +156,7 @@ internal sealed partial class FakeDrive
             ["Creator"] = Share?.CreatorEmail,
             ["CreateTime"] = now,
             ["ModifyTime"] = now,
-            ["LinkID"] = share.RootLinkId,
+            ["LinkID"] = ShareSaidToBeOf.GetValueOrDefault(share.Id, share.RootLinkId),
             ["Key"] = Text(share.Made, "ShareKey"),
             ["Passphrase"] = Text(share.Made, "SharePassphrase"),
             ["PassphraseSignature"] = Text(share.Made, "SharePassphraseSignature"),

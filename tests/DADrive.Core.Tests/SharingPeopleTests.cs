@@ -90,6 +90,28 @@ public sealed class SharingPeopleTests : IDisposable
     }
 
     [Fact]
+    public async Task A_share_the_server_says_is_an_items_is_used_only_if_it_was_made_for_that_item()
+    {
+        // Found by the review of 6 December (finding 1): the folder's share, signed by the user, passed for the file's,
+        // and a link or an invitation to the file gave the whole folder.
+        var (service, fileId) = await FileOnDriveAsync();
+        await using var _s = service;
+        var folderId = (await service.ListDriveAsync(service.DriveRoot()!, Ct)).Single(i => i.Name == "Plans").Id;
+        await service.ShareWithAsync(folderId, Friend, editor: false, Ct);
+        var drive = _drive.Proton.Drive;
+        var folderShare = drive.ItemShares.Values.Single();
+
+        // The server says the file is the top of the folder's share, and the share, read, says so too.
+        drive.SharingSaidOf[fileId] = folderShare.Id;
+        drive.ShareSaidToBeOf[folderShare.Id] = fileId;
+
+        Assert.Contains("not one made for it", (await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveLinkAsync(fileId, null, null, Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("not one made for it", (await Assert.ThrowsAsync<ServiceException>(() => service.ShareWithAsync(fileId, Friend, editor: true, Ct))).Message, StringComparison.Ordinal);
+        Assert.Empty(folderShare.Urls);
+        Assert.Single(folderShare.Invitations);
+    }
+
+    [Fact]
     public async Task Who_is_not_on_Proton_or_is_no_address_is_not_invited_and_neither_is_an_encrypted_item()
     {
         var (service, fileId) = await FileOnDriveAsync();

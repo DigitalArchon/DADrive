@@ -63,15 +63,15 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             return null;
         }
 
+        var secrets = await SecretsAsync(id, cancellationToken).ConfigureAwait(false);
+        (await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false)).Dispose();
         var url = await UrlOfAsync(shareId, urlId, cancellationToken).ConfigureAwait(false);
         if (url is null)
         {
             return null;
         }
 
-        var secrets = await SecretsAsync(id, cancellationToken).ConfigureAwait(false);
-
-        return ToLink(url.Value, secrets);
+        return ReadLink(url.Value, secrets).Link;
     }
 
     /// <summary>Makes a link to an item (and a share of it, if it has none), read only.</summary>
@@ -92,7 +92,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         }
         else
         {
-            sharePassphrase = await SharePassphraseAsync(shareId, secrets, cancellationToken).ConfigureAwait(false);
+            sharePassphrase = await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false);
         }
 
         var generated = GeneratePassword();
@@ -118,14 +118,14 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             throw new ServiceException("This item has no link.");
         }
 
-        var link = ToLink(url, secrets);
-        var generated = link.Url[(link.Url.IndexOf('#', StringComparison.Ordinal) + 1)..];
-        if (generated.Length != GeneratedPasswordLength)
+        var sharePassphrase = await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false);
+        var (link, generated) = ReadLink(url, secrets);
+        if (generated is not { Length: GeneratedPasswordLength })
         {
+            sharePassphrase.Dispose();
             throw new ServiceException("This link was made in an older way, and cannot be changed: remove it and make a new one.");
         }
 
-        var sharePassphrase = await SharePassphraseAsync(shareId, secrets, cancellationToken).ConfigureAwait(false);
         var body = await LinkCryptoAsync(generated + password, password is { Length: > 0 }, expiresUtc, secrets, sharePassphrase, cancellationToken).ConfigureAwait(false);
         using var _ = await SendAsync(HttpMethod.Put, $"shares/{Escape(shareId)}/urls/{Escape(urlId)}", body, cancellationToken).ConfigureAwait(false);
 
@@ -140,6 +140,8 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         {
             return;
         }
+
+        await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
 
         using (await SendAsync(HttpMethod.Delete, $"shares/{Escape(shareId)}/urls/{Escape(urlId)}", null, cancellationToken).ConfigureAwait(false))
         {
@@ -164,6 +166,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             return;
         }
 
+        await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
         using var _ = await SendAsync(HttpMethod.Delete, $"shares/{Escape(shareId)}?Force=1", null, cancellationToken).ConfigureAwait(false);
     }
 
@@ -214,7 +217,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         }
         else
         {
-            sharePassphrase = await SharePassphraseAsync(shareId, secrets, cancellationToken).ConfigureAwait(false);
+            sharePassphrase = await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false);
         }
 
         using (sharePassphrase)
@@ -252,6 +255,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             return [];
         }
 
+        await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
         var people = new List<DrivePerson>();
         using (var members = await SendAsync(HttpMethod.Get, $"v2/shares/{Escape(shareId)}/members", null, cancellationToken).ConfigureAwait(false))
         {
@@ -287,6 +291,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             return;
         }
 
+        await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
         using var _ = await SendAsync(HttpMethod.Delete, $"v2/shares/{Escape(shareId)}/{(person.Pending ? "invitations" : "members")}/{Escape(person.Id)}", null, cancellationToken).ConfigureAwait(false);
     }
 
@@ -671,32 +676,66 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         return (shareId, sessionKey);
     }
 
+    /// <summary>What is said of a share that is not the item's own, as far as DA Drive can tell.</summary>
+    internal const string NotItsShareText =
+        "This item's share on the Drive is not one made for it that DA Drive can check (one of another item, or one made by an older Proton app), so DA Drive does not use it. Manage this item's sharing on Proton's website.";
+
     /// <summary>
-    /// The session key of an existing share's passphrase, from the share as the Drive keeps it: only if its passphrase
-    /// was signed by the user's own address key.
+    /// The session key of an existing share's passphrase, from the share as the Drive keeps it: only if the share is the
+    /// item's own. It must say it is of the item, its passphrase must open with the item's own key (Proton's apps encrypt
+    /// a share's passphrase to the item's key; one of another item opens with that item's key alone), and the passphrase
+    /// must be signed by the user's own address key. A passphrase that opened with the user's address key and was signed
+    /// by it passed for any of the user's shares: a server that named another item's share for this one had a link or an
+    /// invitation to this item give that one, a whole folder perhaps (review of 6 December, finding 1).
     /// </summary>
-    private async Task<PgpSessionKey> SharePassphraseAsync(string shareId, NodeSharingSecrets secrets, CancellationToken cancellationToken)
+    private async Task<PgpSessionKey> SharePassphraseAsync(string shareId, string id, NodeSharingSecrets secrets, CancellationToken cancellationToken)
     {
         using var answer = await SendAsync(HttpMethod.Get, $"shares/{Escape(shareId)}", null, cancellationToken).ConfigureAwait(false);
         var root = answer.RootElement;
-        if (!root.TryGetProperty("Passphrase", out var passphraseText) || passphraseText.GetString() is not { Length: > 0 } armored
-            || !root.TryGetProperty("PassphraseSignature", out var signatureText) || signatureText.GetString() is not { Length: > 0 } armoredSignature)
+        if (Text(root, "LinkID") != id)
+        {
+            throw new ServiceException(NotItsShareText);
+        }
+
+        if (Text(root, "Passphrase") is not { Length: > 0 } armored || Text(root, "PassphraseSignature") is not { Length: > 0 } armoredSignature)
         {
             throw new InvalidDataException("Proton's answer holds no share passphrase");
         }
 
         var message = OpenPgpPackets.Dearmor(armored);
-        var keyPackets = OpenPgpPackets.KeyPackets(message);
-        var sessionKey = PgpDecrypter.DecryptSessionKey(keyPackets, new PgpPrivateKeyRing([secrets.NodeKey, .. secrets.AddressKeys]));
-        var passphrase = PgpDecrypter.Decrypt(message, sessionKey);
-        var verified = PgpVerifier.Verify(passphrase, OpenPgpPackets.Dearmor(armoredSignature), new PgpKeyRing(secrets.AddressKeys.Select(k => k.ToPublic()).ToList()));
-        if (verified.Status != PgpVerificationStatus.Ok)
+        PgpSessionKey sessionKey;
+        try
         {
-            sessionKey.Dispose();
-            throw new ServiceException("This item's share on the Drive was not made by you (its signature is not yours), so DA Drive does not add a link to it. Stop sharing it, then share it again.");
+            sessionKey = PgpDecrypter.DecryptSessionKey(OpenPgpPackets.KeyPackets(message), new PgpPrivateKeyRing([secrets.NodeKey]));
+        }
+        catch (PgpException)
+        {
+            throw new ServiceException(NotItsShareText);
         }
 
-        return sessionKey;
+        try
+        {
+            var passphrase = PgpDecrypter.Decrypt(message, sessionKey);
+            var verified = PgpVerifier.Verify(passphrase, OpenPgpPackets.Dearmor(armoredSignature), new PgpKeyRing(secrets.AddressKeys.Select(k => k.ToPublic()).ToList()));
+            if (verified.Status != PgpVerificationStatus.Ok)
+            {
+                throw new ServiceException("This item's share on the Drive was not made by you (its signature is not yours), so DA Drive does not use it. Stop sharing it on Proton's website, then share it again.");
+            }
+
+            return sessionKey;
+        }
+        catch
+        {
+            sessionKey.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Fails unless the share is the item's own (see <see cref="SharePassphraseAsync"/>): before anything is changed or shown of it.</summary>
+    private async Task ThrowIfNotItsShareAsync(string shareId, string id, CancellationToken cancellationToken)
+    {
+        var secrets = await SecretsAsync(id, cancellationToken).ConfigureAwait(false);
+        (await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false)).Dispose();
     }
 
     // --- The link
@@ -746,18 +785,42 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             : throw new InvalidDataException("Proton's answer holds no modulus");
     }
 
-    /// <summary>A link as the Drive keeps it, with its password read back from what the user's address key opens.</summary>
-    private static DriveLink ToLink(JsonElement url, NodeSharingSecrets secrets)
+    /// <summary>A link's flags of the older kinds, which Proton's apps still read: the whole password the address's, or the whole of it the user's.</summary>
+    private const int FlagsLegacy = 0;
+
+    private const int FlagsLegacyCustom = 1;
+
+    /// <summary>What is said of a link whose details on the Drive do not fit together.</summary>
+    internal const string UnreadableLinkText = "This link's details on the Drive do not fit together, so it is not shown (its address could give away more than it should). Remove it and make a new one.";
+
+    /// <summary>
+    /// A link as the Drive keeps it, with its password read back from what the user's address key opens, and the part of
+    /// it that goes into the address (null if none does). What is kept is the generated password and the user's own after
+    /// it, as one: where one ends is known from the link's flags, which the server gives unsigned. So the flags are
+    /// trusted only as far as the length fits them, and the address never takes more than a generated password's length:
+    /// flags that said "older kind" put the user's own password into the address (review of 6 December, finding 2).
+    /// </summary>
+    private static (DriveLink Link, string? Generated) ReadLink(JsonElement url, NodeSharingSecrets secrets)
     {
         var armored = url.TryGetProperty("Password", out var password) ? password.GetString() : null;
-        var flags = Number(url, "Flags") is { } f and >= 0 and <= int.MaxValue ? (int)f : 0;
         if (armored is not { Length: > 0 })
         {
             throw new InvalidDataException("Proton's answer holds no link password");
         }
 
         var plain = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(armored), new PgpPrivateKeyRing([.. secrets.AddressKeys])));
-        var generated = flags is FlagsGenerated or FlagsGeneratedAndCustom && plain.Length >= GeneratedPasswordLength ? plain[..GeneratedPasswordLength] : plain;
+        var (generated, custom) = Number(url, "Flags") switch
+        {
+            FlagsGenerated when plain.Length == GeneratedPasswordLength => (plain, false),
+            FlagsGeneratedAndCustom when plain.Length > GeneratedPasswordLength => (plain[..GeneratedPasswordLength], true),
+
+            // The older kinds, read as Proton's apps read them: a password that was all generated (no longer than one is
+            // now, so nothing besides it), or one that is all the user's (none of it in the address).
+            FlagsLegacy when plain.Length == GeneratedPasswordLength => (plain, false),
+            FlagsLegacyCustom => ((string?)null, true),
+            _ => throw new ServiceException(UnreadableLinkText),
+        };
+
         // A link that does not expire has its time as null: a number is read only where there is one.
         DateTime? expires = Number(url, "ExpirationTime") is { } seconds and > 0 and < 253402300800
             ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
@@ -766,7 +829,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             ? DateTimeOffset.FromUnixTimeSeconds(made).UtcDateTime
             : DateTime.UtcNow;
 
-        return new DriveLink($"{PublicUrlOf(url)}#{generated}", created, expires, flags == FlagsGeneratedAndCustom);
+        return (new DriveLink(generated is null ? PublicUrlOf(url) : $"{PublicUrlOf(url)}#{generated}", created, expires, custom), generated);
     }
 
     /// <summary>A whole number in an answer, if the answer has one there (null, a string or nothing at all are not).</summary>
