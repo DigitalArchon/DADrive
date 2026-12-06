@@ -558,8 +558,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     "They are kept on this computer as they are until you let this go ahead. Whatever is replaced or removed is moved to the Trash."),
             };
 
-            // The question names the number held now, and the answer lets that many through, no more.
-            var request = new MassRemovalRequest(held.Direction, held.FolderId, held.Items);
+            // The answer names exactly what was held when the question was shown, and is for that alone: if anything is
+            // held since, nothing goes, and the question comes again.
+            var request = new MassRemovalRequest(held.Direction, held.FolderId, held.Items, held.Shown);
             wanted.Add((
                 $"mass:{held.Direction}:{held.FolderId}",
                 summary,

@@ -306,6 +306,42 @@ public sealed class RemovalGateTests : IDisposable
         Assert.Equal(28, Assert.Single(_gate.HeldMassRemovals).ItemsHeld);
     }
 
+    /// <summary>
+    /// Sync-failure review of 6 December, item 184: the answer let through a number of removals, those held longest
+    /// first. One held earlier and asked for again while the question was open went in place of the one shown: a
+    /// folder of hundreds for a file. The answer now names exactly what was shown.
+    /// </summary>
+    [Fact]
+    public async Task An_answer_is_for_exactly_the_removals_shown_and_for_none_if_what_is_held_changed_meanwhile()
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            await RemoteFile($"file-{i}");
+        }
+
+        // Paused for longer than a held removal is shown; resumed, the engine asks again for one.
+        Run(TimeSpan.FromMinutes(20), folders: []);
+        Assert.NotNull(await RemoteFile("file-12"));
+        var shown = Assert.Single(_gate.HeldMassRemovals);
+        Assert.Equal(1, shown.ItemsHeld);
+
+        // While the question is open, one held longer is asked for again. Neither answer does anything now.
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.Equal(0, _gate.ConfirmMassRemoval(RemovalDirection.ToDrive, shown.FolderId, shown.ItemsHeld, shown.Shown));
+        Assert.Equal(0, _gate.DeclineMassRemoval(RemovalDirection.ToDrive, shown.FolderId, shown.ItemsHeld, shown.Shown));
+        Assert.NotNull(await RemoteFile("file-10"));
+        Assert.NotNull(await RemoteFile("file-12"));
+
+        // Asked again, with both shown: the answer is for both, and only them.
+        var again = Assert.Single(_gate.HeldMassRemovals);
+        Assert.Equal(2, again.ItemsHeld);
+        Assert.NotEqual(shown.Shown, again.Shown);
+        Assert.Equal(2, _gate.ConfirmMassRemoval(RemovalDirection.ToDrive, again.FolderId, again.ItemsHeld, again.Shown));
+        Assert.Null(await RemoteFile("file-10"));
+        Assert.Null(await RemoteFile("file-12"));
+        Assert.NotNull(await RemoteFile("file-11"));
+    }
+
     [Fact]
     public async Task A_go_ahead_with_nothing_held_does_nothing()
     {

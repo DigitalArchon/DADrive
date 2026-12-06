@@ -97,7 +97,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
             case Methods.ConfirmMassRemoval:
                 var release = Params<MassRemovalRequest>();
-                service.ConfirmMassRemoval(release.Direction, release.FolderId, release.Items);
+                service.ConfirmMassRemoval(release.Direction, release.FolderId, release.Items, release.Shown);
                 return null;
 
             case Methods.DeclineFolderRemoval:
@@ -106,7 +106,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
             case Methods.DeclineMassRemoval:
                 var keep = Params<MassRemovalRequest>();
-                service.DeclineMassRemoval(keep.Direction, keep.FolderId, keep.Items);
+                service.DeclineMassRemoval(keep.Direction, keep.FolderId, keep.Items, keep.Shown);
                 return null;
 
             case Methods.AskAgain:

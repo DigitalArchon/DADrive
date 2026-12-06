@@ -34,7 +34,13 @@ public sealed record RemovalBrakeOptions
 /// <param name="ItemsHeld">How many removals the engine is asking for and being refused.</param>
 /// <param name="FilesHeld">How many files those removals involve, counting the contents of folders (each folder counted up to the threshold).</param>
 /// <param name="Replaced">How many of the items held are files that would be replaced by another version rather than removed.</param>
-public sealed record HeldMassRemoval(RemovalDirection Direction, int FolderId, int ItemsHeld, int FilesHeld, DateTime HeldSinceUtc, int Replaced = 0);
+/// <param name="Shown">
+/// Stands for exactly the removals shown (each item, and how many files it counts for): an answer that names it is for
+/// those and no others. A count alone let other removals through when what was held changed under an open question: a
+/// folder of hundreds held earlier and asked for again took the place of the one file shown (sync-failure review of
+/// 6 December, item 184).
+/// </param>
+public sealed record HeldMassRemoval(RemovalDirection Direction, int FolderId, int ItemsHeld, int FilesHeld, DateTime HeldSinceUtc, int Replaced = 0, string Shown = "");
 
 /// <summary>One removal let through: the item's key, how many files it counted for, and when.</summary>
 public sealed record BrakeEntry(string Key, int Weight, DateTime AtUtc);
@@ -145,7 +151,21 @@ internal sealed class RemovalBrake
                 shown.Count,
                 shown.Sum(h => h.Weight),
                 shown.Min(h => h.HeldUtc),
-                shown.Count(h => h.Key.StartsWith(ReplacementPrefix, StringComparison.Ordinal)));
+                shown.Count(h => h.Key.StartsWith(ReplacementPrefix, StringComparison.Ordinal)),
+                TokenOf(shown));
+    }
+
+    /// <summary>What stands for a set of held removals: each item's key and weight, in a fixed order, hashed.</summary>
+    private static string TokenOf(IEnumerable<HeldBrakeEntry> shown) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            string.Join('\n', shown.OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => h.Key + "\t" + h.Weight.ToString(System.Globalization.CultureInfo.InvariantCulture))))))[..32];
+
+    /// <summary>The removals shown now, if they are the ones the answer names (or the answer names none); otherwise null.</summary>
+    private List<HeldBrakeEntry>? ShownAsAnswered(DateTime now, string? shownToken)
+    {
+        var shown = Shown(now).OrderBy(h => h.HeldUtc).ThenBy(h => h.Key, StringComparer.Ordinal).ToList();
+
+        return shownToken is null || (shown.Count > 0 && TokenOf(shown) == shownToken) ? shown : null;
     }
 
     public RemovalBrakeState Export() => new(
@@ -254,11 +274,14 @@ internal sealed class RemovalBrake
     /// answer is not for them. Counting then starts afresh.
     /// </summary>
     /// <param name="running">How long the folder's engine has run (<see cref="RemovalGate.CountRunningTime"/>).</param>
-    /// <returns>How many were let through: none if nothing was held.</returns>
-    public int Release(DateTime now, int count, TimeSpan running)
+    /// <param name="shownToken">
+    /// <see cref="HeldMassRemoval.Shown"/> as the user was shown it: only if what is held is still exactly that is anything
+    /// let through. Null for an answer that names a count only.
+    /// </param>
+    /// <returns>How many were let through: none if nothing was held, or what is held is not what was shown.</returns>
+    public int Release(DateTime now, int count, TimeSpan running, string? shownToken = null)
     {
-        var shown = Shown(now).OrderBy(h => h.HeldUtc).ThenBy(h => h.Key, StringComparer.Ordinal).ToList();
-        if (shown.Count == 0)
+        if (ShownAsAnswered(now, shownToken) is not { Count: > 0 } shown)
         {
             return 0;
         }
@@ -291,10 +314,11 @@ internal sealed class RemovalBrake
     /// longest first, stay held for as long as the engine asks for them, without asking the user again. Counting starts
     /// afresh for anything else.
     /// </summary>
-    /// <returns>How many were declined: none if nothing was held.</returns>
-    public int Decline(DateTime now, int count)
+    /// <param name="shownToken">As for <see cref="Release"/>.</param>
+    /// <returns>How many were declined: none if nothing was held, or what is held is not what was shown.</returns>
+    public int Decline(DateTime now, int count, string? shownToken = null)
     {
-        var declined = Shown(now).OrderBy(h => h.HeldUtc).ThenBy(h => h.Key, StringComparer.Ordinal).Take(Math.Max(count, 0)).ToList();
+        var declined = (ShownAsAnswered(now, shownToken) ?? []).Take(Math.Max(count, 0)).ToList();
         if (declined.Count == 0)
         {
             return 0;

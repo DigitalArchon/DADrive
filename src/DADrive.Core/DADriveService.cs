@@ -816,7 +816,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             var allHeldFolders = Gate.HeldFolderRemovals;
             var heldFolders = allHeldFolders.OrderBy(h => h.HeldSinceUtc).Take(ServiceState.ListedAtMost).Select(h => new HeldFolderRemovalInfo(h.RemoteFolderId, h.Name, h.HeldSinceUtc)).ToList();
-            var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced)).ToList();
+            var heldMass = Gate.HeldMassRemovals.Select(h => new HeldMassRemovalInfo(h.Direction.ToString(), h.FolderId, h.ItemsHeld, h.FilesHeld, h.HeldSinceUtc, h.Replaced, h.Shown)).ToList();
 
             // Before the session has started, why it has not; once it has, that Proton does not answer any more.
             var connectionProblem = _backend?.ConnectionProblem;
@@ -1651,16 +1651,29 @@ public sealed partial class DADriveService : IAsyncDisposable
         OnChanged();
     }
 
-    /// <summary>The user's "keep them" for the mass removal they were shown: at most that many stay, without asking again.</summary>
-    public void DeclineMassRemoval(string direction, int folderId, int items)
+    /// <summary>The user's "keep them" for the mass removal they were shown: those stay, without asking again.</summary>
+    /// <param name="shown">What stood for what was shown; refused if what is held is no longer that.</param>
+    public void DeclineMassRemoval(string direction, int folderId, int items, string? shown = null)
     {
         if (!Enum.TryParse<RemovalDirection>(direction, out var parsed))
         {
             throw new ServiceException("Unknown direction");
         }
 
-        Gate.DeclineMassRemoval(parsed, folderId, items);
+        var declined = Gate.DeclineMassRemoval(parsed, folderId, items, shown);
         OnChanged();
+        ThrowIfHeldChanged(declined, parsed, folderId, shown);
+    }
+
+    /// <summary>What an answer says when what is held changed while the question was open.</summary>
+    internal const string HeldChangedText = "What is held changed while the question was open, so nothing was done. Look at it again.";
+
+    private void ThrowIfHeldChanged(int answered, RemovalDirection direction, int folderId, string? shown)
+    {
+        if (answered == 0 && shown is not null && Gate.HeldMassRemovals.Any(h => h.Direction == direction && h.FolderId == folderId))
+        {
+            throw new ServiceException(HeldChangedText);
+        }
     }
 
     /// <summary>What the user said no to in a sync folder is asked about again.</summary>
@@ -1671,22 +1684,26 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>
-    /// The user's "go ahead" for the mass removal they were shown: at most that many held items in that sync folder go
-    /// ahead. Anything held since waits for its own answer.
+    /// The user's "go ahead" for the mass removal they were shown: those held items in that sync folder go ahead, and only
+    /// if they are still what is held (else nothing goes, and the user is asked again). Anything held since waits for
+    /// its own answer.
     /// </summary>
-    public void ConfirmMassRemoval(string direction, int folderId, int items)
+    /// <param name="shown">What stood for what was shown (<see cref="HeldMassRemovalInfo.Shown"/>); null for a count only.</param>
+    public void ConfirmMassRemoval(string direction, int folderId, int items, string? shown = null)
     {
         if (!Enum.TryParse<RemovalDirection>(direction, out var parsed))
         {
             throw new ServiceException("Unknown direction");
         }
 
-        if (Gate.ConfirmMassRemoval(parsed, folderId, items) > 0)
+        var released = Gate.ConfirmMassRemoval(parsed, folderId, items, shown);
+        if (released > 0)
         {
             SyncNow();
         }
 
         OnChanged();
+        ThrowIfHeldChanged(released, parsed, folderId, shown);
     }
 
     // --- Settings and journal

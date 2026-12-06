@@ -442,13 +442,14 @@ public sealed class RemovalGate
     /// Records the user's answer "no, keep them" for the mass removal held in one direction and sync folder: at most
     /// <paramref name="count"/> held removals (the number shown) stay held without asking again.
     /// </summary>
+    /// <param name="shown">As for <see cref="ConfirmMassRemoval"/>.</param>
     /// <returns>How many were declined.</returns>
-    public int DeclineMassRemoval(RemovalDirection direction, int folderId, int count)
+    public int DeclineMassRemoval(RemovalDirection direction, int folderId, int count, string? shown = null)
     {
         int declined;
         lock (_lock)
         {
-            declined = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Decline(UtcNow(), count) : 0;
+            declined = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Decline(UtcNow(), count, shown) : 0;
         }
 
         if (declined > 0)
@@ -511,13 +512,14 @@ public sealed class RemovalGate
     /// <paramref name="count"/> held removals (the number the user was shown) go ahead, those held longest first. When
     /// nothing is held there, it does nothing: an answer is never given in advance.
     /// </summary>
+    /// <param name="shown">What stood for the removals the user was shown (<see cref="HeldMassRemoval.Shown"/>): if what is held is not that any more, nothing goes. Null for a count only.</param>
     /// <returns>How many removals were let through.</returns>
-    public int ConfirmMassRemoval(RemovalDirection direction, int folderId, int count)
+    public int ConfirmMassRemoval(RemovalDirection direction, int folderId, int count, string? shown = null)
     {
         int released;
         lock (_lock)
         {
-            released = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Release(UtcNow(), count, _running.GetValueOrDefault(folderId)) : 0;
+            released = _brakes.TryGetValue((direction, folderId), out var brake) ? brake.Release(UtcNow(), count, _running.GetValueOrDefault(folderId), shown) : 0;
         }
 
         if (released > 0)

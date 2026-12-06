@@ -153,7 +153,8 @@ public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, D
 /// <param name="FolderId">The sync folder the removals are in.</param>
 /// <param name="Items">How many removals are held: the number to send back when the user says go ahead.</param>
 /// <param name="Replaced">How many of them are files that would be replaced by another version rather than removed.</param>
-public sealed record HeldMassRemovalInfo(string Direction, int FolderId, int Items, int Files, DateTime SinceUtc, int Replaced = 0);
+/// <param name="Shown">Stands for exactly the removals held now: sent back with the answer, which is then for those alone.</param>
+public sealed record HeldMassRemovalInfo(string Direction, int FolderId, int Items, int Files, DateTime SinceUtc, int Replaced = 0, string? Shown = null);
 
 /// <param name="DetailedLog">Whether everything is logged in full, file names included, for troubleshooting.</param>
 /// <param name="DetailedLogPath">Where the detailed log is written while it is on (from the service; not a setting).</param>
@@ -665,7 +666,8 @@ public sealed record ListingIdRequest(int ListingId);
 public sealed record ListingPage(IReadOnlyList<DriveItemInfo> Items, bool Done, string? Problem);
 
 /// <summary>The user's "go ahead" for the mass removal they were shown: its direction, its sync folder, and how many items it held.</summary>
-public sealed record MassRemovalRequest(string Direction, int FolderId, int Items);
+/// <param name="Shown">What stood for the removals shown (<see cref="HeldMassRemovalInfo.Shown"/>): if what is held has changed since, the answer is refused.</param>
+public sealed record MassRemovalRequest(string Direction, int FolderId, int Items, string? Shown = null);
 
 public sealed record CreateFolderRequest(string ParentId, string Name);
 

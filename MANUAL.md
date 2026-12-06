@@ -630,7 +630,8 @@ DA Drive's first rule is not to lose your files.
   before passing them on. Files inside a removed folder count. This is what stops a server
   replaying old versions of everything, or a program here scrambling your files, from going
   through unasked. Each sync folder is counted, and answered, on its own. **Go ahead** lets
-  through what the app showed you, no more; counting then starts again, so whatever follows is
+  through what the app showed you, no more (if what is held changed while the question was
+  open, nothing goes, and you are asked again about what is held now); counting then starts again, so whatever follows is
   asked about again once it passes the limit. Removals held before a pause or a restart that
   sync has not got round to asking for again are not shown yet, so your answer is not for
   them: they stay held, and are asked about as they come up. **Keep them** leaves them where they are and
