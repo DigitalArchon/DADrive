@@ -13,13 +13,24 @@ internal static class NeverSynced
     public const string Refusal =
         "This folder holds things that were never on the Drive (another disk, a link, a special file, a name that is not valid text, or a temporary file); it stays here until they are moved out";
 
+    /// <summary>What is found of a file changed (or made) here since it was last synced.</summary>
+    public const string Changed = "a file changed here since it was last synced";
+
+    /// <summary>The words for the refusal when what was found is <see cref="Changed"/>.</summary>
+    public const string ChangedRefusal =
+        "This folder was removed on the Drive while a file in it was being changed here; it stays here, and the change goes up as its own";
+
     /// <summary>
     /// Walks the folder (never following a link, never into another file system or btrfs subvolume) and returns what
     /// the first thing found that sync leaves out is, or null if everything in it is synced.
     /// </summary>
     /// <param name="folder">The folder, open for listing.</param>
     /// <param name="device">The device of the folder it is in: anything on another is not synced.</param>
-    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken)
+    /// <param name="asSynced">
+    /// Whether a file is as it was last synced (by its ID, size and time); null where that cannot be said. One that is
+    /// not was saved here since (sync-failure review of 6 December, items 58 and 46): <see cref="Changed"/>.
+    /// </param>
+    public static string? FindIn(SafeFd folder, ulong device, CancellationToken cancellationToken, Func<long, long, DateTime, bool?>? asSynced = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -55,6 +66,11 @@ internal static class NeverSynced
                 return "a temporary file";
             }
 
+            if (entry.Kind == NodeKind.File && asSynced?.Invoke(entry.Id, entry.Size, entry.LastWriteTimeUtc) == false)
+            {
+                return Changed;
+            }
+
             if (entry.Kind == NodeKind.Directory)
             {
                 if (!LinuxFs.CanList(folder.Value, name))
@@ -63,7 +79,7 @@ internal static class NeverSynced
                 }
 
                 using var inner = LinuxFs.OpenDirectory(folder.Value, name);
-                if (FindIn(inner, device, cancellationToken) is { } below)
+                if (FindIn(inner, device, cancellationToken, asSynced) is { } below)
                 {
                     return below;
                 }

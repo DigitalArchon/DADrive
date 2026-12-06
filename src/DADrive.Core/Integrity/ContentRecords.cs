@@ -191,6 +191,15 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// As synced: recorded with this size and time. A file with no record is not known to be synced: every file whose
+    /// content passed through DA Drive (uploaded, downloaded, found the same when a folder was added) has one, and so
+    /// does every file a full pass of the check has read. (One synced before these records existed, and not read by a
+    /// pass yet, is taken for not synced: its folder stays until the pass has read it.)
+    /// </summary>
+    public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
+        TryGet(fileId, out var record) && record.Size == size && record.LastWriteTimeUtc == lastWriteTimeUtc;
+
     public bool TryGet(long fileId, out ContentRecord record)
     {
         lock (_lock)

@@ -91,7 +91,7 @@ public sealed class FakeRemoteFileSystemClient : IFileSystemClient<string>
         RequireId(info.Id);
         var (content, lastWriteTimeUtc) = _drive.EngineRead(info);
 
-        return Task.FromResult<ISourceRevision>(new Download(content, lastWriteTimeUtc));
+        return Task.FromResult<ISourceRevision>(new Download(content, lastWriteTimeUtc, _drive.DownloadGate, info.Name));
     }
 
     public Task MoveAsync(NodeInfo<string> info, NodeInfo<string> destinationInfo, CancellationToken cancellationToken)
@@ -202,11 +202,15 @@ public sealed class FakeRemoteFileSystemClient : IFileSystemClient<string>
     private sealed class Download : ISourceRevision
     {
         private readonly byte[] _content;
+        private readonly Func<string, Task>? _gate;
+        private readonly string _name;
 
-        public Download(byte[] content, DateTime lastWriteTimeUtc)
+        public Download(byte[] content, DateTime lastWriteTimeUtc, Func<string, Task>? gate = null, string name = "")
         {
             _content = content;
             LastWriteTimeUtc = lastWriteTimeUtc;
+            _gate = gate;
+            _name = name;
         }
 
         public long Size => _content.Length;
@@ -228,9 +232,14 @@ public sealed class FakeRemoteFileSystemClient : IFileSystemClient<string>
 
         public Task CheckReadabilityAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task CopyContentToAsync(Stream destination, CancellationToken cancellationToken)
+        public async Task CopyContentToAsync(Stream destination, CancellationToken cancellationToken)
         {
-            return destination.WriteAsync(_content, cancellationToken).AsTask();
+            if (_gate is not null)
+            {
+                await _gate(_name).ConfigureAwait(false);
+            }
+
+            await destination.WriteAsync(_content, cancellationToken).ConfigureAwait(false);
         }
 
         public bool TryGetFileHasChanged(out bool hasChanged)

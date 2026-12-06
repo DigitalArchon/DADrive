@@ -15,4 +15,11 @@ public sealed record ContentHashes(byte[] Sha256, byte[] Sha1);
 public interface IContentWitness
 {
     void Saw(long fileId, long size, DateTime lastWriteTimeUtc, ContentHashes hashes);
+
+    /// <summary>
+    /// Whether a file is as it was when its content last passed through the file layer (same ID, size and time):
+    /// as synced. Null where that cannot be said. Asked before a folder removed on the Drive goes to the Trash: a file
+    /// saved in it since it was last synced is not, and would go with it unsynced.
+    /// </summary>
+    bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) => null;
 }

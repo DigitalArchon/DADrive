@@ -74,6 +74,9 @@ public sealed class FakeDrive
     /// <summary>Every change made through the engine, in order, for tests that assert on what was (or was not) done remotely.</summary>
     public List<string> EngineActions { get; } = [];
 
+    /// <summary>For tests: awaited before a download writes its content, with the file's name (to hold a sync cycle open).</summary>
+    public Func<string, Task>? DownloadGate { get; set; }
+
     /// <summary>When set, every engine operation that changes the Drive fails with this error. Simulates being offline or rejected.</summary>
     public FileSystemErrorCode? FailWritesWith { get; set; }
 

@@ -395,12 +395,21 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
             }
 
             using var folder = Errors.Mapped(() => LinuxFs.OpenDirectory(parent.Value, name), info.Id);
-            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken), info.Id) is { } found)
+            Func<long, long, DateTime, bool?>? asSynced = _contentWitness is { } witness ? witness.IsAsSynced : null;
+            if (Errors.Mapped(() => NeverSynced.FindIn(folder, stat.Device, cancellationToken, asSynced), info.Id) is { } found)
             {
-                _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive", found);
+                _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here: it holds {Found}, which was never on the Drive as it is", found);
 
-                // This error code makes the engine leave its records alone and try again later.
-                throw DADrive.Sync.Safety.Refusal.Of(NeverSynced.Refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+                // This error code makes the engine leave its records alone and try again later; a change found in it
+                // meanwhile is detected, and goes up as its own.
+                throw DADrive.Sync.Safety.Refusal.Of(found == NeverSynced.Changed ? NeverSynced.ChangedRefusal : NeverSynced.Refusal, FileSystemErrorCode.UnauthorizedAccess, info.Id);
+            }
+
+            // Asked again just before it goes: a file made while the folder was looked through, and reported since, stays.
+            if (_watchingState?.WhyFoldersStay(info.Path) is { } stillWhy)
+            {
+                _loggerFactory.CreateLogger<LinuxFileSystemClient>().LogWarning("A folder removed from the Drive is left here for now: {Why}", stillWhy);
+                throw DADrive.Sync.Safety.Refusal.Of(stillWhy, FileSystemErrorCode.UnauthorizedAccess, info.Id);
             }
         }
 

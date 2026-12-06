@@ -83,6 +83,9 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>What the encryption layer said it found in the folder that DA Drive did not make.</summary>
     public RecordingWitness Witness { get; } = new();
 
+    /// <summary>What passed through the file layer, as the app's content records keep it: a file as synced, by ID.</summary>
+    public SyncedContent Content { get; } = new();
+
     /// <summary>The Drive IDs of the encrypted folders the (plain) sync folder found inside itself.</summary>
     public IReadOnlyCollection<string> EncryptedInside => _sync?.EncryptedInside ?? [];
 
@@ -214,7 +217,8 @@ internal sealed class EngineHarness : IAsyncDisposable
 
                 // Proton waits four seconds after a file was last written before uploading it. Shortened so tests finish.
                 MinDelayBeforeFileUpload = TimeSpan.FromSeconds(1),
-            })
+            },
+            Content)
         {
             Encrypted = EncryptionKey is null ? null : new EncryptedFolder(Drive.RootId, EncryptionKey),
             EncryptionWitness = Witness,
@@ -443,6 +447,18 @@ internal sealed class EngineHarness : IAsyncDisposable
     }
 
     /// <summary>Keeps what the encryption layer reports, as the service will to tell the user.</summary>
+    /// <summary>The app's content records in short: each file's size and time as its content last passed through.</summary>
+    public sealed class SyncedContent : DADrive.Sync.Linux.FileSystem.Client.IContentWitness
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (long Size, DateTime LastWriteTimeUtc)> _seen = new();
+
+        public void Saw(long fileId, long size, DateTime lastWriteTimeUtc, DADrive.Sync.Linux.FileSystem.Client.ContentHashes hashes) =>
+            _seen[fileId] = (size, lastWriteTimeUtc);
+
+        public bool? IsAsSynced(long fileId, long size, DateTime lastWriteTimeUtc) =>
+            _seen.TryGetValue(fileId, out var seen) && seen == (size, lastWriteTimeUtc);
+    }
+
     internal sealed class RecordingWitness : IEncryptionWitness
     {
         private readonly List<(string Id, ForeignReason Reason)> _foreign = [];
