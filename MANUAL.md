@@ -26,8 +26,8 @@ DA Drive has two purposes.
 
 **Proton Drive on Linux.** DA Drive is a desktop client for Linux: it syncs folders on your
 computer with your Drive in both directions, and lets you browse the whole Drive without
-syncing all of it. Files are real files on disk. There is no virtual drive, and there will
-not be one.
+syncing all of it. Files are real files on disk. There is no virtual drive with files on
+demand yet; one is planned.
 
 **A client that assumes a compromised server.** Proton Drive is end-to-end encrypted: files,
 names and keys are encrypted and signed on your computer, and Proton's servers only ever
@@ -1490,9 +1490,6 @@ metadata, and guards for what already passed. Still to do:
   example from before a key change on an older account) is held, and for now there is no way
   to accept it. Accepting will be recorded on your computer against the item's keys as they
   are, so a later swap by the server is held again.
-- **Other people's keys,** now that sharing is built: pinned the first time they are seen,
-  with a change treated as a warning (today the key Proton gives is used as it is; see
-  Sharing).
 
 **Before running a current build against an older account:** items signed by keys that can
 no longer be checked will be held until accepting is built, and so would items from Proton

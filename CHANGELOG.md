@@ -1,0 +1,74 @@
+# Changelog
+
+What changed in DA Drive, for the people who use it. The [manual](MANUAL.md) says how each part works.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). DA Drive has no release yet, so
+everything is under **Unreleased**; a release will take its date and version from there.
+
+## [Unreleased]
+
+### Added
+
+#### Syncing
+
+- Several sync folders, anywhere on your disks, each synced both ways with a Drive folder of your choice.
+- Adding a folder that already has files on both sides: files that are the same are kept once, and files that differ
+  are kept twice rather than one written over the other.
+- Pausing and resuming each folder, and "Sync now".
+- A folder that is moved, unmounted or replaced says "Missing" and syncs again once it is back. Nothing is removed from
+  the Drive meanwhile.
+- A btrfs snapshot rolled back over a sync folder is recognised as an earlier copy. You choose: bring it up to date from
+  the Drive, put the Drive back as the folder is, or keep both.
+- A folder bind-mounted inside another, or two sync folders that share files, are recognised and kept from syncing
+  twice.
+- Large removals and replacements, in either direction, wait for your answer.
+- Conflicts keep both versions.
+
+#### Encrypted folders and change records
+
+- Encrypted folders: a second layer of encryption with your own DA Drive code, which Proton's servers never see.
+- Change records: each computer records what it changed, so a change that no computer of yours made is held for your
+  answer.
+- On the Drive page, a folder at the top of your Drive that this computer cannot tell is plain or encrypted is asked
+  about once before anything is put into it.
+
+#### Keeping files safe
+
+- A hostile-server stance: what the server sends is checked, and what fails is held rather than used. Downloads are
+  checked against what the uploader signed.
+- A monthly check for silent corruption, with damaged files restored from the Drive.
+- Drive history, and putting a sync folder back to an earlier moment.
+- "Check my Drive" for items that would be held.
+- What sync removes or replaces goes to your desktop's Trash.
+- Proton's coming change of encryption stops syncing at its first sign, with a notice, until DA Drive is updated.
+
+#### The Drive page
+
+- Browse the whole Drive without syncing it: upload, download, make folders, rename, move, and move to the trash.
+- Folder downloads that can be resumed after a stop or a failure.
+- Earlier versions of a file, to download or restore.
+- The Drive's trash: restore, delete for good, or empty.
+- Proton Docs and Sheets are shown and opened in the browser.
+
+#### Sharing
+
+- Public links, with an expiry and a password of your own if you like.
+- Sharing with people by their Proton address, as viewers or editors. You can change a role or send an invitation
+  again.
+- Shared with me: invitations to accept or decline, and what others share, to open and download. Other people's keys
+  are kept as first seen, and a change of keys waits for your word.
+- A "Shared" mark on what you share, and a Shared by me list.
+
+#### On the desktop
+
+- Marks and a DA Drive menu in Nemo, Files (Nautilus) and Dolphin: Show in DA Drive, Share…, and why an item is marked
+  as it is.
+- A tray icon, and starting with the desktop.
+- A command line: `status`, `pause`, `resume`, `state`, `open`, `show` and `share`.
+- An About page with the app's and the service's versions, and details to copy for a report (no file names in them).
+
+### Security
+
+- The service listens only on a socket private to you, and checks who connects.
+- Nothing is sent anywhere but Proton, over HTTPS. No telemetry and no crash reports.
+- The AppImage is built reproducibly: the same source gives the same file, byte for byte.

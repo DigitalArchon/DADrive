@@ -143,8 +143,8 @@ corruption check with Restore and Keep, the protections listed above except wher
 says otherwise.
 
 Not there yet: the rest of the hostile-server work (the
-[manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, sharing, long runs on real
-accounts.
+[manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, files on demand, editing what
+others share with you, long runs on real accounts.
 
 To try the app on the stand-in Drive (nothing leaves the computer; it keeps its settings and
 records in folders of its own, `dadrive-test`, apart from a real setup's):
@@ -158,6 +158,7 @@ DADRIVE_BACKEND=test "$out/app/dadrive"
 ## Read more
 
 - [The manual](MANUAL.md): how to use it, what it does and how, what it cannot do.
+- [The changelog](CHANGELOG.md): what DA Drive does so far, and what changes from now on.
 - [The hostile-server plan](docs/hostile-server-plan.md): the work list, with the findings
   in Proton's code that it answers.
 - [The corruption-check plan](docs/integrity-plan.md).
