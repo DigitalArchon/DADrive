@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.4] - 2026-12-06
+
+### Changed
+
+- Recent Activity says whether a file was new or a new version of one already there, with its size, and where it came
+  from and went: for instance `~/Documents/Work/2019 → Drive: Work/2019`.
+
 ## [1.0.0-rc.3] - 2026-12-06
 
 ### Fixed
