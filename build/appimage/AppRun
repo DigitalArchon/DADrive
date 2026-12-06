@@ -1,17 +1,143 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The AppImage's entry point. Without arguments it starts the app; with --daemon, the background sync
-# service. The service is started through the AppImage itself (the app runs "$APPIMAGE --daemon"), so that
-# it has a mount of its own and keeps running after the app's window, and its mount, are gone.
+# The AppImage's entry point. Without arguments (or with the window's own) it starts the app; with --daemon, the
+# background sync service; with one of the terminal commands (decrypt, open, state, status, pause, resume), that.
+#
+# Run from an AppImage, the programs are copied once out of it, to
+# ${XDG_DATA_HOME:-~/.local/share}/dadrive/install/<version>-<content id>/, and run from there. An AppImage's files
+# exist only while a helper process keeps its image mounted, and that helper keeps what it has read in its own memory:
+# about 90 MiB for the window's and as much again for the sync service's. Run from an ordinary folder, neither has
+# one: the window and the service are started there, detached, and this script ends, which ends the mount.
+#
+# The copy is made beside its place, checked against the list of files and their SHA-256 sums made when the image
+# was built, tried for running (a home mounted noexec), and only then renamed into place: a half-made copy is never
+# run. If any of that fails, the programs run from the mount as before. Copies of other versions are removed once no
+# process runs from them. DADRIVE_NO_UNPACK=1 always runs from the mount.
+#
+# The AppImage stays what is started by the desktop (autostart, file manager menus): the app is told its path in
+# DADRIVE_APPIMAGE, and the folder it runs from in DADRIVE_UNPACKED.
 here=$(dirname "$(readlink -f "$0")")
+lib="$here/usr/lib/dadrive"
+
+# How long another launch may hold the install folder while it makes its copy, and how long a short command waits.
+copy_wait=60
+command_wait=5
 
 case "${1:-}" in
     --daemon)
         shift
-        exec "$here/usr/lib/dadrive/daemon/dadrive-daemon" "$@"
+        role=detached program=daemon/dadrive-daemon
+        ;;
+    decrypt | open | state | status | pause | resume)
+        role=command program=app/dadrive
         ;;
     *)
-        exec "$here/usr/lib/dadrive/app/dadrive" "$@"
+        role=detached program=app/dadrive
         ;;
 esac
+
+say() {
+    printf 'DA Drive: %s\n' "$*" >&2
+    state=${XDG_STATE_HOME:-}
+    case "$state" in /*) ;; *) state="$HOME/.local/state" ;; esac
+    (umask 077 && mkdir -p "$state/dadrive" && printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$state/dadrive/appimage.log") 2>/dev/null || true
+}
+
+from_mount() {
+    exec "$lib/$program" "$@"
+}
+
+# Whether any process runs from the folder: as its program, or with a path in it on its command line (a script, or
+# a program started through another).
+in_use() {
+    # shellcheck disable=SC2010
+    ls -l /proc/[0-9]*/exe 2>/dev/null | grep -qF -- " -> $1/" && return 0
+    grep -qsaF -- "$1/" /proc/[0-9]*/cmdline
+}
+
+id=$(cat "$lib/.install-id" 2>/dev/null || true)
+if [ -z "${APPIMAGE:-}" ] || [ "${DADRIVE_NO_UNPACK:-}" = 1 ] || [ -z "${HOME:-}" ]; then
+    from_mount "$@"
+fi
+case "$id" in
+    "" | *[!A-Za-z0-9._-]* | .*) from_mount "$@" ;;
+esac
+command -v flock >/dev/null 2>&1 || { say "flock was not found; running from the AppImage's mount"; from_mount "$@"; }
+
+data=${XDG_DATA_HOME:-}
+case "$data" in /*) ;; *) data="$HOME/.local/share" ;; esac
+base="$data/dadrive/install"
+target="$base/$id"
+
+# (Tried in a subshell first: a redirection that fails on "exec" itself would end this script.)
+if ! (umask 077 && mkdir -p "$base" && : >>"$base/.lock") 2>/dev/null; then
+    say "the folder $base could not be made; running from the AppImage's mount"
+    from_mount "$@"
+fi
+exec 9>>"$base/.lock"
+
+wait=$copy_wait
+[ "$role" = command ] && wait=$command_wait
+if ! flock -w "$wait" 9; then
+    say "another start of DA Drive held $base for more than ${wait}s; running from the AppImage's mount"
+    exec 9>&-
+    from_mount "$@"
+fi
+
+if [ ! -d "$target" ]; then
+    if [ "$role" = command ]; then
+        # A short command does not make the copy: it runs from the mount, for as long as it takes.
+        exec 9>&-
+        from_mount "$@"
+    fi
+
+    # Under the lock nothing else is copying: whatever is half-made here was left by a start that was stopped.
+    rm -rf "$base"/.part-* 2>/dev/null
+    part="$base/.part-$$"
+    probe="$part/.can-run"
+    if (umask 077 && cp -R "$lib" "$part") 2>/dev/null \
+        && (cd "$part" && sha256sum --quiet --strict -c .files.sha256) >/dev/null 2>&1 \
+        && printf '#!/bin/sh\nexit 0\n' >"$probe" && chmod 700 "$probe" && "$probe" 2>/dev/null \
+        && rm -f "$probe" && mv "$part" "$target"; then
+        say "copied out of the AppImage to $target"
+    else
+        rm -rf "$part" 2>/dev/null
+        say "the programs could not be copied to $target and checked there (disk full, read-only, or mounted noexec); running from the AppImage's mount"
+        exec 9>&-
+        from_mount "$@"
+    fi
+fi
+
+# Other versions' copies go once nothing runs from them. The one being started is never among them.
+for old in "$base"/*; do
+    [ -d "$old" ] && [ "$old" != "$target" ] || continue
+    if ! in_use "$old"; then
+        rm -rf "$old" && say "removed $old, which nothing ran from any more"
+    fi
+done
+
+export DADRIVE_APPIMAGE="$APPIMAGE" DADRIVE_UNPACKED="$target"
+# The mount goes when this script ends: nothing started from here may go looking for it.
+unset APPIMAGE APPDIR ARGV0
+
+if [ "$role" = command ]; then
+    # The lock is let go of as the program takes this process over: the copy cannot be removed in between.
+    exec "$target/$program" "$@" 9>&-
+fi
+
+# In a session of its own, so that it is not ended with the terminal it may have been started from.
+if command -v setsid >/dev/null 2>&1; then
+    setsid "$target/$program" "$@" 9>&- </dev/null &
+else
+    "$target/$program" "$@" 9>&- </dev/null &
+fi
+pid=$!
+
+# The lock is held until the program runs from the copy (5 seconds at most), so that no other start removes it first.
+tries=0
+while [ "$tries" -lt 100 ] && [ -d "/proc/$pid" ] && ! grep -qsaF -- "$target/" "/proc/$pid/cmdline"; do
+    sleep 0.05
+    tries=$((tries + 1))
+done
+exit 0

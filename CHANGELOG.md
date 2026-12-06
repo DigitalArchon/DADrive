@@ -68,6 +68,9 @@ everything is under **Unreleased**; a release will take its date and version fro
 - A tray icon, and starting with the desktop.
 - A command line: `status`, `pause`, `resume`, `state`, `open`, `show` and `share`.
 - An About page with the app's and the service's versions, and details to copy for a report (no file names in them).
+- The AppImage copies its programs out once, to `~/.local/share/dadrive/install`, and runs the window and the sync
+  service from there: without the AppImage's two mounts, DA Drive uses about 180 MB less memory. If the copy cannot
+  be made, it runs from the AppImage as before.
 
 ### Security
 

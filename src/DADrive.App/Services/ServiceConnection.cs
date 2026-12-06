@@ -218,6 +218,9 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
             return new DaemonCommand(appImage, ["--daemon"]);
         }
 
+        // Copied out of the AppImage (see its AppRun), the app starts the service from the same copy, below, without a
+        // mount: the copy stays while anything runs from it.
+
         // The app and the service live in sibling folders (app/ and daemon/): they use different versions of
         // some of the same libraries, so they cannot share one.
         string[] candidates =
@@ -228,6 +231,17 @@ public sealed class ServiceConnection : IServiceClient, IAsyncDisposable
 
         return candidates.Select(Path.GetFullPath).Where(exists).Select(path => new DaemonCommand(path, [])).FirstOrDefault();
     }
+
+    /// <summary>
+    /// The AppImage this app was copied out of, when it runs from that copy (DADRIVE_UNPACKED, set by the AppImage's
+    /// AppRun, is the copy's folder): what the desktop is to start, since the copy goes when another version replaces
+    /// it. Null otherwise, and for the two variables inherited by a program started from the app.
+    /// </summary>
+    internal static string? UnpackedFrom(Func<string, string?> environment, string appDirectory) =>
+        environment("DADRIVE_APPIMAGE") is { Length: > 0 } appImage && environment("DADRIVE_UNPACKED") is { Length: > 0 } unpacked
+            && Path.IsPathRooted(appImage) && Path.IsPathRooted(unpacked) && IsInside(appDirectory, unpacked)
+            ? appImage
+            : null;
 
     private static bool IsInside(string directory, string root)
     {

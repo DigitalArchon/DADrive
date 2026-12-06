@@ -23,6 +23,42 @@ public sealed class DesktopSessionTests
     }
 
     /// <summary>
+    /// Run from the copy the AppImage makes of its programs, the desktop still starts the AppImage: the copy goes when
+    /// another version replaces it.
+    /// </summary>
+    [Fact]
+    public void Run_from_the_AppImage_s_copy_the_entry_starts_the_AppImage_not_the_copy()
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["DADRIVE_APPIMAGE"] = "/home/someone/Applications/DADrive.AppImage",
+            ["DADRIVE_UNPACKED"] = "/home/someone/.local/share/dadrive/install/1.0.0-0123456789abcdef",
+        };
+
+        var program = Autostart.Program(
+            environment.GetValueOrDefault,
+            "/home/someone/.local/share/dadrive/install/1.0.0-0123456789abcdef/app/",
+            "/home/someone/.local/share/dadrive/install/1.0.0-0123456789abcdef/app/dadrive");
+
+        Assert.Equal("/home/someone/Applications/DADrive.AppImage", program);
+    }
+
+    /// <summary>A program started from the app inherits the two variables: they say nothing about where it runs from.</summary>
+    [Fact]
+    public void The_copy_s_variables_inherited_by_another_program_are_not_followed()
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["DADRIVE_APPIMAGE"] = "/home/someone/Applications/DADrive.AppImage",
+            ["DADRIVE_UNPACKED"] = "/home/someone/.local/share/dadrive/install/1.0.0-0123456789abcdef",
+        };
+
+        var program = Autostart.Program(environment.GetValueOrDefault, "/opt/dadrive/app/", "/opt/dadrive/app/dadrive");
+
+        Assert.Equal("/opt/dadrive/app/dadrive", program);
+    }
+
+    /// <summary>
     /// A notification's body may hold what the Drive's server said (a reason it gave for refusing a file): where the
     /// desktop reads the body as markup, none of it may become a link, an image to fetch, or other formatting.
     /// </summary>

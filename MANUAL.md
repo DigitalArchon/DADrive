@@ -78,6 +78,19 @@ the app ends both: a service that does not answer is made to stop within a few s
 one still starting. One that keeps stopping by itself is started again three times at most
 in five minutes; the app then says so, with **Try again**.
 
+**The AppImage copies its programs out once.** An AppImage's files are there only while a
+helper keeps it mounted, and that helper holds what it has read in its own memory: about
+180 MB for the window and the service together. So the first time you start an AppImage of
+DA Drive, it copies its programs (about 240 MB) to
+`~/.local/share/dadrive/install/<version>-<id>`, checks the copy against the list of files
+made when the AppImage was built, and from then on runs the window and the service from
+there, without a mount. A new AppImage makes a copy of its own; a copy of another version is
+removed at a later start, once nothing runs from it. If the copy cannot be made (a full or
+read-only disk, a home mounted so that programs cannot run from it), DA Drive runs from the
+AppImage as before, and says why in `~/.local/state/dadrive/appimage.log`. To always run
+from the AppImage, start it with `DADRIVE_NO_UNPACK=1`. The desktop still starts the
+`.AppImage` file itself (at login, from the menus), never the copy.
+
 **The system tray.** Where the desktop has a tray (KDE Plasma, Cinnamon, Xfce, MATE and
 others; on GNOME, with the AppIndicator extension), DA Drive puts an icon there while it
 runs: its tooltip and the top of its menu say how syncing is going, a click opens the
@@ -1644,10 +1657,13 @@ Only the requests the work needs, to Proton, over HTTPS:
 - **Settings** and the list of sync folders in `~/.config/dadrive`. If one of these files is
   damaged, it is set aside under a new name (never written over), and the app says so; if the
   disk will not give it, it is left as it is until a restart reads it.
+- **The programs, copied out of the AppImage** (`~/.local/share/dadrive/install`): see
+  [What you need](#what-you-need).
 - **Before you remove DA Drive** (delete the AppImage), turn off in Settings starting at login,
   opening Proton Docs and Sheets, and the Nemo and Dolphin menus: each takes out what it wrote
   into your desktop's folders (the login entry, the file types, the extension, the plugin and
   its login script, the service menu). Left behind, they point at a program that is gone.
+  Then quit DA Drive and delete `~/.local/share/dadrive/install`.
 - All of these folders can be opened only by your user account. The sync service's memory is
   closed to other programs you run, and is never written to a crash dump. The app's window,
   which shows your DA Drive code when you ask for it, is kept out of crash dumps too; its

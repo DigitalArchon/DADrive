@@ -23,6 +23,26 @@ public sealed class DaemonLaunchTests
         Assert.Equal(["--daemon"], command.Arguments);
     }
 
+    /// <summary>
+    /// Run from the copy the AppImage makes of its programs, the service is started from the same copy: through the
+    /// AppImage it would get a mount of its own again, and the memory its helper holds.
+    /// </summary>
+    [Fact]
+    public void Run_from_the_AppImage_s_copy_the_service_beside_it_in_the_copy_is_started_without_a_mount()
+    {
+        const string copy = "/home/someone/.local/share/dadrive/install/1.0.0-0123456789abcdef";
+        var environment = new Dictionary<string, string>
+        {
+            ["DADRIVE_APPIMAGE"] = "/home/someone/Applications/DADrive.AppImage",
+            ["DADRIVE_UNPACKED"] = copy,
+        };
+
+        var command = ServiceConnection.FindDaemon(environment.GetValueOrDefault, copy + "/app/", path => path == copy + "/daemon/dadrive-daemon");
+
+        Assert.Equal(copy + "/daemon/dadrive-daemon", command?.File);
+        Assert.Empty(command!.Arguments);
+    }
+
     [Fact]
     public void Outside_an_AppImage_the_service_program_beside_the_app_is_used()
     {

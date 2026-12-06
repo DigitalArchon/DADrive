@@ -173,10 +173,16 @@ public static class Autostart
 
     /// <summary>
     /// The program to start: the AppImage where the app runs from one (the file itself, which stays where it is, not
-    /// its mount, which is gone after the app quits); otherwise the app's own program.
+    /// its mount, which is gone after the app quits, nor the copy of its programs the app runs from, which goes when
+    /// another version replaces it); otherwise the app's own program.
     /// </summary>
     public static string? Program(Func<string, string?> environment, string appDirectory, string? processPath)
     {
+        if (ServiceConnection.UnpackedFrom(environment, appDirectory) is { } unpackedFrom)
+        {
+            return unpackedFrom;
+        }
+
         if (environment("APPIMAGE") is { Length: > 0 } appImage && environment("APPDIR") is { Length: > 0 } appDir
             && Path.GetFullPath(appDirectory).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(appDir)) + "/", StringComparison.Ordinal))
         {

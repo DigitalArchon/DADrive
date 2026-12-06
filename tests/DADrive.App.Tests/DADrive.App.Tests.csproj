@@ -35,4 +35,9 @@
     <None Include="Desktop/*.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The AppImage's entry point, run by AppRunTests on a stand-in of the image. -->
+  <ItemGroup>
+    <None Include="../../build/appimage/AppRun" Link="AppRun" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

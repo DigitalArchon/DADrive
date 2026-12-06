@@ -186,6 +186,13 @@ if [ "${#leaks[@]}" -gt 0 ]; then
     exit 1
 fi
 
+# --- What AppRun copies out of the image and runs from there (see build/appimage/AppRun): every file of the programs
+# with its SHA-256, to check the copy by, and the copy's name: the version, and a digest of that list, so that two
+# builds with the same version and different contents are never taken for each other.
+(cd "$lib" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$work/files.sha256"
+mv "$work/files.sha256" "$lib/.files.sha256"
+printf '%s-%s\n' "$version" "$(sha256sum "$lib/.files.sha256" | cut -c1-16)" > "$lib/.install-id"
+
 # --- Normalise what mksquashfs does not: permissions and times. Programs and native libraries keep their
 # execute bit; everything else is read-only data.
 find "$appdir" -type d -exec chmod 755 {} +
