@@ -61,7 +61,7 @@ if [ -n "$(git -C "$root" status --porcelain)" ]; then
     echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
 fi
 
-version=$(sed -n 's|.*<Version>\([0-9][0-9.]*\)</Version>.*|\1|p' "$root/src/Directory.Build.props")
+version=$(sed -n 's|.*<Version>\([0-9][0-9A-Za-z.-]*\)</Version>.*|\1|p' "$root/src/Directory.Build.props")
 [ -n "$version" ] || { echo "no <Version> in src/Directory.Build.props" >&2; exit 1; }
 
 # The .NET SDK, and later the runtime packs, must be exactly those pinned by checksum (build/toolchain.lock).

@@ -68,10 +68,21 @@ internal sealed record ProtonApiSettings
 /// </summary>
 internal sealed class ProtonApi : IAsyncDisposable
 {
-    public const string Version = "0.1.0";
+    /// <summary>The release this build is part of, as major.minor.patch.</summary>
+    public const string Release = "1.0.0";
 
-    /// <summary>What Proton is told this app is, in the form its rules for third-party apps ask for.</summary>
-    public const string AppVersion = $"external-drive-dadrive@{Version}-alpha";
+    /// <summary>Which build of that release, before it is final ("rc.1"); empty for the release itself.</summary>
+    public const string Prerelease = "rc.1";
+
+    /// <summary>This app's version, as it is named everywhere (src/Directory.Build.props).</summary>
+    public const string Version = $"{Release}-{Prerelease}";
+
+    /// <summary>
+    /// What Proton is told this app is, in the form its rules for third-party apps ask for:
+    /// external-drive-{name}@{major.minor.patch}-{stable, beta or alpha}+{build}. A release candidate is beta, and which
+    /// one goes as the build, so that each can be told apart.
+    /// </summary>
+    public const string AppVersion = $"external-drive-dadrive@{Release}-beta+{Prerelease}";
 
     public const string UserAgent = $"DADrive/{Version} (Linux)";
 
@@ -291,7 +302,8 @@ internal sealed class ProtonApi : IAsyncDisposable
 
         var overrides = new Dictionary<string, string?>
         {
-            ["AppVersion"] = Version,
+            // Proton's code reads this as a plain major.minor.patch number.
+            ["AppVersion"] = Release,
 
             // Proton's code turns pinning off in debug builds of it (which is what is built here), and has a switch
             // to ignore certificate errors. Both are set explicitly, whatever the build.

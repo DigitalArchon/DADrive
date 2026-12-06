@@ -94,8 +94,12 @@ public sealed class ProtonAccountTests : IDisposable
         await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance);
         var http = api.Services.GetRequiredService<IHttpClientFactory>();
 
-        Assert.Matches(@"^external-drive-dadrive@\d+\.\d+\.\d+-alpha$", ProtonApi.AppVersion);
-        Assert.Equal(ProtonApi.Version, typeof(ProtonApi).Assembly.GetName().Version!.ToString(3));
+        // Proton's form: external-drive-{name}@{major.minor.patch}-{stable, beta or alpha}, with optional build metadata.
+        Assert.Matches(@"^external-drive-dadrive@\d+\.\d+\.\d+-(stable|beta|alpha)(\+[0-9A-Za-z.-]+)?$", ProtonApi.AppVersion);
+        Assert.Equal(ProtonApi.Release, typeof(ProtonApi).Assembly.GetName().Version!.ToString(3));
+        var informational = typeof(ProtonApi).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion;
+        Assert.Equal(ProtonApi.Version, informational.Split('+')[0]);
 
         foreach (var name in NamedClients)
         {

@@ -2,10 +2,13 @@
 
 What changed in DA Drive, for the people who use it. The [manual](MANUAL.md) says how each part works.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). DA Drive has no release yet, so
-everything is under **Unreleased**; a release will take its date and version from there.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). 1.0.0-rc.1 is the first release candidate for 1.0.0: everything DA Drive does
+so far is listed under it.
 
 ## [Unreleased]
+
+## [1.0.0-rc.1] - 2026-12-06
 
 ### Added
 
