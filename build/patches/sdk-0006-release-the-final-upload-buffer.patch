@@ -1,0 +1,13 @@
+# EOF does not transfer ownership of the stream or prefix to the draft.
+
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/RevisionWriter.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/RevisionWriter.cs
+@@ -432,6 +432,8 @@
+ 
+                 if (bytesCopied == 0)
+                 {
++                    await plainDataStream.DisposeAsync().ConfigureAwait(false);
++                    ArrayPool<byte>.Shared.Return(plainDataPrefixBuffer);
+                     return null;
+                 }
+ 

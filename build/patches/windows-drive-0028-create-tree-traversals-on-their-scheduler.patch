@@ -1,0 +1,134 @@
+# Tree lookup, enumeration and cleanup share the owning database scheduler.
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Collections/Generic/ScheduledEnumerable.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Collections/Generic/ScheduledEnumerable.cs
+@@ -5,9 +5,14 @@
+ public class ScheduledEnumerable<T> : IAsyncEnumerable<T>
+ {
+     private readonly IScheduler _syncScheduler;
+-    private readonly IEnumerable<T> _origin;
++    private readonly Func<IEnumerable<T>> _origin;
+ 
+     public ScheduledEnumerable(IScheduler syncScheduler, IEnumerable<T> origin)
++        : this(syncScheduler, () => origin)
++    {
++    }
++
++    public ScheduledEnumerable(IScheduler syncScheduler, Func<IEnumerable<T>> origin)
+     {
+         _syncScheduler = syncScheduler;
+         _origin = origin;
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Collections/Generic/ScheduledEnumerator.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/Collections/Generic/ScheduledEnumerator.cs
+@@ -5,40 +5,48 @@
+ internal class ScheduledEnumerator<T> : IAsyncEnumerator<T>
+ {
+     private readonly IScheduler _syncScheduler;
+-    private readonly IEnumerable<T> _origin;
++    private readonly Func<IEnumerable<T>> _origin;
+     private readonly CancellationToken _cancellationToken;
+ 
+     private IEnumerator<T>? _enumerator;
+ 
+-    public ScheduledEnumerator(IScheduler syncScheduler, IEnumerable<T> origin, CancellationToken cancellationToken)
++    public ScheduledEnumerator(IScheduler syncScheduler, Func<IEnumerable<T>> origin, CancellationToken cancellationToken)
+     {
+         _syncScheduler = syncScheduler;
+         _origin = origin;
+         _cancellationToken = cancellationToken;
+     }
+ 
+-    public T Current => _enumerator!.Current;
++    public T Current { get; private set; } = default!;
+ 
+-    public async ValueTask<bool> MoveNextAsync()
+-    {
+-        _enumerator ??= _origin.GetEnumerator();
+-
+-        return await Schedule(MoveNext).ConfigureAwait(false);
+-    }
++    public ValueTask<bool> MoveNextAsync() => new(Schedule(MoveNext));
+ 
+     public ValueTask DisposeAsync()
+     {
+-        _enumerator?.Dispose();
+-        _enumerator = null;
++        if (_enumerator is null)
++        {
++            return default;
++        }
+ 
+-        return default;
++        return new ValueTask(_syncScheduler.Schedule(() =>
++        {
++            _enumerator.Dispose();
++            _enumerator = null;
++        }));
+     }
+ 
+     private bool MoveNext()
+     {
+         _cancellationToken.ThrowIfCancellationRequested();
+ 
+-        return _enumerator!.MoveNext();
++        _enumerator ??= _origin().GetEnumerator();
++        if (!_enumerator.MoveNext())
++        {
++            return false;
++        }
++
++        Current = _enumerator.Current;
++        return true;
+     }
+ 
+     private Task<TResult> Schedule<TResult>(Func<TResult> origin)
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/StateBasedUpdateDetection.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/StateBasedUpdateDetection.cs
+@@ -117,7 +117,7 @@
+ 
+     private IAsyncEnumerable<AdapterTreeNode<TId, TAltId>> DirtyNodes(TId syncRootNodeId, CancellationToken cancellationToken)
+     {
+-        return new ScheduledEnumerable<AdapterTreeNode<TId, TAltId>>(_syncScheduler, _dirtyNodesTraversal.DirtyNodes(syncRootNodeId, cancellationToken));
++        return new ScheduledEnumerable<AdapterTreeNode<TId, TAltId>>(_syncScheduler, () => _dirtyNodesTraversal.DirtyNodes(syncRootNodeId, cancellationToken));
+     }
+ 
+     private Task ScheduleExecution(Func<Task> origin)
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/SyncStateMaintenance/FileSyncStateHandler.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/SyncStateMaintenance/FileSyncStateHandler.cs
+@@ -158,7 +158,7 @@
+ 
+     private IAsyncEnumerable<StateMaintenanceTreeNodeModel<TId>> CandidatesForStateUpdate(CancellationToken cancellationToken)
+     {
+-        return new ScheduledEnumerable<StateMaintenanceTreeNodeModel<TId>>(_syncScheduler, StateMaintenanceTreeNodes(cancellationToken));
++        return new ScheduledEnumerable<StateMaintenanceTreeNodeModel<TId>>(_syncScheduler, () => StateMaintenanceTreeNodes(cancellationToken));
+     }
+ 
+     private IEnumerable<StateMaintenanceTreeNodeModel<TId>> StateMaintenanceTreeNodes(CancellationToken cancellationToken)
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/TreePropagationPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/TreePropagationPipeline.cs
+@@ -202,12 +202,12 @@
+ 
+     private IAsyncEnumerable<PropagationTreeNode<TId>> FirstPassNodes(CancellationToken cancellationToken)
+     {
+-        return new ScheduledEnumerable<PropagationTreeNode<TId>>(_syncScheduler, PropagationNodes(FirstPassFilter, cancellationToken));
++        return new ScheduledEnumerable<PropagationTreeNode<TId>>(_syncScheduler, () => PropagationNodes(FirstPassFilter, cancellationToken));
+     }
+ 
+     private IAsyncEnumerable<PropagationTreeNode<TId>> SecondPassNodes(CancellationToken cancellationToken)
+     {
+-        return new ScheduledEnumerable<PropagationTreeNode<TId>>(_syncScheduler, PropagationNodes(SecondPassFilter, cancellationToken));
++        return new ScheduledEnumerable<PropagationTreeNode<TId>>(_syncScheduler, () => PropagationNodes(SecondPassFilter, cancellationToken));
+     }
+ 
+     private IEnumerable<PropagationTreeNode<TId>> PropagationNodes(Func<PropagationTreeNodeModel<TId>, UpdateStatus, UpdateStatus> filter, CancellationToken cancellationToken)
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Engine/Propagation/NodePropagationPipeline.cs
+@@ -172,7 +172,7 @@
+     {
+         return new ScheduledEnumerable<(UpdateStatus Status, ExecutableOperation<TId> Operation)>(
+             _syncScheduler,
+-            Operations(node, filter));
++            () => Operations(node, filter));
+     }
+ 
+     private IEnumerable<(UpdateStatus Status, ExecutableOperation<TId> Operation)> Operations(

@@ -14,6 +14,41 @@ public sealed class SyncProgressTests : IDisposable
     public void Dispose() => _drive.Dispose();
 
     [Fact]
+    public async Task Repeated_progress_timeouts_leave_only_one_query_on_a_busy_engine()
+    {
+        _drive.Options = options => options with { ProgressEvery = TimeSpan.FromHours(1) };
+        await using var service = await _drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync")).FullName;
+        var folder = await service.AddFolderAsync(local, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "initial scan finished");
+        var engine = service.EngineOf(folder.Id)!;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        engine.DuringQuery = () =>
+        {
+            Interlocked.Increment(ref entered);
+            return release.Task;
+        };
+        try
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                Assert.Null(await engine.CountLeftAsync(100, TimeSpan.FromMilliseconds(20)));
+            }
+
+            Assert.Equal(1, Volatile.Read(ref entered));
+        }
+        finally
+        {
+            engine.DuringQuery = null;
+            release.TrySetResult();
+        }
+
+        await _drive.WaitUntilAsync(async () => await engine.CountLeftAsync(100, TimeSpan.FromSeconds(2)) == 0, "progress available again");
+    }
+
+    [Fact]
     public async Task A_folder_with_much_to_sync_says_how_many_items_are_left_and_the_number_falls_to_nothing()
     {
         await using var service = await _drive.StartServiceAsync();

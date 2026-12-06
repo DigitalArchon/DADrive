@@ -27,7 +27,14 @@ public sealed partial class DADriveService
 
     /// <summary>What a folder has left, while it is syncing; called under the lock.</summary>
     private (int Left, int Most)? ItemsLeftIn(SyncFolder folder) =>
-        _itemsLeft.TryGetValue(folder.Id, out var left) && FolderStatusOf(folder) == FolderStatus.Syncing ? left : null;
+        _itemsLeft.TryGetValue(folder.Id, out var left) && left.Left > 0 && FolderStatusOf(folder) == FolderStatus.Syncing ? left : null;
+
+    private static bool PassStillPending(FolderSync engine) => engine.Status switch
+    {
+        SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => true,
+        SyncStatus.Idle => engine.LeftWhenIdle || engine.IsScanning,
+        _ => false,
+    };
 
     private async Task WatchProgressAsync()
     {
@@ -51,19 +58,19 @@ public sealed partial class DADriveService
                     }
                 }
 
-                var answers = new Dictionary<int, int?>();
+                var answers = new Dictionary<int, (FolderSync Engine, int? Left)>();
                 foreach (var (id, engine) in asked)
                 {
                     try
                     {
-                        answers[id] = await engine.CountLeftAsync(FolderInfo.MostItemsCounted, ProgressAskLimit).ConfigureAwait(false);
+                        answers[id] = (engine, await engine.CountLeftAsync(FolderInfo.MostItemsCounted, ProgressAskLimit).ConfigureAwait(false));
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
                     {
                         // An engine that cannot say (it is stopping, or failed): nothing is said for it this time. Not
                         // caught, anything thrown here ended the saying of progress for every folder, for good.
                         _logger.LogInformation("A sync folder could not say how much it has left ({ExceptionType})", ex.GetType().Name);
-                        answers[id] = null;
+                        answers[id] = (engine, null);
                     }
                 }
 
@@ -78,14 +85,17 @@ public sealed partial class DADriveService
 
                     foreach (var (id, answer) in answers)
                     {
-                        if (answer is not { } left || !_engines.ContainsKey(id))
+                        if (answer.Left is not { } left || _engines.GetValueOrDefault(id) != answer.Engine)
                         {
                             // Not answered in time: what was said before stands.
                             continue;
                         }
 
                         var before = _itemsLeft.GetValueOrDefault(id);
-                        if (left == 0)
+
+                        // A pass can briefly have zero counted items between detection and propagation.
+                        // Hide the count then, keeping its high-water mark until the engine settles.
+                        if (left == 0 && !PassStillPending(answer.Engine))
                         {
                             changed |= _itemsLeft.Remove(id);
                         }

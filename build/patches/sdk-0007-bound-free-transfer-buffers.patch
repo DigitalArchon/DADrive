@@ -1,0 +1,20 @@
+# Limit buffers retained after transfers without reducing transfer concurrency.
+
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+@@ -108,7 +108,14 @@
+     }
+ 
+     internal static RecyclableMemoryStreamManager MemoryStreamManager { get; } =
+-        new(new RecyclableMemoryStreamManager.Options { BlockSize = PgpDefaults.MinimumDecryptionInputLength });
++        new(new RecyclableMemoryStreamManager.Options
++        {
++            BlockSize = PgpDefaults.MinimumDecryptionInputLength,
++
++            // Keep space for six ordinary 4 MiB blocks between transfers.
++            MaximumSmallPoolFreeBytes = 24 * 1024 * 1024,
++            MaximumLargePoolFreeBytes = 4 * 1024 * 1024,
++        });
+ 
+     internal HttpClient? DefaultApiHttpClient => _defaultApiHttpClient;
+ 
