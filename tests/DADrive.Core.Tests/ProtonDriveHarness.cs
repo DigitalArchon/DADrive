@@ -35,7 +35,7 @@ internal sealed class ProtonDriveHarness : IDisposable
 
     public FakeProton Proton { get; } = new() { HasVolume = false };
 
-    public RecordingLogger Log { get; } = new();
+    public RecordingLogger Log { get; init; } = new();
 
     /// <summary>The desktop keyring, kept across restarts of the service (it holds the vault's key).</summary>
     public MemoryKeyring Keyring { get; } = new();
@@ -135,14 +135,14 @@ internal sealed class ProtonDriveHarness : IDisposable
                 var kept = await KeepLogAsync();
 
                 var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
-                Assert.Fail($"Timed out waiting for {what()}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}\nThe whole log: {kept}");
+                Assert.Fail($"Timed out waiting for {what()}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}\nSaved log: {kept}");
             }
 
             await Task.Delay(100, Ct);
         }
     }
 
-    /// <summary>The whole log, kept next to the tests for a failure that does not come again when looked for; where it is.</summary>
+    /// <summary>The captured log, kept next to the tests for a failure that does not come again when looked for; where it is.</summary>
     public async Task<string> KeepLogAsync()
     {
         var kept = Path.Combine(AppContext.BaseDirectory, "wait-timeouts", $"{TestContext.Current.Test?.TestDisplayName ?? "test"}-{DateTime.UtcNow:HHmmss}.log".Replace('/', '_'));

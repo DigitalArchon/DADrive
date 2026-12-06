@@ -82,6 +82,10 @@ public sealed class MixedTransferTests : ScaleWorkload
         // After the ordinary idle reading, estimate how much managed data remains reachable in the whole harness.
         var liveBytes = GC.GetTotalMemory(forceFullCollection: true);
         Note($"after diagnostic collection: managed heap {liveBytes / 1e6:F1} MB, {_drive.Log.Lines.Count} retained test log lines");
+        var heap = GC.GetGCMemoryInfo();
+        var largeObjectFragmentation = heap.GenerationInfo[3].FragmentationAfterBytes;
+        Note($"after diagnostic collection: GC heap {heap.HeapSizeBytes / 1e6:F1} MB, fragmented {heap.FragmentedBytes / 1e6:F1} MB "
+            + $"(large object heap {largeObjectFragmentation / 1e6:F1} MB), committed {heap.TotalCommittedBytes / 1e6:F1} MB");
         Sample("after diagnostic collection");
     }
 }

@@ -11,7 +11,8 @@ public abstract class ScaleWorkload : IDisposable
 {
     private static readonly TimeSpan Limit = TimeSpan.FromHours(8);
 
-    private protected readonly ProtonDriveHarness _drive = new();
+    // A long scale run still needs recent diagnostics without retaining a string for every operation.
+    private protected readonly ProtonDriveHarness _drive = new() { Log = new RecordingLogger(keepOnlyRecent: true) };
     private readonly StringBuilder _report = new();
     private protected readonly Stopwatch _clock = Stopwatch.StartNew();
 
@@ -87,7 +88,8 @@ public abstract class ScaleWorkload : IDisposable
 
             var size = Math.Max(1, (long)(sizes[i] * scale));
             var path = Path.Combine(folders[^1], $"file {i:D6}.bin");
-            await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20, FileOptions.Asynchronous))
+            // The reusable buffer above already batches writes. A 1 MiB stream buffer would allocate on the large object heap even for a tiny file.
+            await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1, FileOptions.Asynchronous))
             {
                 for (var left = size; left > 0; left -= buffer.Length)
                 {

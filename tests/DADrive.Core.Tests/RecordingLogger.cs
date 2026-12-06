@@ -6,8 +6,11 @@ using Microsoft.Extensions.Logging;
 namespace DADrive.Core.Tests;
 
 /// <summary>Keeps what is logged, to show when a test fails.</summary>
-internal sealed class RecordingLogger : ILoggerProvider, ILogger
+internal sealed class RecordingLogger(bool keepOnlyRecent = false) : ILoggerProvider, ILogger
 {
+    internal const int RecentLineLimit = 1000;
+    private readonly Lock _historyLock = new();
+
     public ConcurrentQueue<string> Lines { get; } = new();
 
     public ILoggerFactory Factory()
@@ -27,7 +30,23 @@ internal sealed class RecordingLogger : ILoggerProvider, ILogger
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        Lines.Enqueue($"{DateTime.Now:HH:mm:ss.fff} {logLevel} {formatter(state, exception)}{(exception is null ? string.Empty : " " + exception.ToString())}");
+        var line = $"{DateTime.Now:HH:mm:ss.fff} {logLevel} {formatter(state, exception)}{(exception is null ? string.Empty : " " + exception.ToString())}";
+
+        if (!keepOnlyRecent)
+        {
+            Lines.Enqueue(line);
+            return;
+        }
+
+        lock (_historyLock)
+        {
+            if (Lines.Count >= RecentLineLimit)
+            {
+                Lines.TryDequeue(out _);
+            }
+
+            Lines.Enqueue(line);
+        }
     }
 
     public void Dispose()

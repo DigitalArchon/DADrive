@@ -131,8 +131,11 @@ internal sealed partial class FakeProton : HttpMessageHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var bytes = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        var body = request.Content is null ? null : Encoding.UTF8.GetString(bytes);
-        if (RecordRequests)
+        // Block storage consumes the binary body. Only request recording needs a text copy of it.
+        var record = RecordRequests;
+        var needsText = record || request.RequestUri!.Host != FakeDrive.StorageHost;
+        var body = request.Content is not null && needsText ? Encoding.UTF8.GetString(bytes) : null;
+        if (record)
         {
             Requests.Enqueue(new Request(
                 request.Method,
