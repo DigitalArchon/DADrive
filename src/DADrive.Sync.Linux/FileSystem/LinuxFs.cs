@@ -315,10 +315,6 @@ internal static unsafe class LinuxFs
         return true;
     }
 
-    /// <summary>
-    /// What tells the file system an open descriptor is on from any other (its <c>f_fsid</c>): another disk, or the same
-    /// disk reformatted, or another btrfs subvolume (a snapshot rolled back to, say), gives another value.
-    /// </summary>
     /// <summary>The ID of the mount an open descriptor was reached through, as /proc/self/mountinfo numbers mounts; null if the kernel does not say (before Linux 5.8).</summary>
     public static ulong? GetMountId(SafeFd fd)
     {
@@ -332,6 +328,10 @@ internal static unsafe class LinuxFs
         return (buffer.Mask & Libc.STATX_MNT_ID) == 0 ? null : buffer.MountId;
     }
 
+    /// <summary>
+    /// What tells the file system an open descriptor is on from any other (its <c>f_fsid</c>): another disk, or the same
+    /// disk reformatted, or another btrfs subvolume (a snapshot rolled back to, say), gives another value.
+    /// </summary>
     public static ulong GetFileSystemId(SafeFd fd)
     {
         Libc.StatFsBuffer buffer;

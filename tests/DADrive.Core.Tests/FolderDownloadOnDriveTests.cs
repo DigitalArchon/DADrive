@@ -182,7 +182,7 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         A.Proton.HoldAnswer = null;
         release.SetResult();
         await A.WaitUntilAsync(() => Directory.GetFiles(part, ".~*").Length == 0, "no half file left");
-        var arrived = Directory.GetFiles(part).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
+        var arrived = Directory.GetFiles(part).ToDictionary(file => Path.GetFileName(file)!, DADrive.Sync.Linux.Tests.TestFolder.IdOf);
         Assert.Equal(2, arrived.Count);
 
         // Resumed from its line: its line goes, the new one is the download's, and only the other four are fetched.
@@ -191,7 +191,15 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         Assert.DoesNotContain(a.GetState().Transfers, t => t.Id == download);
         var done = await EndedAsync(A, a, resumed);
         Assert.Equal((ActivityStatus.Done, null, false), (done.Status, done.Error, done.CanResume));
-        Assert.Equal(4, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
+
+        // The two that had arrived are the same files still, not written again. (The encrypted folder's own header is
+        // read now and then by its sync, so its blobs are not counted there.)
+        Assert.All(arrived, file => Assert.Equal(file.Value, DADrive.Sync.Linux.Tests.TestFolder.IdOf(Path.Combine(downloads, "Films", file.Key))));
+        if (!encrypted)
+        {
+            Assert.Equal(4, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
+        }
+
         Assert.Equal(
             Enumerable.Range(0, 6).ToDictionary(i => $"film {i}.mkv", i => $"film {i}"),
             Files(Path.Combine(downloads, "Films")));
