@@ -556,7 +556,12 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
         var paper = Path.Combine(local, "paper 11.txt");
         var id = (await b.ListDriveAsync(remote, Ct)).Single(i => i.Name == "paper 11.txt").Id;
 
-        await ProtonDriveHarness.WriteOldAsync(paper + ".saving", "a short new version");
+        // Written beside it, as an editor writes it (held as a new file until it is quiet), then put in its place. Written
+        // elsewhere and moved in, it was told of as a new file of its own name whenever the watcher came to the move before
+        // the rename, and the engine pairs a removal only with a file made in its place: the test then failed now and then
+        // (a race of the test's, not of an editor's save; seen 2026-12-06).
+        await File.WriteAllTextAsync(paper + ".saving", "a short new version", Ct);
+        File.SetLastWriteTimeUtc(paper + ".saving", DateTime.UtcNow.AddMinutes(-1));
         File.Move(paper + ".saving", paper, overwrite: true);
 
         await B.WaitUntilAsync(() => A.Proton.Drive.Find(id)!.Revisions.Count == 2 && b.GetState().Status == OverallStatus.UpToDate, "the new version on the Drive");
