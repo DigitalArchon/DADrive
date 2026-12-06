@@ -248,6 +248,15 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 throw new ServiceException($"All of it arrived, and is in {where}, but it could not be given its name \"{name}\" there.");
             }
 
+            try
+            {
+                DownloadTemporary.WriteThrough(target);
+            }
+            catch (IOException)
+            {
+                throw new ServiceException($"All of it arrived, and has its name \"{name}\", but the disk did not say it was written through: after a power cut it could be back under its working name.");
+            }
+
             _where = null;
         }
         catch (Exception ex)

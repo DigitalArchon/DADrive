@@ -77,20 +77,38 @@ internal static class DownloadTemporary
     /// <exception cref="IOException">Something has that name, or the rename failed.</exception>
     public static void GiveName(string temporary, string localFilePath)
     {
-        if (DADrive.Sync.Linux.Interop.Libc.RenameAt2(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, temporary, DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, localFilePath, DADrive.Sync.Linux.Interop.Libc.RENAME_NOREPLACE) == 0)
+        if (DADrive.Sync.Linux.Interop.Libc.RenameAt2(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, temporary, DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, localFilePath, DADrive.Sync.Linux.Interop.Libc.RENAME_NOREPLACE) != 0)
         {
-            return;
-        }
+            var errno = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+            if (errno is not (DADrive.Sync.Linux.Interop.Libc.EINVAL or DADrive.Sync.Linux.Interop.Libc.ENOSYS))
+            {
+                throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(errno, "rename");
+            }
 
-        var errno = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
-        if (errno is DADrive.Sync.Linux.Interop.Libc.EINVAL or DADrive.Sync.Linux.Interop.Libc.ENOSYS)
-        {
             File.Move(temporary, localFilePath, overwrite: false);
+        }
 
+        WriteThrough(localFilePath);
+    }
+
+    /// <summary>
+    /// Writes the folder an item was just named in through to disk, so that the name is there after a power cut: until
+    /// then a download said "Done" that a power cut could undo (sync-failure review of 6 December, items 115 and 125;
+    /// sync's own downloads did it already). Throws if the disk says it could not.
+    /// </summary>
+    public static void WriteThrough(string namedPath)
+    {
+        var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(namedPath));
+        if (string.IsNullOrEmpty(folder))
+        {
             return;
         }
 
-        throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(errno, "rename");
+        using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, folder, DADrive.Sync.Linux.Interop.Libc.O_RDONLY | DADrive.Sync.Linux.Interop.Libc.O_DIRECTORY | DADrive.Sync.Linux.Interop.Libc.O_CLOEXEC, "open");
+        if (DADrive.Sync.Linux.Interop.Libc.FSync(fd.Value) != 0)
+        {
+            throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(System.Runtime.InteropServices.Marshal.GetLastPInvokeError(), "fsync");
+        }
     }
 }
 
