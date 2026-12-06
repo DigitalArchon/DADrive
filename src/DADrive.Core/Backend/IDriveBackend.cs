@@ -162,6 +162,9 @@ public interface IDriveBrowser
     /// <summary>The item's ID and those of the folders above it, up to "My files": the item first.</summary>
     Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken);
 
+    /// <summary>Whether an item is a folder, as the Drive has it now; null if this Drive does not say.</summary>
+    Task<bool?> IsFolderAsync(string id, CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
+
     /// <summary>The item's name as this view of the Drive has it; null where that cannot be asked.</summary>
     Task<string?> NameOfAsync(string id, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 

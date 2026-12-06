@@ -267,6 +267,13 @@ public sealed partial class DADriveService
             here = _encrypted.ContainsKey(top);
         }
 
+        // An item at the top of the Drive is its own top folder: a file there is in no encrypted folder and is none (a
+        // file holds no header to look for; asking one was refused, and no file at the top could be shared).
+        if (!here && top == id && await Browse(b => b.IsFolderAsync(id, cancellationToken), cancellationToken).ConfigureAwait(false) == false)
+        {
+            return;
+        }
+
         var marked = here || await Browse(b => b.HasNameAsync(top, FolderHeader.FileName, cancellationToken), cancellationToken).ConfigureAwait(false) != false;
         if (marked)
         {

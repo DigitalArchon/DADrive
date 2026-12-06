@@ -143,6 +143,21 @@ public sealed class SharingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_at_the_top_of_the_Drive_is_shared_too()
+    {
+        // Seen on the test account: the check for an encrypted folder asked the file itself for a header, and was refused.
+        await using var service = await _drive.StartServiceAsync();
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(sources, "top.txt"), "at the top", Ct);
+        var upload = service.StartUpload(Path.Combine(sources, "top.txt"), service.DriveRoot()!);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == upload).Status == ActivityStatus.Done, "uploaded");
+        var file = (await service.ListDriveAsync(service.DriveRoot()!, Ct)).Single(i => i.Name == "top.txt");
+
+        var link = await service.CreateDriveLinkAsync(file.Id, null, null, Ct);
+        Assert.Equal(("top.txt", "at the top"), OpenAsVisitor(file.Id, link.Url));
+    }
+
+    [Fact]
     public async Task Stopping_sharing_takes_the_link_and_the_share_away()
     {
         var (service, fileId, folderId) = await FileOnDriveAsync();

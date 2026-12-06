@@ -381,6 +381,13 @@ internal sealed class ProtonDriveBrowser(
         }
     }
 
+    public async Task<bool?> IsFolderAsync(string id, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return (await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false)).Attributes.HasFlag(FileAttributes.Directory);
+    }
+
     public async Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
