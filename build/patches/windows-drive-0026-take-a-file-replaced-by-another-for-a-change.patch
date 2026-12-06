@@ -1,0 +1,36 @@
+# A synced local file replaced by another of the same size and modification time (moved or copied over it, restored
+# by rsync -a or tar, a VeraCrypt container written anew, which keeps both by default) was taken for the old one,
+# unchanged: the engine judges a local file's content by size and time alone. The Drive kept the old content for
+# good and the folder said it was up to date (sync-failure review of 6 December, item 25). A new file ID at the same
+# node now counts as a content change. The engine's own downloads write a new file too, and record its ID before the
+# next look at what changed here, so they are not taken for one.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/NodeUpdateDetection.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/NodeUpdateDetection.cs
+index 4bfd33f..f3959b8 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/NodeUpdateDetection.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/NodeUpdateDetection.cs
+@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
+ using Proton.Drive.Sdk.Sync.Adapter.Trees.Adapter;
+ using Proton.Drive.Sdk.Sync.Shared;
+ using Proton.Drive.Sdk.Sync.Shared.Diagnostics.TemporaryFiles;
++using Proton.Drive.Sdk.Sync.Shared.Trees;
+ using Proton.Drive.Sdk.Sync.Shared.Trees.Changes;
+ using Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem;
+ using Proton.Drive.Sdk.Sync.Shared.Trees.Operations;
+@@ -151,6 +152,16 @@ internal class NodeUpdateDetection<TId, TAltId>
+             return incomingNodeModel.RevisionId != currentNodeModel.RevisionId;
+         }
+ 
++        // DA Drive: a local file replaced by another (a new file ID at the same node: moved or copied over it, a VeraCrypt
++        // container written anew) is a content change, whatever its size and time. Content of the same size under the
++        // old time was otherwise never uploaded, and the Drive kept the old content for good.
++        if (incomingNodeModel.RevisionId == null && currentNodeModel.RevisionId == null
++            && !incomingNodeModel.AltId.Equals(default(LooseCompoundAltIdentity<TAltId>)) && !currentNodeModel.AltId.Equals(default(LooseCompoundAltIdentity<TAltId>))
++            && !incomingNodeModel.AltId.Equals(currentNodeModel.AltId))
++        {
++            return true;
++        }
++
+         // When the RevisionId is not available, a change to LastWriteTime or Size is interpreted as a file content change, except when
+         // the previous LastWriteTime has default value.
+         // Local files always have LastWriteTime and Size defined, but SizeOnStorage and RevisionId are null.
