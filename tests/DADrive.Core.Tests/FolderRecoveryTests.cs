@@ -631,6 +631,70 @@ public sealed class FolderRecoveryTests : IDisposable
     }
 
     /// <summary>Names of every length and script, content of every size, folders nested and empty.</summary>
+    /// <summary>
+    /// Sync-failure review of 6 December, item 70: opened onto a disk that does not tell names apart by case (a vfat or
+    /// exFAT stick), "Photos" and "photos" were one folder, and what was in both went into it. Here a tmpfs that folds
+    /// case stands for the stick: it needs a user namespace to be mounted (unshare -rm), and says it was skipped
+    /// elsewhere.
+    /// </summary>
+    [Fact]
+    public async Task Two_folders_whose_names_differ_only_in_case_are_not_put_into_one_on_a_disk_that_cannot_tell_them_apart()
+    {
+        var stick = Directory.CreateDirectory(_folder.Combine("stick")).FullName;
+        Assert.SkipUnless(Run("mount", "-t", "tmpfs", "-o", "casefold", "tmpfs", stick), "A tmpfs that folds case could not be mounted here: run inside a user namespace (unshare -rm).");
+        try
+        {
+            var folding = Directory.CreateDirectory(Path.Combine(stick, "folding")).FullName;
+            Assert.True(Run("chattr", "+F", folding));
+            var tree = new EncryptedTree(_code);
+            tree.Items["Photos"] = null;
+            tree.Items["Photos/one.jpg"] = "one"u8.ToArray();
+            tree.Items["photos"] = null;
+            tree.Items["photos/two.jpg"] = "two"u8.ToArray();
+            var zip = _folder.Combine("Private.zip");
+            await tree.WriteZipAsync(zip);
+
+            var result = await FolderRecovery.OpenAsync(zip, Path.Combine(folding, "opened"), _code, header: null, Ct);
+
+            // One of the two is opened; the other, and what is in it, is said and not put into the first.
+            Assert.Equal(1, result.Folders);
+            Assert.Equal(1, result.Files);
+            var opened = Assert.Single(Directory.GetDirectories(Path.Combine(folding, "opened")));
+            Assert.Single(Directory.GetFiles(opened));
+            Assert.Contains(result.NotOpened, item => item.Why.Contains("upper and lower case", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Run("umount", "-l", stick);
+        }
+    }
+
+    private static bool Run(string program, params string[] arguments)
+    {
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(program) { RedirectStandardError = true, RedirectStandardOutput = true };
+            foreach (var argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using var process = System.Diagnostics.Process.Start(start)!;
+            if (!process.WaitForExit(TimeSpan.FromSeconds(10)))
+            {
+                process.Kill();
+
+                return false;
+            }
+
+            return process.ExitCode == 0;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
     private EncryptedTree Tree()
     {
         var tree = new EncryptedTree(_code);

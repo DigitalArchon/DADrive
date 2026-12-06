@@ -185,6 +185,12 @@ public static partial class FolderRecovery
         var notOpened = new List<NotOpenedItem>();
         var files = 0;
         var folders = 0;
+
+        // The folders this run made, by their exact names. The output folder is new, so a folder there that this run did
+        // not make is one whose name differs only in case, on a disk that does not tell such names apart (a vfat or exFAT
+        // stick): what was in both went into one (sync-failure review of 6 December, item 70; the Drive page's folder
+        // download had it fixed as U23 of the third review).
+        var madeFolders = new HashSet<string>(StringComparer.Ordinal);
         long written = 0;
         foreach (var entry in entries.OrderBy(e => e.Parts.Length))
         {
@@ -241,9 +247,15 @@ public static partial class FolderRecovery
                 for (var i = 0; i < plain.Length; i++)
                 {
                     target = Path.Combine(target, plain[i]);
-                    if ((i < plain.Length - 1 || entry.IsFolder) && !Directory.Exists(target))
+                    if ((i < plain.Length - 1 || entry.IsFolder) && !madeFolders.Contains(target))
                     {
+                        if (Directory.Exists(target))
+                        {
+                            throw new NotOpened("a folder of the same name, but for upper and lower case, is there already: the disk it goes to does not tell such names apart");
+                        }
+
                         Directory.CreateDirectory(target);
+                        madeFolders.Add(target);
                         folders++;
                     }
                 }
