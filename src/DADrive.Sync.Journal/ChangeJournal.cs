@@ -218,29 +218,7 @@ public sealed class ChangeJournal : IAsyncDisposable
     /// What the folder <paramref name="rootId"/> held at <paramref name="utc"/>, by path relative to it: the item
     /// at each path. Items whose folder was gone by then are left out.
     /// </summary>
-    public SortedDictionary<string, JournalNode> TreeAt(DateTime utc, string rootId)
-    {
-        var state = StateAt(utc);
-        var children = state.Values.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, StringComparer.Ordinal);
-        var result = new SortedDictionary<string, JournalNode>(StringComparer.Ordinal);
-        var pending = new Stack<(string Id, string Prefix)>();
-        pending.Push((rootId, string.Empty));
-
-        while (pending.TryPop(out var folder))
-        {
-            foreach (var child in children[folder.Id])
-            {
-                var path = folder.Prefix + child.Name;
-                result[path] = child;
-                if (child.IsFolder)
-                {
-                    pending.Push((child.Id, path + "/"));
-                }
-            }
-        }
-
-        return result;
-    }
+    public SortedDictionary<string, JournalNode> TreeAt(DateTime utc, string rootId) => JournalTree.Of(StateAt(utc).Values, rootId);
 
     /// <summary>
     /// What the journal knew of the moment <paramref name="utc"/>, and of what came after: what it takes to put things

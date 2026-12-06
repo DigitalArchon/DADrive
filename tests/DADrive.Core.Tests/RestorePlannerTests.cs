@@ -95,6 +95,50 @@ public sealed class RestorePlannerTests
         Assert.Equal(["New folder", "New folder/never seen.txt", "came from elsewhere.txt"], plan.LeftAsTheyAre.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// Found by the sync-failure review of 6 December: kept by path, one of two items under one name took the other's
+    /// place unsaid, and a "/" in a name made a path of another item, which could be given back to the Drive as a name.
+    /// Neither is made by Proton's apps; what the history says of them is left as it is, and so is what came since.
+    /// </summary>
+    [Fact]
+    public void Two_items_under_one_name_or_a_name_that_is_not_one_are_left_as_they_are_and_so_is_what_came_since()
+    {
+        var then = new Tree()
+            .File("a1", Root, "a.txt", "r")
+            .File("a2", Root, "a.txt", "r")
+            .File("s", Root, "x/y", "r")
+            .File("ok", Root, "ok.txt", "r1");
+        var now = new Tree()
+            .File("a1", Root, "b.txt", "r")
+            .File("a2", Root, "a.txt", "r")
+            .File("s", Root, "renamed", "r")
+            .File("ok", Root, "ok.txt", "r2")
+            .File("n1", Root, "made since.txt", "r");
+
+        var plan = Plan(then, now, arrived: ["n1"]);
+
+        Assert.DoesNotContain(plan.Steps, s => s.Id is "a1" or "a2" or "s" or "n1");
+        Assert.Equal([("ok", RestoreStepKind.PutBackVersion)], plan.Steps.Select(s => (s.Id, s.Kind)));
+        Assert.False(plan.Complete);
+        Assert.Equal(["a.txt", "b.txt", "made since.txt", "renamed"], plan.LeftAsTheyAre.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_its_own_ancestor_in_the_history_is_followed_once()
+    {
+        // As a server could say it: the sync folder's own parent is a folder inside it.
+        JournalNode[] nodes =
+        [
+            new(Root, "f", "sync", true, null, null, null),
+            new("f", Root, "f", true, null, null, null),
+            new("x", "f", "x.txt", false, "r", null, null),
+        ];
+
+        var tree = await Task.Run(() => JournalTree.Of(nodes, Root), TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["f", "f/x.txt"], tree.Keys);
+    }
+
     [Fact]
     public void Where_the_history_did_not_know_the_whole_folder_then_nothing_made_since_is_trashed_but_the_rest_is_put_back()
     {

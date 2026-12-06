@@ -102,7 +102,8 @@ internal static class RestorePlanner
     {
         var then = new SortedDictionary<string, JournalNode>(StringComparer.Ordinal);
         var dropped = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (path, node) in view.TreeOf(rootId))
+        var doubtful = new List<(string Path, JournalNode Node)>();
+        foreach (var (path, node) in view.TreeOf(rootId, doubtful))
         {
             // What is below an item left alone is left alone with it.
             if ((node.ParentId is { } above && dropped.Contains(above)) || leaveAlone?.Invoke(node.Id, node.ParentId, node.Name) == true)
@@ -138,7 +139,10 @@ internal static class RestorePlanner
         var comesBack = 0;
 
         // The history knew everything in the folder then: the folder and every folder in it were listed, with nothing missed since.
-        var complete = view.KnownFolders.Contains(rootId) && then.Values.Where(n => n.IsFolder).All(n => view.KnownFolders.Contains(n.Id));
+        // Not where it cannot be followed by path (a name two items had, or one that is not a name: no Proton app makes
+        // either): those are left as they are, and so is what came since, anywhere.
+        var complete = doubtful.Count == 0 && view.KnownFolders.Contains(rootId) && then.Values.Where(n => n.IsFolder).All(n => view.KnownFolders.Contains(n.Id));
+        left.AddRange(doubtful.Where(d => !now.ContainsKey(d.Node.Id)).Select(d => d.Path));
 
         var bringing = bringBack && then.Values.Any(n => !now.ContainsKey(n.Id) && trash.ContainsKey(n.Id));
         var places = new Places(now.Values, then.Values);

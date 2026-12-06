@@ -91,9 +91,25 @@ public sealed record JournalView(
     }
 
     /// <summary>What the folder <paramref name="rootId"/> held at the moment, by path relative to it.</summary>
-    public SortedDictionary<string, JournalNode> TreeOf(string rootId)
+    /// <param name="doubtful">Told of what is left out because it cannot be followed by path (see <see cref="JournalTree.Of"/>).</param>
+    public SortedDictionary<string, JournalNode> TreeOf(string rootId, List<(string Path, JournalNode Node)>? doubtful = null) =>
+        JournalTree.Of(State.Values, rootId, doubtful);
+}
+
+/// <summary>A folder's items at a moment, by path, from the journal's items by ID.</summary>
+public static class JournalTree
+{
+    /// <summary>
+    /// What the folder <paramref name="rootId"/> held, by path relative to it. Left out, with what is below them, and told
+    /// of in <paramref name="doubtful"/>: an item whose name is not one name of a folder (empty, ".", "..", or holding a
+    /// "/"), and two or more items under one name in one folder. Neither is made by Proton's apps, and a path cannot
+    /// tell them apart: kept by path, one of two took the other's place unsaid, and a "/" in a name made a path of
+    /// another item. A folder met a second time (a folder that is its own ancestor) is followed once, and left out
+    /// where it is met again.
+    /// </summary>
+    public static SortedDictionary<string, JournalNode> Of(IEnumerable<JournalNode> nodes, string rootId, List<(string Path, JournalNode Node)>? doubtful = null)
     {
-        var children = State.Values.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, StringComparer.Ordinal);
+        var children = nodes.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, StringComparer.Ordinal);
         var result = new SortedDictionary<string, JournalNode>(StringComparer.Ordinal);
         var pending = new Stack<(string Id, string Prefix)>();
         pending.Push((rootId, string.Empty));
@@ -101,11 +117,26 @@ public sealed record JournalView(
 
         while (pending.TryPop(out var folder))
         {
-            foreach (var child in children[folder.Id])
+            foreach (var named in children[folder.Id].GroupBy(c => c.Name, StringComparer.Ordinal))
             {
-                var path = folder.Prefix + child.Name;
+                var path = folder.Prefix + named.Key;
+                var items = named.ToList();
+                if (items.Count > 1 || !IsOneName(named.Key))
+                {
+                    doubtful?.AddRange(items.Select(item => (path, item)));
+                    continue;
+                }
+
+                var child = items[0];
+                if (child.IsFolder && !visited.Add(child.Id))
+                {
+                    // Met before: the folder itself, or one above it, said to be inside it.
+                    doubtful?.Add((path, child));
+                    continue;
+                }
+
                 result[path] = child;
-                if (child.IsFolder && visited.Add(child.Id))
+                if (child.IsFolder)
                 {
                     pending.Push((child.Id, path + "/"));
                 }
@@ -114,4 +145,6 @@ public sealed record JournalView(
 
         return result;
     }
+
+    private static bool IsOneName(string name) => name.Length > 0 && name is not "." and not ".." && !name.AsSpan().ContainsAny('/', '\0');
 }
