@@ -123,6 +123,27 @@ internal static class NameValidator
         return stem.SubstringByTextElements(0, keep) + "…" + extension;
     }
 
+    /// <summary>The longest start of a name, in whole characters, that is at most this many bytes of UTF-8.</summary>
+    public static string CutToBytes(string name, int maxBytes)
+    {
+        var elements = System.Globalization.StringInfo.GetTextElementEnumerator(name);
+        var length = 0;
+        var bytes = 0;
+        while (elements.MoveNext())
+        {
+            var element = elements.GetTextElement();
+            bytes += Encoding.UTF8.GetByteCount(element);
+            if (bytes > maxBytes)
+            {
+                break;
+            }
+
+            length += element.Length;
+        }
+
+        return name[..length];
+    }
+
     public static void ThrowIfInvalid(string? name)
     {
         if (!IsValid(name))

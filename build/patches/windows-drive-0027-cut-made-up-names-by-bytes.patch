@@ -1,0 +1,70 @@
+# The names the engine makes up (a conflict copy's, a temporary one's) are cut to 255 bytes of UTF-8, as Linux file
+# systems measure a name, not to 255 characters, and at the end of a whole character. A long name in a script of
+# two or three bytes a character gave a conflict name too long to use: the clash never resolved, and the Drive's
+# version never came down (sync-failure review of 6 December 2026, item 78).
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileNameFactory{TId}.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileNameFactory{TId}.cs
+index 84c58be..6c2ec20 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileNameFactory{TId}.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileNameFactory{TId}.cs
+@@ -1,3 +1,5 @@
++using System.Globalization;
++using System.Text;
+ using Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem;
+ using Proton.Drive.Shared.Text;
+ 
+@@ -21,22 +23,49 @@ public sealed class FileNameFactory<TId> : FileNameFactory, IFileNameFactory<TId
+         var originalName = nodeModel.Type == NodeType.File ? Path.GetFileNameWithoutExtension(nodeModel.Name) : nodeModel.Name;
+         var extension = nodeModel.Type == NodeType.File ? Path.GetExtension(nodeModel.Name) : string.Empty;
+ 
++        // DA Drive: measured in bytes of UTF-8, as Linux file systems measure a name (255 at most), not in characters. A
++        // long name in a script of two or three bytes a character gave a conflict name too long to use, and the clash
++        // never resolved. Cut at the end of a whole character, never inside one.
+         var name = GenerateName(nodeModel.Id, originalName, extension);
+-        var cutLength = name.Length - MaxNameLength;
+-        if (cutLength > originalName.Length)
++        var cutLength = Encoding.UTF8.GetByteCount(name) - MaxNameLength;
++        if (cutLength > Encoding.UTF8.GetByteCount(originalName))
+         {
+             originalName = nodeModel.Name;
+             extension = string.Empty;
+             name = GenerateName(nodeModel.Id, originalName, extension);
++            cutLength = Encoding.UTF8.GetByteCount(name) - MaxNameLength;
+         }
+ 
+-        originalName = name.Length > MaxNameLength
+-            ? originalName.Substring(0, originalName.Length - name.Length + MaxNameLength)
+-            : originalName;
++        if (cutLength > 0)
++        {
++            originalName = CutToBytes(originalName, Encoding.UTF8.GetByteCount(originalName) - cutLength);
++        }
+ 
+         return GenerateName(nodeModel.Id, originalName, extension);
+     }
+ 
++    /// <summary>DA Drive: the longest start of the text, in whole characters, that is at most this many bytes of UTF-8.</summary>
++    private static string CutToBytes(string text, int maxBytes)
++    {
++        var elements = StringInfo.GetTextElementEnumerator(text);
++        var length = 0;
++        var bytes = 0;
++        while (elements.MoveNext())
++        {
++            var element = elements.GetTextElement();
++            var elementBytes = Encoding.UTF8.GetByteCount(element);
++            if (bytes + elementBytes > maxBytes)
++            {
++                break;
++            }
++
++            bytes += elementBytes;
++            length += element.Length;
++        }
++
++        return text[..length];
++    }
++
+     private string GenerateName(TId id, string originalName, string extension)
+     {
+         var now = DateTime.Now;

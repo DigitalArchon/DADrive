@@ -106,4 +106,27 @@ public sealed class ContentRestorerTests : IDisposable
         Assert.Equal(before.AddDays(1), File.GetLastWriteTimeUtc(path));
         Assert.False(ContentRestorer.Touch(sync, path, id + 1, DateTime.UtcNow), "another file under that name");
     }
+
+    /// <summary>
+    /// Sync-failure review of 6 December, item 78: the damaged copy's own name, the file's with more around it, was too
+    /// long for a long name in a script of three bytes a character, and the repair failed.
+    /// </summary>
+    [Fact]
+    public void A_file_with_a_long_name_of_many_bytes_is_repaired_and_its_damaged_copy_kept()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var name = string.Concat(Enumerable.Repeat("写真", 40)) + ".jpg";
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(name), 230, 255);
+        var path = Path.Combine(sync, name);
+        File.WriteAllText(path, "damaged");
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+
+        ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash);
+
+        Assert.Equal("the Drive's copy", File.ReadAllText(path));
+        Assert.Equal("damaged", File.ReadAllText(Assert.Single(Directory.GetFiles(_folder.Combine("Trash", "files")))));
+        Assert.Equal([name], Directory.GetFiles(sync).Select(Path.GetFileName));
+    }
 }

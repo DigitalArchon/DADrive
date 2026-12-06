@@ -48,8 +48,12 @@ internal static class ContentRestorer
 
         using var target = new SafeFileHandle(targetFd.DangerousGetHandle(), ownsHandle: false);
 
-        // The damaged copy goes to the Trash first: if anything below fails, it is still there to look at.
-        var copyName = $".~{name}.damaged-{Guid.NewGuid():N}";
+        // The damaged copy goes to the Trash first: if anything below fails, it is still there to look at. Its own name is
+        // only for the moment it takes, and is cut to fit beside a long name (the Trash shows the file's own); a name in
+        // a script of two or three bytes a character made it too long, and the repair failed (sync-failure review of
+        // 6 December, item 78).
+        var suffix = $".damaged-{Guid.NewGuid():N}";
+        var copyName = $".~{Client.NameValidator.CutToBytes(name, Client.NameValidator.MaxNameBytes - 2 - suffix.Length)}{suffix}";
         long unreadable;
         try
         {

@@ -1576,6 +1576,8 @@ in numbers. It names no files, no folders and not your account.
   25. recording what was done also when a pause comes at that moment;
   26. taking a file put in place of another (a new file ID at the same place) for a change of
       content, even with the same size and time;
+  27. cutting the names it makes up (a conflict copy's) to 255 bytes, as Linux measures a name,
+      not 255 characters;
   and five to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
   upload block in full; refusing a downloaded block larger than any block can be, before it
   fills the memory; handing over an item's keys for sharing it; checking a download against

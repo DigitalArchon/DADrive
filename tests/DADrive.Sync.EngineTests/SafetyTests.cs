@@ -31,6 +31,35 @@ public sealed class ConflictTests
         Assert.DoesNotContain("edited on this computer", h.Drive.TrashSnapshot().Values);
     }
 
+    /// <summary>
+    /// Sync-failure review of 6 December, item 78: the engine cut the names it makes (here a name clash's) at 255
+    /// characters, while Linux allows 255 bytes. A long name in a script of three bytes a character gave a name that
+    /// could not be used: the clash never resolved, and the Drive's file never came down. (An edit conflict's copy was
+    /// shortened already, by the file layer, as the backup it is made as.)
+    /// </summary>
+    [Fact]
+    public async Task A_name_clash_on_a_long_name_of_many_bytes_keeps_both_files()
+    {
+        var name = string.Concat(Enumerable.Repeat("報告書", 24)) + ".txt";
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(name), 212, 230);
+        await using var h = await EngineHarness.StartAsync();
+        await h.ConvergeAsync();
+        await h.StopAgentAsync();
+
+        // Made on both sides while this computer was not syncing.
+        h.WriteLocal(name, "made on this computer");
+        h.Drive.PutFile(name, "made on another device");
+
+        await h.StartAgentAsync();
+        await h.ConvergeAsync();
+
+        var local = h.LocalSnapshot();
+        Assert.Equal(2, local.Count);
+        Assert.Contains("made on this computer", local.Values);
+        Assert.Contains("made on another device", local.Values);
+        Assert.All(local.Keys, key => Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(key), 1, 255));
+    }
+
     [Fact]
     public async Task A_file_edited_locally_survives_being_removed_on_the_drive()
     {
