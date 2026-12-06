@@ -28,9 +28,12 @@ public sealed class DaemonProcessTests : IDisposable
         }
 
         _folder.Dispose();
-        if (Directory.Exists(_runtime))
+        foreach (var runtime in (string[])[_runtime, _runtime + "-other"])
         {
-            Directory.Delete(_runtime, recursive: true);
+            if (Directory.Exists(runtime))
+            {
+                Directory.Delete(runtime, recursive: true);
+            }
         }
     }
 
@@ -59,6 +62,14 @@ public sealed class DaemonProcessTests : IDisposable
         var second = Start();
         Assert.True(second.WaitForExit(10_000));
         Assert.Equal(0, second.ExitCode);
+        Assert.False(daemon.HasExited);
+
+        // So does one given another runtime folder (another XDG_RUNTIME_DIR, as under su): it would act on the same
+        // sync folders (sync-failure review of 6 December, item 120).
+        var elsewhere = Start(runtime: _runtime + "-other");
+        Assert.True(elsewhere.WaitForExit(10_000));
+        Assert.Equal(0, elsewhere.ExitCode);
+        Assert.Contains("already running", await elsewhere.StandardError.ReadToEndAsync(Ct), StringComparison.Ordinal);
         Assert.False(daemon.HasExited);
 
         // It says which process it is, with its start time and program, so that the app can end it even before it
@@ -249,7 +260,8 @@ public sealed class DaemonProcessTests : IDisposable
     }
 
     /// <param name="sessionBus">The session bus to give it; by default one that is not there.</param>
-    private Process Start(string backend = "test", string? sessionBus = null)
+    /// <param name="runtime">Its runtime folder; the test's own by default.</param>
+    private Process Start(string backend = "test", string? sessionBus = null, string? runtime = null)
     {
         _backend = backend;
         var info = new ProcessStartInfo(DaemonPath())
@@ -258,7 +270,7 @@ public sealed class DaemonProcessTests : IDisposable
             RedirectStandardError = true,
             RedirectStandardOutput = true,
         };
-        info.Environment["XDG_RUNTIME_DIR"] = _runtime;
+        info.Environment["XDG_RUNTIME_DIR"] = runtime ?? _runtime;
         info.Environment["XDG_CONFIG_HOME"] = _folder.Combine("config");
         info.Environment["XDG_DATA_HOME"] = _folder.Combine("data");
         info.Environment["XDG_STATE_HOME"] = _folder.Combine("state");
@@ -271,7 +283,7 @@ public sealed class DaemonProcessTests : IDisposable
 
         // The same .NET runtime as the tests, wherever it is installed.
         info.Environment["DOTNET_ROOT"] = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", ".."));
-        Directory.CreateDirectory(_runtime);
+        Directory.CreateDirectory(runtime ?? _runtime);
 
         var process = Process.Start(info)!;
         _started.Add(process);

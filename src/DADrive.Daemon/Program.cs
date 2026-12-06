@@ -28,8 +28,12 @@ if (ProcessGuard.SetNotDumpable() != 0)
 var paths = DADrivePaths.FromEnvironment();
 paths.EnsureExist();
 
+// One service for this runtime folder, where its socket is, and one for its data folder, where the state it acts on is:
+// a service started with another runtime folder (another XDG_RUNTIME_DIR, as under su or in a container) ran a second
+// set of engines on the same sync folders (sync-failure review of 6 December, item 120).
 using var instance = SingleInstanceLock.TryAcquire(Path.Combine(paths.RuntimeDirectory, "daemon.lock"));
-if (instance is null)
+using var stateInstance = instance is null ? null : SingleInstanceLock.TryAcquire(Path.Combine(paths.DataDirectory, "daemon.lock"));
+if (instance is null || stateInstance is null)
 {
     Console.Error.WriteLine("dadrive-daemon: the sync service is already running");
 
