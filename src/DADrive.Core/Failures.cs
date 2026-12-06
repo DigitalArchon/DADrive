@@ -88,7 +88,18 @@ internal static class Failures
             exception.Message,
             @"^The (?<what>[a-z ]{1,40}) of [a-z]{1,10} \S{1,200} could not be verified \((?<status>[A-Za-z]{1,30})\)$");
 
-        return match.Success ? $"its {match.Groups["what"].Value} is not verified: {match.Groups["status"].Value}" : "it could not be decrypted or verified";
+        if (match.Success)
+        {
+            return $"its {match.Groups["what"].Value} is not verified: {match.Groups["status"].Value}";
+        }
+
+        // An item's parts that fail, gathered (Proton's readers as DA Drive changes them): their words are DA Drive's own,
+        // and only they are taken, never the ID before them.
+        var parts = System.Text.RegularExpressions.Regex.Match(
+            exception.Message,
+            @"^The [a-z]{1,10} \S{1,200} could not be verified: (?<parts>[a-z ,]{1,400})$");
+
+        return parts.Success ? parts.Groups["parts"].Value : "it could not be decrypted or verified";
     }
 
     /// <summary>Why an item in the Drive's trash could not be put back, from Proton's answer for it (of which only the number is shown).</summary>

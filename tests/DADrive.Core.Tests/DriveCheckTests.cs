@@ -87,7 +87,8 @@ public sealed class DriveCheckTests : IDisposable
         var check = service.GetState().DriveCheck!;
         Assert.Null(check.FinishedUtc);
         Assert.StartsWith("Stopped: \"My files\" could not be read or verified, so nothing in it could be checked (", check.Problem, StringComparison.Ordinal);
-        Assert.Contains("hash key", check.Problem, StringComparison.Ordinal);
+        // A folder's hash key is part of its key: one part, which says so.
+        Assert.Contains("its key is not signed by its author", check.Problem, StringComparison.Ordinal);
     }
 
     [Fact]
