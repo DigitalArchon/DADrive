@@ -239,6 +239,12 @@ public interface IDriveBrowser
     /// <summary>Takes someone off an item: an invitation withdrawn, or a member removed.</summary>
     Task RemovePersonAsync(string id, ProtonAccount.DrivePerson person, CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <summary>Makes someone a viewer or an editor of an item.</summary>
+    Task ChangeRoleAsync(string id, ProtonAccount.DrivePerson person, bool editor, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
+
+    /// <summary>Has Proton send an invitation's email once more.</summary>
+    Task ResendInvitationAsync(string id, string invitationId, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
+
     /// <summary>The invitations to items others share with the user.</summary>
     Task<IReadOnlyList<ProtonAccount.DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ProtonAccount.DriveInvitation>>([]);

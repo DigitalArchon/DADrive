@@ -202,6 +202,14 @@ public sealed class DriveSelectionScreenTests
         Assert.Equal(string.Empty, drive.InviteEmail);
         Headless.Settle();
         Headless.Screenshot(window, "10o-drive-share-people");
+
+        // Made a viewer instead, and the invitation's email sent once more.
+        await drive.ChangeRoleCommand.ExecuteAsync(drive.People[0]);
+        Assert.Equal(new RoleRequest(drive.Selected!.Info.Id, drive.People[0].Info.Id, true, false), Sent(service, Methods.ChangeRole).Single());
+        Assert.Equal([("colleague@proton.me", "Can view, invited")], drive.People.Select(p => (p.Email, p.What)));
+        Assert.True(drive.People[0].CanResend);
+        await drive.ResendInvitationCommand.ExecuteAsync(drive.People[0]);
+        Assert.Equal([new PersonRequest(drive.Selected!.Info.Id, drive.People[0].Info.Id, true)], Sent(service, Methods.ResendInvitation));
         await drive.RemovePersonCommand.ExecuteAsync(drive.People[0]);
         Assert.Empty(drive.People);
         drive.CancelModeCommand.Execute(null);

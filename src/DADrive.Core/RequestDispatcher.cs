@@ -228,6 +228,20 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
             }
 
+            case Methods.ChangeRole:
+            {
+                var request = Params<RoleRequest>();
+                await service.ChangeRoleAsync(request.Id, request.PersonId, request.Pending, request.Editor, ct);
+                return null;
+            }
+
+            case Methods.ResendInvitation:
+            {
+                var request = Params<PersonRequest>();
+                await service.ResendInvitationAsync(request.Id, request.PersonId, ct);
+                return null;
+            }
+
             case Methods.ListInvitations:
                 return Protocol.ToNode(await service.ListInvitationsAsync(ct));
 

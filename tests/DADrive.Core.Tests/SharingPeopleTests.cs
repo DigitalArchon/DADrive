@@ -82,6 +82,15 @@ public sealed class SharingPeopleTests : IDisposable
         Assert.Null(share.EmailDetails?["ItemName"]);
         Assert.DoesNotContain("plan.txt", share.EmailDetails?.ToJsonString() ?? string.Empty, StringComparison.Ordinal);
 
+        // Made a viewer instead, its email sent once more, then made an editor again.
+        await service.ChangeRoleAsync(fileId, invited.Id, pending: true, editor: false, Ct);
+        Assert.Equal(4, invitation["Permissions"]!.GetValue<int>());
+        Assert.False((await service.ListPeopleAsync(fileId, Ct)).Single().Editor);
+        await service.ResendInvitationAsync(fileId, invited.Id, Ct);
+        Assert.Equal([invited.Id], share.EmailsSentAgain);
+        await service.ChangeRoleAsync(fileId, invited.Id, pending: true, editor: true, Ct);
+        Assert.True((await service.ListPeopleAsync(fileId, Ct)).Single().Editor);
+
         // Listed, and withdrawn.
         Assert.Equal([(Friend, true)], (await service.ListPeopleAsync(fileId, Ct)).Select(p => (p.Email, p.Pending)));
         await service.RemovePersonAsync(fileId, invited.Id, pending: true, Ct);

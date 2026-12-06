@@ -160,6 +160,32 @@ public sealed partial class DADriveService
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Makes someone a viewer or an editor of an item (an invitation not accepted yet, or a member).</summary>
+    public async Task ChangeRoleAsync(string id, string personId, bool pending, bool editor, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(id);
+        ThrowIfBadId(personId);
+        await Changing(async b =>
+        {
+            await b.ChangeRoleAsync(id, new DrivePerson(personId, string.Empty, editor, pending, DateTime.UtcNow), editor, cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Has Proton send an invitation's email once more.</summary>
+    public async Task ResendInvitationAsync(string id, string invitationId, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(id);
+        ThrowIfBadId(invitationId);
+        await Changing(async b =>
+        {
+            await b.ResendInvitationAsync(id, invitationId, cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>The invitations to items others share with the user.</summary>
     public async Task<IReadOnlyList<InvitationInfo>> ListInvitationsAsync(CancellationToken cancellationToken)
     {

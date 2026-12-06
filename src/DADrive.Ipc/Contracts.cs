@@ -280,8 +280,11 @@ public sealed record DrivePersonInfo(string Id, string Email, bool Editor, bool 
 /// <summary>An item to share with a Proton user, as a viewer or an editor.</summary>
 public sealed record ShareWithRequest(string Id, string Email, bool Editor);
 
-/// <summary>Someone to take off an item.</summary>
+/// <summary>Someone to take off an item, or whose invitation's email is to be sent again.</summary>
 public sealed record PersonRequest(string Id, string PersonId, bool Pending);
+
+/// <summary>Someone to make a viewer or an editor of an item.</summary>
+public sealed record RoleRequest(string Id, string PersonId, bool Pending, bool Editor);
 
 /// <summary>An invitation to an item someone shares with the user, not accepted yet.</summary>
 /// <param name="Verified">Its signature is that of the address it says it is from (by the keys DA Drive pinned for it).</param>
@@ -627,6 +630,12 @@ public static class Methods
 
     /// <summary>Takes someone off an item (<see cref="PersonRequest"/>).</summary>
     public const string RemovePerson = "removePerson";
+
+    /// <summary>Makes someone a viewer or an editor of an item (<see cref="RoleRequest"/>).</summary>
+    public const string ChangeRole = "changeRole";
+
+    /// <summary>Has Proton send an invitation's email once more (<see cref="PersonRequest"/>, pending).</summary>
+    public const string ResendInvitation = "resendInvitation";
 
     /// <summary>Invitations to items others share with the user: a list of <see cref="InvitationInfo"/>.</summary>
     public const string ListInvitations = "listInvitations";

@@ -255,6 +255,12 @@ public sealed class PersonItemViewModel(DrivePersonInfo info)
     public string Email => Info.Email;
 
     public string What => (Info.Editor ? "Can edit" : "Can view") + (Info.Pending ? ", invited" : string.Empty);
+
+    /// <summary>What the role button makes them.</summary>
+    public string OtherRole => Info.Editor ? "Make viewer" : "Make editor";
+
+    /// <summary>An invitation not accepted yet: its email can be sent again.</summary>
+    public bool CanResend => Info.Pending;
 }
 
 /// <summary>An invitation to an item someone shares with the user.</summary>
@@ -1184,6 +1190,33 @@ public sealed partial class DriveViewModel : PageViewModel
             && ReferenceEquals(Target, item))
         {
             People.Remove(person);
+        }
+    }
+
+    /// <summary>Makes someone a viewer where they can edit, or an editor where they can view.</summary>
+    [RelayCommand]
+    private async Task ChangeRoleAsync(PersonItemViewModel? person)
+    {
+        if (Target is { } item && person is not null
+            && await TryAsync(() => Service.CallAsync(Methods.ChangeRole, new RoleRequest(item.Info.Id, person.Info.Id, person.Info.Pending, !person.Info.Editor), ChangeLimit))
+            && ReferenceEquals(Target, item))
+        {
+            var at = People.IndexOf(person);
+            if (at >= 0)
+            {
+                People[at] = new PersonItemViewModel(person.Info with { Editor = !person.Info.Editor });
+            }
+        }
+    }
+
+    /// <summary>Has Proton send an invitation's email once more.</summary>
+    [RelayCommand]
+    private async Task ResendInvitationAsync(PersonItemViewModel? person)
+    {
+        if (Target is { } item && person is { CanResend: true }
+            && await TryAsync(() => Service.CallAsync(Methods.ResendInvitation, new PersonRequest(item.Info.Id, person.Info.Id, Pending: true), ChangeLimit)))
+        {
+            Report($"The invitation's email was sent to {DisplayText.Safe(person.Email)} again.");
         }
     }
 

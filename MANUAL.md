@@ -389,7 +389,9 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   server that wanted to could give its own then. From then on DA Drive keeps the keys it first
   saw for each address (see [Others' keys](#others-keys) below). The item's name is not sent along for Proton's invitation
   email (Proton would see it in plain): the email says only that you share something.
-  **Remove** takes someone off, or withdraws an invitation not accepted yet.
+  **Make viewer** or **Make editor** changes what someone may do, **Send again** has Proton
+  send an invitation's email once more, and **Remove** takes someone off, or withdraws an
+  invitation not accepted yet.
 - **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
 - **Shared with me**, at the top of the Drive page, shows invitations from others, to
   **Accept** or **Decline**: one whose signature is not that of the address it says it is

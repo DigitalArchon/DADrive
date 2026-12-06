@@ -246,10 +246,14 @@
           <ItemsControl ItemsSource="{Binding People}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:PersonItemViewModel">
-                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,2">
                   <TextBlock Text="{Binding Email, Converter={x:Static services:DisplayText.Converter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                   <TextBlock Grid.Column="1" Classes="small muted" Margin="8,0,0,0" Text="{Binding What}" VerticalAlignment="Center" />
-                  <Button Grid.Column="2" Margin="8,0,0,0" Classes="link" Content="Remove" VerticalAlignment="Center"
+                  <Button Grid.Column="2" Margin="8,0,0,0" Classes="link" Content="{Binding OtherRole}" VerticalAlignment="Center"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).ChangeRoleCommand}" CommandParameter="{Binding}" />
+                  <Button Grid.Column="3" Margin="8,0,0,0" Classes="link" Content="Send again" VerticalAlignment="Center" IsVisible="{Binding CanResend}"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).ResendInvitationCommand}" CommandParameter="{Binding}" />
+                  <Button Grid.Column="4" Margin="8,0,0,0" Classes="link" Content="Remove" VerticalAlignment="Center"
                           Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).RemovePersonCommand}" CommandParameter="{Binding}" />
                 </Grid>
               </DataTemplate>

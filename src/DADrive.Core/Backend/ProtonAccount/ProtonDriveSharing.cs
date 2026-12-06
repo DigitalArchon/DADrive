@@ -310,6 +310,36 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         using var _ = await SendAsync(HttpMethod.Delete, $"v2/shares/{Escape(shareId)}/{(person.Pending ? "invitations" : "members")}/{Escape(person.Id)}", null, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Makes someone a viewer or an editor of an item: an invitation not accepted yet, or a member.</summary>
+    public async Task ChangeRoleAsync(string id, DrivePerson person, bool editor, CancellationToken cancellationToken)
+    {
+        var (shareId, _) = await SharingOfAsync(id, cancellationToken).ConfigureAwait(false);
+        if (shareId is null)
+        {
+            throw new ServiceException("This item is not shared with anyone.");
+        }
+
+        await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
+        using var _ = await SendAsync(
+            HttpMethod.Put,
+            $"v2/shares/{Escape(shareId)}/{(person.Pending ? "invitations" : "members")}/{Escape(person.Id)}",
+            new JsonObject { ["Permissions"] = editor ? EditorPermissions : ViewerPermissions },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Has Proton send the email of an invitation not accepted yet once more (it says only that something is shared).</summary>
+    public async Task ResendInvitationAsync(string id, string invitationId, CancellationToken cancellationToken)
+    {
+        var (shareId, _) = await SharingOfAsync(id, cancellationToken).ConfigureAwait(false);
+        if (shareId is null)
+        {
+            throw new ServiceException("This item is not shared with anyone.");
+        }
+
+        await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
+        using var _ = await SendAsync(HttpMethod.Post, $"v2/shares/{Escape(shareId)}/invitations/{Escape(invitationId)}/sendemail", null, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// The invitations to items others share with the user, not yet accepted: each with who it is from (when their
     /// signature on it is theirs, by the keys pinned for them) and the item's name, read with the key the invitation

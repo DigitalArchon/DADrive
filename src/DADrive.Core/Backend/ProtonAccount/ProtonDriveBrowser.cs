@@ -91,6 +91,18 @@ internal sealed class ProtonDriveBrowser(
         await Sharing().RemovePersonAsync(id, person, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task ChangeRoleAsync(string id, DrivePerson person, bool editor, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().ChangeRoleAsync(id, person, editor, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task ResendInvitationAsync(string id, string invitationId, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().ResendInvitationAsync(id, invitationId, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken)
     {
         await clientAsync(cancellationToken).ConfigureAwait(false);

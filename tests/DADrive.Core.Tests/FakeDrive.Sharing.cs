@@ -30,6 +30,9 @@ internal sealed partial class FakeDrive
 
         /// <summary>The people in it, by their member IDs.</summary>
         public Dictionary<string, JsonObject> Members { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The invitations whose email was asked to be sent again, in order.</summary>
+        public List<string> EmailsSentAgain { get; } = [];
     }
 
     /// <summary>
@@ -94,6 +97,9 @@ internal sealed partial class FakeDrive
             ("GET", ["drive", "v2", "shares", var id, "invitations"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["Invitations"] = new JsonArray([.. share.Invitations.Values.Select(i => (JsonNode)i.DeepClone())]) }),
             ("GET", ["drive", "v2", "shares", var id, "members"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["Members"] = new JsonArray([.. share.Members.Values.Select(m => (JsonNode)m.DeepClone())]) }),
             ("DELETE", ["drive", "v2", "shares", var id, "invitations", var invitation]) when ItemShares.TryGetValue(id, out var share) && share.Invitations.Remove(invitation) => Ok(new JsonObject()),
+            ("PUT", ["drive", "v2", "shares", var id, "invitations", var invitation]) when ItemShares.TryGetValue(id, out var share) && share.Invitations.TryGetValue(invitation, out var invited) => SetPermissions(invited, json!),
+            ("PUT", ["drive", "v2", "shares", var id, "members", var member]) when ItemShares.TryGetValue(id, out var share) && share.Members.TryGetValue(member, out var memberOf) => SetPermissions(memberOf, json!),
+            ("POST", ["drive", "v2", "shares", var id, "invitations", var invitation, "sendemail"]) when ItemShares.TryGetValue(id, out var share) && share.Invitations.ContainsKey(invitation) => EmailSent(share, invitation),
             ("DELETE", ["drive", "v2", "shares", var id, "members", var member]) when ItemShares.TryGetValue(id, out var share) && share.Members.Remove(member) => Ok(new JsonObject()),
             ("GET", ["drive", "v2", "shares", "invitations"]) => Ok(new JsonObject
             {
@@ -189,6 +195,20 @@ internal sealed partial class FakeDrive
         share.EmailDetails = json["EmailDetails"]?.DeepClone() as JsonObject;
 
         return Ok(new JsonObject { ["Invitation"] = invitation.DeepClone() });
+    }
+
+    private static HttpResponseMessage SetPermissions(JsonObject person, JsonObject json)
+    {
+        person["Permissions"] = json["Permissions"]!.DeepClone();
+
+        return Ok(new JsonObject());
+    }
+
+    private static HttpResponseMessage EmailSent(ItemShare share, string invitation)
+    {
+        share.EmailsSentAgain.Add(invitation);
+
+        return Ok(new JsonObject());
     }
 
     private HttpResponseMessage Answer(Incoming incoming, string answer, string? signature)
