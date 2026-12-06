@@ -11,6 +11,34 @@ namespace DADrive.Core.Tests;
 /// </summary>
 public sealed class ChangeRecordsPassedOnTests : ChangeRecordsSyncBase
 {
+    // A record file that does not come is tried again now and then: soon here.
+    private protected override Sync.RecordsTimings Timings => Quick with { ReReadInterval = TimeSpan.FromMilliseconds(500) };
+
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_record_file_that_does_not_come_is_tried_again_and_said_with_nothing_else_happening()
+    {
+        // Seen as an intermittent failure of the test below: the file was tried twice, as other computers' writes
+        // happened to prompt a reading, and then never again, though nothing said so ("DA Drive keeps trying").
+        var (a, _, remote) = await FirstComputerAsync();
+        await using var _a = a;
+        var (b, _) = await SecondComputerAsync(a, remote);
+        await using var _b = b;
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "A up to date");
+
+        var folder = (await a.ListDriveAsync(a.DriveRoot(), Ct)).Single(i => i.Name == DADriveService.RecordsFolderName).Id;
+        using var key = A.Proton.UnlockedAddressKey();
+        var stuck = ServerCrypto.PlantFile(Server, folder, "00000000000000000000000000000001.base", new byte[4_000], key, FakeProton.Email);
+        var blobs = Server.Find(stuck.Id)!.Active!.Blocks.Values.Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        A.Proton.AnswerWith = request => blobs.Contains(request.RequestUri!.AbsolutePath) ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity) : null;
+
+        // One reading, and nothing more on either computer: the file is tried again by itself until it is said.
+        a.ReadRecordsNow();
+        await A.WaitUntilAsync(
+            () => a.GetState().Records!.Problem?.Contains("could not be fetched from the Drive", StringComparison.Ordinal) == true,
+            () => $"the record file that does not come said; it says: {a.GetState().Records!.Problem}");
+    }
+
     [Fact]
     [Trait("Attack", "Records")]
     public async Task A_record_file_that_does_not_come_keeps_no_other_computers_records_from_being_read_and_is_said()

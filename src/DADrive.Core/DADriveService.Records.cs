@@ -1078,7 +1078,12 @@ public sealed partial class DADriveService
         });
     }
 
-    /// <summary>While anything is held, the other computers' records are read again now and then.</summary>
+    /// <summary>
+    /// While anything is held, or a record file of another computer's has not come, the other computers' records are
+    /// read again now and then. A file that had not come was tried again only when something else prompted a reading
+    /// (another computer writing its records), so it could stay unread, and unsaid, for good, though DA Drive says it
+    /// keeps trying.
+    /// </summary>
     private async Task ReadRecordsWhileHeldAsync()
     {
         try
@@ -1086,7 +1091,13 @@ public sealed partial class DADriveService
             while (true)
             {
                 await Task.Delay(RecordsReReadInterval, _stopping.Token).ConfigureAwait(false);
-                if (_records is { } records && records.Held.Count > 0)
+                bool unread;
+                lock (_lock)
+                {
+                    unread = _recordsUnread.Count > 0;
+                }
+
+                if (_records is { } records && (records.Held.Count > 0 || unread))
                 {
                     await ReadRecordsAsync(_stopping.Token).ConfigureAwait(false);
                 }
