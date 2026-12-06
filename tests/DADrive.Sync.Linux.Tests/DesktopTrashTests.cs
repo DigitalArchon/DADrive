@@ -189,4 +189,34 @@ public sealed class DesktopTrashTests : IDisposable
         Assert.True(LinuxFs.TryDescribeAt(parent.Value, Path.GetFileName(path), out var stat));
         trash.MoveToTrash(parent, Path.GetFileName(path), path, stat.Device);
     }
+
+    /// <summary>
+    /// Found by the sync-failure review of 6 December: a Trash at the top of a disk that was there already was used
+    /// whoever had made it. On a disk others use too, someone else could make ".Trash-1000" first, writable by all, and
+    /// get what sync removes. Here /tmp stands for it: another's (root's), and writable by all.
+    /// </summary>
+    [Fact]
+    public void A_Trash_at_the_top_of_a_disk_that_someone_else_made_is_not_used()
+    {
+        Assert.SkipWhen(Libc.GetUid() == 0, "Run as root, every folder is the user's own.");
+        var made = new[] { "/tmp/files", "/tmp/info" }.Where(d => !Directory.Exists(d)).ToList();
+        try
+        {
+            var refused = Assert.Throws<LinuxIoException>(() => DesktopTrash.EnsureTrashLayout(Libc.AT_FDCWD, "/tmp", mustBeOwn: true).Dispose());
+            Assert.Equal(Libc.EACCES, refused.Errno);
+        }
+        finally
+        {
+            // Had it been taken for a Trash, nothing of the test is left behind there.
+            foreach (var folder in made.Where(Directory.Exists))
+            {
+                Directory.Delete(folder);
+            }
+        }
+
+        // The user's own is used, as before.
+        var own = _folder.Combine(".Trash-" + Libc.GetUid());
+        DesktopTrash.EnsureTrashLayout(Libc.AT_FDCWD, own, mustBeOwn: true).Dispose();
+        Assert.True(Directory.Exists(Path.Combine(own, "files")));
+    }
 }

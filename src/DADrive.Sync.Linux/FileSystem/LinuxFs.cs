@@ -249,7 +249,7 @@ internal static unsafe class LinuxFs
     /// Device, inode number and mode of an open descriptor, without a file ID. Unlike <see cref="Describe(SafeFd)"/>
     /// this works on every file system, so it is what is used when walking up towards the root.
     /// </summary>
-    public static (ulong Device, ulong Inode, uint Mode) StatRaw(SafeFd fd)
+    public static (ulong Device, ulong Inode, uint Mode, uint Owner) StatRaw(SafeFd fd)
     {
         Libc.StatxBuffer buffer;
         var emptyPath = stackalloc byte[1];
@@ -258,7 +258,7 @@ internal static unsafe class LinuxFs
             throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
         }
 
-        return (((ulong)buffer.DeviceMajor << 32) | buffer.DeviceMinor, buffer.Inode, buffer.Mode);
+        return (((ulong)buffer.DeviceMajor << 32) | buffer.DeviceMinor, buffer.Inode, buffer.Mode, buffer.Uid);
     }
 
     /// <summary>

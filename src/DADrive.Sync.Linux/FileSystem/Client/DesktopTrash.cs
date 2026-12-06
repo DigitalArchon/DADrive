@@ -454,7 +454,12 @@ public sealed unsafe class DesktopTrash
         }
     }
 
-    private static SafeFd EnsureTrashLayout(int dirFd, string path)
+    /// <param name="mustBeOwn">
+    /// A Trash at the top of a disk: one found there already is used only if it is the user's own. On a disk others use
+    /// too, someone else could have made it first (anyone may make a folder in a shared ".Trash", under any user's
+    /// number), and would then get what sync removes (found by the sync-failure review of 6 December).
+    /// </param>
+    internal static SafeFd EnsureTrashLayout(int dirFd, string path, bool mustBeOwn = false)
     {
         // The Trash folder is private to the user: 0700.
         if (Libc.MkdirAt(dirFd, path, 0x1C0) != 0)
@@ -469,6 +474,11 @@ public sealed unsafe class DesktopTrash
         var trash = LinuxFs.Open(dirFd, path, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
         try
         {
+            if (mustBeOwn && LinuxFs.StatRaw(trash).Owner != Libc.GetUid())
+            {
+                throw new LinuxIoException(Libc.EACCES, "trash");
+            }
+
             foreach (var part in (ReadOnlySpan<string>)["files", "info"])
             {
                 if (Libc.MkdirAt(trash.Value, part, 0x1C0) != 0)
@@ -576,14 +586,14 @@ public sealed unsafe class DesktopTrash
             {
                 using var sharedTrash = LinuxFs.Open(top.Value, ".Trash", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
 
-                return EnsureTrashLayout(sharedTrash.Value, uid);
+                return EnsureTrashLayout(sharedTrash.Value, uid, mustBeOwn: true);
             }
             catch (LinuxIoException)
             {
             }
         }
 
-        return EnsureTrashLayout(top.Value, ".Trash-" + uid);
+        return EnsureTrashLayout(top.Value, ".Trash-" + uid, mustBeOwn: true);
     }
 
     /// <summary>Walks up from a folder to the highest folder that is still on the same file system.</summary>
