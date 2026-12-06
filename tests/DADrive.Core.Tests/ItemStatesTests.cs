@@ -123,7 +123,7 @@ public sealed class ItemStatesTests : IDisposable
         try
         {
             // Looked at from the moment the service is there, while the edit cannot reach the Drive.
-            var seen = new ConcurrentQueue<(ItemState? File, ItemState? Root, FolderStatus? Status)>();
+            var seen = new ConcurrentQueue<(ItemState? File, ItemState? Root, FolderStatus? Status, string At)>();
             using var stopLooking = CancellationTokenSource.CreateLinkedTokenSource(Ct);
             var looking = Task.CompletedTask;
             await using var second = await _drive.StartServiceAsync(signIn: false, before: service => looking = Task.Run(async () =>
@@ -132,7 +132,7 @@ public sealed class ItemStatesTests : IDisposable
                 {
                     var file = (await service.ItemStatesAsync(local, Ct)).Items.GetValueOrDefault("notes.txt")?.State;
                     var root = (await service.ItemStatesAsync(Path.GetDirectoryName(local)!, Ct)).Items.GetValueOrDefault("Sync here")?.State;
-                    seen.Enqueue((file, root, service.GetState().Folders.SingleOrDefault()?.Status));
+                    seen.Enqueue((file, root, service.GetState().Folders.SingleOrDefault()?.Status, DateTime.Now.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture)));
                     await Task.Delay(20, Ct);
                 }
             }));
@@ -148,13 +148,17 @@ public sealed class ItemStatesTests : IDisposable
             Assert.Equal((null, ItemState.Syncing, FolderStatus.Syncing), during);
 
             // Let go: from then until the engine has the edit as a change to send, never synced either.
+            var releasedAt = DateTime.Now.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
             released.Set();
             await _drive.WaitUntilAsync(
                 () => seen.Any(s => s.File is ItemState.Syncing or ItemState.Problem),
-                () => "the edited file marked as not synced yet; seen: " + string.Join(", ", seen.Distinct()));
+                () => "the edited file marked as not synced yet; seen: " + string.Join(", ", seen.Select(s => (s.File, s.Root, s.Status)).Distinct()));
             await stopLooking.CancelAsync();
             await looking.ContinueWith(_ => { }, TaskScheduler.Default);
-            Assert.DoesNotContain(seen, s => s.File == ItemState.Synced || s.Root == ItemState.Synced || s.Status == FolderStatus.UpToDate);
+            if (seen.FirstOrDefault(s => s.File == ItemState.Synced || s.Root == ItemState.Synced || s.Status == FolderStatus.UpToDate) is { At: not null } wrong)
+            {
+                Assert.Fail($"Marked synced at {wrong.At} ({wrong.File}, {wrong.Root}, {wrong.Status}), released at {releasedAt}; the log: {await _drive.KeepLogAsync()}");
+            }
 
             // Taken by the Drive: synced.
             _drive.Proton.AnswerWith = null;
