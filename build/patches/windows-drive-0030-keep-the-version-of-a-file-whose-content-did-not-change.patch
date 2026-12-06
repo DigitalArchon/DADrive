@@ -1,0 +1,82 @@
+# A file the engine knows, whose content DA Drive compared with what it held when last synced and found the same,
+# keeps its content version: a new time (a copy of the same file written over it) is taken in, and nothing goes up.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+index 96300b9..da93cc4 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+@@ -242,9 +242,12 @@ internal class IdentityBasedEventLogProcessingStep<TId, TAltId> : SuccessStep<TI
+             SizeOnStorage = entry.SizeOnStorage,
+             // DA Drive: a new file that is known to be the same, byte for byte, as its counterpart on the other side is
+             // given the content version its counterpart has, as for one found by listing a folder.
++            // DA Drive: and a file it knows whose content is as it was when last synced keeps its content version.
+             ContentVersion = (node == null || entry.ContentVersionHintForKnown) && entry.ContentVersionHint != 0 && ToType(entry.Attributes) == NodeType.File
+                 ? entry.ContentVersionHint
+-                : GetMappedVersion(node, entry),
++                : node != null && entry.ContentUnchanged && ToType(entry.Attributes) == NodeType.File && node.Model.Type == NodeType.File
++                    ? node.Model.ContentVersion
++                    : GetMappedVersion(node, entry),
+             Status = node?.Model.Status ?? AdapterNodeStatus.None,
+         }
+             .WithStateUpdateFlags(GetStateUpdateFlags(parentNode, entry));
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+index c5a1423..237ed14 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+@@ -100,6 +100,11 @@ internal class ChildrenEnumerationSuccessStep<TId, TAltId> : SuccessStep<TId, TA
+             {
+                 incomingNodeModel.ContentVersion = nodeInfo.ContentVersionHint;
+             }
++            else if (incomingNodeModel.Type == NodeType.File && nodeInfo.ContentUnchanged && existingNode.Model.Type == NodeType.File)
++            {
++                // DA Drive: content as it was when last synced (see NodeInfo.ContentUnchanged): its content version kept.
++                incomingNodeModel.ContentVersion = existingNode.Model.ContentVersion;
++            }
+ 
+             ValidateAndUpdate(existingNode, incomingNodeModel, parentNode);
+         }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+index 910c379..c34492a 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/EventLogEntry.cs
+@@ -92,4 +92,7 @@ public sealed record EventLogEntry<TId>(EventLogChangeType ChangeType)
+ 
+     /// <summary>DA Drive: as <see cref="NodeInfo{TId}.ContentVersionHintForKnown"/>.</summary>
+     public bool ContentVersionHintForKnown { get; init; }
++
++    /// <summary>DA Drive: as <see cref="NodeInfo{TId}.ContentUnchanged"/>.</summary>
++    public bool ContentUnchanged { get; init; }
+ }
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+index 1700515..f704012 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/FileSystem/NodeInfo.cs
+@@ -37,6 +37,13 @@ public class NodeInfo<TId> : ICloneable
+     /// </summary>
+     public bool ContentVersionHintForKnown { get; private set; }
+ 
++    /// <summary>
++    /// DA Drive: a file the engine knows whose content was compared, byte for byte, with what it held when it was last
++    /// synced, and is that: its time (or its file ID) may differ, but it keeps the content version it has. A copy of the
++    /// same files written over synced ones went up again as new versions of them, though nothing in them had changed.
++    /// </summary>
++    public bool ContentUnchanged { get; private set; }
++
+     public bool IsEmpty => Root is null && (Id is null || Id.Equals(default)) && string.IsNullOrEmpty(Path) && string.IsNullOrEmpty(Name);
+ 
+     public static NodeInfo<TId> Empty() => new();
+@@ -64,6 +71,14 @@ public class NodeInfo<TId> : ICloneable
+         return this;
+     }
+ 
++    /// <summary>DA Drive: sets <see cref="ContentUnchanged"/>.</summary>
++    public NodeInfo<TId> AsContentUnchanged()
++    {
++        ContentUnchanged = true;
++
++        return this;
++    }
++
+     /// <summary>DA Drive: sets <see cref="ContentVersionHint"/>.</summary>
+     public NodeInfo<TId> WithContentVersionHint(long value)
+     {

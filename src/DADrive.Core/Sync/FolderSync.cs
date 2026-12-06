@@ -446,7 +446,8 @@ public sealed class FolderSync : IAsyncDisposable
                 _logger,
                 byContent: Encrypted is not null,
                 unrecorded: _backend.UnrecordedUploads,
-                seenBefore: id => records is not null && records.TryGet(id, out _));
+                seenBefore: id => records is not null && records.TryGet(id, out _),
+                recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
 
             // A folder removed on the Drive stays here while what is new in it is still on its way to the engine.

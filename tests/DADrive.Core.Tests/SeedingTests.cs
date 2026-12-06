@@ -570,6 +570,110 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
         Assert.Equal(14, (await b.ListDriveAsync(remote, Ct)).Count);
     }
 
+    /// <summary>
+    /// As above, but the Drive does not wait: its files keep coming down while the same files are copied in, so the engine
+    /// finishes downloading a file into a place where a copy is being written, or has just been, and not yet judged. Live,
+    /// 2026-12-06 (1.0.0-rc.1): 229 files said "Something of the same name is already there" and were shown failing.
+    /// </summary>
+    [Fact]
+    public async Task Files_copied_in_while_the_first_download_keeps_coming_down_are_taken_for_the_Drives_and_nothing_fails()
+    {
+        var (a, remote) = await ArchiveOnTheDriveAsync();
+        await using var _a = a;
+
+        // Each file's content comes down a little slowly, so that the copy and the downloads overlap all the way through.
+        A.Proton.DelayFor = path => path.StartsWith("/storage/blobs", StringComparison.Ordinal) ? TimeSpan.FromMilliseconds(150) : TimeSpan.Zero;
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Archive copy")).FullName;
+        await b.AddFolderAsync(local, remote, "Archive", Ct);
+        await B.WaitUntilAsync(() => A.Proton.Requests.Any(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)), "the first download begun");
+
+        // Whatever is shown failing at any time, not only at the end: the user saw these while the copy went on.
+        var shownFailing = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        using var watching = new CancellationTokenSource();
+        var watch = Task.Run(
+            async () =>
+        {
+            while (!watching.IsCancellationRequested)
+            {
+                var state = b.GetState();
+                foreach (var failed in state.Activity.Where(x => x.Status == ActivityStatus.Failed))
+                {
+                    shownFailing.TryAdd(failed.Name, failed.Error ?? string.Empty);
+                }
+
+                foreach (var folder in state.Folders.Where(f => f.Status == FolderStatus.Incomplete))
+                {
+                    shownFailing.TryAdd("folder: " + folder.Problem, string.Empty);
+                }
+
+                await Task.Delay(50, CancellationToken.None);
+            }
+        },
+            Ct);
+
+        var up = Transfers(B, "/storage/blocks");
+        foreach (var (path, content) in Files)
+        {
+            // As cp -p does it: the file written (over one already downloaded, if it came first), then given its time.
+            var full = Path.Combine(local, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            var text = path == "differs.txt" ? "copied in, and not the same" : content;
+            await using (var file = new FileStream(full, FileMode.Create, FileAccess.Write))
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                await file.WriteAsync(bytes.AsMemory(0, bytes.Length / 2), Ct);
+                await file.FlushAsync(Ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
+                await file.WriteAsync(bytes.AsMemory(bytes.Length / 2), Ct);
+            }
+
+            File.SetLastWriteTimeUtc(full, DateTime.UtcNow.AddHours(-5));
+        }
+
+        A.Proton.DelayFor = null;
+        await B.WaitUntilAsync(
+            () => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count >= Files.Length + 2,
+            () => $"B in sync; it has {string.Join(", ", Snapshot(local).Keys)}; status {b.GetState().Status}");
+
+        await watching.CancelAsync();
+        await watch;
+
+        // Nothing copied twice but what differs; nothing shown failing; nothing the same sent up.
+        Assert.True(shownFailing.IsEmpty, "shown failing: " + string.Join("; ", shownFailing.Select(f => $"{f.Key}: {f.Value}")));
+        var here = Snapshot(local);
+        foreach (var (path, content) in Files.Where(f => f.Path != "differs.txt"))
+        {
+            Assert.Equal(content, here[path]);
+        }
+
+        Assert.DoesNotContain(here.Keys, k => k.Contains("Name clash", StringComparison.Ordinal) && here[k]?.Contains("not the same", StringComparison.Ordinal) != true);
+        Assert.DoesNotContain(b.GetState().Activity, x => x.Status == ActivityStatus.Failed);
+        var versioned = new List<string>();
+        foreach (var item in await b.ListDriveAsync(remote, Ct))
+        {
+            if (A.Proton.Drive.Find(item.Id) is { } node && node.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft) > 1)
+            {
+                versioned.Add(item.Name);
+            }
+        }
+
+        var subId = (await b.ListDriveAsync(remote, Ct)).Single(i => i.Name == "sub").Id;
+        foreach (var item in await b.ListDriveAsync(subId, Ct))
+        {
+            if (A.Proton.Drive.Find(item.Id) is { } node && node.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft) > 1)
+            {
+                versioned.Add(item.Name);
+            }
+        }
+
+        Assert.True(Transfers(B, "/storage/blocks") - up <= 1, $"{Transfers(B, "/storage/blocks") - up} uploads; new versions of: {string.Join(", ", versioned)}");
+        // differs.txt goes up as a new version (its download came first) or beside the Drive's (the copy came first).
+        Assert.InRange((await b.ListDriveAsync(remote, Ct)).Count, 14, 15);
+        Assert.Empty(A.Proton.Unexpected);
+    }
+
     [Fact]
     public async Task Files_copied_in_while_the_first_download_runs_are_taken_for_the_Drives_once_they_are_whole()
     {

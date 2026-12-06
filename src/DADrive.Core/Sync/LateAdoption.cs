@@ -68,6 +68,16 @@ internal sealed class LateAdoption : IDisposable
 
     /// <summary>Whether a file here was ever seen whole by DA Drive (it has a content record), as it is now or not.</summary>
     private readonly Func<long, bool> _seenBefore;
+
+    /// <summary>What a file here held when it was last synced (its content record), by its file ID; null if not known.</summary>
+    private readonly Func<long, Integrity.ContentRecord?> _recordOf;
+
+    /// <summary>
+    /// Whether a file synced before is told of with another size or time than it was synced with: it may be the same
+    /// content written again (a copy of the same file over it), and is judged against what it held, once left alone.
+    /// </summary>
+    private bool MayBeUnchanged(long id, long size, DateTime lastWriteTimeUtc) =>
+        _recordOf(id) is { } record && (record.Size != size || record.LastWriteTimeUtc != lastWriteTimeUtc);
     private readonly IContentWitness? _witness;
     private readonly ILogger _logger;
     private readonly bool _byContent;
@@ -236,9 +246,11 @@ internal sealed class LateAdoption : IDisposable
     /// CommitNotes): the file here and the Drive's of such an upload, when they are the same, are given one content
     /// version, the engine's own for the file here replaced (patch 0024). Otherwise the engine kept both.
     /// </param>
-    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false, IReadOnlySet<(string LinkId, string RevisionId)>? unrecorded = null, Func<long, bool>? seenBefore = null)
+    /// <param name="recordOf">What a file here held when it was last synced, by its file ID; null if not known.</param>
+    public LateAdoption(Func<IFileSystemClient<string>> drive, string remoteRootId, string localRoot, Func<long, long, DateTime, bool> known, IContentWitness? witness, ILogger logger, bool byContent = false, IReadOnlySet<(string LinkId, string RevisionId)>? unrecorded = null, Func<long, bool>? seenBefore = null, Func<long, Integrity.ContentRecord?>? recordOf = null)
     {
         _seenBefore = seenBefore ?? (_ => false);
+        _recordOf = recordOf ?? (_ => null);
         _byContent = byContent;
         _unrecorded = unrecorded ?? new HashSet<(string, string)>();
         _drive = drive;
@@ -462,6 +474,12 @@ internal sealed class LateAdoption : IDisposable
 
         /// <summary>Smaller than the Drive's file of its name: perhaps still being written; judged again when it is whole.</summary>
         Shorter,
+
+        /// <summary>
+        /// A file synced before, written again with what it held then (a copy of the same file over it): its content is
+        /// unchanged, whatever its time; the engine keeps the content version it has for it.
+        /// </summary>
+        Unchanged,
     }
 
     /// <summary>
@@ -483,6 +501,13 @@ internal sealed class LateAdoption : IDisposable
         if (_known(id, size, lastWriteTimeUtc))
         {
             return (Finding.None, 0);
+        }
+
+        // A file synced before, with another time or size than then: compared with what it held then, as Seafile does, not
+        // with the Drive's. The same bytes are no edit, and do not go up again as a new version.
+        if (_recordOf(id) is { } record)
+        {
+            return record.Size == size ? await UnchangedAsync(relativePath, id, size, record, cancellationToken).ConfigureAwait(false) : (Finding.None, 0);
         }
 
         try
@@ -550,6 +575,41 @@ internal sealed class LateAdoption : IDisposable
         {
             // The Drive could not be asked, or the file read: the engine does what it did before.
             _logger.LogDebug("Whether a file here is the same as the Drive's could not be told: {ExceptionType}", ex.GetType().Name);
+
+            return (Finding.None, 0);
+        }
+    }
+
+    /// <summary>
+    /// Reads a file synced before whole and compares it with what it held when last synced (its content record): the
+    /// same, and it is recorded as it is now, so that it is known from here on.
+    /// </summary>
+    private async Task<(Finding Finding, long Version)> UnchangedAsync(string relativePath, long id, long size, Integrity.ContentRecord record, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+            var path = Path.Combine(_localRoot, relativePath);
+            var reading = await Task.Run(() => Reader(path, both.Token), both.Token).ConfigureAwait(false);
+            if (reading is not { Outcome: ReadOutcome.Read, Hashes: { } hashes } || reading.Stat.Id != id || reading.Stat.Size != size
+                || !hashes.Sha256.AsSpan().SequenceEqual(record.Sha256))
+            {
+                return (Finding.None, 0);
+            }
+
+            _witness?.Saw(id, size, reading.Stat.LastWriteTimeUtc, hashes);
+            _logger.LogDebug("A synced file here was written again with what it held: not an edit, nothing sent: \"{Path}\"", relativePath);
+
+            return (Finding.Unchanged, 0);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Not read: the engine takes it as it did before, as an edit.
+            _logger.LogDebug("Whether a synced file here is as it was could not be told: {ExceptionType}", ex.GetType().Name);
 
             return (Finding.None, 0);
         }
@@ -959,7 +1019,12 @@ internal sealed class LateAdoption : IDisposable
                 // For a file new to the engine only: one it knows (synced, its record lost) given another version here
                 // would be an edit to it, and go up again.
                 var (finding, version) = await owner.JudgeAsync(relative, now.Id, now.Size, now.LastWriteTimeUtc, cancellationToken).ConfigureAwait(false);
-                yield return finding == Finding.Same ? now.WithContentVersionHint(version) : now;
+                yield return finding switch
+                {
+                    Finding.Same => now.WithContentVersionHint(version),
+                    Finding.Unchanged => now.AsContentUnchanged(),
+                    _ => now,
+                };
             }
         }
     }
@@ -1322,6 +1387,17 @@ internal sealed class LateAdoption : IDisposable
                 return [];
             }
 
+            // A file synced before, written on: kept back until it has been left alone, then compared with what it held when
+            // last synced. A copy of the same file over it is the same content again, and no edit. Kept from its first word
+            // on: a copy first empties the file, and the engine, told of that, took it for an edit before it was whole.
+            if (held is null && isFile && entry.ChangeType is EventLogChangeType.Changed or EventLogChangeType.ChangedOrMoved
+                && entry.Path is { Length: > 0 } && entry.Size is { } written && _owner.MayBeUnchanged(id, written, entry.LastWriteTimeUtc))
+            {
+                Keep(id, new Kept { Entry = entry, Since = now, Written = now });
+
+                return [];
+            }
+
             if (held is null)
             {
                 return [entry];
@@ -1422,7 +1498,15 @@ internal sealed class LateAdoption : IDisposable
                             continue;
                         }
 
-                        Release(id, finding == Finding.Same ? held.Entry with { ContentVersionHint = version } : held.Entry, passed);
+                        Release(
+                            id,
+                            finding switch
+                            {
+                                Finding.Same => held.Entry with { ContentVersionHint = version },
+                                Finding.Unchanged => held.Entry with { ContentUnchanged = true },
+                                _ => held.Entry,
+                            },
+                            passed);
                         continue;
                     }
 
