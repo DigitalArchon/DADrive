@@ -96,6 +96,15 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly Dictionary<long, NewFile> _newFiles = [];
 
     /// <summary>
+    /// Files just renamed to their own name with "~" behind it, as vim does with a file it saves (it renames it so, writes
+    /// the file anew under its name, and removes the one with "~"): not reported yet. See <see cref="BackupSave"/>.
+    /// </summary>
+    private readonly Dictionary<long, BackupSave> _backupSaves = [];
+
+    /// <summary>How long a rename to a backup name waits for the save it may be part of.</summary>
+    private static readonly TimeSpan BackupSaveWindow = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// Further names of files already known under a name of their own (hard links): never reported, as Proton's engine
     /// would take a second name for a move. A change made through one is reported under the file's own name, and if the
     /// own name goes, the file is reported as moved to the further one. Shared with the folder's file client.
@@ -389,7 +398,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 fds[0] = new Libc.PollFd { Fd = _fanotify!.Value, Events = Libc.POLLIN };
                 fds[1] = new Libc.PollFd { Fd = _wake!.Value, Events = Libc.POLLIN };
 
-                var timeout = _newFiles.Count > 0 ? (int)(NewFileQuietTime.TotalMilliseconds / 4)
+                var timeout = _newFiles.Count > 0 || _backupSaves.Count > 0 ? (int)(NewFileQuietTime.TotalMilliseconds / 4)
                     : _recentChanges.Count > 0 ? (int)(ChangeInterval.TotalMilliseconds / 2)
                     : (int)RootCheckInterval.TotalMilliseconds;
                 var result = Libc.Poll(fds, 2, timeout);
@@ -415,9 +424,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 }
 
                 ReportSettledNewFiles();
+                ReportSettledBackupSaves();
                 FlushTrailingChanges();
                 Flush();
-                Volatile.Write(ref _newFilesHeld, _newFiles.Count);
+                Volatile.Write(ref _newFilesHeld, _newFiles.Count + _backupSaves.Count);
 
                 if (Stopwatch.GetElapsedTime(_lastRootCheck) >= RootCheckInterval && !CheckRootIsInPlace())
                 {
@@ -610,6 +620,9 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         if ((raw.Mask & Libc.FAN_RENAME) != 0)
         {
+            // A file renamed to its backup name, and renamed again: it was not a save; what it was is reported first.
+            ReportBackupSave(raw.TargetId);
+
             var oldDirectory = Find(raw.OldLocation);
             var newDirectory = Find(raw.NewLocation);
             if (!isDirectory)
@@ -666,6 +679,18 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 var heldBack = _newFiles.Remove(raw.TargetId);
                 var moved = knownAtOldPlace && !heldBack;
 
+                if (moved && !isDirectory && newDirectory == oldDirectory && IsBackupName(raw.NewLocation.Name!, raw.OldLocation.Name!)
+                    && TryDescribe(newDirectory, raw.NewLocation.Name!, out var backup) && backup.Id == raw.TargetId && backup.Kind == NodeKind.File)
+                {
+                    // Not reported yet: it may be an editor saving the file (see BackupSave).
+                    Displace(newDirectory, raw.NewLocation.Name!, raw.TargetId);
+                    newDirectory.Children[raw.NewLocation.Name!] = new Child(raw.TargetId, IsDirectory: false);
+                    _backupSaves[raw.TargetId] = new BackupSave(newDirectory.Id, raw.OldLocation.Name!, raw.NewLocation.Name!, Stopwatch.GetTimestamp(), Removed: false);
+                    _touchedDirectories.Add(newDirectory.Id);
+
+                    return true;
+                }
+
                 Arrive(
                     newDirectory,
                     raw.NewLocation.Name!,
@@ -697,6 +722,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
 
         if (present)
         {
+            // Written to under its backup name: not a save; reported as the rename it was first. (The rename itself changes
+            // its attributes, which is no reason.)
+            if (_backupSaves.ContainsKey(raw.TargetId) && (raw.Mask & ContentMask & ~Libc.FAN_ATTRIB) != 0)
+            {
+                ReportBackupSave(raw.TargetId);
+            }
+
             var known = directory.Children.TryGetValue(name, out var child) && child.Id == raw.TargetId;
 
             if (!isDirectory && IsFurtherName(directory, name, raw.TargetId))
@@ -810,6 +842,19 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// <summary>What was at <paramref name="name"/> in <paramref name="directory"/> is no longer there.</summary>
     private void Depart(WatchedDirectory directory, string name, long id, bool isDirectory)
     {
+        if (!isDirectory && _backupSaves.TryGetValue(id, out var backup) && backup.DirectoryId == directory.Id && backup.BackupName == name)
+        {
+            // The file renamed to its backup name is removed: an editor's save, reported with the new file (see BackupSave).
+            if (directory.Children.TryGetValue(name, out var renamed) && renamed.Id == id)
+            {
+                directory.Children.Remove(name);
+            }
+
+            _backupSaves[id] = backup with { Removed = true };
+
+            return;
+        }
+
         if (!isDirectory && IsFurtherName(directory, name, id))
         {
             // A further name went; the file is still there under its own.
@@ -1094,7 +1139,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         var now = Stopwatch.GetTimestamp();
         directory.Children[name] = new Child(id, IsDirectory: false);
         _newFiles[id] = new NewFile(directory.Id, name, FirstSeen: now, LastActivity: now);
-        Volatile.Write(ref _newFilesHeld, _newFiles.Count);
+        Volatile.Write(ref _newFilesHeld, _newFiles.Count + _backupSaves.Count);
         _touchedDirectories.Add(directory.Id);
     }
 
@@ -1142,7 +1187,74 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                     }
                 }
 
+                // A file renamed to its backup name for this one's sake is reported first: the engine then takes this file
+                // for the old one, edited, when that was removed (see BackupSave).
+                foreach (var (backupId, _) in _backupSaves.Where(b => b.Value.DirectoryId == directory.Id && b.Value.Name == newFile.Name).ToList())
+                {
+                    ReportBackupSave(backupId);
+                }
+
                 Emit(new WatcherEvent(WatcherChange.CreatedOrMovedTo, id, directory.Id, newFile.Name, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, newFile.Name)));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A file renamed to its own name with "~" behind it, not reported yet. vim saves a file so by default: it renames
+    /// it to "name~", writes a new file under its name, and removes "name~". Reported as it happened, that is a rename
+    /// to "name~", a new file and a removal: on the Drive each save began a new file with no history, its old versions
+    /// went to the trash as a file of their own, and every other computer got a copy in its Trash (sync-failure review
+    /// of 6 December, item 24). Held a moment, it is reported as what the save did: the file went from its name (when
+    /// "name~" was removed), and a new one came there, which Proton's engine takes for the old file edited, as it does
+    /// for a save through a temporary name. Kept (as emacs keeps its first backup of a session), or renamed so by hand
+    /// with no new file after it, it is reported as the rename it was.
+    /// </summary>
+    private sealed record BackupSave(long DirectoryId, string Name, string BackupName, long Since, bool Removed);
+
+    /// <summary>Whether <paramref name="backup"/> is <paramref name="name"/> with "~" behind it.</summary>
+    internal static bool IsBackupName(string backup, string name) =>
+        backup.Length == name.Length + 1 && backup[^1] == '~' && backup.StartsWith(name, StringComparison.Ordinal);
+
+    /// <summary>Reports a held rename to a backup name: as the file gone from its name, if removed since; else as the rename.</summary>
+    private void ReportBackupSave(long id)
+    {
+        if (!_backupSaves.Remove(id, out var backup) || !_directories.TryGetValue(backup.DirectoryId, out var directory))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _newFilesHeld, _newFiles.Count + _backupSaves.Count);
+        if (!backup.Removed && TryDescribe(directory, backup.BackupName, out var stat) && stat.Id == id)
+        {
+            Emit(new WatcherEvent(WatcherChange.Moved, id, directory.Id, backup.BackupName, IsDirectory: false, stat.Size, stat.LastWriteTimeUtc, RelativePath(directory, backup.BackupName), RelativePath(directory, backup.Name)));
+
+            return;
+        }
+
+        if (directory.Children.TryGetValue(backup.BackupName, out var left) && left.Id == id)
+        {
+            directory.Children.Remove(backup.BackupName);
+        }
+
+        Emit(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, id, directory.Id, backup.Name, IsDirectory: false, Path: RelativePath(directory, backup.Name)));
+    }
+
+    /// <summary>Reports the held renames to backup names whose save did not come (or whose new file is not held either).</summary>
+    private void ReportSettledBackupSaves()
+    {
+        if (_backupSaves.Count == 0)
+        {
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        foreach (var (id, backup) in _backupSaves.ToList())
+        {
+            // Its new file is still held back: reported with it.
+            var waitedFor = _newFiles.Values.Any(f => f.DirectoryId == backup.DirectoryId && f.Name == backup.Name);
+            if (!waitedFor && Stopwatch.GetElapsedTime(backup.Since, now) >= BackupSaveWindow)
+            {
+                ReportBackupSave(id);
             }
         }
     }

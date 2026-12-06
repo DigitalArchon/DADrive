@@ -272,6 +272,51 @@ public sealed class DirectoryTreeWatcherTests
     }
 
     [Fact]
+    public async Task Saving_as_vim_does_through_a_backup_name_is_reported_as_the_old_file_replaced_by_a_new_one()
+    {
+        using var h = await WatcherHarness.StartAsync(x => File.WriteAllText(x.InRoot("notes.md"), "v1"));
+        var oldId = TestFolder.IdOf(h.InRoot("notes.md"));
+
+        // vim's default save: the file renamed to its backup name, written anew, and the backup removed (sync-failure
+        // review of 6 December, item 24). Reported as it happened, the Drive's file began anew at every save.
+        File.Move(h.InRoot("notes.md"), h.InRoot("notes.md~"));
+        File.WriteAllText(h.InRoot("notes.md"), "version 2");
+        var newId = TestFolder.IdOf(h.InRoot("notes.md"));
+        File.Delete(h.InRoot("notes.md~"));
+        var events = await h.SettleAsync();
+
+        Assert.Equal(2, events.Count);
+        Assert.Equal(new WatcherEvent(WatcherChange.DeletedOrMovedFrom, oldId, h.RootId, "notes.md", Path: "notes.md"), events[0]);
+        Assert.Equal((WatcherChange.CreatedOrMovedTo, newId, "notes.md", 9L, (string?)null), (events[1].Change, events[1].Id, events[1].Name, events[1].Size, events[1].OldPath));
+    }
+
+    [Fact]
+    public async Task A_backup_kept_after_a_save_and_a_rename_to_a_backup_name_by_hand_are_reported_as_the_renames_they_are()
+    {
+        using var h = await WatcherHarness.StartAsync(x =>
+        {
+            File.WriteAllText(x.InRoot("notes.md"), "v1");
+            File.WriteAllText(x.InRoot("plan.txt"), "plan");
+        });
+        var notesId = TestFolder.IdOf(h.InRoot("notes.md"));
+        var planId = TestFolder.IdOf(h.InRoot("plan.txt"));
+
+        // As emacs does at its first save of a session: the backup is kept.
+        File.Move(h.InRoot("notes.md"), h.InRoot("notes.md~"));
+        File.WriteAllText(h.InRoot("notes.md"), "version 2");
+        var newId = TestFolder.IdOf(h.InRoot("notes.md"));
+        var saved = await h.SettleAsync();
+        Assert.Equal(
+            [(WatcherChange.Moved, notesId, "notes.md~", (string?)"notes.md"), (WatcherChange.CreatedOrMovedTo, newId, "notes.md", null)],
+            saved.Select(e => (e.Change, e.Id, e.Name, e.OldPath)));
+
+        // A rename to such a name with nothing after it: reported once it is clear no save follows.
+        File.Move(h.InRoot("plan.txt"), h.InRoot("plan.txt~"));
+        var renamed = Assert.Single(await h.SettleAsync(quietMilliseconds: 3000));
+        Assert.Equal((WatcherChange.Moved, planId, "plan.txt~", (string?)"plan.txt"), (renamed.Change, renamed.Id, renamed.Name, renamed.OldPath));
+    }
+
+    [Fact]
     public async Task A_new_file_is_reported_once_it_has_been_left_alone_and_with_what_was_written()
     {
         using var h = await WatcherHarness.StartAsync();
