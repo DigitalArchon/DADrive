@@ -19,6 +19,14 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// most. A greater difference is reported (<see cref="Skew"/>): either this computer's clock is wrong, and should be set
 /// right, or the server is lying about the time.
 /// </para>
+/// <para>
+/// The time it gives never goes back by a little. Each answer moves it: an answer's time is in whole seconds, and an
+/// answer that took a while to be read (a busy computer, a slow network) is behind by that much more, so the time could
+/// step back by a second or more from one answer to the next. A key made just before such a step, and used just after,
+/// was then dated after the time it was used at, which OpenPGP refuses ("creation time in the future"): a new folder
+/// could not be made, and what another sync folder of the same process had just signed could not be checked. A step
+/// back of more than <see cref="MostHeldBack"/> is the clock being set right, and is taken.
+/// </para>
 /// </remarks>
 internal sealed class ProtonClock(TimeProvider? local = null) : TimeProvider
 {
@@ -28,9 +36,15 @@ internal sealed class ProtonClock(TimeProvider? local = null) : TimeProvider
     /// <summary>The one clock of the process: OpenPGP's time is process-wide in Proton's code.</summary>
     public static ProtonClock Shared { get; } = new();
 
+    /// <summary>The most the time given is held at the latest given, rather than go back.</summary>
+    public static readonly TimeSpan MostHeldBack = TimeSpan.FromSeconds(10);
+
     private readonly TimeProvider _local = local ?? System;
     private long _offsetTicks;
     private int _known;
+
+    /// <summary>The latest time given, in ticks.</summary>
+    private long _givenTicks;
 
     /// <summary>How far the servers' time was from this computer's at their latest answer; null before any answer.</summary>
     public TimeSpan? Skew => Volatile.Read(ref _known) == 0 ? null : TimeSpan.FromTicks(Interlocked.Read(ref _offsetTicks));
@@ -44,12 +58,29 @@ internal sealed class ProtonClock(TimeProvider? local = null) : TimeProvider
     public override DateTimeOffset GetUtcNow()
     {
         var now = _local.GetUtcNow();
-        if (Skew is not { } skew)
+        if (Skew is { } skew)
         {
-            return now;
+            now += TimeSpan.FromTicks(Math.Clamp(skew.Ticks, -Allowance.Ticks, Allowance.Ticks));
         }
 
-        return now + TimeSpan.FromTicks(Math.Clamp(skew.Ticks, -Allowance.Ticks, Allowance.Ticks));
+        // Not back by a little: the latest time given stands until this one passes it.
+        var ticks = now.UtcTicks;
+        var given = Interlocked.Read(ref _givenTicks);
+        while (true)
+        {
+            if (ticks < given && given - ticks <= MostHeldBack.Ticks)
+            {
+                return new DateTimeOffset(given, TimeSpan.Zero);
+            }
+
+            var seen = Interlocked.CompareExchange(ref _givenTicks, ticks, given);
+            if (seen == given)
+            {
+                return new DateTimeOffset(ticks, TimeSpan.Zero);
+            }
+
+            given = seen;
+        }
     }
 
     /// <summary>The time a server's answer gave.</summary>

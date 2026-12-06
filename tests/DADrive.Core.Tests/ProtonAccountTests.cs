@@ -212,6 +212,39 @@ public sealed class ProtonAccountTests : IDisposable
     }
 
     [Fact]
+    public void The_time_given_does_not_step_back_when_an_answer_comes_late_but_a_clock_set_right_is_taken()
+    {
+        // Seen on a busy lab machine: a key made at one answer's time and used after the next, which had been read a
+        // second late, was dated after the time it was used at, and OpenPGP refused it ("creation time in the future").
+        var local = new MovingTime(new DateTimeOffset(2026, 12, 1, 12, 0, 0, 100, TimeSpan.Zero));
+        var clock = new ProtonClock(local);
+        clock.Observe(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+        local.Now = local.Now.AddSeconds(1.1);
+        var keyMade = clock.GetUtcNow();
+        Assert.Equal(1, keyMade.Second);
+
+        // An answer the server dated 12:00:00, read at 12:00:01.9: the servers' time is nearly two seconds behind by it,
+        // and a moment later "now" would be in the second before the key's.
+        local.Now = local.Now.AddSeconds(0.7);
+        clock.Observe(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+        local.Now = local.Now.AddSeconds(0.1);
+        Assert.Equal(keyMade, clock.GetUtcNow());
+        local.Now = local.Now.AddSeconds(2);
+        Assert.True(clock.GetUtcNow() > keyMade);
+
+        // Set right by more than a moment (this computer's clock, or the servers' within the allowance): taken.
+        clock.Observe(local.Now.AddMinutes(-5));
+        Assert.Equal(local.Now.AddMinutes(-5), clock.GetUtcNow());
+    }
+
+    private sealed class MovingTime(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
     public async Task OpenPGP_signs_and_checks_at_DA_Drives_clock_not_the_servers()
     {
         await using var api = ProtonApi.Create(null, NullLoggerFactory.Instance);
