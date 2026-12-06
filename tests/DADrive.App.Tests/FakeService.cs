@@ -142,7 +142,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListInvitations => Invitations,
             Methods.ListSharedWithMe => SharedWithMe,
             Methods.CreateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = new DriveLinkInfo($"https://drive.proton.me/urls/TOKEN{Links.Count + 1}#abcdefGHIJ12", Now, ((DriveLinkRequest)parameters).ExpiresUtc, ((DriveLinkRequest)parameters).Password is not null),
-            Methods.UpdateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = Links[((DriveLinkRequest)parameters).Id] with { ExpiresUtc = ((DriveLinkRequest)parameters).ExpiresUtc, HasPassword = ((DriveLinkRequest)parameters).Password is not null },
+            Methods.UpdateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = LinkChanged(Links[((DriveLinkRequest)parameters).Id], (DriveLinkRequest)parameters),
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
@@ -181,6 +181,13 @@ internal sealed class FakeService : IServiceClient
     public Dictionary<string, List<DrivePersonInfo>> People { get; } = new(StringComparer.Ordinal);
 
     public List<InvitationInfo> Invitations { get; } = [];
+
+    /// <summary>A link changed as the service changes it: what is to be kept is kept.</summary>
+    private static DriveLinkInfo LinkChanged(DriveLinkInfo link, DriveLinkRequest request) => link with
+    {
+        ExpiresUtc = request.KeepExpiry ? link.ExpiresUtc : request.ExpiresUtc,
+        HasPassword = request.KeepPassword ? link.HasPassword : request.Password is not null,
+    };
 
     /// <summary>What others share with the user, at the top of "Shared with me".</summary>
     public List<DriveItemInfo> SharedWithMe { get; } = [];
@@ -284,6 +291,7 @@ internal sealed class FakeService : IServiceClient
         var id = parameters switch
         {
             RemoteIdRequest about => about.Id,
+            InvitationAnswer answer => answer.Id,
             MoveRequest move => move.Id,
             DownloadRequest download => download.Id,
             _ => null,

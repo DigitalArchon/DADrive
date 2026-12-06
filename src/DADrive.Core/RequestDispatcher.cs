@@ -198,7 +198,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.UpdateDriveLink:
             {
                 var request = Params<DriveLinkRequest>();
-                return Protocol.ToNode(await service.UpdateDriveLinkAsync(request.Id, request.ExpiresUtc, request.Password, ct));
+                return Protocol.ToNode(await service.UpdateDriveLinkAsync(request.Id, request.ExpiresUtc, request.Password, ct, request.KeepExpiry, request.KeepPassword));
             }
 
             case Methods.RemoveDriveLink:

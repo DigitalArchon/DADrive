@@ -136,11 +136,29 @@ public sealed class DriveSelectionScreenTests
         await drive.CopyLinkCommand.ExecuteAsync(null);
         Assert.Equal(service.Links[notes.Info.Id].Url, copied);
 
-        // Changed: no password, no expiry.
-        drive.ExpiryChoice = 0;
+        // Changed one setting at a time, the other kept as it is (review of 6 December, finding 5): first the expiry, the
+        // password kept; then the password taken away, the expiry kept.
+        Assert.Equal((0, 0), (drive.ChangeExpiryChoice, drive.ChangePasswordChoice));
+        drive.ChangeExpiryChoice = 1;
         await drive.ChangeLinkCommand.ExecuteAsync(null);
-        Assert.Equal(new DriveLinkRequest(notes.Info.Id, null, null), Sent(service, Methods.UpdateDriveLink).Single());
+        Assert.Equal(new DriveLinkRequest(notes.Info.Id, null, null, KeepExpiry: false, KeepPassword: true), Sent(service, Methods.UpdateDriveLink).Single());
+        Assert.Equal("Does not expire. Asks for your password too.", drive.LinkDetails);
+        Assert.Equal((0, 0), (drive.ChangeExpiryChoice, drive.ChangePasswordChoice));
+
+        drive.ChangePasswordChoice = 1;
+        await drive.ChangeLinkCommand.ExecuteAsync(null);
+        Assert.Equal(new DriveLinkRequest(notes.Info.Id, null, null, KeepExpiry: true, KeepPassword: false), Sent(service, Methods.UpdateDriveLink).Last());
         Assert.Equal("Does not expire.", drive.LinkDetails);
+
+        // A new password, typed beside it: none typed, nothing sent.
+        drive.ChangePasswordChoice = 2;
+        Assert.True(drive.TakesNewPassword);
+        await drive.ChangeLinkCommand.ExecuteAsync(null);
+        Assert.Equal(2, Sent(service, Methods.UpdateDriveLink).Count);
+        drive.LinkPassword = "a new one";
+        await drive.ChangeLinkCommand.ExecuteAsync(null);
+        Assert.Equal(new DriveLinkRequest(notes.Info.Id, null, "a new one", KeepExpiry: true, KeepPassword: false), Sent(service, Methods.UpdateDriveLink).Last());
+        Assert.Equal("Does not expire. Asks for your password too.", drive.LinkDetails);
 
         // Stop sharing asks first.
         drive.AskToStopSharingCommand.Execute(null);
@@ -162,9 +180,10 @@ public sealed class DriveSelectionScreenTests
     [Fact]
     public Task An_item_is_shared_with_people_from_its_share_box_and_what_others_share_is_read_from_Shared_with_me() => Headless.RunAsync(async () =>
     {
-        var service = new FakeService { State = FakeService.Busy() };
-        service.Invitations.Add(new InvitationInfo("invitation-1", "friend@proton.me", "Holiday 2026", true, false, FakeService.Now, Verified: true));
-        service.Invitations.Add(new InvitationInfo("invitation-2", "friend@proton.me", "invoice.pdf", false, false, FakeService.Now, Verified: false));
+        var service = new FakeService { State = FakeService.Busy() with { ChangedKeys = ["friend@proton.me"] } };
+        service.Invitations.Add(new InvitationInfo("invitation-1", "friend@proton.me", "Holiday 2026", true, false, FakeService.Now, Verified: true, Token: "token-1"));
+        service.Invitations.Add(new InvitationInfo("invitation-2", "friend@proton.me", "invoice.pdf", false, false, FakeService.Now, Verified: false, Token: "token-2"));
+        service.Invitations.Add(new InvitationInfo("invitation-3", "someone@proton.me", string.Empty, false, false, FakeService.Now, Verified: false, Token: "token-3", Readable: false));
         service.SharedWithMe.Add(new DriveItemInfo("friends-volume~report", string.Empty, "Report.odt", false, 4_000, FakeService.Now));
         var (window, model) = Headless.Open(service);
         var drive = model.Drive;
@@ -193,22 +212,39 @@ public sealed class DriveSelectionScreenTests
         Assert.True(drive.InSharedTop);
         Assert.False(drive.InOwnFolder);
         Assert.Equal(["Report.odt"], drive.Items.Select(i => i.Name));
-        Assert.Equal(2, drive.Invitations.Count);
+        // A friend's keys changed since DA Drive first saw them: said, and trusted again on the user's word.
+        Assert.True(drive.HasChangedKeys);
+        Assert.Contains("friend@proton.me", drive.ChangedKeysText, StringComparison.Ordinal);
+        await drive.TrustChangedKeysCommand.ExecuteAsync("friend@proton.me");
+        Assert.Equal([new AddressRequest("friend@proton.me")], Sent(service, Methods.TrustChangedKeys));
+
+        Assert.Equal(3, drive.Invitations.Count);
         Assert.False(drive.Invitations[0].HasWarning);
         Assert.True(drive.Invitations[1].HasWarning);
+
+        // One that cannot be read here is listed, to be declined; it cannot be accepted.
+        Assert.False(drive.Invitations[2].CanAccept);
+        Assert.Contains("cannot be read here", drive.Invitations[2].Text, StringComparison.Ordinal);
+        await drive.AcceptInvitationCommand.ExecuteAsync(drive.Invitations[2]);
+        Assert.Empty(Sent(service, Methods.AcceptInvitation));
+        await drive.DeclineInvitationCommand.ExecuteAsync(drive.Invitations[2]);
         Headless.Screenshot(window, "10p-drive-shared-with-me");
 
+        // Accepted as it was shown (review of 6 December, finding 4).
         await drive.AcceptInvitationCommand.ExecuteAsync(drive.Invitations[0]);
-        Assert.Equal([new RemoteIdRequest("invitation-1")], Sent(service, Methods.AcceptInvitation));
+        Assert.Equal([new InvitationAnswer("invitation-1", "token-1")], Sent(service, Methods.AcceptInvitation));
         Assert.Equal(["Holiday 2026", "Report.odt"], drive.Items.Select(i => i.Name));
         await drive.DeclineInvitationCommand.ExecuteAsync(drive.Invitations.Single());
         Assert.Empty(drive.Invitations);
 
-        // Removed from Shared with me, asked first.
+        // Removed from Shared with me, asked first: the question names the item, and it is that item that goes, whatever
+        // is selected by the time the user says yes (review of 6 December, finding 8).
         drive.Selected = drive.Items.Single(i => i.Name == "Report.odt");
         Assert.True(drive.CanLeaveShared);
         drive.AskToLeaveCommand.Execute(null);
         Assert.True(drive.IsConfirmingLeave);
+        Assert.Contains("\"Report.odt\"", drive.LeaveQuestion, StringComparison.Ordinal);
+        drive.Selected = drive.Items.Single(i => i.Name == "Holiday 2026");
         await drive.LeaveSharedCommand.ExecuteAsync(null);
         Assert.Equal([new RemoteIdRequest("friends-volume~report")], Sent(service, Methods.LeaveShared));
         Assert.Equal(["Holiday 2026"], drive.Items.Select(i => i.Name));

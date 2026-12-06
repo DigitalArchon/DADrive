@@ -371,24 +371,46 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   password of your own that is asked for besides the link; then **Make a link**, and **Copy**.
   What opens the item is the part of the link after `#`, which Proton never sees: the
   item's key is locked with it, and Proton is given only what lets it check a visitor knows
-  it. Change the expiry or the password later with **Change** (the link stays the same), or
-  **Remove the link**. The link's password is also kept on your Drive, locked to your own
-  key, so that the link can be shown again here or in Proton's apps.
+  it. Change the expiry or the password later (the link stays the same): each is kept as it
+  is unless you choose otherwise beside it (**Expiry as it is**, **Password as it is**), so
+  changing one never drops the other. Or **Remove the link**. The link's password is also
+  kept on your Drive, locked to your own key, so that the link can be shown again here or in
+  Proton's apps. A link whose details on the Drive do not fit together is not shown: its
+  address could give away your own password with it.
+- DA Drive uses an item's existing share (made by DA Drive, another device or Proton's apps)
+  only if it is the item's own: it says it is of that item, it opens with the item's own key,
+  and you signed it. Otherwise the share box says so, and the item is shared on Proton's
+  website instead.
 - **People:** type someone's Proton address, choose **Can view** or **Can edit**, and
   **Share**. They are invited, and see the item under **Shared with me** in Proton's apps or
   in DA Drive once they accept. The item's key goes to the key Proton gives for their
-  address, signed by you. DA Drive cannot check that key is theirs: Proton's own apps check
-  it against Proton's key transparency, which DA Drive does not have yet, so a server that
-  wanted to could give its own. The item's name is not sent along for Proton's invitation
+  address, signed by you. DA Drive cannot check that key is theirs the first time: Proton's
+  own apps check it against Proton's key transparency, which DA Drive does not have yet, so a
+  server that wanted to could give its own then. From then on DA Drive keeps the keys it first
+  saw for each address (see [Others' keys](#others-keys) below). The item's name is not sent along for Proton's invitation
   email (Proton would see it in plain): the email says only that you share something.
   **Remove** takes someone off, or withdraws an invitation not accepted yet.
 - **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
 - **Shared with me**, at the top of the Drive page, shows invitations from others, to
   **Accept** or **Decline**: one whose signature is not that of the address it says it is
-  from (by the keys Proton has for it) says so. Below them is what others share with you:
-  open folders and download files and folders as anywhere on the Drive page (each file is
-  checked as any download is). Nothing there is synced, and nothing can be changed from DA
-  Drive; **Remove from Shared with me…** takes an item away from your list.
+  from (by the keys DA Drive keeps for it) says so. An invitation to another address of
+  yours is read with that address's keys; one that cannot be read here is listed, to be
+  declined. **Accept** accepts the invitation as it was shown: if it changed since (what it
+  gives, or whom it is from), you are asked to look at it again. Below them is what others
+  share with you: open folders and download files and folders as anywhere on the Drive page
+  (each file is checked as any download is, against its owner's keys as DA Drive keeps them).
+  One item that cannot be read or checked is shown as such, and the rest as they are; a
+  shared folder is listed whole or not at all. Nothing there is synced, and nothing can be
+  changed from DA Drive; **Remove from Shared with me…** names the item it will take away
+  from your list, and takes that one.
+- <a id="others-keys"></a>**Others' keys.** The keys of someone else's Proton address are
+  taken from Proton when DA Drive first meets the address (an invitation from them, or one
+  you send them), and kept. Keys Proton lists for that address later that were not there are
+  not trusted: the Drive page says so, invitations and items signed with them are not taken
+  for that person's, and nothing more is shared with the address, until you choose **Trust
+  the new keys** (after checking with the person, another way than Proton, that they changed
+  their keys). Other people's keys are used only for what they share with you: an item in
+  your own Drive is taken as yours only when your own keys signed it.
 
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose

@@ -38,11 +38,11 @@ internal sealed class ProtonDriveBrowser(
         return await Sharing().CreateLinkAsync(id, expiresUtc, password, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken)
+    public async Task<DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, bool keepExpiry, bool keepPassword, CancellationToken cancellationToken)
     {
         await clientAsync(cancellationToken).ConfigureAwait(false);
 
-        return await Sharing().UpdateLinkAsync(id, expiresUtc, password, cancellationToken).ConfigureAwait(false);
+        return await Sharing().UpdateLinkAsync(id, expiresUtc, password, keepExpiry, keepPassword, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task RemoveLinkAsync(string id, CancellationToken cancellationToken)

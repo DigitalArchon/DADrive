@@ -40,13 +40,16 @@ public sealed partial class DADriveService
         return Info(link);
     }
 
-    /// <summary>Changes a link's expiry, or the password asked for besides it.</summary>
-    public async Task<DriveLinkInfo> UpdateDriveLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken)
+    /// <summary>
+    /// Changes a link's expiry, or the password asked for besides it. Either is kept as it is where it is to be
+    /// (<paramref name="keepExpiry"/>, <paramref name="keepPassword"/>): changing one never drops the other.
+    /// </summary>
+    public async Task<DriveLinkInfo> UpdateDriveLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken, bool keepExpiry = false, bool keepPassword = false)
     {
         ThrowIfBadId(id);
-        CheckLinkSettings(expiresUtc, password);
+        CheckLinkSettings(keepExpiry ? null : expiresUtc, keepPassword ? null : password);
         ThrowIfClockHeld();
-        var link = await Browse(b => b.UpdateLinkAsync(id, expiresUtc, Blank(password), cancellationToken), cancellationToken).ConfigureAwait(false);
+        var link = await Browse(b => b.UpdateLinkAsync(id, expiresUtc, Blank(password), keepExpiry, keepPassword, cancellationToken), cancellationToken).ConfigureAwait(false);
 
         return Info(link);
     }

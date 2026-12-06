@@ -262,12 +262,17 @@ public sealed class InvitationItemViewModel(InvitationInfo info)
 {
     public InvitationInfo Info { get; } = info;
 
-    public string Text => $"{Info.From} shares {(Info.IsFolder ? "the folder" : "the file")} \"{DisplayText.Safe(Info.Name)}\" with you ({(Info.Editor ? "can edit" : "can view")}).";
+    public string Text => !Info.Readable
+        ? $"An invitation{(Info.From.Length > 0 ? " from " + Info.From : string.Empty)} that cannot be read here: decline it, or ask whoever sent it to send it again."
+        : $"{Info.From} shares {(Info.IsFolder ? "the folder" : "the file")} \"{DisplayText.Safe(Info.Name)}\" with you ({(Info.Editor ? "can edit" : "can view")}).";
 
     /// <summary>Said when its signature is not that of whom it says it is from: it may not be from them.</summary>
-    public string? Warning => Info.Verified ? null : "Its signature is not that of the address it says it is from, by the keys Proton has for it: it may not be from them.";
+    public string? Warning => Info.Verified || !Info.Readable ? null : "Its signature is not that of the address it says it is from, by the keys DA Drive keeps for that address: it may not be from them.";
 
-    public bool HasWarning => !Info.Verified;
+    public bool HasWarning => Warning is not null;
+
+    /// <summary>Only one that could be read can be accepted.</summary>
+    public bool CanAccept => Info.Readable;
 }
 
 /// <summary>
@@ -294,8 +299,22 @@ public sealed partial class DriveViewModel : PageViewModel
             {
                 OnPropertyChanged(name);
             }
+
+            if (!InSharedTop)
+            {
+                LeaveTarget = null;
+            }
         };
         Invitations.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasInvitations));
+
+        // The item the question is about went from the list (read again, left elsewhere): the question goes too.
+        Items.CollectionChanged += (_, _) =>
+        {
+            if (LeaveTarget is { } target && !Items.Contains(target))
+            {
+                LeaveTarget = null;
+            }
+        };
     }
 
     // --- What others share with the user: read and downloaded only
@@ -322,8 +341,48 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>One item of those others share is selected, at the top of "Shared with me": it can be removed from there.</summary>
     public bool CanLeaveShared => InSharedTop && Selected is not null && !HasSeveralSelected;
 
+    /// <summary>
+    /// The item the question "Remove from Shared with me?" is about: taken when it is asked, and the one removed. The
+    /// selection was read again when the user said yes, and another item than the one asked about could go (review of
+    /// 6 December, finding 8).
+    /// </summary>
     [ObservableProperty]
-    public partial bool IsConfirmingLeave { get; set; }
+    [NotifyPropertyChangedFor(nameof(IsConfirmingLeave), nameof(LeaveQuestion))]
+    public partial DriveItemViewModel? LeaveTarget { get; set; }
+
+    public bool IsConfirmingLeave => LeaveTarget is not null;
+
+    public string LeaveQuestion => LeaveTarget is { } target
+        ? $"Remove \"{DisplayText.Safe(target.Name)}\" from Shared with me? You can no longer open it, until it is shared with you again."
+        : string.Empty;
+
+    /// <summary>The invitations could not be read: said above what others share, which is shown all the same.</summary>
+    [ObservableProperty]
+    public partial string? InvitationsProblem { get; set; }
+
+    /// <summary>
+    /// Others' addresses whose keys, as Proton lists them now, are not those DA Drive first saw for them: what they
+    /// sign with the new ones is not taken for theirs until the user says so.
+    /// </summary>
+    public ObservableCollection<string> ChangedKeys { get; } = [];
+
+    public bool HasChangedKeys => ChangedKeys.Count > 0;
+
+    public string ChangedKeysText => ChangedKeys.Count == 0 ? string.Empty
+        : $"The keys Proton lists for {string.Join(", ", ChangedKeys.Select(DisplayText.Safe))} are not those DA Drive first saw for {(ChangedKeys.Count == 1 ? "that address" : "those addresses")}. Until you say they are theirs, what is signed with the new keys is not taken for theirs, and nothing is shared with them. Check with them (in person, or another way than Proton) that they changed their keys, then trust the new ones.";
+
+    [RelayCommand]
+    private async Task TrustChangedKeysAsync(string? email)
+    {
+        if (email is { Length: > 0 } && await TryAsync(() => Service.CallAsync(Methods.TrustChangedKeys, new AddressRequest(email), ChangeLimit)))
+        {
+            Report($"The new keys of {DisplayText.Safe(email)} are trusted from now on.");
+            if (InShared)
+            {
+                await LoadAsync();
+            }
+        }
+    }
 
     [RelayCommand]
     private async Task ShowSharedAsync()
@@ -376,19 +435,32 @@ public sealed partial class DriveViewModel : PageViewModel
         await LoadAsync();
     }
 
-    /// <summary>What others share with the user, and the invitations to more: read whole (there are few).</summary>
+    /// <summary>
+    /// What others share with the user, and the invitations to more: read whole (there are few), each by itself, so that
+    /// one that cannot be read leaves the other shown (one failure hid both; review of 6 December, finding 3).
+    /// </summary>
     private async Task<string?> ReadSharedAsync(Action<IReadOnlyList<DriveItemInfo>> take, CancellationToken cancellationToken)
     {
         List<DriveItemInfo>? shared = null;
         List<InvitationInfo>? invitations = null;
+        string? invitationsProblem = null;
+        string? sharedProblem = null;
         try
         {
             invitations = await Service.CallAsync<List<InvitationInfo>>(Methods.ListInvitations, timeout: ChangeLimit, cancellationToken: cancellationToken);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            invitationsProblem = $"The invitations to you could not be read: {ex.Message}";
+        }
+
+        try
+        {
             shared = await Service.CallAsync<List<DriveItemInfo>>(Methods.ListSharedWithMe, timeout: ChangeLimit, cancellationToken: cancellationToken);
         }
         catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
         {
-            return ex.Message;
+            sharedProblem = ex.Message;
         }
 
         if (cancellationToken.IsCancellationRequested)
@@ -402,6 +474,12 @@ public sealed partial class DriveViewModel : PageViewModel
             Invitations.Add(new InvitationItemViewModel(invitation));
         }
 
+        InvitationsProblem = invitationsProblem;
+        if (sharedProblem is not null)
+        {
+            return sharedProblem;
+        }
+
         take(shared ?? []);
 
         return null;
@@ -410,7 +488,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task AcceptInvitationAsync(InvitationItemViewModel? invitation)
     {
-        if (invitation is not null && await TryAsync(() => Service.CallAsync(Methods.AcceptInvitation, new RemoteIdRequest(invitation.Info.Id), ChangeLimit)))
+        if (invitation is { CanAccept: true } && await TryAsync(() => Service.CallAsync(Methods.AcceptInvitation, new InvitationAnswer(invitation.Info.Id, invitation.Info.Token), ChangeLimit)))
         {
             Report($"\"{DisplayText.Safe(invitation.Info.Name)}\" is in Shared with me now.");
             await LoadAsync();
@@ -427,16 +505,19 @@ public sealed partial class DriveViewModel : PageViewModel
     }
 
     [RelayCommand]
-    private void AskToLeave() => IsConfirmingLeave = CanLeaveShared;
+    private void AskToLeave() => LeaveTarget = CanLeaveShared ? Selected : null;
 
     [RelayCommand]
-    private void CancelLeave() => IsConfirmingLeave = false;
+    private void CancelLeave() => LeaveTarget = null;
 
+    /// <summary>Removes the item the question was about (not whatever is selected now), if it is still listed.</summary>
     [RelayCommand]
     private async Task LeaveSharedAsync()
     {
-        IsConfirmingLeave = false;
-        if (CanLeaveShared && Selected is { } item && await TryAsync(() => Service.CallAsync(Methods.LeaveShared, new RemoteIdRequest(item.Info.Id), ChangeLimit)))
+        var target = LeaveTarget;
+        LeaveTarget = null;
+        if (target is not null && InSharedTop && Items.Contains(target)
+            && await TryAsync(() => Service.CallAsync(Methods.LeaveShared, new RemoteIdRequest(target.Info.Id), ChangeLimit)))
         {
             await LoadAsync();
         }
@@ -895,6 +976,21 @@ public sealed partial class DriveViewModel : PageViewModel
     [ObservableProperty]
     public partial string LinkPassword { get; set; } = string.Empty;
 
+    /// <summary>Changing a link: its expiry kept as it is (the first), or set anew.</summary>
+    public IReadOnlyList<string> ChangeExpiryChoices { get; } = ["Expiry as it is", "Never expires", "Expires in a day", "Expires in a week", "Expires in 30 days"];
+
+    [ObservableProperty]
+    public partial int ChangeExpiryChoice { get; set; }
+
+    /// <summary>Changing a link: its password kept as it is (the first), taken away, or a new one (typed beside it).</summary>
+    public IReadOnlyList<string> ChangePasswordChoices { get; } = ["Password as it is", "No password", "A new password"];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TakesNewPassword))]
+    public partial int ChangePasswordChoice { get; set; }
+
+    public bool TakesNewPassword => ChangePasswordChoice == 2;
+
     [ObservableProperty]
     public partial bool IsConfirmingStopSharing { get; set; }
 
@@ -925,6 +1021,8 @@ public sealed partial class DriveViewModel : PageViewModel
         Link = null;
         LinkPassword = string.Empty;
         ExpiryChoice = 0;
+        ChangeExpiryChoice = 0;
+        ChangePasswordChoice = 0;
         CopiedText = null;
         People.Clear();
         InviteEmail = string.Empty;
@@ -972,12 +1070,28 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
+        // Each setting kept as it is unless it is changed: one left out was dropped before (review of 6 December, finding 5).
+        if (ChangePasswordChoice == 2 && LinkPassword.Length == 0)
+        {
+            Report("Type the new password first.");
+
+            return;
+        }
+
+        var request = new DriveLinkRequest(
+            item.Info.Id,
+            ExpiresFor(ChangeExpiryChoice - 1),
+            ChangePasswordChoice == 2 ? Password() : null,
+            KeepExpiry: ChangeExpiryChoice == 0,
+            KeepPassword: ChangePasswordChoice == 0);
         DriveLinkInfo? changed = null;
-        if (await TryAsync(async () => changed = await Service.CallAsync<DriveLinkInfo>(Methods.UpdateDriveLink, new DriveLinkRequest(item.Info.Id, ExpiresFor(ExpiryChoice), Password()), ChangeLimit))
+        if (await TryAsync(async () => changed = await Service.CallAsync<DriveLinkInfo>(Methods.UpdateDriveLink, request, ChangeLimit))
             && Mode == "share" && ReferenceEquals(Target, item))
         {
             Link = changed;
             LinkPassword = string.Empty;
+            ChangeExpiryChoice = 0;
+            ChangePasswordChoice = 0;
         }
     }
 
@@ -1114,6 +1228,19 @@ public sealed partial class DriveViewModel : PageViewModel
     public override void Update(ServiceState state)
     {
         _syncFolders = state.Folders;
+        var changedKeys = state.ChangedKeys ?? [];
+        if (!changedKeys.SequenceEqual(ChangedKeys, StringComparer.Ordinal))
+        {
+            ChangedKeys.Clear();
+            foreach (var email in changedKeys)
+            {
+                ChangedKeys.Add(email);
+            }
+
+            OnPropertyChanged(nameof(HasChangedKeys));
+            OnPropertyChanged(nameof(ChangedKeysText));
+        }
+
         if (!state.Account.SignedIn)
         {
             // Signed out: nothing of the account before is left for the next, a question half asked included.
@@ -1781,10 +1908,12 @@ public sealed partial class DriveViewModel : PageViewModel
         Link = null;
         LinkPassword = string.Empty;
         ExpiryChoice = 0;
+        ChangeExpiryChoice = 0;
+        ChangePasswordChoice = 0;
         IsConfirmingStopSharing = false;
         People.Clear();
         InviteEmail = string.Empty;
-        IsConfirmingLeave = false;
+        LeaveTarget = null;
     }
 
     [RelayCommand]

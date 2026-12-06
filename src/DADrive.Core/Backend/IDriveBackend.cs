@@ -213,8 +213,8 @@ public interface IDriveBrowser
     Task<ProtonAccount.DriveLink> CreateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive cannot share");
 
-    /// <summary>Changes a link's expiry, or the password asked for besides it.</summary>
-    Task<ProtonAccount.DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken) =>
+    /// <summary>Changes a link's expiry, or the password asked for besides it; either is kept as it is where it is to be.</summary>
+    Task<ProtonAccount.DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, bool keepExpiry, bool keepPassword, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive cannot share");
 
     /// <summary>Removes an item's public link.</summary>

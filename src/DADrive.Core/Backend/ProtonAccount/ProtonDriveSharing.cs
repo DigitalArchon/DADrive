@@ -108,8 +108,12 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             password is { Length: > 0 });
     }
 
-    /// <summary>Changes a link's expiry or the user's password for it; the link itself stays the same.</summary>
-    public async Task<DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken)
+    /// <summary>
+    /// Changes a link's expiry or the user's password for it; the link itself stays the same. Each is kept as it is
+    /// where it is not to change: a link is made anew with both, and one left out was dropped (a password, an expiry),
+    /// so that the link already sent worked under weaker settings (review of 6 December, finding 5).
+    /// </summary>
+    public async Task<DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, bool keepExpiry, bool keepPassword, CancellationToken cancellationToken)
     {
         var secrets = await SecretsAsync(id, cancellationToken).ConfigureAwait(false);
         var (shareId, urlId) = await SharingOfAsync(id, cancellationToken).ConfigureAwait(false);
@@ -118,12 +122,21 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             throw new ServiceException("This item has no link.");
         }
 
-        var sharePassphrase = await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false);
-        var (link, generated) = ReadLink(url, secrets);
+        using var sharePassphrase = await SharePassphraseAsync(shareId, id, secrets, cancellationToken).ConfigureAwait(false);
+        var (link, generated, custom) = ReadLink(url, secrets);
         if (generated is not { Length: GeneratedPasswordLength })
         {
-            sharePassphrase.Dispose();
             throw new ServiceException("This link was made in an older way, and cannot be changed: remove it and make a new one.");
+        }
+
+        if (keepExpiry)
+        {
+            expiresUtc = link.ExpiresUtc;
+        }
+
+        if (keepPassword)
+        {
+            password = custom;
         }
 
         var body = await LinkCryptoAsync(generated + password, password is { Length: > 0 }, expiresUtc, secrets, sharePassphrase, cancellationToken).ConfigureAwait(false);
@@ -879,7 +892,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// trusted only as far as the length fits them, and the address never takes more than a generated password's length:
     /// flags that said "older kind" put the user's own password into the address (review of 6 December, finding 2).
     /// </summary>
-    private static (DriveLink Link, string? Generated) ReadLink(JsonElement url, NodeSharingSecrets secrets)
+    private static (DriveLink Link, string? Generated, string? Custom) ReadLink(JsonElement url, NodeSharingSecrets secrets)
     {
         var armored = url.TryGetProperty("Password", out var password) ? password.GetString() : null;
         if (armored is not { Length: > 0 })
@@ -890,13 +903,13 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         var plain = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(armored), new PgpPrivateKeyRing([.. secrets.AddressKeys])));
         var (generated, custom) = Number(url, "Flags") switch
         {
-            FlagsGenerated when plain.Length == GeneratedPasswordLength => (plain, false),
-            FlagsGeneratedAndCustom when plain.Length > GeneratedPasswordLength => (plain[..GeneratedPasswordLength], true),
+            FlagsGenerated when plain.Length == GeneratedPasswordLength => (plain, (string?)null),
+            FlagsGeneratedAndCustom when plain.Length > GeneratedPasswordLength => (plain[..GeneratedPasswordLength], plain[GeneratedPasswordLength..]),
 
             // The older kinds, read as Proton's apps read them: a password that was all generated (no longer than one is
             // now, so nothing besides it), or one that is all the user's (none of it in the address).
-            FlagsLegacy when plain.Length == GeneratedPasswordLength => (plain, false),
-            FlagsLegacyCustom => ((string?)null, true),
+            FlagsLegacy when plain.Length == GeneratedPasswordLength => (plain, null),
+            FlagsLegacyCustom => ((string?)null, plain),
             _ => throw new ServiceException(UnreadableLinkText),
         };
 
@@ -908,7 +921,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             ? DateTimeOffset.FromUnixTimeSeconds(made).UtcDateTime
             : DateTime.UtcNow;
 
-        return (new DriveLink(generated is null ? PublicUrlOf(url) : $"{PublicUrlOf(url)}#{generated}", created, expires, custom), generated);
+        return (new DriveLink(generated is null ? PublicUrlOf(url) : $"{PublicUrlOf(url)}#{generated}", created, expires, custom is not null), generated, custom);
     }
 
     /// <summary>A whole number in an answer, if the answer has one there (null, a string or nothing at all are not).</summary>

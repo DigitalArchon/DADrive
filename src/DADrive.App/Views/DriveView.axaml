@@ -72,13 +72,28 @@
                  Text="What others share with you from their Drives: open folders and download what you need. It is not synced, and nothing here can be changed from DA Drive." />
       <Border Classes="attention" IsVisible="{Binding IsConfirmingLeave}">
         <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="Remove it from Shared with me? You can no longer open it, until it is shared with you again." />
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding LeaveQuestion, Converter={x:Static services:DisplayText.Converter}}" />
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
             <Button Content="Keep it" Command="{Binding CancelLeaveCommand}" />
             <Button Classes="accent" Content="Remove it" Command="{Binding LeaveSharedCommand}" />
           </StackPanel>
         </Grid>
       </Border>
+      <!-- Others' keys that changed since DA Drive first saw them: trusted again only on the user's word. -->
+      <Border Classes="attention" IsVisible="{Binding HasChangedKeys}">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="wrap" Text="{Binding ChangedKeysText, Converter={x:Static services:DisplayText.Converter}}" />
+          <ItemsControl ItemsSource="{Binding ChangedKeys}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <Button Margin="0,0,0,4" Content="{Binding StringFormat='Trust the new keys of {0}', Converter={x:Static services:DisplayText.Converter}}"
+                        Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).TrustChangedKeysCommand}" CommandParameter="{Binding}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+      <TextBlock Classes="wrap small error" Text="{Binding InvitationsProblem}" IsVisible="{Binding InvitationsProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
       <Border Classes="notice" IsVisible="{Binding HasInvitations}">
         <StackPanel Spacing="8">
           <TextBlock Text="Invitations" FontWeight="SemiBold" />
@@ -92,7 +107,7 @@
                   </StackPanel>
                   <Button Grid.Column="1" Margin="8,0,0,0" Content="Decline" VerticalAlignment="Center"
                           Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).DeclineInvitationCommand}" CommandParameter="{Binding}" />
-                  <Button Grid.Column="2" Margin="8,0,0,0" Classes="accent" Content="Accept" VerticalAlignment="Center"
+                  <Button Grid.Column="2" Margin="8,0,0,0" Classes="accent" Content="Accept" VerticalAlignment="Center" IsVisible="{Binding CanAccept}"
                           Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).AcceptInvitationCommand}" CommandParameter="{Binding}" />
                 </Grid>
               </DataTemplate>
@@ -208,8 +223,9 @@
             <TextBlock Classes="small muted" Text="{Binding LinkDetails}" />
             <TextBlock Classes="wrap small" Text="{Binding CopiedText}" IsVisible="{Binding CopiedText, Converter={x:Static ObjectConverters.IsNotNull}}" />
             <WrapPanel Orientation="Horizontal">
-              <ComboBox Margin="0,0,8,6" ItemsSource="{Binding ExpiryChoices}" SelectedIndex="{Binding ExpiryChoice}" MinWidth="170" />
-              <TextBox Margin="0,0,8,6" Width="220" PasswordChar="•" Text="{Binding LinkPassword}" Watermark="Password (empty for none)" MaxLength="50" />
+              <ComboBox Margin="0,0,8,6" ItemsSource="{Binding ChangeExpiryChoices}" SelectedIndex="{Binding ChangeExpiryChoice}" MinWidth="170" />
+              <ComboBox Margin="0,0,8,6" ItemsSource="{Binding ChangePasswordChoices}" SelectedIndex="{Binding ChangePasswordChoice}" MinWidth="170" />
+              <TextBox Margin="0,0,8,6" Width="220" PasswordChar="•" Text="{Binding LinkPassword}" Watermark="The new password" MaxLength="50" IsVisible="{Binding TakesNewPassword}" />
               <Button Margin="0,0,8,6" Content="Change" Command="{Binding ChangeLinkCommand}" />
               <Button Margin="0,0,8,6" Content="Remove the link" Command="{Binding RemoveLinkCommand}" />
               <Button Margin="0,0,8,6" Content="Stop sharing…" Command="{Binding AskToStopSharingCommand}" />

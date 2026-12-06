@@ -266,7 +266,9 @@ public sealed record DriveLinkInfo(string Url, DateTime CreatedUtc, DateTime? Ex
 }
 
 /// <summary>A link to make or change: when it stops working (null for never), and a password of the user's (null for none).</summary>
-public sealed record DriveLinkRequest(string Id, DateTime? ExpiresUtc, string? Password)
+/// <param name="KeepExpiry">Changing a link: its expiry stays as it is (<paramref name="ExpiresUtc"/> is not used).</param>
+/// <param name="KeepPassword">Changing a link: its password stays as it is (<paramref name="Password"/> is not used).</param>
+public sealed record DriveLinkRequest(string Id, DateTime? ExpiresUtc, string? Password, bool KeepExpiry = false, bool KeepPassword = false)
 {
     public override string ToString() => "DriveLinkRequest";
 }

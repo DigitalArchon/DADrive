@@ -143,6 +143,30 @@ public sealed class SharingTests : IDisposable
     }
 
     [Fact]
+    public async Task Changing_one_of_a_links_settings_keeps_the_other_as_it_was()
+    {
+        // Found by the review of 6 December (finding 5): a change sent both settings, and one not given was dropped, so
+        // that a link already sent worked for ever, or without its password.
+        var (service, fileId, _) = await FileOnDriveAsync();
+        await using var _s = service;
+        var expires = DateTime.UtcNow.AddDays(7);
+        var link = await service.CreateDriveLinkAsync(fileId, expires, "hunter2", Ct);
+
+        // The expiry changed, the password kept.
+        var later = DateTime.UtcNow.AddDays(30);
+        var changed = await service.UpdateDriveLinkAsync(fileId, later, null, Ct, keepPassword: true);
+        Assert.True(changed.HasPassword);
+        Assert.Equal(("plan.txt", "the plan, to be shared"), OpenAsVisitor(fileId, link.Url, "hunter2"));
+        Assert.ThrowsAny<Exception>(() => OpenAsVisitor(fileId, link.Url));
+
+        // The password changed, the expiry kept.
+        changed = await service.UpdateDriveLinkAsync(fileId, null, "another one", Ct, keepExpiry: true);
+        Assert.Equal(new DateTimeOffset(later).ToUnixTimeSeconds(), new DateTimeOffset(changed.ExpiresUtc!.Value).ToUnixTimeSeconds());
+        Assert.Equal(new DateTimeOffset(later).ToUnixTimeSeconds(), _drive.Proton.Drive.ItemShares.Values.Single().Urls.Values.Single()["ExpirationTime"]!.GetValue<long>());
+        Assert.Equal(("plan.txt", "the plan, to be shared"), OpenAsVisitor(fileId, link.Url, "another one"));
+    }
+
+    [Fact]
     public async Task A_links_password_of_the_users_is_never_put_in_its_address_whatever_the_server_says_of_it()
     {
         // Found by the review of 6 December (finding 2): flags that said "legacy" put the whole of what was kept, the
