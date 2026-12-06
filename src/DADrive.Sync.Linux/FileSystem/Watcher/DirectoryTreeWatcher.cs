@@ -147,6 +147,12 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// </summary>
     internal Action<string>? BeforeTakingUpFolder { get; set; }
 
+    /// <summary>
+    /// For tests: called on the watcher's thread when events are waiting, before they are read, so that a test can have
+    /// several changes read together, as a busy computer reads them.
+    /// </summary>
+    internal Action? BeforeReadingEvents { get; set; }
+
     public DirectoryTreeWatcher(
         string rootPath,
         Action<IReadOnlyList<WatcherEvent>> onEvents,
@@ -418,9 +424,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                     return;
                 }
 
-                if (result > 0 && (fds[0].ReturnedEvents & Libc.POLLIN) != 0 && !ReadEvents(buffer))
+                if (result > 0 && (fds[0].ReturnedEvents & Libc.POLLIN) != 0)
                 {
-                    return;
+                    BeforeReadingEvents?.Invoke();
+                    if (!ReadEvents(buffer))
+                    {
+                        return;
+                    }
                 }
 
                 ReportSettledNewFiles();
@@ -679,8 +689,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
                 var heldBack = _newFiles.Remove(raw.TargetId);
                 var moved = knownAtOldPlace && !heldBack;
 
+                // The file may be gone from its backup name already: vim removes it within a millisecond or two, and a busy
+                // computer reads the rename only after that. The event names the file, so it is still known for the one.
                 if (moved && !isDirectory && newDirectory == oldDirectory && IsBackupName(raw.NewLocation.Name!, raw.OldLocation.Name!)
-                    && TryDescribe(newDirectory, raw.NewLocation.Name!, out var backup) && backup.Id == raw.TargetId && backup.Kind == NodeKind.File)
+                    && (!TryDescribe(newDirectory, raw.NewLocation.Name!, out var backup) || (backup.Id == raw.TargetId && backup.Kind == NodeKind.File)))
                 {
                     // Not reported yet: it may be an editor saving the file (see BackupSave).
                     Displace(newDirectory, raw.NewLocation.Name!, raw.TargetId);

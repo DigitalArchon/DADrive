@@ -271,11 +271,18 @@ public sealed class DirectoryTreeWatcherTests
         Assert.Equal((WatcherChange.CreatedOrMovedTo, newId, "notes.md", 9L, (string?)null), (events[1].Change, events[1].Id, events[1].Name, events[1].Size, events[1].OldPath));
     }
 
-    [Fact]
-    public async Task Saving_as_vim_does_through_a_backup_name_is_reported_as_the_old_file_replaced_by_a_new_one()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Saving_as_vim_does_through_a_backup_name_is_reported_as_the_old_file_replaced_by_a_new_one(bool readTogether)
     {
         using var h = await WatcherHarness.StartAsync(x => File.WriteAllText(x.InRoot("notes.md"), "v1"));
         var oldId = TestFolder.IdOf(h.InRoot("notes.md"));
+
+        // Read together: the watcher comes to the rename only once the backup is gone, as on a busy computer (seen on a
+        // test machine under load), for vim takes a millisecond or two for the whole save.
+        using var done = new ManualResetEventSlim(!readTogether);
+        h.Watcher.BeforeReadingEvents = () => done.Wait(TimeSpan.FromSeconds(30));
 
         // vim's default save: the file renamed to its backup name, written anew, and the backup removed (sync-failure
         // review of 6 December, item 24). Reported as it happened, the Drive's file began anew at every save.
@@ -283,6 +290,7 @@ public sealed class DirectoryTreeWatcherTests
         File.WriteAllText(h.InRoot("notes.md"), "version 2");
         var newId = TestFolder.IdOf(h.InRoot("notes.md"));
         File.Delete(h.InRoot("notes.md~"));
+        done.Set();
         var events = await h.SettleAsync();
 
         Assert.Equal(2, events.Count);
