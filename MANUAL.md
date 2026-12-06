@@ -499,6 +499,15 @@ passed every check are shown, and your account's address, if it looks like one.
 When a file was changed on both sides before either change was synced, both versions are
 kept: one under its own name and one renamed. Nothing is overwritten.
 
+- **An edit wins over a removal.** A file removed on one side while it was edited on the other
+  comes back, with the edit, on both: the removal is undone without a word (that is Proton's
+  engine's rule, and loses nothing).
+- **A folder removed on one side while something in it was changed on the other** goes, and
+  each item that was changed in it is kept, at the top of the sync folder, with "(# Delete
+  conflict …)" in its name: the folders it was in are not kept. Nothing is lost, but if many
+  were changed, you put them back where they were yourself.
+- **Two names of one file** (an edit on one side, a rename on the other) are both applied.
+
 **After a kill or a power cut during an upload, the file is still there once.** An upload's
 last step makes the file the one on your Drive; DA Drive then records that it went up. If
 the sync service is killed, or the computer loses power, between those two, the engine does
@@ -796,7 +805,9 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 - A file changed through a long-lived memory map (some databases and virtual machine disk
   images) can keep its size and time while its content changes, and look damaged. Choose Keep
   for it, and better, keep such files out of sync folders while they are in use: Restore would
-  put back an older content under a program that has the file open.
+  put back an older content under a program that has the file open. Writes through such a map
+  made after the program closed the file are not noticed by Linux's change watching at all:
+  the file is synced only at the next start.
 - Settings for the check (reading rate, how often, deleting the record) and a progress
   display are not built yet.
 - The Drive's own copies are checked each time they are downloaded, but there is no
