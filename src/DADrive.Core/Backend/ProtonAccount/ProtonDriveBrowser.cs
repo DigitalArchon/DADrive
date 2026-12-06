@@ -479,24 +479,25 @@ internal sealed class ProtonDriveBrowser(
         progress?.Report(1);
     }
 
-    public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         if (IsSharedWithMe(id))
         {
-            return await Sharing().DownloadSharedAsync(id, localFilePath, progress, cancellationToken).ConfigureAwait(false);
+            return await Sharing().DownloadSharedAsync(id, localFilePath, progress, cancellationToken, named).ConfigureAwait(false);
         }
 
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
-        return await DownloadToAsync(client, current, localFilePath, progress, cancellationToken).ConfigureAwait(false);
+        return await DownloadToAsync(client, current, localFilePath, progress, cancellationToken, named).ConfigureAwait(false);
     }
 
     /// <summary>
     /// A file's content, read through a client, to a local path that does not exist yet: it appears there only once
     /// complete, and never over something that is there. Returns the SHA-1 of what was written (lowercase hex).
     /// </summary>
-    internal static async Task<string> DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    /// <param name="onNamed">Called with the SHA-1 the moment the file has its name (see <see cref="IDriveBrowser.DownloadAsync"/>).</param>
+    internal static async Task<string> DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? onNamed = null)
     {
         var temporary = DownloadTemporary.For(localFilePath);
         DownloadTemporary.RemoveLeftOver(temporary);
@@ -556,6 +557,7 @@ internal sealed class ProtonDriveBrowser(
             // Never over an existing file: the name must still be free when the download is complete.
             DownloadTemporary.GiveName(temporary, localFilePath);
             named = true;
+            onNamed?.Invoke(digest);
         }
         finally
         {

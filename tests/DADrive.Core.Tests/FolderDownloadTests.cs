@@ -796,6 +796,48 @@ public sealed class FolderDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_named_as_the_download_is_stopped_is_counted_and_recorded_and_kept_by_a_resume()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var a = _drive.File(top, "a.txt", "a");
+        _drive.File(top, "b.txt", "b");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+
+        // a's file has its name; the download is stopped before it has said so to whoever waits for it.
+        var named = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.AfterContent = async (id, _) =>
+        {
+            if (id == a)
+            {
+                named.SetResult();
+                await release.Task;
+            }
+        };
+        _drive.BeforeDownload = (id, ct) => id == a ? Task.CompletedTask : release.Task.WaitAsync(ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var download = Resumable();
+        var running = download.RunAsync(top, "Archive", into, null, stop.Token);
+        await named.Task.WaitAsync(Ct);
+        await stop.CancelAsync();
+        release.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+
+        Assert.Equal("What had arrived is in \"Archive.part\", in the folder you chose. Resume, or a download of it into the same folder again, goes on from there.", download.StoppedNote);
+        Assert.True(download.CanResume);
+
+        // Resumed: a is kept, as the record knows it.
+        _drive.AfterContent = null;
+        _drive.BeforeDownload = null;
+        _drive.Asked.Clear();
+        var resumed = Resumable();
+        await resumed.RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal(1, resumed.Kept);
+        Assert.DoesNotContain(a, _drive.Asked);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["a.txt"] = "a", ["b.txt"] = "b" }, Tree(Path.Combine(into, "Archive")));
+    }
+
+    [Fact]
     public async Task A_second_download_of_a_folder_into_the_same_place_does_not_run_beside_the_first()
     {
         var top = _drive.Folder("root", "Archive");
@@ -940,7 +982,7 @@ public sealed class FolderDownloadTests : IDisposable
             return [.. _folders[folderId]];
         }
 
-        public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+        public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
         {
             try
             {
@@ -971,6 +1013,10 @@ public sealed class FolderDownloadTests : IDisposable
                 {
                     file.Write(Encoding.UTF8.GetBytes(_files[id].Content));
                 }
+
+#pragma warning disable CA5350 // The Drive's own checksum.
+                named?.Invoke(Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(_files[id].Content))));
+#pragma warning restore CA5350
 
                 progress?.Report(1);
 

@@ -260,7 +260,12 @@ public interface IDriveBrowser
     /// Downloads a file to a local path that does not exist yet; it appears there only once complete. Returns the
     /// SHA-1 of what was written there (lowercase hex), for a folder download to know it by when it is resumed.
     /// </summary>
-    Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken);
+    /// <param name="named">
+    /// Called with that SHA-1 the moment the file has its name, before anything else can come between: a download
+    /// stopped as it ends has its file named still, and whoever counts what arrived must know of it (a folder
+    /// download's record, for one, which a stop that came first kept from hearing of a file it then found unrecorded).
+    /// </param>
+    Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null);
 }
 
 /// <summary>The Drive account the app works with: Proton, or the in-memory stand-in used for development and tests.</summary>

@@ -205,8 +205,26 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
         finally
         {
+            // Downloads stopped as they ended are given a moment to name their files and say so (see FetchAsync), so
+            // that the record knows every file there is. One that takes longer is let go of: its file, if it comes,
+            // is unknown to the record, and fetched again by a resume.
+            await WhenDownloadsEndedAsync().ConfigureAwait(false);
             record?.Dispose();
             records?.Release(working);
+        }
+    }
+
+    private async Task WhenDownloadsEndedAsync()
+    {
+        Task[] downloads;
+        lock (_downloads)
+        {
+            downloads = [.. _downloads.Where(d => !d.IsCompleted)];
+        }
+
+        if (downloads.Length > 0)
+        {
+            await Task.WhenAny(Task.WhenAll(downloads), Task.Delay(LetGoEndWait)).ConfigureAwait(false);
         }
     }
 
@@ -658,6 +676,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // Given up when nothing comes for a while, not after a fixed time: a large file takes as long as it takes.
             using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             stalled.CancelAfter(_downloadStallLimit);
+            var countedByDownload = false;
             try
             {
                 try
@@ -680,7 +699,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // Not waited for beyond the limit: a write to a share that has gone never returns. The file then
                         // counts as failed and its place is given back; the download checks the same token before it
                         // gives the file its name, so whatever it does later comes to nothing.
-                        var running = browser.DownloadAsync(file.Id, local, new StallWatch(part, stalled, _downloadStallLimit, FinishLimit), stalled.Token);
+                        // Counted and recorded the moment the file has its name, from the download itself: a stop that
+                        // came as it ended left the file named and neither counted nor recorded, and the download said
+                        // nothing had arrived (seen on the lab machine), and on resuming took the file for a stranger's.
+                        var running = browser.DownloadAsync(
+                            file.Id,
+                            local,
+                            new StallWatch(part, stalled, _downloadStallLimit, FinishLimit),
+                            stalled.Token,
+                            sha1 =>
+                            {
+                                record?.Arrived(file.Relative, file.Id, file.Version, sha1, file.Size);
+                                Interlocked.Increment(ref _arrived);
+                            });
                         _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                         lock (_downloads)
                         {
@@ -688,8 +719,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                             _downloads.Add(running);
                         }
 
-                        var sha1 = await running.WaitAsync(stalled.Token).ConfigureAwait(false);
-                        record?.Arrived(file.Relative, file.Id, file.Version, sha1, file.Size);
+                        await running.WaitAsync(stalled.Token).ConfigureAwait(false);
+                        countedByDownload = true;
                     }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -698,7 +729,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 }
 
                 part.Report(1);
-                Interlocked.Increment(ref _arrived);
+                if (!countedByDownload)
+                {
+                    Interlocked.Increment(ref _arrived);
+                }
+
                 Volatile.Write(ref inARow, 0);
 
                 return true;

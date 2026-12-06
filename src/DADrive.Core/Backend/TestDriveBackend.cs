@@ -144,7 +144,7 @@ public sealed class TestDriveBackend : IDriveBackend
             progress?.Report(1);
         }
 
-        public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+        public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
         {
             var content = drive.ReadContent(id);
             var temporary = DownloadTemporary.For(localFilePath);
@@ -171,10 +171,13 @@ public sealed class TestDriveBackend : IDriveBackend
                 }
             }
 
-            progress?.Report(1);
 #pragma warning disable CA5350 // The checksum Proton's Drive keeps; it guards against corruption, not tampering.
-            return Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(content));
+            var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(content));
 #pragma warning restore CA5350
+            named?.Invoke(digest);
+            progress?.Report(1);
+
+            return digest;
         }
     }
 }

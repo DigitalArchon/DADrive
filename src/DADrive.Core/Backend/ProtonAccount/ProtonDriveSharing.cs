@@ -416,7 +416,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// Downloads a file another shares with the user, as any download is: checked by Proton's client block by block, held
     /// against the SHA-1 in its signed details where they were verified, to a local path that does not exist yet.
     /// </summary>
-    public async Task<string> DownloadSharedAsync(string uid, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task<string> DownloadSharedAsync(string uid, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? onNamed = null)
     {
         var client = Client();
         if (await client.GetNodeAsync(SharedUid(uid), cancellationToken).ConfigureAwait(false) is not FileNode file)
@@ -468,6 +468,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             cancellationToken.ThrowIfCancellationRequested();
             DownloadTemporary.GiveName(temporary, localFilePath);
             named = true;
+            onNamed?.Invoke(digest);
         }
         finally
         {
