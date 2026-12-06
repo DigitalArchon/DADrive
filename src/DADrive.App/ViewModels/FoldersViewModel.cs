@@ -596,7 +596,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
                 FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(120), adding.Token),
-                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(90), adding.Token),
+                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), Methods.AddFolderLimit, adding.Token),
             };
             if (await TryAsync(add) && !adding.IsCancellationRequested)
             {

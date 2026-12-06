@@ -465,10 +465,16 @@ public sealed class ChangeRecordsUpkeepSyncTests : ChangeRecordsSyncBase
         // The next change this computer records cannot be written there.
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "after.txt"), "made after");
 
+        string? again = null;
         await A.WaitUntilAsync(
-            async () => (await a.ListDriveAsync(a.DriveRoot(), Ct)).Any(i => i.Name == DADriveService.RecordsFolderName && i.Id != folder.Id),
+            async () => (again = (await a.ListDriveAsync(a.DriveRoot(), Ct)).FirstOrDefault(i => i.Name == DADriveService.RecordsFolderName && i.Id != folder.Id)?.Id) is not null,
             "the folder made again");
-        await A.WaitUntilAsync(async () => (await RecordFilesAsync(a)).Count == 2, "this computer's records written to it");
+
+        // Listed by its own ID. Found again by its name, the removed one could be listed in its place, which fails: this
+        // wait once ended so, on a busy test machine, with "It did not work".
+        await A.WaitUntilAsync(
+            async () => (await a.ListDriveAsync(again!, Ct)).Count(i => i.Name.EndsWith(".base", StringComparison.Ordinal) || i.Name.EndsWith(".recent", StringComparison.Ordinal)) == 2,
+            "this computer's records written to it");
         Assert.Contains("was removed, not by DA Drive", a.GetState().Records!.Problem, StringComparison.Ordinal);
 
         // And they are whole: another computer joining reads them, and takes this computer's file without asking.

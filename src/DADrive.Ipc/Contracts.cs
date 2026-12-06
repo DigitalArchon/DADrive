@@ -376,6 +376,13 @@ public static class Methods
     public const string UseThisAccount = "useThisAccount";
     public const string PreviewFolder = "previewFolder";
     public const string AddFolder = "addFolder";
+
+    /// <summary>
+    /// How long the app waits for <see cref="AddFolder"/> to answer: the folder's engine is started before it does, which
+    /// in a service just started (its code not yet compiled) on a busy computer takes a good many seconds.
+    /// </summary>
+    public static readonly TimeSpan AddFolderLimit = TimeSpan.FromSeconds(90);
+
     public const string RemoveFolder = "removeFolder";
     public const string SetFolderPaused = "setFolderPaused";
     public const string SyncNow = "syncNow";

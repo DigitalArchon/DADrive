@@ -101,7 +101,7 @@ public sealed class DaemonProcessTests : IDisposable
             .Single(i => i.Name == "Documents");
         var local = _folder.Combine("docs");
         Directory.CreateDirectory(local);
-        await client.CallAsync(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        await client.CallAsync(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), Methods.AddFolderLimit, Ct);
 
         using var kill = Process.Start("kill", ["-TERM", daemon.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
         Assert.True(daemon.WaitForExit(20_000), "the service did not quit within 20 seconds of SIGTERM");

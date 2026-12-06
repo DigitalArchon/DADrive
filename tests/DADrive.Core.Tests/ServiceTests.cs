@@ -44,7 +44,7 @@ public sealed class ServiceTests
         var both = await f.Client.CallAsync<FolderPreview>(Methods.PreviewFolder, new FolderRequest(copy, documents.Id, "Documents"), cancellationToken: Ct);
         Assert.Equal(2, both!.SameNames);
 
-        var folder = await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        var folder = await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), Methods.AddFolderLimit, Ct);
         Assert.Equal(local, folder!.LocalPath);
 
         await f.WaitUntilAsync(() => File.Exists(Path.Combine(local, "Welcome.txt")) && File.Exists(Path.Combine(local, "Taxes", "2025.txt")), "the Drive's files downloaded");
@@ -100,7 +100,7 @@ public sealed class ServiceTests
         var documents = await f.DriveItemAsync("Documents");
         var local = Path.Combine(f.Home, "Docs");
         Directory.CreateDirectory(local);
-        await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), Methods.AddFolderLimit, Ct);
         await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
 
         File.WriteAllText(Path.Combine(local, "just written.txt"), "new");
@@ -128,7 +128,7 @@ public sealed class ServiceTests
 
         async Task<string> Refusal(string path, string remoteId)
         {
-            var error = await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.AddFolder, new FolderRequest(path, remoteId, "x"), cancellationToken: Ct));
+            var error = await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.AddFolder, new FolderRequest(path, remoteId, "x"), Methods.AddFolderLimit, Ct));
 
             return error.Message;
         }
@@ -147,7 +147,7 @@ public sealed class ServiceTests
 
         var first = Path.Combine(f.Home, "first");
         Directory.CreateDirectory(Path.Combine(first, "inner"));
-        await f.Client.CallAsync(Methods.AddFolder, new FolderRequest(first, documents.Id, "Documents"), cancellationToken: Ct);
+        await f.Client.CallAsync(Methods.AddFolder, new FolderRequest(first, documents.Id, "Documents"), Methods.AddFolderLimit, Ct);
 
         Assert.Contains("overlaps", await Refusal(Path.Combine(first, "inner"), photos.Id));
         Assert.Contains("overlaps", await Refusal(f.Home, photos.Id));
@@ -196,7 +196,7 @@ public sealed class ServiceTests
         var documents = await f.DriveItemAsync("Documents");
         var local = Path.Combine(f.Home, "Docs");
         Directory.CreateDirectory(local);
-        await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct);
+        await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), Methods.AddFolderLimit, Ct);
         await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
 
         // Synced with the detailed log off: the engine's messages are there, the names are not.
@@ -275,7 +275,7 @@ public sealed class ServiceTests
             await f.SignInAsync();
             var documents = await f.DriveItemAsync("Documents");
             var local = Directory.CreateDirectory(Path.Combine(f.Home, "Docs")).FullName;
-            var folder = (await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), cancellationToken: Ct))!;
+            var folder = (await f.Client.CallAsync<FolderInfo>(Methods.AddFolder, new FolderRequest(local, documents.Id, "Documents"), Methods.AddFolderLimit, Ct))!;
             await f.WaitForStateAsync(s => s.Status == OverallStatus.UpToDate, "up to date");
 
             // Every stop overruns its limit here. Paused and at once resumed: the new engine starts only once the old one
