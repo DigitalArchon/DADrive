@@ -146,10 +146,13 @@ class MarksTests(unittest.TestCase):
         self.service.reading = False
         link = self.link(path_of=lambda: self.service.path)
         self.assertTrue(link.connect())
+        # More than a socket holds unread: it cannot all go at once. Made before the clock starts, and the bound is
+        # what waiting would take (the answer limit), not the time to encode 16 MB, which a busy machine stretched past
+        # half a second (0.53 s on the four-CPU lab machine with every suite at once).
+        path = "x" * (16 * 1024 * 1024)
         started = time.monotonic()
-        # More than a socket holds unread: it cannot all go at once.
-        self.assertFalse(link.request("itemStates", {"path": "x" * (16 * 1024 * 1024)}, lambda _: None))
-        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertFalse(link.request("itemStates", {"path": path}, lambda _: None))
+        self.assertLess(time.monotonic() - started, ext.ANSWER_LIMIT / 2)
         self.assertFalse(link.connected)
         self.assertGreater(link.retry_in(), 0)
 
