@@ -18,7 +18,7 @@
     <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
     <!-- The one place the version is set. The AppImage is named after it, and what Proton is told
          (ProtonApi.AppVersion) must match it; a test checks that. -->
-    <Version>1.0.0-rc.4</Version>
+    <Version>1.0.0-rc.5</Version>
     <Product>DA Drive</Product>
     <!-- Sentry (referenced by Proton's sync agent) would write every build property, the project folder among them,
          into the sync service as strings. DA Drive sends no crash reports. -->

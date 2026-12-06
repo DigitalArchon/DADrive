@@ -890,6 +890,10 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   the computer is charged), and picks up where it left off after a restart. It looks at what
   sync looks at: not through links, not into other disks or btrfs subvolumes, not at
   temporary files.
+- **You can check a folder now.** Each folder's card on the Folders page says when it was last
+  checked, and has **Check for damage now**. That reads every file of the folder at once, at
+  full speed and on battery too (syncing still comes first), and the card counts the files read
+  as it goes. What it finds is shown as below. The monthly check goes on as before.
 - **It never takes a folder it cannot see properly as one whose files are gone.** If the sync
   folder is not in its place (an unplugged disk leaves an empty folder), it waits. A folder or
   file it cannot read is passed over, and records are kept: they are only dropped after a

@@ -76,6 +76,21 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public string PauseLabel => Info.Paused ? "Resume" : "Pause";
 
+    /// <summary>
+    /// The check for damage, said as it stands: "Checking every file for damage: 1,234 read so far", or when the last
+    /// whole check ended, or that none has yet.
+    /// </summary>
+    public string DamageCheckText => Info switch
+    {
+        { CheckingForDamage: true } => $"Checking every file for damage: {Info.DamageCheckRead:N0} read so far.",
+        { Paused: true, DamageCheckedUtc: null } => "Checked for damage while it syncs: not while it is paused.",
+        { DamageCheckedUtc: { } checkedUtc } => $"Last checked for damage: {checkedUtc.ToLocalTime().ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture)}. Checked again by itself every month.",
+        _ => "Not checked for damage yet: it is done by itself a few minutes after syncing starts, then every month.",
+    };
+
+    /// <summary>Whether "Check for damage now" can be pressed: the folder syncs, and no check is under way.</summary>
+    public bool CanCheckForDamage => !Info.Paused && !Info.CheckingForDamage && Info.Status is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete;
+
     public string StatusText => Info.Status switch
     {
         FolderStatus.UpToDate => "Up to date",
@@ -150,6 +165,10 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     [RelayCommand]
     private Task AskAgainAsync() => owner.AskAgainAsync(Info.Id);
+
+    /// <summary>Every file in the folder read and compared with what was synced, now, at full speed.</summary>
+    [RelayCommand]
+    private Task CheckForDamageNowAsync() => owner.CheckForDamageNowAsync(Info.Id);
 
     [RelayCommand]
     private Task ShowNotEncryptedAsync() => NotEncrypted is { } item ? owner.ShowOnDriveAsync(item) : Task.CompletedTask;
@@ -449,6 +468,8 @@ public sealed partial class FoldersViewModel : PageViewModel
 
         HasFolders = Folders.Count > 0;
     }
+
+    internal Task CheckForDamageNowAsync(int id) => TryAsync(() => Service.CallAsync(Methods.CheckForDamageNow, new FolderIdRequest(id)));
 
     internal Task AskAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.AskAgain, new FolderIdRequest(id)));
 

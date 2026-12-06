@@ -39,6 +39,75 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
         _folder.Dispose();
     }
 
+    /// <summary>
+    /// The owner, 2026-12-07: the monthly check should also be there on demand. Asked for, a pass starts at once (not after
+    /// its start delay or its month), reads at full speed (not at its gentle rate), and does not wait for mains power; it
+    /// finds a file damaged since, and says how far it has got.
+    /// </summary>
+    [Fact]
+    public async Task A_check_asked_for_starts_at_once_reads_at_full_speed_and_finds_damage()
+    {
+        Files("a", 20);
+        var found = new List<IntegrityFinding>();
+        var progressed = 0;
+        _check = new IntegrityCheck(
+            Root,
+            _records,
+            new IntegrityCheckOptions
+            {
+                StartDelay = TimeSpan.FromHours(1),
+                Interval = TimeSpan.FromDays(30),
+                Recheck = TimeSpan.FromHours(1),
+                BytesPerSecond = 1,
+                OnBattery = () => true,
+            },
+            () => false,
+            finding =>
+            {
+                lock (found)
+                {
+                    found.Add(finding);
+                }
+            },
+            NullLogger.Instance,
+            rootId: TestFolder.IdOf(Root))
+        {
+            Progressed = () => Interlocked.Increment(ref progressed),
+        };
+        _check.Start();
+
+        // Left to itself, nothing for an hour: asked, the whole folder at once.
+        _check.CheckNow();
+        await UntilAsync(() => _records.Count == 20 && _records.LastPassFinishedUtc is not null && !_check.Checking, "the first pass asked for");
+        Assert.True(Volatile.Read(ref progressed) >= 2, "start and end said");
+        Assert.Equal(20, _check.ReadThisPass);
+
+        // Damaged since: the same size and time, other bytes. Asked again, found.
+        var victim = Path.Combine(Root, "a", "file 07.txt");
+        var time = File.GetLastWriteTimeUtc(victim);
+        var bytes = await File.ReadAllBytesAsync(victim, Ct);
+        bytes[0] ^= 0xFF;
+        await File.WriteAllBytesAsync(victim, bytes, Ct);
+        File.SetLastWriteTimeUtc(victim, time);
+        var first = _records.LastPassFinishedUtc;
+        _check.CheckNow();
+        await UntilAsync(() => _records.LastPassFinishedUtc != first && !_check.Checking, "the second pass asked for");
+        lock (found)
+        {
+            Assert.Equal(IntegrityProblem.ContentChanged, Assert.Single(found).Problem);
+        }
+    }
+
+    private static async Task UntilAsync(Func<bool> condition, string what)
+    {
+        var start = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(start.Elapsed < Wait, $"timed out waiting for {what}");
+            await Task.Delay(20, Ct);
+        }
+    }
+
     [Fact]
     public async Task A_folder_it_cannot_read_is_passed_over_and_no_record_is_dropped()
     {

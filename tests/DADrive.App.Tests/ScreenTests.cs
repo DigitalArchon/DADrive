@@ -367,6 +367,39 @@ public sealed class ScreenTests
     }
 
     /// <summary>
+    /// The owner, 2026-12-07: the monthly check for damage should also be there on demand. Each folder's card says when
+    /// it was last checked, has "Check for damage now", and says how far a check under way has got.
+    /// </summary>
+    [Fact]
+    public Task A_folders_card_checks_for_damage_on_demand_and_says_how_far_it_has_got() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var folder = service.State!.Folders[0] with { Status = FolderStatus.UpToDate, Paused = false, DamageCheckedUtc = new DateTime(2026, 12, 3, 9, 30, 0, DateTimeKind.Utc) };
+        service.Set(service.State! with { Folders = [folder, .. service.State!.Folders.Skip(1)] });
+        model.SelectedPage = model.Folders;
+        Headless.Settle();
+
+        var card = model.Folders.Folders[0];
+        Assert.StartsWith("Last checked for damage: 3 Dec 2026", card.DamageCheckText, StringComparison.Ordinal);
+        Assert.True(card.CanCheckForDamage);
+        await card.CheckForDamageNowCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.CheckForDamageNow, new FolderIdRequest(folder.Id)), (service.Calls[^1].Method, (FolderIdRequest)service.Calls[^1].Parameters!));
+
+        service.Set(service.State! with { Folders = [folder with { CheckingForDamage = true, DamageCheckRead = 1234 }, .. service.State!.Folders.Skip(1)] });
+        Headless.Settle();
+        card = model.Folders.Folders[0];
+        Assert.Equal("Checking every file for damage: 1,234 read so far.", card.DamageCheckText);
+        Assert.False(card.CanCheckForDamage);
+        Headless.Screenshot(window, "08c-folders-checking-for-damage");
+
+        // Paused: nothing to check with.
+        service.Set(service.State! with { Folders = [folder with { Paused = true, Status = FolderStatus.Paused }, .. service.State!.Folders.Skip(1)] });
+        Headless.Settle();
+        Assert.False(model.Folders.Folders[0].CanCheckForDamage);
+    });
+
+    /// <summary>
     /// The owner, 2026-12-06: "Uploaded" beside a file's name was not useful: it said neither where from nor where to, nor
     /// whether it was a new file or a new version of one there already. Each line now says both.
     /// </summary>

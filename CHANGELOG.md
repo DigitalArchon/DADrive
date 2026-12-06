@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.5] - 2026-12-07
+
+### Added
+
+- "Check for damage now" on each folder's card: every file read and compared with what was synced, at once and at
+  full speed. The card says when the folder was last checked, and counts the files read while a check runs.
+
 ## [1.0.0-rc.4] - 2026-12-06
 
 ### Changed

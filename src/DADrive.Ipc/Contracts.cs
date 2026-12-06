@@ -116,7 +116,10 @@ public sealed record FolderInfo(
     int? ItemsLeft = null,
     int? ItemsToSync = null,
     bool Checking = false,
-    EarlierCopyInfo? EarlierCopy = null)
+    EarlierCopyInfo? EarlierCopy = null,
+    DateTime? DamageCheckedUtc = null,
+    bool CheckingForDamage = false,
+    int DamageCheckRead = 0)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -744,6 +747,12 @@ public static class Methods
     public const string Quit = "quit";
     public const string RestoreDamagedFile = "restoreDamagedFile";
     public const string KeepDamagedFile = "keepDamagedFile";
+
+    /// <summary>
+    /// Checks every file in a sync folder for damage now (<see cref="FolderIdRequest"/>), as the monthly check does, at
+    /// full speed: <see cref="FolderInfo.CheckingForDamage"/> while it runs. Answers at once.
+    /// </summary>
+    public const string CheckForDamageNow = "checkForDamageNow";
     public const string StartDriveCheck = "startDriveCheck";
     public const string StopDriveCheck = "stopDriveCheck";
 }

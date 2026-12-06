@@ -465,6 +465,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(service.StartRestoreDamagedFile(request.FolderId, request.Path));
             }
 
+            case Methods.CheckForDamageNow:
+                service.CheckForDamageNow(Params<FolderIdRequest>().FolderId);
+                return null;
+
             case Methods.KeepDamagedFile:
             {
                 var request = Params<DamagedFileRequest>();

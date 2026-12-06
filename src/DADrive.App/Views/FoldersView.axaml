@@ -218,8 +218,11 @@
                         </StackPanel>
                       </StackPanel>
                     </Border>
+                    <TextBlock Classes="wrap small muted" Text="{Binding DamageCheckText}" />
                     <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
                       <Button Content="Open folder" Command="{Binding OpenCommand}" />
+                      <Button Content="Check for damage now" Command="{Binding CheckForDamageNowCommand}" IsEnabled="{Binding CanCheckForDamage}"
+                              ToolTip.Tip="Reads every file and compares it with what was synced, now, at full speed. A damaged file is shown, and can be put back from the Drive." />
                       <Button Content="{Binding PauseLabel}" Command="{Binding TogglePauseCommand}" />
                       <Button Content="Put back as it was…" Command="{Binding PickMomentCommand}" IsVisible="{Binding CanPutBack}" />
                       <Button Content="Stop syncing…" Command="{Binding AskToRemoveCommand}" />

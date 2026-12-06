@@ -827,7 +827,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                     f.Paused ? f.PausedSinceUtc : null,
                     ItemsLeftIn(f)?.Left,
                     ItemsLeftIn(f)?.Most,
-                    EarlierCopy: EarlierCopyOf(f)))
+                    EarlierCopy: EarlierCopyOf(f),
+                    DamageCheckedUtc: _checks.GetValueOrDefault(f.Id)?.LastFinishedUtc,
+                    CheckingForDamage: _checks.GetValueOrDefault(f.Id)?.Checking == true,
+                    DamageCheckRead: _checks.GetValueOrDefault(f.Id)?.ReadThisPass ?? 0))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
@@ -4106,7 +4109,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _loggerFactory.CreateLogger<IntegrityCheck>(),
                     seen => ForgetDamagedFilesGone(folder.Id, seen),
                     folder.LocalFolderId,
-                    _checkRate);
+                    _checkRate)
+                {
+                    Progressed = OnChanged,
+                };
                 _checks[folder.Id] = check;
                 check.Start();
 
@@ -6127,6 +6133,32 @@ public sealed partial class DADriveService : IAsyncDisposable
                 .ContinueWith(_ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         }
 
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Checks every file in a sync folder for damage now, as the monthly check does, at full speed (the user asked, on
+    /// the Folders page). Only a folder that is syncing has a check: a paused or missing one says so. Answers at once.
+    /// </summary>
+    public void CheckForDamageNow(int folderId)
+    {
+        IntegrityCheck? check;
+        lock (_lock)
+        {
+            if (!_folders.Folders.Any(f => f.Id == folderId))
+            {
+                throw new ServiceException("That sync folder is not on the list.");
+            }
+
+            check = _checks.GetValueOrDefault(folderId);
+        }
+
+        if (check is null)
+        {
+            throw new ServiceException("This folder is not being synced now (paused, missing or still starting), so it cannot be checked. Check it once it syncs.");
+        }
+
+        check.CheckNow();
         OnChanged();
     }
 

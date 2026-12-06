@@ -89,6 +89,70 @@ internal sealed class IntegrityCheck(
     private readonly CancellationTokenSource _stopping = new();
     private Task _running = Task.CompletedTask;
 
+    /// <summary>Wakes the check from its waits: the user asked for a pass now.</summary>
+    private readonly SemaphoreSlim _wake = new(0, 1);
+
+    /// <summary>A pass the user asked for is due, or under way: it starts at once, reads at full speed, and does not wait for mains power.</summary>
+    private volatile bool _asked;
+
+    private volatile bool _inPass;
+    private int _readThisPass;
+
+    /// <summary>Whether a pass is under way: reading files, or waiting while the folder syncs.</summary>
+    public bool Checking => _inPass;
+
+    /// <summary>How many files the pass under way has read so far.</summary>
+    public int ReadThisPass => Volatile.Read(ref _readThisPass);
+
+    /// <summary>When the last whole pass ended; null if none has.</summary>
+    public DateTime? LastFinishedUtc => records.LastPassFinishedUtc;
+
+    /// <summary>Told when a pass starts, ends, or has read more files (at most every two seconds).</summary>
+    public Action? Progressed { get; init; }
+
+    private long _progressSaid;
+
+    /// <summary>
+    /// The user asked for every file to be checked now (Folders page): a pass starts at once, or the one under way goes on
+    /// at full speed. Does not wait.
+    /// </summary>
+    public void CheckNow()
+    {
+        _asked = true;
+        try
+        {
+            _wake.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Woken already.
+        }
+    }
+
+    /// <summary>Waits for so long, or until the user asks for a pass.</summary>
+    private async Task NapAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        if (_asked)
+        {
+            return;
+        }
+
+        await _wake.WaitAsync(delay, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void SayProgress(bool now = false)
+    {
+        var at = Stopwatch.GetTimestamp();
+        var last = Interlocked.Read(ref _progressSaid);
+        if (!now && last != 0 && Stopwatch.GetElapsedTime(last, at) < TimeSpan.FromSeconds(2))
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _progressSaid, at);
+        Progressed?.Invoke();
+    }
+
     public void Start()
     {
         _running = Task.Run(() => RunAsync(_stopping.Token));
@@ -182,11 +246,12 @@ internal sealed class IntegrityCheck(
     {
         try
         {
-            await Task.Delay(options.StartDelay, cancellationToken).ConfigureAwait(false);
+            await NapAsync(options.StartDelay, cancellationToken).ConfigureAwait(false);
 
             while (true)
             {
-                var due = records.PassStartedUtc is not null
+                var due = _asked
+                    || records.PassStartedUtc is not null
                     || records.LastPassFinishedUtc is not { } last
                     || DateTime.UtcNow - last >= options.Interval;
 
@@ -194,18 +259,26 @@ internal sealed class IntegrityCheck(
                 {
                     try
                     {
+                        _inPass = true;
+                        Volatile.Write(ref _readThisPass, 0);
+                        SayProgress(now: true);
                         await RunPassAsync(cancellationToken).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         // Never the end of checking: the pass is tried again later, from where it was.
                         logger.LogWarning("An integrity check pass failed ({ExceptionType}); it is tried again later", ex.GetType().Name);
-                        await Task.Delay(options.Recheck, cancellationToken).ConfigureAwait(false);
+                        await NapAsync(options.Recheck, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _inPass = false;
+                        SayProgress(now: true);
                     }
                 }
                 else
                 {
-                    await Task.Delay(options.Recheck, cancellationToken).ConfigureAwait(false);
+                    await NapAsync(options.Recheck, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -246,7 +319,13 @@ internal sealed class IntegrityCheck(
             {
                 errors++;
             }
+
+            Interlocked.Increment(ref _readThisPass);
+            SayProgress();
         }
+
+        // Asked for, and done: the next one is the monthly one again.
+        _asked = false;
 
         if (_stopping.IsCancellationRequested)
         {
@@ -355,7 +434,8 @@ internal sealed class IntegrityCheck(
         ContentReading reading;
         try
         {
-            reading = ContentReader.Read(path, _rate, cancellationToken);
+            // Asked for by the user: as fast as the disk reads. Otherwise at the gentle rate, which keeps it unnoticed.
+            reading = ContentReader.Read(path, _asked ? ReadRate.Unlimited : _rate, cancellationToken);
         }
         catch (IOException ex)
         {
@@ -412,9 +492,10 @@ internal sealed class IntegrityCheck(
 
     private async Task WaitWhileBusyAsync(CancellationToken cancellationToken)
     {
-        while (folderBusy() || options.OnBattery())
+        // Syncing comes first, always; on battery only when the user did not ask for it.
+        while (folderBusy() || (!_asked && options.OnBattery()))
         {
-            await Task.Delay(options.Recheck, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_asked ? TimeSpan.FromSeconds(2) : options.Recheck, cancellationToken).ConfigureAwait(false);
         }
     }
 }
