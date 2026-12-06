@@ -362,7 +362,7 @@ public sealed class FolderSync : IAsyncDisposable
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(
-            new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching),
+            new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId),
             _gate,
             _folder.Id,
             LocalTreeCounter.Count,
@@ -422,7 +422,7 @@ public sealed class FolderSync : IAsyncDisposable
         // What turns up here later, the same as the Drive's file of its name in its place, is taken for that file too
         // (copied in while the folder was paused, say). In an encrypted folder too: there the Drive's file is fetched to
         // be compared, its SHA-1 on the Drive being of its encrypted content (see LateAdoption).
-        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching);
+        ILocalEventLogClientFactory localEvents = new LinuxEventLogClientFactory(_loggerFactory, new RemovalWitness(this), furtherNames, new WatchingReporter(this), DateTime.UtcNow, watching, _folder.LocalFileSystemId);
         {
             var records = _contentWitness as Integrity.ContentRecords;
             var late = new LateAdoption(

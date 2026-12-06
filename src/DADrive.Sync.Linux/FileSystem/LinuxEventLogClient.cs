@@ -19,6 +19,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private readonly FurtherNames? _furtherNames;
     private readonly IWatchingObserver? _watchingObserver;
     private readonly DateTime? _staleTemporariesBefore;
+    private readonly ulong _rootFileSystemId;
     private readonly WatchingState? _watchingState;
     private readonly Lock _lock = new();
     private DirectoryTreeWatcher? _watcher;
@@ -37,8 +38,10 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
         FurtherNames? furtherNames = null,
         IWatchingObserver? watchingObserver = null,
         DateTime? staleTemporariesBefore = null,
-        WatchingState? watchingState = null)
+        WatchingState? watchingState = null,
+        ulong rootFileSystemId = 0)
     {
+        _rootFileSystemId = rootFileSystemId;
         _staleTemporariesBefore = staleTemporariesBefore;
         _watchingState = watchingState;
         _loggerFactory = loggerFactory;
@@ -122,7 +125,7 @@ internal sealed class LinuxEventLogClient : IRootableEventLogClient<long>
     private DirectoryTreeWatcher StartWatcher(IRootDirectory<long> rootDirectory)
     {
         DirectoryTreeWatcher? watcher = null;
-        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder), _staleTemporariesBefore);
+        watcher = new DirectoryTreeWatcher(rootDirectory.Path, events => OnEvents(watcher!, events), _loggerFactory.CreateLogger<DirectoryTreeWatcher>(), rootDirectory.Id, _furtherNames, folder => _watchingObserver?.UnnamableSeen(folder), _staleTemporariesBefore, _rootFileSystemId);
         try
         {
             watcher.Start();

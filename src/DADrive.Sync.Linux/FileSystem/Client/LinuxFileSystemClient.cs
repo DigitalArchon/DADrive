@@ -50,6 +50,7 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     private readonly FurtherNames? _furtherNames;
     private readonly SkippedEntries? _skipped;
     private readonly WatchingState? _watchingState;
+    private readonly ulong _syncRootFileSystemId;
 
     /// <param name="contentWitness">Told the hashes of every file read for an upload or written from a download.</param>
     /// <param name="syncRootId">The sync folder's file ID: the desktop Trash is left out there only. 0 if not known.</param>
@@ -59,6 +60,10 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
     /// <param name="watchingState">
     /// Whether the folder's changes are noticed just now: a folder is removed only while they are (see
     /// <see cref="WatchingState"/>). Null where nothing watches (tests of the client alone).
+    /// </param>
+    /// <param name="syncRootFileSystemId">
+    /// The file system the sync folder was set up on (its f_fsid), 0 if not known. With the sync folder's file ID, what
+    /// is at its path is checked to be the folder each time it is opened: see <see cref="OpenSyncRoot"/>.
     /// </param>
     public LinuxFileSystemClient(
         IThumbnailGenerator thumbnailGenerator,
@@ -71,9 +76,11 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         FurtherNames? furtherNames = null,
         SkippedEntries? skipped = null,
         string? syncRootPath = null,
-        WatchingState? watchingState = null)
+        WatchingState? watchingState = null,
+        ulong syncRootFileSystemId = 0)
     {
         _watchingState = watchingState;
+        _syncRootFileSystemId = syncRootFileSystemId;
         _contentWitness = contentWitness;
         _syncRootId = syncRootId;
         _syncRootPath = syncRootPath is null ? null : Path.TrimEndingDirectorySeparator(syncRootPath);
@@ -566,10 +573,10 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
 
         if (below.Length == 0)
         {
-            return Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, _syncRootPath, flags, "open"), id, target);
+            return OpenSyncRoot(flags, id, target);
         }
 
-        var current = Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, _syncRootPath, Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open"), id, target);
+        var current = OpenSyncRoot(Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, id, target);
         try
         {
             var names = below.Split('/');
@@ -593,6 +600,33 @@ internal sealed class LinuxFileSystemClient : IFileSystemClient<long>
         catch
         {
             current.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens the folder at the sync folder's path, and checks it is the one that was set up: by its file ID and by the
+    /// file system it is on. The top of every disk has the same file ID (2 on ext4, 256 for every btrfs subvolume), so
+    /// another disk mounted at the path, or a btrfs snapshot rolled back to in the folder's place, is told only by its
+    /// file system: nothing is written there, or taken from there, for this sync folder (sync-failure review of
+    /// 6 December, item 7). The watcher finds it within seconds and the folder stops; until then, every call fails.
+    /// </summary>
+    private SafeFd OpenSyncRoot(int flags, long id, Errors.Target target)
+    {
+        var root = Errors.Mapped(() => LinuxFs.Open(Libc.AT_FDCWD, _syncRootPath!, flags, "open"), id, target);
+        try
+        {
+            if ((_syncRootId != 0 && !(LinuxFs.TryGetId(root.Value, out var rootId, out _) && rootId == _syncRootId))
+                || (_syncRootFileSystemId != 0 && Errors.Mapped(() => LinuxFs.GetFileSystemId(root), id) != _syncRootFileSystemId))
+            {
+                throw new FileSystemClientException<long>("The sync folder's path does not lead to the folder that was set up", FileSystemErrorCode.IdentityMismatch, id);
+            }
+
+            return root;
+        }
+        catch
+        {
+            root.Dispose();
             throw;
         }
     }

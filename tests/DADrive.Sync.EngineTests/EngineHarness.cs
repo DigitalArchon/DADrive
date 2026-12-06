@@ -38,22 +38,26 @@ internal sealed class EngineHarness : IAsyncDisposable
     private readonly TestFolder _folder = new();
     private readonly MemoryLoggerFactory _log = new();
     private readonly long _rootFolderId;
+    private readonly ulong _rootFileSystemId;
     private FolderSync? _sync;
 
-    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal, FakeDrive? drive = null, FolderKey? encrypted = null)
+    private EngineHarness(RemovalBrakeOptions? brakeOptions, bool journal, FakeDrive? drive = null, FolderKey? encrypted = null, Action<string>? makeRoot = null)
     {
         Drive = drive ?? new FakeDrive();
         EncryptionKey = encrypted;
         LocalRoot = _folder.Combine("sync");
         TrashPath = _folder.Combine("Trash");
-        Directory.CreateDirectory(LocalRoot);
+        (makeRoot ?? (path => Directory.CreateDirectory(path)))(LocalRoot);
         Directory.CreateDirectory(_folder.Combine("appdata"));
 
-        // Recorded once, as the app does when a sync folder is set up. It is what "the folder that was set up" means later.
-        _rootFolderId = TestFolder.IdOf(LocalRoot);
+        // Recorded once, as the app does when a sync folder is set up: its file ID and the file system it is on. They are
+        // what "the folder that was set up" means later.
+        Assert.True(LinuxRootInspector.TryIdentify(LocalRoot, out var root));
+        _rootFolderId = root.FolderId;
+        _rootFileSystemId = root.FileSystemId;
 
         Gate = new RemovalGate(
-            () => [new SyncRootIdentity(LocalRoot, _rootFolderId)],
+            () => [new SyncRootIdentity(LocalRoot, _rootFolderId, _rootFileSystemId)],
             new LinuxRootInspector(),
             _log.CreateLogger<RemovalGate>(),
             brakeOptions);
@@ -105,14 +109,16 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <param name="journal">Whether to keep a change journal.</param>
     /// <param name="drive">A Drive shared with another harness; its own if not given.</param>
     /// <param name="encrypted">The key of the encrypted folder the sync folder is; a plain sync folder if not given.</param>
+    /// <param name="makeRoot">Makes the sync folder at the path it is given (a btrfs subvolume, say); an ordinary folder if not given.</param>
     public static async Task<EngineHarness> StartAsync(
         Action<EngineHarness>? prepare = null,
         RemovalBrakeOptions? brakeOptions = null,
         bool journal = false,
         FakeDrive? drive = null,
-        FolderKey? encrypted = null)
+        FolderKey? encrypted = null,
+        Action<string>? makeRoot = null)
     {
-        var harness = new EngineHarness(brakeOptions, journal, drive, encrypted);
+        var harness = new EngineHarness(brakeOptions, journal, drive, encrypted, makeRoot);
         try
         {
             prepare?.Invoke(harness);
@@ -205,7 +211,7 @@ internal sealed class EngineHarness : IAsyncDisposable
     public async Task StartAgentAsync()
     {
         var sync = new FolderSync(
-            new SyncFolder(1, LocalRoot, _rootFolderId, Drive.RootId, "sync", Encrypted: EncryptionKey is not null),
+            new SyncFolder(1, LocalRoot, _rootFolderId, Drive.RootId, "sync", LocalFileSystemId: _rootFileSystemId, Encrypted: EncryptionKey is not null),
             new TestDriveBackend(Drive),
             Gate,
             () => JournalOn ? Journal : null,

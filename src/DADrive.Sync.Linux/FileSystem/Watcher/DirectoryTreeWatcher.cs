@@ -79,6 +79,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     private readonly Action<string>? _onUnnamable;
     private readonly DateTime? _staleTemporariesBefore;
     private readonly long _expectedRootId;
+    private readonly ulong _expectedFileSystemId;
+
+    /// <summary>The file system the watched folder is on (its f_fsid), as it was when watching began.</summary>
+    private ulong _rootFileSystemId;
     private readonly Action<IReadOnlyList<WatcherEvent>> _onEvents;
     private readonly ILogger _logger;
     private readonly Dictionary<long, WatchedDirectory> _directories = [];
@@ -133,6 +137,11 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     /// With an ID given, <see cref="Start"/> fails with ESTALE if the path leads to another folder.
     /// </param>
     /// <param name="furtherNames">Where the further names of files with several are kept, for the file client too.</param>
+    /// <param name="expectedFileSystemId">
+    /// The file system the folder must be on (its f_fsid), or zero to accept whichever. The top of every disk has the same
+    /// file ID (2 on ext4, 256 for every btrfs subvolume), so another disk mounted at the path, or a btrfs snapshot put
+    /// in the folder's place, is told only by this. With one given, <see cref="Start"/> fails with ESTALE on another.
+    /// </param>
     /// <param name="onUnnamable">
     /// Told the full path of a folder in which something with a name that is not valid UTF-8 came, went or changed.
     /// Called on the watcher's own thread: it must not wait.
@@ -160,8 +169,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         long expectedRootId = 0,
         FurtherNames? furtherNames = null,
         Action<string>? onUnnamable = null,
-        DateTime? staleTemporariesBefore = null)
+        DateTime? staleTemporariesBefore = null,
+        ulong expectedFileSystemId = 0)
     {
+        _expectedFileSystemId = expectedFileSystemId;
         _onUnnamable = onUnnamable;
         _staleTemporariesBefore = staleTemporariesBefore;
         _rootPath = rootPath;
@@ -256,10 +267,13 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
             try
             {
                 var stat = LinuxFs.Describe(rootFd);
-                if (_expectedRootId != 0 && stat.Id != _expectedRootId)
+                var fileSystemId = LinuxFs.GetFileSystemId(rootFd);
+                if ((_expectedRootId != 0 && stat.Id != _expectedRootId) || (_expectedFileSystemId != 0 && fileSystemId != _expectedFileSystemId))
                 {
                     throw new LinuxIoException(Libc.ESTALE, "watch");
                 }
+
+                _rootFileSystemId = fileSystemId;
 
                 var fileSystemType = LinuxFs.GetFileSystemType(rootFd, out _);
                 if (!SupportedFileSystem.IsSupported(fileSystemType))
@@ -1561,8 +1575,10 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
     }
 
     /// <summary>
-    /// Checks that the path the watcher was given still leads to the folder it is watching. A folder that
-    /// was deleted, renamed or moved, or whose parent was, is reported as gone, and watching ends.
+    /// Checks that the path the watcher was given still leads to the folder it is watching, by its file ID and the file
+    /// system it is on. A folder that was deleted, renamed or moved, or whose parent was, is reported as gone, and
+    /// watching ends; so is one that another disk, or a btrfs snapshot rolled back to, has taken the place of (the top
+    /// of each has the same file ID: sync-failure review of 6 December, item 7).
     /// </summary>
     private bool CheckRootIsInPlace()
     {
@@ -1571,7 +1587,7 @@ internal sealed unsafe class DirectoryTreeWatcher : IDisposable
         try
         {
             using var fd = LinuxFs.Open(Libc.AT_FDCWD, _rootPath, Libc.O_PATH | Libc.O_DIRECTORY, "open");
-            if (LinuxFs.TryGetId(fd.Value, out var id, out _) && id == _root!.Id)
+            if (LinuxFs.TryGetId(fd.Value, out var id, out _) && id == _root!.Id && LinuxFs.GetFileSystemId(fd) == _rootFileSystemId)
             {
                 return true;
             }

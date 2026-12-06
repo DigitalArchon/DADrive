@@ -643,8 +643,10 @@ DA Drive's first rule is not to lose your files.
   small. **Keep it on the Drive** answers no, in the same way as **Keep them**.
 - **Only the folder that was set up is synced.** A sync folder is known by its own ID and by the
   file system it is on, so another disk mounted in its place (or the same disk reformatted, or
-  a btrfs snapshot rolled back to) is not taken for it: nothing is synced until the right one
-  is back.
+  a btrfs snapshot rolled back to) is not taken for it, at a start or while it syncs: nothing
+  is written into it or taken from it, the folder says "Missing" within seconds, and nothing
+  is synced until the right one is back. (A btrfs snapshot put back in place of a sync folder is
+  for now treated as any other folder: see [What is not done yet](#what-is-not-done-yet).)
 - **Conflicts keep both versions.**
 - **Items DA Drive cannot trust are held, not deleted.** See [Held items](#held-items).
 - **What is held stays held.** Removals waiting for your answer, damaged files and held Drive
@@ -1371,6 +1373,15 @@ Other things not built yet: thumbnails, sharing, marks and menus in file manager
 Nemo, Dolphin and Files, a drive with files on demand (these three are planned in
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
+
+**A btrfs snapshot put back over a sync folder** (snapper rollback, Timeshift) is not yet told
+from any other folder. Swapped in for the folder, it shows "Missing", as another disk would;
+removing the folder from the list and adding it again then keeps both versions of every file
+that differs (one as a "Name clash" copy). Restored into the folder in place (`rsync`, snapper
+undochange), it is taken as your edits: the older versions go up as new ones, and files made
+since go to Proton's trash, held for your answer above the limit. Nothing is lost either way
+(Proton keeps the versions and the trash), but neither "bring this folder up to date from the
+Drive" nor "put the Drive back as this folder is" is offered yet.
 
 ## What no client can fix
 
