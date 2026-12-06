@@ -309,6 +309,16 @@ verified" warning on invitations.
 4. **Shared with me:** invitations with accept and decline (and whether the sender's signature
    checked), the list, download of a file or folder, leave.
 
+Status (2026-12-06): stages 2 and 4 are built, and most of 3. Links work against Proton
+(made, read back, changed and listed on the test account; opened as a visitor would, with the
+SRP handshake and the share's key). Inviting, the people of an item, invitations (with their
+signature checked), "Shared with me" with download and leave are built and tested on the
+stand-in, and their lists read the test account; an invitation between two real accounts is
+still to be tried. Not built yet: the "shared" mark and a "Shared by me" list on the Drive
+page (the service has the list), the file managers' "Share…" and "Copy link", changing a
+person's role and sending an invitation again, and the rule for other people's keys (today
+the key Proton gives is used, and the MANUAL says so).
+
 Not planned: syncing items shared with me, inviting addresses that are not Proton accounts,
 bookmarks of public links, shared albums.
 
