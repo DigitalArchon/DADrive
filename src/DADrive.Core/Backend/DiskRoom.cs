@@ -11,14 +11,11 @@ namespace DADrive.Core.Backend;
 /// <param name="look">The disk's free and whole size in bytes, as it is now; null where the disk cannot be asked.</param>
 internal sealed class DiskRoom(Func<(long Free, long Whole)?> look)
 {
-    /// <summary>What a download leaves free on a disk; on a disk smaller than ten times this, a twentieth of the disk.</summary>
-    public const long LeftFreeAtMost = 512L * 1024 * 1024;
+    /// <summary>What a download leaves free on a disk; on a disk smaller than ten times this, a twentieth of the disk. As sync's downloads leave.</summary>
+    public const long LeftFreeAtMost = DADrive.Sync.Linux.FileSystem.DiskReserve.LeftFreeAtMost;
 
-    /// <summary>
-    /// What a download that has no room says. Always the same words (they are DA Drive's own, and shown as they are),
-    /// so no sizes in it.
-    /// </summary>
-    public const string NoRoomText = "There is not enough room for it on the disk it goes to: a download always leaves 512 MB free there (on a small disk, a twentieth of it)";
+    /// <summary>What a download that has no room says, as sync's say it.</summary>
+    public const string NoRoomText = DADrive.Sync.Linux.FileSystem.DiskReserve.NoRoomText;
 
     /// <summary>The room on the disk that holds this path's folder.</summary>
     public static DiskRoom For(string path)
@@ -61,7 +58,7 @@ internal sealed class DiskRoom(Func<(long Free, long Whole)?> look)
     public long? Spare() => look() is var (free, whole) && whole > 0 ? free - LeftFree(whole) : null;
 
     /// <summary>What a download leaves free on a disk of this size.</summary>
-    public static long LeftFree(long whole) => Math.Min(LeftFreeAtMost, Math.Max(0, whole) / 20);
+    public static long LeftFree(long whole) => DADrive.Sync.Linux.FileSystem.DiskReserve.LeftFree(whole);
 
     /// <summary>The failure for a download that has no room, said as DA Drive's own words.</summary>
     public static Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException NoRoom() =>

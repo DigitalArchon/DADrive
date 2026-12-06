@@ -41,6 +41,40 @@ internal sealed class FdStream : Stream
     /// </summary>
     public long? WriteLimit { get; init; }
 
+    /// <summary>
+    /// What may still be written on the disk, for what is written to leave the room a download always leaves free there
+    /// (<see cref="DiskReserve.Spare"/>); null for no such check. Looked at again every few megabytes written, as other
+    /// downloads and programs use the disk too. A write that would leave less fails as a full disk does.
+    /// </summary>
+    public Func<SafeFd, long?>? Room { get; init; }
+
+    /// <summary>How much is written between two looks at the disk's room.</summary>
+    private const long RoomLookEvery = 8L * 1024 * 1024;
+
+    /// <summary>What may still be written before the disk is looked at again; nothing at first.</summary>
+    private long _roomLeft;
+
+    private void ThrowIfNoRoom(int count)
+    {
+        if (Room is not { } room || count == 0)
+        {
+            return;
+        }
+
+        if (_roomLeft < count)
+        {
+            var spare = Errors.Mapped(() => room(_fd), _fileId);
+            if (spare is { } left && left < count)
+            {
+                throw new FileSystemClientException<long>(DiskReserve.NoRoomText, FileSystemErrorCode.FreeSpaceExceeded, _fileId);
+            }
+
+            _roomLeft = Math.Min(spare ?? long.MaxValue, RoomLookEvery);
+        }
+
+        _roomLeft -= count;
+    }
+
     /// <summary>The most a file said to be of this size may bring (as for the Drive page's downloads); null where no size is said.</summary>
     public static long? LimitFor(long? saidSize) => saidSize is { } size and >= 0 ? size + (size / 16) + (16L * 1024 * 1024) : null;
 
@@ -109,6 +143,7 @@ internal sealed class FdStream : Stream
 
         ThrowIfLetGo();
         ThrowIfPastLimit(buffer.Length);
+        ThrowIfNoRoom(buffer.Length);
         fixed (byte* pointer = buffer)
         {
             var written = 0;

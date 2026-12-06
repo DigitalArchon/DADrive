@@ -71,4 +71,40 @@ public sealed class FdStreamTests : IDisposable
         Assert.Equal((16L * 1024 * 1024) + 1000 + 62, FdStream.LimitFor(1000));
         Assert.Null(FdStream.LimitFor(-1));
     }
+
+    /// <summary>
+    /// Sync-failure review of 6 December, item 129: a download by sync checked only that the disk had room for itself
+    /// before it began, against the same free space as the downloads beside it, and several together could take the disk
+    /// to nothing. It leaves the room every download leaves, looked at again as it writes.
+    /// </summary>
+    [Fact]
+    public async Task A_download_stops_before_it_takes_the_room_every_download_leaves_free_looked_at_again_as_it_writes()
+    {
+        const int MiB = 1024 * 1024;
+        var path = _folder.Combine("download.bin");
+        using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_CLOEXEC, "open", 0x180);
+
+        // Room for 20 MiB at first; something else then takes most of it.
+        long? spare = 20 * MiB;
+        var looks = 0;
+        var stream = new FdStream(fd, writable: true, fileId: 1) { Room = _ => { looks++; return spare; } };
+        await stream.WriteAsync(new byte[4 * MiB], Ct);
+        await stream.WriteAsync(new byte[4 * MiB], Ct);
+        Assert.Equal(1, looks);
+        spare = 6 * MiB;
+        await stream.WriteAsync(new byte[4 * MiB], Ct);
+        Assert.Equal(2, looks);
+        spare = 3 * MiB;
+        var refused = await Assert.ThrowsAsync<Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException<long>>(() => stream.WriteAsync(new byte[4 * MiB], Ct).AsTask());
+        Assert.Equal(Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemErrorCode.FreeSpaceExceeded, refused.ErrorCode);
+        Assert.Equal(12L * MiB, new FileInfo(path).Length);
+
+        // The disk itself, as asked: what is free less what is left free.
+        var drive = new DriveInfo(_folder.Path);
+        var asked = DiskReserve.Spare(fd);
+        Assert.NotNull(asked);
+        Assert.InRange(asked.Value, drive.AvailableFreeSpace - DiskReserve.LeftFree(drive.TotalSize) - (64L * MiB), drive.AvailableFreeSpace - DiskReserve.LeftFree(drive.TotalSize) + (64L * MiB));
+        Assert.Equal(DiskReserve.LeftFreeAtMost, DiskReserve.LeftFree(1024L * 1024 * MiB));
+        Assert.Equal(100L * MiB, DiskReserve.LeftFree(2000L * MiB));
+    }
 }

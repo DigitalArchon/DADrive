@@ -95,7 +95,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         }
 
         // No more than the file is said to hold, and an allowance: the disk is not filled before the end's check fails.
-        _fileStream = new FdStream(_file, writable: true, FileInfo.Id) { WriteLimit = FdStream.LimitFor(_finalInfo.Size) };
+        _fileStream = new FdStream(_file, writable: true, FileInfo.Id) { WriteLimit = FdStream.LimitFor(_finalInfo.Size), Room = DiskReserve.Spare };
         _contentStream = _progressCallback is not null ? new WriteOnlyProgressReportingStream(_fileStream, _progressCallback) : _fileStream;
 
         return _contentStream;

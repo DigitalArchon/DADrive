@@ -38,9 +38,26 @@ internal sealed class LinuxVolumeInfoProvider : ILocalVolumeInfoProvider
         return true;
     }
 
+    /// <summary>
+    /// The room the engine checks a download against before it starts: what is free less what a download always leaves
+    /// free (see <see cref="DiskReserve"/>). Each download is held to that again as it writes (see FdStream.Room),
+    /// since the downloads beside it are checked against the same free space.
+    /// </summary>
     public long? GetAvailableFreeSpace(string path)
     {
-        return TryGetFileSystemType(path, out _, out var availableBytes) ? availableBytes : null;
+        try
+        {
+            using var fd = LinuxFs.OpenPath(Libc.AT_FDCWD, path);
+            var (available, whole) = LinuxFs.GetSpace(fd);
+
+            return whole > 0 ? Math.Max(0, available - DiskReserve.LeftFree(whole)) : available;
+        }
+        catch (LinuxIoException ex)
+        {
+            _logger.LogWarning("Could not read file system information: error {ErrorCode}", ex.Errno);
+
+            return null;
+        }
     }
 
     public DriveType GetDriveType(string path)

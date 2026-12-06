@@ -261,6 +261,7 @@ internal static unsafe partial class Libc
     {
         [FieldOffset(0)] public long Type;
         [FieldOffset(8)] public long BlockSize;
+        [FieldOffset(16)] public ulong Blocks;
         [FieldOffset(32)] public ulong BlocksAvailable;
 
         /// <summary>

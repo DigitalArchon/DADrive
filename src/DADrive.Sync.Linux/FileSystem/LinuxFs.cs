@@ -330,6 +330,21 @@ internal static unsafe class LinuxFs
         return buffer.FileSystemId;
     }
 
+    /// <summary>The room an unprivileged user may still write on the file system an open descriptor is on, and its whole size, in bytes.</summary>
+    public static (long Available, long Whole) GetSpace(SafeFd fd)
+    {
+        Libc.StatFsBuffer buffer;
+        if (Libc.FStatFs(fd.Value, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "fstatfs");
+        }
+
+        var available = unchecked((long)(buffer.BlocksAvailable * (ulong)buffer.BlockSize));
+        var whole = unchecked((long)(buffer.Blocks * (ulong)buffer.BlockSize));
+
+        return (available < 0 ? long.MaxValue : available, whole < 0 ? long.MaxValue : whole);
+    }
+
     /// <summary>The file system type number ("magic") of the file system an open descriptor is on.</summary>
     public static long GetFileSystemType(SafeFd fd, out long availableBytes)
     {

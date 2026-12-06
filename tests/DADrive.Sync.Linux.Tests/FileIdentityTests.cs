@@ -66,6 +66,13 @@ public sealed class FileIdentityTests : IDisposable
         Assert.Equal(DriveType.Fixed, _volume.GetDriveType(_folder.Path));
         Assert.True(_volume.GetAvailableFreeSpace(_folder.Path) > 0);
 
+        // What the engine checks a download against is what may be written less what every download leaves free.
+        var drive = new DriveInfo(_folder.Path);
+        Assert.InRange(
+            _volume.GetAvailableFreeSpace(_folder.Path)!.Value,
+            drive.AvailableFreeSpace - DiskReserve.LeftFree(drive.TotalSize) - (64L * 1024 * 1024),
+            drive.AvailableFreeSpace - DiskReserve.LeftFree(drive.TotalSize) + (64L * 1024 * 1024));
+
         Assert.False(_volume.IsNtfsFileSystem("/proc"));
         Assert.False(_volume.IsNtfsFileSystem("/sys"));
         Assert.False(_volume.IsNtfsFileSystem(_folder.Combine("missing")));

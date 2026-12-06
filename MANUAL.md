@@ -334,12 +334,12 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
 - If the disk you chose has less room free than the folder's size on the Drive and what a
   download always leaves free (below), the download is refused before anything is fetched. A
   folder of more than 500,000 items is refused too: sync it instead.
-- No download from the Drive page fills a disk: each leaves 512 MB free on the disk it is
-  written to (on a disk smaller than 10 GB, a twentieth of it), looked at again as it goes,
-  since other downloads and programs use the disk too. One that would leave less stops, and
-  says there is not enough room. A file whose size is not known to DA Drive (one with no
-  signed details) can otherwise be as large as the server likes. Downloads by sync are not
-  held to this yet.
+- No download fills a disk, from the Drive page or by sync: each leaves 512 MB free on the
+  disk it is written to (on a disk smaller than 10 GB, a twentieth of it), looked at again as
+  it goes, since other downloads and programs use the disk too. One that would leave less
+  stops, and says there is not enough room (by sync, it is tried again later, as a full disk
+  is). A file whose size is not known to DA Drive (one with no signed details) can otherwise
+  be as large as the server likes.
 
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose
