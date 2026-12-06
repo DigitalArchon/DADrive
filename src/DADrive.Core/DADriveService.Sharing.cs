@@ -115,6 +115,108 @@ public sealed partial class DADriveService
         return items;
     }
 
+    // --- Sharing with people
+
+    /// <summary>Whom an item is shared with, and who is invited to it.</summary>
+    public async Task<IReadOnlyList<DrivePersonInfo>> ListPeopleAsync(string id, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(id);
+        var people = await Browse(b => b.PeopleAsync(id, cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        return [.. people.Select(p => new DrivePersonInfo(p.Id, p.Email, p.Editor, p.Pending, p.SinceUtc))];
+    }
+
+    /// <summary>Invites a Proton user to an item, as a viewer or an editor. Never an item in an encrypted folder.</summary>
+    public async Task<DrivePersonInfo> ShareWithAsync(string id, string email, bool editor, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(id);
+        email = email.Trim();
+        if (email.Length is 0 or > 320 || email.Count(c => c == '@') != 1 || email.StartsWith('@') || email.EndsWith('@') || email.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+        {
+            throw new ServiceException("That is not an email address.");
+        }
+
+        ThrowIfClockHeld();
+        await ThrowIfInEncryptedFolderAsync(id, cancellationToken).ConfigureAwait(false);
+        var person = await Changing(b => b.InviteAsync(id, email, editor, cancellationToken), cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("An item of the Drive was shared with someone");
+
+        return new DrivePersonInfo(person.Id, person.Email, person.Editor, person.Pending, person.SinceUtc);
+    }
+
+    /// <summary>Takes someone off an item: an invitation withdrawn, or a member removed.</summary>
+    public async Task RemovePersonAsync(string id, string personId, bool pending, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(id);
+        ThrowIfBadId(personId);
+        await Changing(async b =>
+        {
+            await b.RemovePersonAsync(id, new DrivePerson(personId, string.Empty, false, pending, DateTime.UtcNow), cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The invitations to items others share with the user.</summary>
+    public async Task<IReadOnlyList<InvitationInfo>> ListInvitationsAsync(CancellationToken cancellationToken)
+    {
+        var invitations = await Browse(b => b.InvitationsAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        return [.. invitations.Select(i => new InvitationInfo(i.Id, i.From, i.Name, i.IsFolder, i.Editor, i.SinceUtc, i.Verified))];
+    }
+
+    public async Task AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(invitationId);
+        ThrowIfClockHeld();
+        await Changing(async b =>
+        {
+            await b.AcceptInvitationAsync(invitationId, cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("An invitation to an item another shares was accepted");
+    }
+
+    public async Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken)
+    {
+        ThrowIfBadId(invitationId);
+        await Changing(async b =>
+        {
+            await b.DeclineInvitationAsync(invitationId, cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>What others share with the user: opened on the Drive page as any folder is, and downloaded as any file is.</summary>
+    public async Task<IReadOnlyList<DriveItemInfo>> ListSharedWithMeAsync(CancellationToken cancellationToken)
+    {
+        var items = await Browse(b => b.SharedWithMeAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        return [.. items.Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held))];
+    }
+
+    /// <summary>Leaves an item another shares with the user.</summary>
+    public async Task LeaveSharedAsync(string id, CancellationToken cancellationToken)
+    {
+        ThrowIfBadSharedId(id);
+        await Changing(async b =>
+        {
+            await b.LeaveSharedAsync(id, cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ThrowIfBadSharedId(string id)
+    {
+        if (id is not { Length: > 2 and <= 513 } || id.Count(c => c == '~') != 1 || id.Any(c => char.IsControl(c) || c == '/'))
+        {
+            throw new ServiceException("That is not an item shared with you.");
+        }
+    }
+
     /// <summary>An item's ID as the app sends it: refused if it cannot be one (the server's IDs are short, of plain characters).</summary>
     private static void ThrowIfBadId(string id)
     {

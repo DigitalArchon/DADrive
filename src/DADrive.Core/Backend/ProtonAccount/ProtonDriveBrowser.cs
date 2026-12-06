@@ -71,6 +71,64 @@ internal sealed class ProtonDriveBrowser(
         }
     }
 
+    public async Task<DrivePerson> InviteAsync(string id, string email, bool editor, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await Sharing().InviteAsync(id, email, editor, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<DrivePerson>> PeopleAsync(string id, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return sharing is null ? [] : await sharing.PeopleAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RemovePersonAsync(string id, DrivePerson person, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().RemovePersonAsync(id, person, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return sharing is null ? [] : await sharing.InvitationsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().AcceptInvitationAsync(invitationId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().DeclineInvitationAsync(invitationId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<DriveItem>> SharedWithMeAsync(CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return sharing is null ? [] : await sharing.SharedWithMeItemsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task LeaveSharedAsync(string id, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().LeaveAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// An item of another's Drive, shared with the user: its ID is "volume~item", where the user's own are an item's ID
+    /// alone (Proton's IDs never hold "~"). Read through Proton's own client, which opens it with the share's key.
+    /// </summary>
+    internal static bool IsSharedWithMe(string id) => id.Contains('~', StringComparison.Ordinal);
+
     private ProtonDriveSharing Sharing() => sharing ?? throw new NotSupportedException("This Drive cannot share");
 
     public Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) =>
@@ -296,6 +354,16 @@ internal sealed class ProtonDriveBrowser(
     public async IAsyncEnumerable<DriveItem> EnumerateAsync(string folderId, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        if (IsSharedWithMe(folderId))
+        {
+            foreach (var shared in await Sharing().SharedFolderItemsAsync(folderId, cancellationToken).ConfigureAwait(false))
+            {
+                yield return shared;
+            }
+
+            yield break;
+        }
+
         await foreach (var info in client.EnumerateAsync(NodeInfo<string>.Directory().WithId(folderId), cancellationToken).ConfigureAwait(false))
         {
             if (info.Id is { Length: > 0 } id)
@@ -414,6 +482,11 @@ internal sealed class ProtonDriveBrowser(
     public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        if (IsSharedWithMe(id))
+        {
+            return await Sharing().DownloadSharedAsync(id, localFilePath, progress, cancellationToken).ConfigureAwait(false);
+        }
+
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
         return await DownloadToAsync(client, current, localFilePath, progress, cancellationToken).ConfigureAwait(false);

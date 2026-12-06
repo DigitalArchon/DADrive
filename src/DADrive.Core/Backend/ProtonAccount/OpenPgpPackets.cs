@@ -53,6 +53,24 @@ internal static class OpenPgpPackets
         return output.Length > 0 ? output.ToArray() : throw new InvalidDataException("The message has no key packets");
     }
 
+    /// <summary>How long the key packets at the start of a binary message are, together: what is after them is what they open.</summary>
+    public static int KeyPacketsLength(ReadOnlySpan<byte> message)
+    {
+        var position = 0;
+        while (position < message.Length)
+        {
+            var (tag, headerLength, bodyLength) = Header(message[position..]);
+            if (tag is not (PublicKeyEncryptedSessionKey or SymmetricKeyEncryptedSessionKey))
+            {
+                break;
+            }
+
+            position += headerLength + bodyLength;
+        }
+
+        return position;
+    }
+
     /// <summary>
     /// A version 4 symmetric-key encrypted session key packet (RFC 4880, 5.3): <paramref name="sessionKey"/>, encrypted
     /// with AES-256 under a key derived from <paramref name="password"/> by an iterated and salted S2K.

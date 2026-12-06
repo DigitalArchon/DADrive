@@ -212,6 +212,40 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.ListShared:
                 return Protocol.ToNode(await service.ListSharedAsync(ct));
 
+            case Methods.ListPeople:
+                return Protocol.ToNode(await service.ListPeopleAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.ShareWith:
+            {
+                var request = Params<ShareWithRequest>();
+                return Protocol.ToNode(await service.ShareWithAsync(request.Id, request.Email, request.Editor, ct));
+            }
+
+            case Methods.RemovePerson:
+            {
+                var request = Params<PersonRequest>();
+                await service.RemovePersonAsync(request.Id, request.PersonId, request.Pending, ct);
+                return null;
+            }
+
+            case Methods.ListInvitations:
+                return Protocol.ToNode(await service.ListInvitationsAsync(ct));
+
+            case Methods.AcceptInvitation:
+                await service.AcceptInvitationAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
+            case Methods.DeclineInvitation:
+                await service.DeclineInvitationAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
+            case Methods.ListSharedWithMe:
+                return Protocol.ToNode(await service.ListSharedWithMeAsync(ct));
+
+            case Methods.LeaveShared:
+                await service.LeaveSharedAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
             case Methods.HistoryBegins:
                 return await service.HistoryBeginsAsync(ct) is { } begins ? JsonValue.Create(begins) : null;
 

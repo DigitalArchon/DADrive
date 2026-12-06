@@ -266,10 +266,12 @@ internal sealed partial class FakeDrive
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+    /// <summary>A query's parameters, the first value of each (a list, "Types[]=1&amp;Types[]=2", gives its first).</summary>
     private static Dictionary<string, string> Query(Uri uri) =>
         uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(p => p.Split('=', 2))
-            .ToDictionary(p => Uri.UnescapeDataString(p[0]), p => p.Length > 1 ? Uri.UnescapeDataString(p[1]) : string.Empty);
+            .GroupBy(p => Uri.UnescapeDataString(p[0]), StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First() is var p && p.Length > 1 ? Uri.UnescapeDataString(p[1]) : string.Empty, StringComparer.Ordinal);
 
     private static HttpResponseMessage Ok(JsonObject body)
     {

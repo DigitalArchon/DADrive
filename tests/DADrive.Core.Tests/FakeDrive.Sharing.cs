@@ -21,7 +21,36 @@ internal sealed partial class FakeDrive
         public required JsonObject Made { get; init; }
 
         public Dictionary<string, JsonObject> Urls { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Invitations to it not accepted yet, as the client sent them, by their IDs.</summary>
+        public Dictionary<string, JsonObject> Invitations { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>What the last invitation asked Proton to put in its email.</summary>
+        public JsonObject? EmailDetails { get; set; }
+
+        /// <summary>The people in it, by their member IDs.</summary>
+        public Dictionary<string, JsonObject> Members { get; } = new(StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// An invitation to the user, to an item someone else shares: as Proton's API gives one, with the share and the item
+    /// (on the other's Drive), and what the user answered (the session key signature sent with an acceptance).
+    /// </summary>
+    public sealed class Incoming
+    {
+        public required JsonObject Invitation { get; init; }
+
+        public required JsonObject Share { get; init; }
+
+        public required JsonObject Link { get; init; }
+
+        public string? Answer { get; set; }
+
+        public string? SessionKeySignature { get; set; }
+    }
+
+    /// <summary>Invitations to the user from others, by their IDs.</summary>
+    public Dictionary<string, Incoming> IncomingInvitations { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The shares of items, by their IDs.</summary>
     public Dictionary<string, ItemShare> ItemShares { get; } = new(StringComparer.Ordinal);
@@ -44,6 +73,31 @@ internal sealed partial class FakeDrive
             ("GET", ["drive", "shares", var id, "urls"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["ShareURLs"] = new JsonArray([.. share.Urls.Values.Select(u => (JsonNode)u.DeepClone())]) }),
             ("PUT", ["drive", "shares", var id, "urls", var url]) when ItemShares.TryGetValue(id, out var share) && share.Urls.ContainsKey(url) => UpdateUrl(share, url, json!),
             ("DELETE", ["drive", "shares", var id, "urls", var url]) when ItemShares.TryGetValue(id, out var share) && share.Urls.Remove(url) => Ok(new JsonObject()),
+            ("POST", ["drive", "v2", "shares", var id, "invitations"]) when ItemShares.TryGetValue(id, out var share) => Invite(share, json!),
+            ("GET", ["drive", "v2", "shares", var id, "invitations"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["Invitations"] = new JsonArray([.. share.Invitations.Values.Select(i => (JsonNode)i.DeepClone())]) }),
+            ("GET", ["drive", "v2", "shares", var id, "members"]) when ItemShares.TryGetValue(id, out var share) => Ok(new JsonObject { ["Members"] = new JsonArray([.. share.Members.Values.Select(m => (JsonNode)m.DeepClone())]) }),
+            ("DELETE", ["drive", "v2", "shares", var id, "invitations", var invitation]) when ItemShares.TryGetValue(id, out var share) && share.Invitations.Remove(invitation) => Ok(new JsonObject()),
+            ("DELETE", ["drive", "v2", "shares", var id, "members", var member]) when ItemShares.TryGetValue(id, out var share) && share.Members.Remove(member) => Ok(new JsonObject()),
+            ("GET", ["drive", "v2", "shares", "invitations"]) => Ok(new JsonObject
+            {
+                ["Invitations"] = new JsonArray([.. IncomingInvitations.Values.Where(i => i.Answer is null).Select(i => (JsonNode)new JsonObject
+                {
+                    ["InvitationID"] = i.Invitation["InvitationID"]!.DeepClone(),
+                    ["VolumeID"] = i.Share["VolumeID"]!.DeepClone(),
+                    ["ShareID"] = i.Share["ShareID"]!.DeepClone(),
+                    ["ShareTargetType"] = 1,
+                })]),
+                ["More"] = false,
+                ["AnchorID"] = null,
+            }),
+            ("GET", ["drive", "v2", "shares", "invitations", var id]) when IncomingInvitations.TryGetValue(id, out var incoming) && incoming.Answer is null => Ok(new JsonObject
+            {
+                ["Invitation"] = incoming.Invitation.DeepClone(),
+                ["Share"] = incoming.Share.DeepClone(),
+                ["Link"] = incoming.Link.DeepClone(),
+            }),
+            ("POST", ["drive", "v2", "shares", "invitations", var id, "accept"]) when IncomingInvitations.TryGetValue(id, out var incoming) && incoming.Answer is null => Answer(incoming, "accepted", Text(json!, "SessionKeySignature")),
+            ("POST", ["drive", "v2", "shares", "invitations", var id, "reject"]) when IncomingInvitations.TryGetValue(id, out var incoming) && incoming.Answer is null => Answer(incoming, "rejected", null),
             ("GET", ["drive", "v2", "volumes", VolumeId, "shares"]) => Ok(new JsonObject
             {
                 ["Links"] = new JsonArray([.. ItemShares.Values.Select(s => (JsonNode)new JsonObject { ["ShareID"] = s.Id, ["LinkID"] = s.RootLinkId, ["ContextShareID"] = ShareId })]),
@@ -95,12 +149,35 @@ internal sealed partial class FakeDrive
 
     private HttpResponseMessage DeleteItemShare(ItemShare share, bool force)
     {
-        if (share.Urls.Count > 0 && !force)
+        if ((share.Invitations.Count > 0 || share.Members.Count > 0) && !force)
         {
             return Refuse(2005, "Share has members or links");
         }
 
         ItemShares.Remove(share.Id);
+
+        return Ok(new JsonObject());
+    }
+
+    private HttpResponseMessage Invite(ItemShare share, JsonObject json)
+    {
+        var invitation = (JsonObject)json["Invitation"]!.DeepClone();
+        var id = $"invitation-{++_nextShare}";
+        invitation["InvitationID"] = id;
+        invitation["CreateTime"] = Now();
+        invitation["State"] = 1;
+        share.Invitations[id] = invitation;
+
+        // What Proton's invitation email would say: kept, to see that the item's name was not sent along.
+        share.EmailDetails = json["EmailDetails"]?.DeepClone() as JsonObject;
+
+        return Ok(new JsonObject { ["Invitation"] = invitation.DeepClone() });
+    }
+
+    private static HttpResponseMessage Answer(Incoming incoming, string answer, string? signature)
+    {
+        incoming.Answer = answer;
+        incoming.SessionKeySignature = signature;
 
         return Ok(new JsonObject());
     }

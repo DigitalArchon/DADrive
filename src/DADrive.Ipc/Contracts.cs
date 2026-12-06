@@ -270,6 +270,20 @@ public sealed record DriveLinkRequest(string Id, DateTime? ExpiresUtc, string? P
     public override string ToString() => "DriveLinkRequest";
 }
 
+/// <summary>Someone an item is shared with (a member), or invited to it and not accepted yet (pending).</summary>
+/// <param name="Id">The member's or the invitation's own ID.</param>
+public sealed record DrivePersonInfo(string Id, string Email, bool Editor, bool Pending, DateTime SinceUtc);
+
+/// <summary>An item to share with a Proton user, as a viewer or an editor.</summary>
+public sealed record ShareWithRequest(string Id, string Email, bool Editor);
+
+/// <summary>Someone to take off an item.</summary>
+public sealed record PersonRequest(string Id, string PersonId, bool Pending);
+
+/// <summary>An invitation to an item someone shares with the user, not accepted yet.</summary>
+/// <param name="Verified">Its signature is that of the address it says it is from (by the keys Proton has for it).</param>
+public sealed record InvitationInfo(string Id, string From, string Name, bool IsFolder, bool Editor, DateTime SinceUtc, bool Verified);
+
 /// <summary>A sync folder and a moment to put it back to.</summary>
 public sealed record RestoreRequest(int FolderId, DateTime MomentUtc);
 
@@ -593,6 +607,30 @@ public static class Methods
 
     /// <summary>The items the user shares ("Shared by me"): a list of <see cref="DriveItemInfo"/>.</summary>
     public const string ListShared = "listShared";
+
+    /// <summary>Whom an item is shared with, and who is invited (<see cref="RemoteIdRequest"/>): a list of <see cref="DrivePersonInfo"/>.</summary>
+    public const string ListPeople = "listPeople";
+
+    /// <summary>Invites a Proton user to an item (<see cref="ShareWithRequest"/>); answers with a <see cref="DrivePersonInfo"/>.</summary>
+    public const string ShareWith = "shareWith";
+
+    /// <summary>Takes someone off an item (<see cref="PersonRequest"/>).</summary>
+    public const string RemovePerson = "removePerson";
+
+    /// <summary>Invitations to items others share with the user: a list of <see cref="InvitationInfo"/>.</summary>
+    public const string ListInvitations = "listInvitations";
+
+    /// <summary>Accepts an invitation (<see cref="RemoteIdRequest"/>, the invitation's ID).</summary>
+    public const string AcceptInvitation = "acceptInvitation";
+
+    /// <summary>Declines an invitation (<see cref="RemoteIdRequest"/>, the invitation's ID).</summary>
+    public const string DeclineInvitation = "declineInvitation";
+
+    /// <summary>What others share with the user ("Shared with me"): a list of <see cref="DriveItemInfo"/>, whose IDs are "volume~item".</summary>
+    public const string ListSharedWithMe = "listSharedWithMe";
+
+    /// <summary>Leaves an item another shares with the user (<see cref="RemoteIdRequest"/>).</summary>
+    public const string LeaveShared = "leaveShared";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";

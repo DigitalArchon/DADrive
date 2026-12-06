@@ -223,6 +223,33 @@ public interface IDriveBrowser
     /// <summary>The items the user shares, by ID.</summary>
     IAsyncEnumerable<string> EnumerateSharedAsync(CancellationToken cancellationToken) => AsyncEnumerable.Empty<string>();
 
+    // --- Sharing with people (see ProtonAccount.ProtonDriveSharing)
+
+    /// <summary>Invites a Proton user to an item, as a viewer or an editor.</summary>
+    Task<ProtonAccount.DrivePerson> InviteAsync(string id, string email, bool editor, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive cannot share");
+
+    /// <summary>The people an item is shared with, and those invited to it.</summary>
+    Task<IReadOnlyList<ProtonAccount.DrivePerson>> PeopleAsync(string id, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<ProtonAccount.DrivePerson>>([]);
+
+    /// <summary>Takes someone off an item: an invitation withdrawn, or a member removed.</summary>
+    Task RemovePersonAsync(string id, ProtonAccount.DrivePerson person, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>The invitations to items others share with the user.</summary>
+    Task<IReadOnlyList<ProtonAccount.DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<ProtonAccount.DriveInvitation>>([]);
+
+    Task AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
+
+    Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
+
+    /// <summary>The items others share with the user, as the Drive page shows items; their IDs are "volume~item".</summary>
+    Task<IReadOnlyList<DriveItem>> SharedWithMeAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DriveItem>>([]);
+
+    /// <summary>Leaves an item another shares with the user.</summary>
+    Task LeaveSharedAsync(string id, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
+
     Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken);
 
     /// <summary>Uploads a local file under a name that is not the local file's own.</summary>
