@@ -15,6 +15,10 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
 
     public bool InTrash { get; } = inTrash;
 
+    /// <summary>The user shares it (a link, or people): marked so in the list.</summary>
+    [ObservableProperty]
+    public partial bool IsShared { get; set; }
+
 
     public string Name => Info.Name;
 
@@ -301,7 +305,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared)])
+            foreach (var name in (string[])[nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere)])
             {
                 OnPropertyChanged(name);
             }
@@ -334,7 +338,92 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool InSharedTop => InShared && Path.Count == 1;
 
     /// <summary>A folder of the user's own Drive is shown: everything can be done in it.</summary>
-    public bool InOwnFolder => !InTrash && !InShared;
+    public bool InOwnFolder => !InTrash && !InShared && !InSharedByMe;
+
+    /// <summary>What stands for "Shared by me" at the start of the path: no item of a Drive has this ID.</summary>
+    internal const string SharedByMeRoot = "shared-by-me";
+
+    /// <summary>The page lists what the user shares: shared, downloaded, or opened where it is in "My files".</summary>
+    public bool InSharedByMe => Path.Count > 0 && Path[0].Id == SharedByMeRoot;
+
+    /// <summary>"Shared with me" or "Shared by me" is shown: "My files" leads back.</summary>
+    public bool AwayFromMyFiles => InShared || InSharedByMe;
+
+    /// <summary>Share… is offered: in a folder of the user's own, and in "Shared by me".</summary>
+    public bool CanShareHere => InOwnFolder || InSharedByMe;
+
+    /// <summary>The IDs of what the user shares, as last read: what the list marks as shared.</summary>
+    private HashSet<string> _sharedIds = new(StringComparer.Ordinal);
+
+    [RelayCommand]
+    private async Task ShowSharedByMeAsync()
+    {
+        if (Path.Count == 0 || IsDeleting)
+        {
+            return;
+        }
+
+        CancelMode();
+        InTrash = false;
+        if (!AwayFromMyFiles)
+        {
+            _ownPath = [.. Path];
+        }
+
+        Path.Clear();
+        Path.Add(new Crumb(SharedByMeRoot, "Shared by me"));
+        await LoadAsync();
+    }
+
+    /// <summary>What the user shares, by link or with people: read whole (there are few), each item with its name.</summary>
+    private async Task<string?> ReadSharedByMeAsync(Action<IReadOnlyList<DriveItemInfo>> take, CancellationToken cancellationToken)
+    {
+        List<DriveItemInfo> shared;
+        try
+        {
+            shared = await Service.CallAsync<List<DriveItemInfo>>(Methods.ListShared, timeout: ChangeLimit, cancellationToken: cancellationToken) ?? [];
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+        {
+            return ex.Message;
+        }
+
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            _sharedIds = shared.Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+            take(shared);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Marks what the user shares in the folder shown, once it is listed: read in the background, and left unmarked if
+    /// it cannot be (the list is the folder's all the same).
+    /// </summary>
+    private async Task MarkSharedAsync(CancellationTokenSource loading)
+    {
+        List<string>? ids = null;
+        try
+        {
+            ids = await Service.CallAsync<List<string>>(Methods.ListSharedIds, timeout: ChangeLimit, cancellationToken: loading.Token);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException or OperationCanceledException)
+        {
+            return;
+        }
+
+        if (loading != _loading || ids is null)
+        {
+            return;
+        }
+
+        _sharedIds = ids.ToHashSet(StringComparer.Ordinal);
+        foreach (var item in Items)
+        {
+            item.IsShared = _sharedIds.Contains(item.Info.Id);
+        }
+    }
 
     /// <summary>Where the page was in "My files" when "Shared with me" was opened: where "My files" leads back to.</summary>
     private List<Crumb> _ownPath = [];
@@ -422,7 +511,7 @@ public sealed partial class DriveViewModel : PageViewModel
     {
         CancelMode();
         InTrash = false;
-        if (InShared)
+        if (AwayFromMyFiles)
         {
             Path.Clear();
             foreach (var crumb in _ownPath)
@@ -944,7 +1033,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotOurs: false, IsDocument: false };
 
     /// <summary>One item of the user's own is selected, in a folder: it can be shared (one in an encrypted folder is refused, and says why).</summary>
-    public bool SelectedCanShare => Selected is { IsNotOurs: false, IsHeld: false } && InOwnFolder && !HasSeveralSelected;
+    public bool SelectedCanShare => Selected is { IsNotOurs: false, IsHeld: false } && CanShareHere && !HasSeveralSelected;
 
     // --- Sharing: a public link to the selected item
 
@@ -1065,6 +1154,7 @@ public sealed partial class DriveViewModel : PageViewModel
         {
             Link = made;
             LinkPassword = string.Empty;
+            item.IsShared = true;
         }
     }
 
@@ -1124,6 +1214,7 @@ public sealed partial class DriveViewModel : PageViewModel
         {
             Link = null;
             People.Clear();
+            item.IsShared = false;
         }
     }
 
@@ -1480,6 +1571,14 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private async Task OpenAsync(DriveItemViewModel? item)
     {
+        // A folder the user shares opens where it is, in "My files".
+        if (item is { IsFolder: true } && InSharedByMe)
+        {
+            await ShowAsync(item.Info.Id, null);
+
+            return;
+        }
+
         // A folder in the trash is not opened: it is put back, or deleted, as a whole.
         if (item is { IsFolder: true } && !InTrash)
         {
@@ -2137,6 +2236,7 @@ public sealed partial class DriveViewModel : PageViewModel
         var inTrash = InTrash;
         var reading = inTrash ? (IsReadingToEmpty ? "Reading the whole trash before it is emptied…" : "Reading the trash…")
             : CurrentId == SharedRoot ? "Reading what others share with you…"
+            : CurrentId == SharedByMeRoot ? "Reading what you share…"
             : "Reading the folder…";
         if (CurrentId != SharedRoot)
         {
@@ -2167,7 +2267,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
                 foreach (var item in items)
                 {
-                    Items.Add(new DriveItemViewModel(item, inTrash));
+                    Items.Add(new DriveItemViewModel(item, inTrash) { IsShared = !inTrash && _sharedIds.Contains(item.Id) });
                 }
 
                 LoadingText = $"{reading} {Items.Count} items so far";
@@ -2177,6 +2277,8 @@ public sealed partial class DriveViewModel : PageViewModel
                 ? await DriveListing.ReadTrashAsync(Service, Take, loading.Token)
                 : CurrentId == SharedRoot
                 ? await ReadSharedAsync(Take, loading.Token)
+                : CurrentId == SharedByMeRoot
+                ? await ReadSharedByMeAsync(Take, loading.Token)
                 : await DriveListing.ReadAsync(Service, CurrentId, Take, loading.Token);
 
             if (loading != _loading)
@@ -2204,6 +2306,10 @@ public sealed partial class DriveViewModel : PageViewModel
 
             IsEmpty = Items.Count == 0 && problem is null;
             _listedWhole = problem is null;
+            if (problem is null && InOwnFolder)
+            {
+                _ = MarkSharedAsync(loading);
+            }
             if (problem is not null)
             {
                 Report(problem);

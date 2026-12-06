@@ -622,6 +622,9 @@ public static class Methods
     /// <summary>The items the user shares ("Shared by me"): a list of <see cref="DriveItemInfo"/>.</summary>
     public const string ListShared = "listShared";
 
+    /// <summary>The IDs of the items the user shares, for marking them where they are listed: a list of strings.</summary>
+    public const string ListSharedIds = "listSharedIds";
+
     /// <summary>Whom an item is shared with, and who is invited (<see cref="RemoteIdRequest"/>): a list of <see cref="DrivePersonInfo"/>.</summary>
     public const string ListPeople = "listPeople";
 

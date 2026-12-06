@@ -36,7 +36,10 @@
           <Button Classes="quiet" Command="{Binding ShowSharedCommand}" IsVisible="{Binding !InShared}" ToolTip.Tip="What others share with you, and invitations to more">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Shared with me" /></StackPanel>
           </Button>
-          <Button Classes="quiet" Command="{Binding ShowMyFilesCommand}" IsVisible="{Binding InShared}" ToolTip.Tip="Back to your own Drive">
+          <Button Classes="quiet" Command="{Binding ShowSharedByMeCommand}" IsVisible="{Binding !InSharedByMe}" ToolTip.Tip="What you share, by link or with people">
+            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Shared by me" /></StackPanel>
+          </Button>
+          <Button Classes="quiet" Command="{Binding ShowMyFilesCommand}" IsVisible="{Binding AwayFromMyFiles}" ToolTip.Tip="Back to your own Drive">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="My files" /></StackPanel>
           </Button>
           <Button Classes="quiet" Command="{Binding ShowTrashCommand}" ToolTip.Tip="What was removed from your Drive">
@@ -57,7 +60,7 @@
         </Button>
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" IsVisible="{Binding InOwnFolder}" />
-        <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" IsVisible="{Binding CanShareHere}" />
         <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" IsVisible="{Binding InOwnFolder}" />
         <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" IsVisible="{Binding InOwnFolder}" />
         <Button Margin="0,0,8,6" Content="Remove from Shared with me…" Command="{Binding AskToLeaveCommand}" IsEnabled="{Binding CanLeaveShared}" IsVisible="{Binding InSharedTop}" />
@@ -66,6 +69,9 @@
         </Button>
       </WrapPanel>
       <TextBlock Classes="small muted" Text="{Binding SelectionText}" IsVisible="{Binding HasSeveralSelected}" />
+
+      <TextBlock Classes="wrap small muted" IsVisible="{Binding InSharedByMe}"
+                 Text="What you share from your Drive, by link or with people. Share… shows the link and the people, and changes them; a folder opens where it is in My files." />
 
       <!-- What others share with the user: read and downloaded only; invitations to more, to accept or decline. -->
       <TextBlock Classes="wrap small muted" IsVisible="{Binding InShared}"
@@ -409,7 +415,10 @@
                     <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
                     <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" Foreground="{DynamicResource WarnBrush}" />
                   </Panel>
-                  <TextBlock Grid.Column="1" Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <DockPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock DockPanel.Dock="Right" Classes="small muted" Margin="8,0,8,0" Text="Shared" IsVisible="{Binding IsShared}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  </DockPanel>
                   <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />
                   <TextBlock Grid.Column="3" Classes="small muted" Text="{Binding ModifiedText}" VerticalAlignment="Center" />
                 </Grid>

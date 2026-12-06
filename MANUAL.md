@@ -393,6 +393,9 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   send an invitation's email once more, and **Remove** takes someone off, or withdraws an
   invitation not accepted yet.
 - **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
+- What you share is marked **Shared** where it is listed, and **Shared by me**, at the top of
+  the Drive page, lists all of it: **Share…** shows and changes its link and people there,
+  **Download…** fetches it, and a folder opens where it is in My files.
 - **Shared with me**, at the top of the Drive page, shows invitations from others, to
   **Accept** or **Decline**: one whose signature is not that of the address it says it is
   from (by the keys DA Drive keeps for it) says so. An invitation to another address of

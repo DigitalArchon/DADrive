@@ -178,6 +178,46 @@ public sealed class DriveSelectionScreenTests
     });
 
     [Fact]
+    public Task What_the_user_shares_is_marked_where_it_is_and_listed_under_Shared_by_me() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.SharedByMe.Add(new DriveItemInfo("f3", string.Empty, "notes.md", false, null, null));
+        service.SharedByMe.Add(new DriveItemInfo("taxes", string.Empty, "Taxes", true, null, null));
+        service.Paths["taxes"] = new DrivePathInfo([new DrivePlaceInfo("root", "My files"), new DrivePlaceInfo("docs", "Documents"), new DrivePlaceInfo("taxes", "Taxes")]);
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        await WaitForAsync(() => drive.Items.Single(i => i.Name == "notes.md").IsShared);
+        Assert.False(drive.Items.Single(i => i.Name == "Budget 2026.ods").IsShared);
+
+        // Shared by me: what the user shares, to share differently or download; a folder opens where it is.
+        await drive.ShowSharedByMeCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.True(drive.InSharedByMe);
+        Assert.False(drive.InOwnFolder);
+        Assert.Equal(["Taxes", "notes.md"], drive.Items.Select(i => i.Name));
+        drive.Selected = drive.Items.Single(i => i.Name == "notes.md");
+        Assert.True(drive.SelectedCanShare);
+        Assert.True(drive.CanDownload);
+        Headless.Screenshot(window, "10q-drive-shared-by-me");
+        await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Name == "Taxes"));
+        Assert.Equal(["My files", "Documents", "Taxes"], drive.Path.Select(c => c.Name));
+        Assert.True(drive.InOwnFolder);
+    });
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 300 && !condition(); i++)
+        {
+            Headless.Settle();
+            await Task.Delay(10);
+        }
+
+        Assert.True(condition());
+    }
+
+    [Fact]
     public Task An_item_is_shared_with_people_from_its_share_box_and_what_others_share_is_read_from_Shared_with_me() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() with { ChangedKeys = ["friend@proton.me"] } };

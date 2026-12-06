@@ -118,6 +118,22 @@ public sealed partial class DADriveService
         return items;
     }
 
+    /// <summary>The IDs of the items the user shares (by link or with people): what the Drive page marks as shared.</summary>
+    public async Task<IReadOnlyList<string>> ListSharedIdsAsync(CancellationToken cancellationToken) => await Browse(async b =>
+    {
+        var found = new List<string>();
+        await foreach (var id in b.EnumerateSharedAsync(cancellationToken).ConfigureAwait(false))
+        {
+            found.Add(id);
+            if (found.Count >= ServiceState.ListedAtMost * 100)
+            {
+                break;
+            }
+        }
+
+        return found;
+    }, cancellationToken).ConfigureAwait(false);
+
     // --- Sharing with people
 
     /// <summary>Whom an item is shared with, and who is invited to it.</summary>
