@@ -107,4 +107,58 @@ public sealed class FdStreamTests : IDisposable
         Assert.Equal(DiskReserve.LeftFreeAtMost, DiskReserve.LeftFree(1024L * 1024 * MiB));
         Assert.Equal(100L * MiB, DiskReserve.LeftFree(2000L * MiB));
     }
+
+    /// <summary>
+    /// Sync-failure review of 6 December, item 119: a write let go of (stuck on a disk that stopped answering) went on
+    /// by the descriptor's number alone after its owner had closed it, and could land in whichever file was given that
+    /// number next. The descriptor is now closed only once the write is over, and the write goes no further.
+    /// </summary>
+    [Fact]
+    public async Task A_write_let_go_of_keeps_its_descriptor_until_it_ends_and_writes_nothing_more()
+    {
+        var path = _folder.Combine("download.bin");
+        var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_CLOEXEC, "open", 0x180);
+        var number = fd.Value;
+        using var reached = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+
+        // Held inside the write, as a stuck disk holds it.
+        var stream = new FdStream(fd, writable: true, fileId: 1)
+        {
+            Room = _ =>
+            {
+                reached.Set();
+                release.Wait(TimeSpan.FromSeconds(30));
+
+                return null;
+            },
+        };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var writing = stream.WriteAsync(new byte[1000], stop.Token).AsTask();
+        Assert.True(reached.Wait(TimeSpan.FromSeconds(10), Ct));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writing);
+
+        // Its owner closes the descriptor, and a file is opened: it is not given that number while the write goes on.
+        fd.Dispose();
+        var other = _folder.Combine("other.bin");
+        using (var otherFd = LinuxFs.Open(Libc.AT_FDCWD, other, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_CLOEXEC, "open", 0x180))
+        {
+            Assert.NotEqual(number, otherFd.Value);
+            Assert.Equal(path, new FileInfo($"/proc/self/fd/{number}").LinkTarget);
+
+            // The write goes on, finds it was let go of, and writes nothing; then the descriptor is closed.
+            release.Set();
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while (new FileInfo($"/proc/self/fd/{number}").LinkTarget == path && DateTime.UtcNow < until)
+            {
+                await Task.Delay(10, Ct);
+            }
+
+            Assert.NotEqual(path, new FileInfo($"/proc/self/fd/{number}").LinkTarget);
+        }
+
+        Assert.Equal(0, new FileInfo(path).Length);
+        Assert.Equal(0, new FileInfo(other).Length);
+    }
 }

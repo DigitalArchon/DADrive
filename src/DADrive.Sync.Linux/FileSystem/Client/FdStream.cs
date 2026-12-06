@@ -115,19 +115,33 @@ internal sealed class FdStream : Stream
             return 0;
         }
 
-        fixed (byte* pointer = buffer)
+        var held = false;
+        try
         {
-            while (true)
+            // Held while it reads: see Write.
+            _fd.DangerousAddRef(ref held);
+            fixed (byte* pointer = buffer)
             {
-                var read = (long)Libc.PRead(_fd.Value, pointer, (nuint)buffer.Length, _position);
-                if (read >= 0)
+                while (true)
                 {
-                    _position += read;
+                    ThrowIfLetGo();
+                    var read = (long)Libc.PRead(_fd.Value, pointer, (nuint)buffer.Length, _position);
+                    if (read >= 0)
+                    {
+                        _position += read;
 
-                    return (int)read;
+                        return (int)read;
+                    }
+
+                    ThrowUnlessInterrupted("read");
                 }
-
-                ThrowUnlessInterrupted("read");
+            }
+        }
+        finally
+        {
+            if (held)
+            {
+                _fd.DangerousRelease();
             }
         }
     }
@@ -143,21 +157,38 @@ internal sealed class FdStream : Stream
 
         ThrowIfLetGo();
         ThrowIfPastLimit(buffer.Length);
-        ThrowIfNoRoom(buffer.Length);
-        fixed (byte* pointer = buffer)
+        var held = false;
+        try
         {
-            var written = 0;
-            while (written < buffer.Length)
+            // The descriptor is held for as long as this write goes on, so that its owner closing it meanwhile (having let
+            // go of a write stuck on a disk that stopped answering) closes it only once the write is over. Written to by
+            // its number alone, a write that went on after the close could land in whichever file was given that number
+            // next (sync-failure review of 6 December, item 119). And once let go of, it goes no further.
+            _fd.DangerousAddRef(ref held);
+            ThrowIfNoRoom(buffer.Length);
+            fixed (byte* pointer = buffer)
             {
-                var result = (long)Libc.PWrite(_fd.Value, pointer + written, (nuint)(buffer.Length - written), _position);
-                if (result < 0)
+                var written = 0;
+                while (written < buffer.Length)
                 {
-                    ThrowUnlessInterrupted("write");
-                    continue;
-                }
+                    ThrowIfLetGo();
+                    var result = (long)Libc.PWrite(_fd.Value, pointer + written, (nuint)(buffer.Length - written), _position);
+                    if (result < 0)
+                    {
+                        ThrowUnlessInterrupted("write");
+                        continue;
+                    }
 
-                written += (int)result;
-                _position += result;
+                    written += (int)result;
+                    _position += result;
+                }
+            }
+        }
+        finally
+        {
+            if (held)
+            {
+                _fd.DangerousRelease();
             }
         }
     }
