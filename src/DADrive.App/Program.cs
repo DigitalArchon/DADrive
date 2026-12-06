@@ -33,7 +33,7 @@ if (ControlCommand.Handles(args))
 }
 
 // "dadrive show <path>": the window, on the Drive page at an item of a sync folder (a file manager's "Show in DA Drive").
-if (args is [ShowCommand.Name or ShowCommand.ShareName, ..])
+if (args is [ShowCommand.Name or ShowCommand.ShareName or ShowCommand.CopyLinkName, ..])
 {
     if (ShowCommand.WindowArguments(args) is not { } shown)
     {

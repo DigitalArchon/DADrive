@@ -126,7 +126,7 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         X-KDE-RequiredNumberOfUrls=1
         X-KDE-Submenu=DA Drive
         Icon={Autostart.Value(icon)}
-        Actions=show;share;state;
+        Actions=show;share;copylink;state;
 
         [Desktop Action show]
         Name=Show in DA Drive
@@ -137,6 +137,11 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         Name=Share…
         Icon=emblem-shared
         Exec={Autostart.Quote(program)} {ShowCommand.ShareName} %f
+
+        [Desktop Action copylink]
+        Name=Copy link
+        Icon=edit-copy
+        Exec={Autostart.Quote(program)} {ShowCommand.CopyLinkName} %f
 
         [Desktop Action state]
         Name=Is it synced?

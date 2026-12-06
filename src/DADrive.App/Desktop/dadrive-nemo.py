@@ -615,6 +615,9 @@ if Nemo is not None:
                 share = Nemo.MenuItem(name="DADrive::Share", label="Share…", tip="Opens this item's share box in DA Drive: a link, or people", icon=None)
                 share.connect("activate", lambda _item: self._run("share", paths[0]))
                 menu.append_item(share)
+                copy = Nemo.MenuItem(name="DADrive::CopyLink", label="Copy link", tip="Copies this item's public link, made if it has none, and shows it in DA Drive", icon=None)
+                copy.connect("activate", lambda _item: self._run("copy-link", paths[0]))
+                menu.append_item(copy)
                 folder, name = os.path.split(paths[0])
                 state = self._marks.state(folder, name)
                 if state is not None and state[1]:
@@ -693,6 +696,9 @@ if Nautilus is not None:
                 share = Nautilus.MenuItem(name="DADrive::Share", label="Share…", tip="Opens this item's share box in DA Drive: a link, or people")
                 share.connect("activate", lambda _item: self._run(["share", paths[0]]))
                 menu.append_item(share)
+                copy = Nautilus.MenuItem(name="DADrive::CopyLink", label="Copy link", tip="Copies this item's public link, made if it has none, and shows it in DA Drive")
+                copy.connect("activate", lambda _item: self._run(["copy-link", paths[0]]))
+                menu.append_item(copy)
                 folder, name = os.path.split(paths[0])
                 state = self._marks.state(folder, name)
                 if state is not None and state[1]:

@@ -150,7 +150,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// manager asks for (<c>dadrive show</c>). With <paramref name="share"/>, its share box is opened too (a file
     /// manager's "Share…", <c>dadrive share</c>): nothing is shared until the user chooses to there.
     /// </summary>
-    public async Task ShowLocalPathAsync(string path, bool share = false)
+    /// <param name="copyLink">
+    /// A file manager's "Copy link" (<c>dadrive copy-link</c>): the share box opened, a link made if the item has none (it
+    /// does not expire and asks for no password, as Proton's own "Copy link" makes it), and the link copied. The share box
+    /// stays open with it, to be changed or removed.
+    /// </param>
+    public async Task ShowLocalPathAsync(string path, bool share = false, bool copyLink = false)
     {
         DriveItemOfPathInfo? where;
         try
@@ -177,9 +182,21 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         SelectedPage = Drive;
         await Drive.ShowAsync(where.FolderId, where.ItemId);
-        if (share && where.ItemId is { } itemId && Drive.Selected?.Info.Id == itemId)
+        if ((share || copyLink) && where.ItemId is { } itemId && Drive.Selected?.Info.Id == itemId)
         {
             await Drive.StartShareCommand.ExecuteAsync(null);
+            if (copyLink && Drive.IsSharing)
+            {
+                if (Drive.HasNoLink)
+                {
+                    await Drive.MakeLinkCommand.ExecuteAsync(null);
+                }
+
+                if (Drive.HasLink)
+                {
+                    await Drive.CopyLinkCommand.ExecuteAsync(null);
+                }
+            }
         }
     }
 

@@ -25,6 +25,7 @@ public sealed class ShowInDADriveTests
         // "Share…" in a file manager: the same, with the item's share box opened.
         Assert.Equal([ShowCommand.ShareOption, "/home/jamie/My Sync/a.txt"], ShowCommand.WindowArguments(["share", "file:///home/jamie/My%20Sync/a.txt"])!);
         Assert.Null(ShowCommand.WindowArguments(["share"]));
+        Assert.Equal([ShowCommand.CopyLinkOption, "/home/jamie/a.txt"], ShowCommand.WindowArguments(["copy-link", "/home/jamie/a.txt"])!);
     }
 
     [Fact]
@@ -65,6 +66,27 @@ public sealed class ShowInDADriveTests
         Assert.Equal("Share \"will.odt\"", model.Drive.ShareHeading);
         Assert.DoesNotContain(service.Calls, c => c.Method is Methods.CreateDriveLink or Methods.ShareWith);
         model.Drive.CancelModeCommand.Execute(null);
+
+        // "Copy link": a link made (the item had none), copied, and shown in its share box.
+        string? copied = null;
+        model.Drive.CopyText = text =>
+        {
+            copied = text;
+
+            return Task.CompletedTask;
+        };
+        await model.ShowLocalPathAsync("/home/jamie/Sync/Papers/will.odt", copyLink: true);
+        var made = Assert.Single(service.Calls, c => c.Method == Methods.CreateDriveLink);
+        Assert.Equal(new DriveLinkRequest("w1", null, null), made.Parameters);
+        Assert.Equal(service.Links["w1"].Url, copied);
+        Assert.True(model.Drive.HasLink);
+
+        // Again: the link it has is copied; no other is made.
+        copied = null;
+        model.Drive.CancelModeCommand.Execute(null);
+        await model.ShowLocalPathAsync("/home/jamie/Sync/Papers/will.odt", copyLink: true);
+        Assert.Single(service.Calls, c => c.Method == Methods.CreateDriveLink);
+        Assert.Equal(service.Links["w1"].Url, copied);
     });
 
     [Fact]
