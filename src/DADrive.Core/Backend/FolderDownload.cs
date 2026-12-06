@@ -1187,16 +1187,36 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             downloads = [.. _downloads.Where(d => !d.IsCompleted)];
         }
 
+        var ended = Task.WhenAll(downloads);
         if (downloads.Length > 0)
         {
-            await Task.WhenAny(Task.WhenAll(downloads), Task.Delay(LetGoEndWait)).ConfigureAwait(false);
+            await Task.WhenAny(ended, Task.Delay(LetGoEndWait)).ConfigureAwait(false);
         }
 
         var removing = Task.Run(() => RemoveEmpty(made, working), CancellationToken.None);
         _ = removing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         await Task.WhenAny(removing, Task.Delay(RemoveWait)).ConfigureAwait(false);
+        var gone = removing.IsCompletedSuccessfully && removing.Result;
 
-        return removing.IsCompletedSuccessfully && removing.Result;
+        // Downloads that took longer to end (a disk that is slow just now) still had their temporaries in the folders:
+        // the folders are removed once those have ended, not left for good. One stuck for good (a share that has gone)
+        // never ends, and holds nothing: the folders then stay, as said.
+        if (!gone && !ended.IsCompleted)
+        {
+            _ = ended.ContinueWith(
+                _ =>
+                {
+                    if (RemoveEmpty(made, working))
+                    {
+                        _workingLeft = false;
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default);
+        }
+
+        return gone;
     }
 
     /// <summary>

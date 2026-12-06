@@ -566,7 +566,52 @@ public sealed class FolderDownloadTests : IDisposable
         await stop.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(10), Ct));
 
-        Assert.Empty(Directory.EnumerateFileSystemEntries(into));
+        // Gone once the downloads have ended: within the second the stop waits for them, or after it, when the
+        // machine is busy (seen failing under load when only the first was looked at).
+        await WaitForAsync(() => !Directory.EnumerateFileSystemEntries(into).Any(), "nothing left once the downloads ended");
+        Assert.Null(download.StoppedNote);
+    }
+
+    [Fact]
+    public async Task Stopped_before_anything_arrived_its_empty_folders_go_once_downloads_that_take_longer_to_end_have_ended()
+    {
+        // Seen as an intermittent failure under load: the downloads let go of at the stop are waited for a second, and
+        // ones that took longer to end left the empty folders behind, "Films.part" with them, for good.
+        var top = _drive.Folder("root", "Films");
+        for (var i = 0; i < 4; i++)
+        {
+            _drive.File(top, $"film {i}.mkv", $"film {i}");
+        }
+
+        using var ending = new SemaphoreSlim(0);
+        _drive.BeforeDownload = async (id, ct) =>
+        {
+            var temporary = TemporaryFor(_drive.WrittenTo[id]);
+            await File.WriteAllTextAsync(temporary, "part of it", CancellationToken.None);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                // Ends only when the test says, well after the stop has been waited for.
+                await ending.WaitAsync(CancellationToken.None);
+                File.Delete(temporary);
+            }
+        };
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var download = Download();
+        var running = download.RunAsync(top, "Films", into, null, stop.Token);
+        await WaitForAsync(() => Directory.Exists(Path.Combine(into, "Films.part")) && Directory.EnumerateFiles(Path.Combine(into, "Films.part"), ".~*", SearchOption.AllDirectories).Count() == FolderDownload.FilesAtOnce, "the first files on their way");
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.True(Directory.Exists(Path.Combine(into, "Films.part")));
+
+        // The downloads end: the folder they were in goes with them.
+        ending.Release(FolderDownload.FilesAtOnce);
+        await WaitForAsync(() => !Directory.EnumerateFileSystemEntries(into).Any(), "the empty folder gone once the downloads ended");
         Assert.Null(download.StoppedNote);
     }
 
