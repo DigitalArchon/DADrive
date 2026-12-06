@@ -30,6 +30,11 @@ public sealed partial class DriveView : UserControl
             if (_shown is not null)
             {
                 _shown.PropertyChanged += ModelChanged;
+
+                // The clipboard belongs to the window the page is in at the time.
+                _shown.CopyText = text => TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard
+                    ? clipboard.SetTextAsync(text)
+                    : Task.FromException(new InvalidOperationException("No clipboard"));
             }
         };
     }

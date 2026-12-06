@@ -94,6 +94,72 @@ public sealed class DriveSelectionScreenTests
     });
 
     [Fact]
+    public Task A_link_is_made_to_one_item_copied_changed_and_removed_from_its_share_box() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        Headless.Settle();
+        string? copied = null;
+        drive.CopyText = text =>
+        {
+            copied = text;
+
+            return Task.CompletedTask;
+        };
+
+        var notes = drive.Items.Single(i => i.Name == "notes.md");
+        drive.Selected = notes;
+        Assert.True(drive.SelectedCanShare);
+        await drive.StartShareCommand.ExecuteAsync(null);
+        Headless.Settle();
+        Assert.True(drive.IsSharing);
+        Assert.True(drive.HasNoLink);
+        Assert.Equal("Share \"notes.md\"", drive.ShareHeading);
+
+        // A week, and a password besides.
+        drive.ExpiryChoice = 2;
+        drive.LinkPassword = "hunter2";
+        await drive.MakeLinkCommand.ExecuteAsync(null);
+        Headless.Settle();
+        var made = (DriveLinkRequest)Sent(service, Methods.CreateDriveLink).Single()!;
+        Assert.Equal(notes.Info.Id, made.Id);
+        Assert.Equal("hunter2", made.Password);
+        Assert.InRange(made.ExpiresUtc!.Value, DateTime.UtcNow.AddDays(6.9), DateTime.UtcNow.AddDays(7.1));
+        Assert.True(drive.HasLink);
+        Assert.Equal(string.Empty, drive.LinkPassword);
+        Assert.Contains("Asks for your password too.", drive.LinkDetails, StringComparison.Ordinal);
+        Headless.Screenshot(window, "10n-drive-share-link");
+
+        await drive.CopyLinkCommand.ExecuteAsync(null);
+        Assert.Equal(service.Links[notes.Info.Id].Url, copied);
+
+        // Changed: no password, no expiry.
+        drive.ExpiryChoice = 0;
+        await drive.ChangeLinkCommand.ExecuteAsync(null);
+        Assert.Equal(new DriveLinkRequest(notes.Info.Id, null, null), Sent(service, Methods.UpdateDriveLink).Single());
+        Assert.Equal("Does not expire.", drive.LinkDetails);
+
+        // Stop sharing asks first.
+        drive.AskToStopSharingCommand.Execute(null);
+        Assert.True(drive.IsConfirmingStopSharing);
+        drive.KeepSharingCommand.Execute(null);
+        Assert.Empty(Sent(service, Methods.StopSharing));
+        drive.AskToStopSharingCommand.Execute(null);
+        await drive.StopSharingCommand.ExecuteAsync(null);
+        Assert.Equal([new RemoteIdRequest(notes.Info.Id)], Sent(service, Methods.StopSharing));
+        Assert.True(drive.HasNoLink);
+
+        // Closed and opened again: as the Drive has it.
+        drive.CancelModeCommand.Execute(null);
+        Assert.False(drive.IsSharing);
+        await drive.StartShareCommand.ExecuteAsync(null);
+        Assert.True(drive.HasNoLink);
+    });
+
+    [Fact]
     public Task Several_items_are_selected_in_the_list_and_what_is_for_one_item_only_is_not_offered_for_them() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

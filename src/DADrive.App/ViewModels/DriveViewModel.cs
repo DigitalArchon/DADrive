@@ -284,7 +284,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -315,7 +315,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanShare)])
         {
             OnPropertyChanged(name);
         }
@@ -334,9 +334,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [ObservableProperty]
     public partial bool HasTransfers { get; set; }
 
-    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "encrypt", "delete" or "empty".</summary>
+    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "share", "encrypt", "delete" or "empty".</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
+    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
     public partial string Mode { get; set; } = string.Empty;
 
     /// <summary>The Drive's trash is shown, not a folder.</summary>
@@ -534,7 +534,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// is selected by then.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(RestoreQuestion), nameof(EncryptQuestion), nameof(DeleteQuestion))]
+    [NotifyPropertyChangedFor(nameof(TrashQuestion), nameof(MoveHeading), nameof(VersionsHeading), nameof(ShareHeading), nameof(RestoreQuestion), nameof(EncryptQuestion), nameof(DeleteQuestion))]
     public partial DriveItemViewModel? Target { get; set; }
 
     /// <summary>
@@ -680,6 +680,163 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>A file like any other: one whose versions DA Drive can read.</summary>
     public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotOurs: false, IsDocument: false };
+
+    /// <summary>One item of the user's own is selected, in a folder: it can be shared (one in an encrypted folder is refused, and says why).</summary>
+    public bool SelectedCanShare => Selected is { IsNotOurs: false, IsHeld: false } && !InTrash && !HasSeveralSelected;
+
+    // --- Sharing: a public link to the selected item
+
+    public bool IsSharing => Mode == "share";
+
+    public string ShareHeading => Target is { } item ? $"Share \"{DisplayText.Safe(item.Name)}\"" : "Share";
+
+    /// <summary>The link to the item the share box is open for; null while it has none, or before it is known.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLink), nameof(HasNoLink), nameof(LinkText), nameof(LinkDetails))]
+    public partial DriveLinkInfo? Link { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNoLink))]
+    public partial bool IsLoadingLink { get; set; }
+
+    public bool HasLink => Link is not null;
+
+    public bool HasNoLink => Link is null && !IsLoadingLink;
+
+    /// <summary>The whole address, the part after <c>#</c> included: what opens the item. Shown to be copied; never logged.</summary>
+    public string LinkText => Link?.Url ?? string.Empty;
+
+    public string LinkDetails => Link is not { } link ? string.Empty
+        : (link.ExpiresUtc is { } expires ? $"Works until {expires.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture)}." : "Does not expire.")
+          + (link.HasPassword ? " Asks for your password too." : string.Empty);
+
+    /// <summary>How long a link works: chosen when it is made or changed.</summary>
+    public IReadOnlyList<string> ExpiryChoices { get; } = ["Never expires", "Expires in a day", "Expires in a week", "Expires in 30 days"];
+
+    [ObservableProperty]
+    public partial int ExpiryChoice { get; set; }
+
+    /// <summary>A password of the user's, asked for besides the link; empty for none.</summary>
+    [ObservableProperty]
+    public partial string LinkPassword { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsConfirmingStopSharing { get; set; }
+
+    /// <summary>Copies a text to the clipboard of the window the page is in; set by the view.</summary>
+    public Func<string, Task>? CopyText { get; set; }
+
+    [ObservableProperty]
+    public partial string? CopiedText { get; set; }
+
+    private DateTime? ExpiresFor(int choice) => choice switch
+    {
+        1 => DateTime.UtcNow.AddDays(1),
+        2 => DateTime.UtcNow.AddDays(7),
+        3 => DateTime.UtcNow.AddDays(30),
+        _ => null,
+    };
+
+    /// <summary>Opens the share box for the selected item, with its link if it has one.</summary>
+    [RelayCommand]
+    private async Task StartShareAsync()
+    {
+        if (!SelectedCanShare || Selected is not { } item)
+        {
+            return;
+        }
+
+        Target = item;
+        Link = null;
+        LinkPassword = string.Empty;
+        ExpiryChoice = 0;
+        CopiedText = null;
+        Mode = "share";
+        IsLoadingLink = true;
+        try
+        {
+            DriveLinkInfo? link = null;
+            if (await TryAsync(async () => link = await Service.CallAsync<DriveLinkInfo>(Methods.GetDriveLink, new RemoteIdRequest(item.Info.Id), ChangeLimit))
+                && Mode == "share" && ReferenceEquals(Target, item))
+            {
+                Link = link;
+            }
+        }
+        finally
+        {
+            IsLoadingLink = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task MakeLinkAsync()
+    {
+        if (Target is not { } item || Link is not null)
+        {
+            return;
+        }
+
+        DriveLinkInfo? made = null;
+        if (await TryAsync(async () => made = await Service.CallAsync<DriveLinkInfo>(Methods.CreateDriveLink, new DriveLinkRequest(item.Info.Id, ExpiresFor(ExpiryChoice), Password()), ChangeLimit))
+            && Mode == "share" && ReferenceEquals(Target, item))
+        {
+            Link = made;
+            LinkPassword = string.Empty;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ChangeLinkAsync()
+    {
+        if (Target is not { } item || Link is null)
+        {
+            return;
+        }
+
+        DriveLinkInfo? changed = null;
+        if (await TryAsync(async () => changed = await Service.CallAsync<DriveLinkInfo>(Methods.UpdateDriveLink, new DriveLinkRequest(item.Info.Id, ExpiresFor(ExpiryChoice), Password()), ChangeLimit))
+            && Mode == "share" && ReferenceEquals(Target, item))
+        {
+            Link = changed;
+            LinkPassword = string.Empty;
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveLinkAsync()
+    {
+        if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.RemoveDriveLink, new RemoteIdRequest(item.Info.Id), ChangeLimit)) && ReferenceEquals(Target, item))
+        {
+            Link = null;
+        }
+    }
+
+    [RelayCommand]
+    private void AskToStopSharing() => IsConfirmingStopSharing = true;
+
+    [RelayCommand]
+    private void KeepSharing() => IsConfirmingStopSharing = false;
+
+    [RelayCommand]
+    private async Task StopSharingAsync()
+    {
+        IsConfirmingStopSharing = false;
+        if (Target is { } item && await TryAsync(() => Service.CallAsync(Methods.StopSharing, new RemoteIdRequest(item.Info.Id), ChangeLimit)) && ReferenceEquals(Target, item))
+        {
+            Link = null;
+        }
+    }
+
+    [RelayCommand]
+    private async Task CopyLinkAsync()
+    {
+        if (Link is { } link && CopyText is { } copy && await TryAsync(() => copy(link.Url)))
+        {
+            CopiedText = "Copied. Whoever has the link can open it: send it only to whom it is for.";
+        }
+    }
+
+    private string? Password() => LinkPassword.Length == 0 ? null : LinkPassword;
 
     /// <summary>Anything but an item with one of the user's own names and something else under it: that one stays where it is.</summary>
     public bool SelectedCanMove => Selection.Count > 0 && Selection.All(item => !item.IsContentNotOurs);
@@ -1386,6 +1543,10 @@ public sealed partial class DriveViewModel : PageViewModel
         EncryptSurvey = null;
         RestoreCandidate = null;
         Versions.Clear();
+        Link = null;
+        LinkPassword = string.Empty;
+        ExpiryChoice = 0;
+        IsConfirmingStopSharing = false;
     }
 
     [RelayCommand]

@@ -51,6 +51,7 @@
         </Button>
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" />
+        <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" />
         <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedIsOwn}" />
         <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" />
         <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}">
@@ -142,6 +143,48 @@
             <Button Classes="accent" Content="Move to trash" Command="{Binding ConfirmTrashCommand}" />
           </StackPanel>
         </Grid>
+      </Border>
+
+      <!-- A public link to the selected item: made, shown to be copied, changed or removed. -->
+      <Border Classes="notice" IsVisible="{Binding IsSharing}">
+        <StackPanel Spacing="8">
+          <TextBlock Text="{Binding ShareHeading}" FontWeight="SemiBold" />
+          <controls:BusyDots IsActive="{Binding IsLoadingLink}" IsVisible="{Binding IsLoadingLink}" HorizontalAlignment="Left" />
+          <StackPanel Spacing="8" IsVisible="{Binding HasNoLink}">
+            <TextBlock Classes="wrap small muted"
+                       Text="A link lets anyone who has it see and download this, read only, without a Proton account. What opens it is the part of the link after #, which Proton never sees. Items in an encrypted folder are not shared this way." />
+            <WrapPanel Orientation="Horizontal">
+              <ComboBox Margin="0,0,8,6" ItemsSource="{Binding ExpiryChoices}" SelectedIndex="{Binding ExpiryChoice}" MinWidth="170" />
+              <TextBox Margin="0,0,8,6" Width="220" PasswordChar="•" Text="{Binding LinkPassword}" Watermark="A password too (optional)" MaxLength="50" />
+              <Button Margin="0,0,8,6" Classes="accent" Content="Make a link" Command="{Binding MakeLinkCommand}" />
+            </WrapPanel>
+          </StackPanel>
+          <StackPanel Spacing="8" IsVisible="{Binding HasLink}">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBox IsReadOnly="True" Text="{Binding LinkText}" />
+              <Button Grid.Column="1" Margin="8,0,0,0" Content="Copy" Command="{Binding CopyLinkCommand}" />
+            </Grid>
+            <TextBlock Classes="small muted" Text="{Binding LinkDetails}" />
+            <TextBlock Classes="wrap small" Text="{Binding CopiedText}" IsVisible="{Binding CopiedText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <WrapPanel Orientation="Horizontal">
+              <ComboBox Margin="0,0,8,6" ItemsSource="{Binding ExpiryChoices}" SelectedIndex="{Binding ExpiryChoice}" MinWidth="170" />
+              <TextBox Margin="0,0,8,6" Width="220" PasswordChar="•" Text="{Binding LinkPassword}" Watermark="Password (empty for none)" MaxLength="50" />
+              <Button Margin="0,0,8,6" Content="Change" Command="{Binding ChangeLinkCommand}" />
+              <Button Margin="0,0,8,6" Content="Remove the link" Command="{Binding RemoveLinkCommand}" />
+              <Button Margin="0,0,8,6" Content="Stop sharing…" Command="{Binding AskToStopSharingCommand}" />
+            </WrapPanel>
+            <Border Classes="attention" IsVisible="{Binding IsConfirmingStopSharing}">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="wrap" VerticalAlignment="Center" Text="Stop sharing it? The link stops working, and anyone it was shared with loses it." />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                  <Button Content="Keep sharing" Command="{Binding KeepSharingCommand}" />
+                  <Button Classes="accent" Content="Stop sharing" Command="{Binding StopSharingCommand}" />
+                </StackPanel>
+              </Grid>
+            </Border>
+          </StackPanel>
+          <Button Content="Close" Command="{Binding CancelModeCommand}" HorizontalAlignment="Right" />
+        </StackPanel>
       </Border>
 
       <!-- The versions the Drive keeps of a file: each can be downloaded, an earlier one made the newest again. -->

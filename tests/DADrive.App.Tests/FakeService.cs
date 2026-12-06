@@ -136,6 +136,9 @@ internal sealed class FakeService : IServiceClient
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
             Methods.ResumeTransfer => 9,
+            Methods.GetDriveLink => Links.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
+            Methods.CreateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = new DriveLinkInfo($"https://drive.proton.me/urls/TOKEN{Links.Count + 1}#abcdefGHIJ12", Now, ((DriveLinkRequest)parameters).ExpiresUtc, ((DriveLinkRequest)parameters).Password is not null),
+            Methods.UpdateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = Links[((DriveLinkRequest)parameters).Id] with { ExpiresUtc = ((DriveLinkRequest)parameters).ExpiresUtc, HasPassword = ((DriveLinkRequest)parameters).Password is not null },
             Methods.PreviewEncryptedFolder => EncryptedPreviews.GetValueOrDefault(((FolderRequest)parameters!).RemoteFolderId) ?? new EncryptedFolderPreview("K7QP", null),
             Methods.SurveyNotEncrypted => Surveys.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("This item is not in an encrypted folder: it is handled like any other."),
             Methods.PreviewFolder => new FolderPreview(null, 214, false, 3),
@@ -166,6 +169,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>The versions the Drive keeps of a file, by the file's ID, the newest first.</summary>
     public Dictionary<string, List<DriveVersionInfo>> Versions { get; } = [];
+
+    /// <summary>The public link of each item that has one, by its ID.</summary>
+    public Dictionary<string, DriveLinkInfo> Links { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Where each Proton Doc or Sheet opens, by item; an item not here is refused as not being one.</summary>
     public Dictionary<string, string> DocumentAddresses { get; } = [];
@@ -257,6 +263,11 @@ internal sealed class FakeService : IServiceClient
             DownloadRequest download => download.Id,
             _ => null,
         };
+
+        if (method is Methods.RemoveDriveLink or Methods.StopSharing && id is not null)
+        {
+            Links.Remove(id);
+        }
 
         return id is not null && Refusals.TryGetValue((method, id), out var refusal)
             ? Task.FromException(new ServiceException(refusal))
