@@ -67,6 +67,7 @@ public sealed class App : Application
         var model = new MainWindowViewModel(service, () => desktop.Shutdown(), SessionDesktop.NotifyAsync);
         _ = model.Settings.KeepDocumentTypesCurrentAsync();
         _ = model.Settings.KeepNemoCurrentAsync();
+        _ = model.Settings.KeepFilesCurrentAsync();
         _ = model.Settings.KeepDolphinCurrentAsync();
         MainWindow? window = null;
 

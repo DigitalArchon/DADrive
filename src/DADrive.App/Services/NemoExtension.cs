@@ -8,13 +8,14 @@ using DADrive.Ipc;
 namespace DADrive.App.Services;
 
 /// <summary>
-/// DA Drive in Nemo, Cinnamon's file manager: a mark on each item of a sync folder, and a "DA Drive" menu. An AppImage
-/// installs nothing by itself, so the extension and the emblems it shows are written into the user's own data folder
-/// when they turn it on in Settings, and taken out again when they turn it off. Nemo runs it with its Python support
-/// (python-nemo; on Mint by default), in the windows it opens after.
+/// DA Drive in Nemo, Cinnamon's file manager, or in Files, GNOME's (<paramref name="files"/>): a mark on each item of a
+/// sync folder, and a "DA Drive" menu. An AppImage installs nothing by itself, so the extension and the emblems it shows
+/// are written into the user's own data folder when they turn it on in Settings, and taken out again when they turn it
+/// off. The file manager runs it with its Python support (python-nemo, on Mint by default; for Files nautilus-python,
+/// which Fedora and Ubuntu do not install by default), in the windows it opens after.
 /// </summary>
 /// <param name="dataHome"><c>$XDG_DATA_HOME</c>, by default <c>~/.local/share</c>.</param>
-public sealed class NemoExtension(string dataHome)
+public sealed class NemoExtension(string dataHome, bool files = false)
 {
     /// <summary>The emblems, by the name each has in the extension (and its file, with ".svg").</summary>
     public static readonly IReadOnlyList<string> Emblems = ["dadrive-synced", "dadrive-syncing", "dadrive-held", "dadrive-not-synced", "dadrive-problem"];
@@ -27,24 +28,50 @@ public sealed class NemoExtension(string dataHome)
         "/usr/lib/nemo/extensions-3.0/libnemo-python.so",
     ];
 
-    public string ExtensionFile => Path.Combine(dataHome, "nemo-python", "extensions", "dadrive-nemo.py");
+    /// <summary>The same for Files (version 43 and later): Debian and Ubuntu, Fedora, Arch.</summary>
+    private static readonly string[] FilesPythonSupport =
+    [
+        "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so",
+        "/usr/lib64/nautilus/extensions-4/libnautilus-python.so",
+        "/usr/lib/nautilus/extensions-4/libnautilus-python.so",
+    ];
+
+    /// <summary>Where Files' own library is, without its Python support: Files is there, and the support can be installed.</summary>
+    private static readonly string[] FilesItself =
+    [
+        "/usr/bin/nautilus",
+    ];
+
+    /// <summary>The package that gives Files its Python support, by distribution, for saying which one to install.</summary>
+    public static string FilesPackageHint => "Install your distribution's Python support for Files (Fedora: nautilus-python; Ubuntu and Debian: python3-nautilus; Arch: python-nautilus), then close Files' windows.";
+
+    public string ExtensionFile => files
+        ? Path.Combine(dataHome, "nautilus-python", "extensions", "dadrive-files.py")
+        : Path.Combine(dataHome, "nemo-python", "extensions", "dadrive-nemo.py");
 
     public string EmblemFolder => Path.Combine(dataHome, "icons", "hicolor", "scalable", "emblems");
 
     /// <summary>Whether Nemo can run the extension here: its Python support is installed.</summary>
     public static bool IsAvailable(Func<string, bool>? exists = null) => PythonSupport.Any(exists ?? File.Exists);
 
+    /// <summary>Whether Files can run the extension here: its Python support is installed.</summary>
+    public static bool FilesCanRun(Func<string, bool>? exists = null) => FilesPythonSupport.Any(exists ?? File.Exists);
+
+    /// <summary>Whether Files is installed (whether or not it can run the extension yet).</summary>
+    public static bool FilesIsThere(Func<string, bool>? exists = null) => FilesItself.Any(exists ?? File.Exists);
+
     public bool IsOn => File.Exists(ExtensionFile);
 
     /// <summary>
-    /// The extension as it is written: with the program its menu runs, the name of DA Drive's folders, and the app's icon
-    /// file (<see cref="AppIcon"/>) for its menu.
+    /// The extension as it is written: with the program its menu runs, the name of DA Drive's folders, the app's icon
+    /// file (<see cref="AppIcon"/>) for its menu, and the file manager it is for.
     /// </summary>
-    public static string Text(string program, string folderName, string icon) =>
+    public static string Text(string program, string folderName, string icon, bool files = false) =>
         Resource("dadrive-nemo.py")
             .Replace("\"@DADRIVE_APP@\"", PythonString(program), StringComparison.Ordinal)
             .Replace("\"@DADRIVE_FOLDER_NAME@\"", PythonString(folderName), StringComparison.Ordinal)
-            .Replace("\"@DADRIVE_ICON@\"", PythonString(icon), StringComparison.Ordinal);
+            .Replace("\"@DADRIVE_ICON@\"", PythonString(icon), StringComparison.Ordinal)
+            .Replace("\"@DADRIVE_HOST@\"", PythonString(files ? "nautilus" : "nemo"), StringComparison.Ordinal);
 
     /// <summary>
     /// A text as a Python string literal reads it back. Not as JSON writes it: JSON gives a character beyond the Basic
@@ -79,7 +106,7 @@ public sealed class NemoExtension(string dataHome)
     {
         try
         {
-            return File.Exists(ExtensionFile) && File.ReadAllText(ExtensionFile) == Text(program, AppFolders.Name, AppIcon.File(dataHome)) && AppIcon.IsThere(dataHome);
+            return File.Exists(ExtensionFile) && File.ReadAllText(ExtensionFile) == Text(program, AppFolders.Name, AppIcon.File(dataHome), files) && AppIcon.IsThere(dataHome);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -105,14 +132,19 @@ public sealed class NemoExtension(string dataHome)
             }
 
             AppIcon.Write(dataHome);
-            Write(ExtensionFile, Text(program, AppFolders.Name, AppIcon.File(dataHome)));
+            Write(ExtensionFile, Text(program, AppFolders.Name, AppIcon.File(dataHome), files));
         }
         else
         {
             Remove(ExtensionFile);
-            foreach (var emblem in Emblems)
+
+            // The emblems are the other file manager's too, while its extension is on.
+            if (!new NemoExtension(dataHome, !files).IsOn)
             {
-                Remove(Path.Combine(EmblemFolder, emblem + ".svg"));
+                foreach (var emblem in Emblems)
+                {
+                    Remove(Path.Combine(EmblemFolder, emblem + ".svg"));
+                }
             }
         }
     }

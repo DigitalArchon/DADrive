@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Text.Json.Nodes;
+using DADrive.Ipc;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DADrive.App.Tests;
+
+/// <summary>"dadrive status", "pause" and "resume": how syncing stands, and pausing or resuming it, from a terminal.</summary>
+public sealed class ControlCommandTests : IAsyncDisposable
+{
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "dad-control-" + Guid.NewGuid().ToString("N")[..10]);
+    private readonly StringWriter _output = new();
+    private readonly StringWriter _error = new();
+    private readonly List<(string Method, JsonNode? Parameters)> _asked = [];
+    private IpcServer? _server;
+
+    private string SocketPath => Path.Combine(_folder, "daemon.sock");
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_server is not null)
+        {
+            await _server.DisposeAsync();
+        }
+
+        if (Directory.Exists(_folder))
+        {
+            Directory.Delete(_folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Status_says_how_the_whole_and_each_folder_stand()
+    {
+        Serve(FakeService.Busy());
+
+        Assert.Equal(0, await RunAsync("status"));
+        var said = _output.ToString();
+        Assert.StartsWith("Syncing.", said, StringComparison.Ordinal);
+        Assert.Contains("/home/jamie/Documents: syncing, 2,340 left", said, StringComparison.Ordinal);
+        Assert.Contains("/home/jamie/Pictures/Camera: up to date", said, StringComparison.Ordinal);
+        Assert.Equal([Methods.GetState], _asked.Select(a => a.Method));
+    }
+
+    [Fact]
+    public async Task Pause_and_resume_take_every_folder_or_the_one_a_path_is_in()
+    {
+        Serve(FakeService.Busy());
+
+        Assert.Equal(0, await RunAsync("pause", "/home/jamie/Pictures/Camera/2026/a.jpg"));
+        Assert.Equal((Methods.SetFolderPaused, 2, true), Paused(_asked[^1]));
+        Assert.Contains("Paused: /home/jamie/Pictures/Camera.", _output.ToString(), StringComparison.Ordinal);
+
+        _asked.Clear();
+        Assert.Equal(0, await RunAsync("pause"));
+        Assert.Equal([1, 2], _asked.Where(a => a.Method == Methods.SetFolderPaused).Select(a => Paused(a).Id));
+
+        // A folder whose name begins as another's is not that one.
+        Assert.Equal(3, await RunAsync("resume", "/home/jamie/Documents-old/x.txt"));
+        Assert.Contains("not in one of your sync folders", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_the_service_it_says_so_at_once()
+    {
+        Directory.CreateDirectory(_folder);
+        Assert.Equal(1, await RunAsync("status"));
+        Assert.Contains("not running", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("status now")]
+    [InlineData("pause /a /b")]
+    public async Task A_wrong_command_says_how_it_is_used(string given)
+    {
+        Assert.Equal(2, await RunAsync(given.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
+        Assert.Contains("Usage: dadrive status", _error.ToString(), StringComparison.Ordinal);
+    }
+
+    private static (string Method, int Id, bool Paused) Paused((string Method, JsonNode? Parameters) asked) =>
+        (asked.Method, asked.Parameters!["folderId"]!.GetValue<int>(), asked.Parameters["paused"]!.GetValue<bool>());
+
+    private void Serve(ServiceState state)
+    {
+        Directory.CreateDirectory(_folder);
+        _server = new IpcServer(SocketPath, (method, parameters, _) =>
+        {
+            _asked.Add((method, parameters?.DeepClone()));
+
+            return Task.FromResult(method == Methods.GetState ? Protocol.ToNode(state) : null);
+        }, NullLogger.Instance);
+        _server.Start();
+    }
+
+    private Task<int> RunAsync(params string[] arguments) => ControlCommand.RunAsync(arguments, SocketPath, _output, _error);
+}

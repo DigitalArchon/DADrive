@@ -26,6 +26,12 @@ if (args is [StateCommand.Name, ..])
     return StateCommand.Run(args[1..]);
 }
 
+// "dadrive status", "dadrive pause [<path>]", "dadrive resume [<path>]": how syncing stands, and pausing or resuming it, without the window.
+if (ControlCommand.Handles(args))
+{
+    return ControlCommand.Run(args);
+}
+
 // "dadrive show <path>": the window, on the Drive page at an item of a sync folder (a file manager's "Show in DA Drive").
 if (args is [ShowCommand.Name, ..])
 {

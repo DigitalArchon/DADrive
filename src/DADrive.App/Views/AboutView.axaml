@@ -12,6 +12,7 @@
           <TextBlock Classes="h2" Text="DA Drive" />
           <TextBlock Classes="muted" Text="{Binding Version, StringFormat='Version {0}'}" />
           <TextBlock Classes="small muted" Text="{Binding SourceDigest}" />
+          <TextBlock Classes="small muted" Text="{Binding ServiceVersionText}" />
         </StackPanel>
       </Grid>
       <TextBlock Classes="wrap" Text="An unofficial Linux app for Proton Drive." />
@@ -28,6 +29,19 @@
                      Text="The sync engine is the one in Proton's own Windows app, published by Proton under the GPL version 3, on top of Proton's Drive SDK (MIT licence). DA Drive adds the Linux parts: the file layer, change watching, the safety checks, keyring storage and this app." />
           <TextBlock Classes="wrap"
                      Text="DA Drive talks to no one but Proton: no analytics, no crash reports, no update checks." />
+        </StackPanel>
+      </Border>
+      <Border Classes="card">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="h2" Text="When something goes wrong" />
+          <TextBlock Classes="wrap"
+                     Text="The logs are in the folder below; they name no files and not your account (the detailed log, when you turn it on in Settings, does). The details below are what a report needs: versions, your system and desktop, and how syncing stands, in numbers only." />
+          <TextBlock Classes="small muted" Text="{Binding LogFolder}" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Content="Open the log folder" Command="{Binding OpenLogFolderCommand}" />
+            <Button Content="Copy details for a report" Command="{Binding CopyDetailsCommand}" />
+          </StackPanel>
+          <TextBlock Classes="wrap small muted" Text="{Binding CopiedNote}" IsVisible="{Binding CopiedNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         </StackPanel>
       </Border>
       <Border Classes="card">

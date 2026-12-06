@@ -210,7 +210,7 @@ public sealed record HeldItemRow(string Title, string Problem, string Detail, st
     }
 }
 
-public sealed class AboutViewModel(IServiceClient service, Action<string> report) : PageViewModel(service, report)
+public sealed partial class AboutViewModel(IServiceClient service, Action<string> report) : PageViewModel(service, report)
 {
     public override string Title => "About";
 
@@ -227,4 +227,96 @@ public sealed class AboutViewModel(IServiceClient service, Action<string> report
         .FirstOrDefault(a => a.Key == "SourceDigest" && !string.IsNullOrEmpty(a.Value))?.Value is { } digest
         ? $"Proton's sources, as patched: {digest}"
         : "Proton's sources, as patched: not recorded (a development build)";
+
+    /// <summary>The sync service's version, as it says it: the same as the app's when both are of one build.</summary>
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
+    public partial string ServiceVersionText { get; set; } = "Sync service: not running";
+
+    /// <summary>Where the logs are (the service's own, and the detailed one when it is on).</summary>
+    public string LogFolder { get; } = Path.Combine(
+        Environment.GetEnvironmentVariable("XDG_STATE_HOME") is { Length: > 0 } state && Path.IsPathRooted(state)
+            ? state
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state"),
+        AppFolders.Name);
+
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
+    public partial string CopiedNote { get; set; } = string.Empty;
+
+    /// <summary>Puts text on the clipboard of the window the page is in; set by the view.</summary>
+    public Func<string, Task>? CopyText { get; set; }
+
+    private ServiceState? _state;
+
+    public override void Update(ServiceState state)
+    {
+        _state = state;
+        ServiceVersionText = state.ServiceVersion is { Length: > 0 } version
+            ? $"Sync service: version {version.Split('+')[0]}{(SameBuild(version) ? string.Empty : " (not the same build as this window: restart DA Drive)")}"
+            : "Sync service: version not known";
+    }
+
+    [CommunityToolkit.Mvvm.Input.RelayCommand]
+    private void OpenLogFolder() => Services.Desktop.Open(LogFolder);
+
+    [CommunityToolkit.Mvvm.Input.RelayCommand]
+    private async Task CopyDetailsAsync()
+    {
+        if (CopyText is not { } copy)
+        {
+            return;
+        }
+
+        await TryAsync(() => copy(Details(_state)));
+        CopiedNote = "Copied. It names no files, no folders and not your account: look it over before you send it.";
+    }
+
+    private static bool SameBuild(string serviceVersion) =>
+        typeof(AboutViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion is not { } mine || mine == serviceVersion;
+
+    /// <summary>
+    /// What a report about a problem needs to know of this computer and of DA Drive: versions, the system, the desktop, and
+    /// how syncing stands in numbers. No file or folder names, no paths, no account.
+    /// </summary>
+    internal string Details(ServiceState? state)
+    {
+        var lines = new List<string>
+        {
+            $"DA Drive {Version} ({SourceDigest})",
+            ServiceVersionText,
+            $"System: {OsName()}, Linux {Environment.OSVersion.Version}",
+            $"Desktop: {Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP") ?? "not known"}, {Environment.GetEnvironmentVariable("XDG_SESSION_TYPE") ?? "session type not known"}",
+        };
+
+        if (state is not null)
+        {
+            lines.Add($"Status: {state.Status}; {(state.Account.SignedIn ? "signed in" : "not signed in")}");
+            lines.Add($"Sync folders: {state.Folders.Count}" + (state.Folders.Count == 0 ? string.Empty
+                : " (" + string.Join(", ", state.Folders.GroupBy(f => f.Status).OrderBy(g => g.Key).Select(g => $"{g.Count()} {g.Key}"))
+                    + (state.Folders.Count(f => f.Encrypted) is var encrypted and > 0 ? $"; {encrypted} encrypted" : string.Empty) + ")"));
+            lines.Add($"Change records: {(state.Records?.On == true ? "on" : "off")}; Drive history: {(state.Settings.JournalEnabled ? "on" : "off")}; detailed log: {(state.Settings.DetailedLog ? "on" : "off")}");
+            lines.Add($"Held: {state.HeldDriveItemCount} items, {state.DamagedFileCount} damaged files, {state.HeldFolderRemovalCount} folder removals");
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static string OsName()
+    {
+        try
+        {
+            foreach (var line in File.ReadLines("/etc/os-release"))
+            {
+                if (line.StartsWith("PRETTY_NAME=", StringComparison.Ordinal))
+                {
+                    return line["PRETTY_NAME=".Length..].Trim('"');
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Said as not known.
+        }
+
+        return "not known";
+    }
 }

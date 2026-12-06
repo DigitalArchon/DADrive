@@ -252,6 +252,95 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         return NemoSettled;
     }
 
+    private bool _settingFiles;
+
+    /// <summary>What writes the extension for Files (GNOME); a test gives one that writes somewhere of its own.</summary>
+    internal NemoExtension Files
+    {
+        get;
+        set
+        {
+            field = value;
+            _settingFiles = true;
+            FilesMarks = value.IsOn;
+            _settingFiles = false;
+        }
+    } = new(DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable), files: true);
+
+    /// <summary>Whether Files is installed here: the switch shows only then.</summary>
+    [ObservableProperty]
+    public partial bool FilesAvailable { get; set; }
+
+    /// <summary>Whether Files can run the extension (its Python support is installed); if not, the switch says which package to install.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FilesNeedsPackage))]
+    public partial bool FilesCanRun { get; set; }
+
+    /// <summary>Files is here, without its Python support: said, with the package to install.</summary>
+    public bool FilesNeedsPackage => FilesAvailable && !FilesCanRun;
+
+    public string FilesPackageHint => NemoExtension.FilesPackageHint;
+
+    /// <summary>Marks and a DA Drive menu in Files. The app's own setting, applied at once: files in the user's data folder.</summary>
+    [ObservableProperty]
+    public partial bool FilesMarks { get; set; }
+
+    partial void OnFilesMarksChanged(bool value)
+    {
+        if (_settingFiles)
+        {
+            return;
+        }
+
+        var extension = Files;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        var asked = ++_filesAsked;
+
+        // In Nemo's queue: the two write the same emblems.
+        var setting = NemoSettled.ContinueWith(_ => extension.Set(program, value), TaskScheduler.Default);
+        SayIfNotDone(setting, "the marks and menu in Files");
+        NemoSettled = setting.ContinueWith(
+            done => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (asked != _filesAsked || !done.IsFaulted)
+                {
+                    return;
+                }
+
+                _settingFiles = true;
+                FilesMarks = extension.IsOn;
+                _settingFiles = false;
+                Report("That could not be changed: DA Drive could not write to your data folder (" + extension.ExtensionFile + ").");
+            }),
+            TaskScheduler.Default);
+    }
+
+    private int _filesAsked;
+
+    /// <summary>At start, as <see cref="KeepNemoCurrentAsync"/> does for Nemo, for the extension of Files.</summary>
+    public Task KeepFilesCurrentAsync()
+    {
+        var target = Files;
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        NemoSettled = NemoSettled.ContinueWith(
+            _ =>
+            {
+                try
+                {
+                    if (program is not null && target.IsOn && !target.PointsAt(program))
+                    {
+                        target.Set(program, on: true);
+                    }
+                }
+                catch (IOException)
+                {
+                }
+            },
+            TaskScheduler.Default);
+
+        return NemoSettled;
+    }
+
     private bool _settingDolphin;
 
     /// <summary>What writes Dolphin's menu and marks; a test gives one that writes somewhere of its own.</summary>
@@ -395,7 +484,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     internal Func<DesktopSettingsFound>? ReadDesktopSettings { get; set; }
 
     /// <summary>What was found of the switches of this computer.</summary>
-    internal sealed record DesktopSettingsFound(bool StartAtLogin, bool OpensDocuments, bool NemoAvailable, bool NemoOn, bool DolphinAvailable, bool DolphinOn);
+    internal sealed record DesktopSettingsFound(bool StartAtLogin, bool OpensDocuments, bool NemoAvailable, bool NemoOn, bool DolphinAvailable, bool DolphinOn, bool FilesThere = false, bool FilesCanRun = false, bool FilesOn = false);
 
     private Task? _desktopLoad;
 
@@ -420,9 +509,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             var types = DocumentTypes;
             var nemo = Nemo;
             var dolphin = Dolphin;
+            var files = Files;
             var entry = AutostartEntry;
             var read = ReadDesktopSettings ?? (() => new DesktopSettingsFound(
-                Autostart.IsOn(entry), types.IsOn, NemoExtension.IsAvailable(), nemo.IsOn, DolphinExtension.IsAvailable(), dolphin.IsOn));
+                Autostart.IsOn(entry), types.IsOn, NemoExtension.IsAvailable(), nemo.IsOn, DolphinExtension.IsAvailable(), dolphin.IsOn,
+                NemoExtension.FilesIsThere(), NemoExtension.FilesCanRun(), files.IsOn));
 
             DesktopSettingsFound found;
             try
@@ -457,6 +548,15 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
                     _settingNemo = true;
                     NemoMarks = found.NemoOn;
                     _settingNemo = false;
+                }
+
+                if (ReferenceEquals(Files, files))
+                {
+                    FilesAvailable = found.FilesThere;
+                    FilesCanRun = found.FilesCanRun;
+                    _settingFiles = true;
+                    FilesMarks = found.FilesOn;
+                    _settingFiles = false;
                 }
 
                 if (ReferenceEquals(Dolphin, dolphin))

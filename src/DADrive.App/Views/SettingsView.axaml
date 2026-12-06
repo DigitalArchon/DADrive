@@ -51,6 +51,17 @@
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding NemoMarks}" IsEnabled="{Binding DesktopSettingsKnown}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
             </Grid>
 
+            <Border Classes="divider" IsVisible="{Binding FilesAvailable}" />
+            <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding FilesAvailable}">
+              <StackPanel Spacing="3">
+                <TextBlock Classes="h3" Text="Marks and a DA Drive menu in Files" />
+                <TextBlock Classes="desc"
+                           Text="Marks each file and folder in your sync folders in Files, GNOME's file manager, as in Nemo, and adds a DA Drive part to its right-click menu: to show an item in DA Drive, or to say why it is marked so (in a notification). Files windows opened after you turn it on have it; close Files' windows first. It adds an extension and five small icons to your own data folder; turning it off removes them." />
+                <TextBlock Classes="small wrap" Text="{Binding FilesPackageHint}" IsVisible="{Binding FilesNeedsPackage}" Margin="0,4,0,0" />
+              </StackPanel>
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding FilesMarks}" IsEnabled="{Binding DesktopSettingsKnown}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+            </Grid>
+
             <Border Classes="divider" IsVisible="{Binding DolphinAvailable}" />
             <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding DolphinAvailable}">
               <StackPanel Spacing="3">

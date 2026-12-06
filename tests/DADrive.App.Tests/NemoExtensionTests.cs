@@ -88,6 +88,42 @@ public sealed class NemoExtensionTests : IDisposable
     }
 
     [Fact]
+    public async Task For_Files_it_is_written_where_Files_looks_and_for_Files_and_the_emblems_stay_while_Nemo_s_is_on()
+    {
+        var files = new NemoExtension(_dataHome, files: true);
+        var nemo = new NemoExtension(_dataHome);
+        const string program = "/home/jamie/Apps/DADrive.AppImage";
+        files.Set(program, on: true);
+        nemo.Set(program, on: true);
+        Assert.Equal(Path.Combine(_dataHome, "nautilus-python", "extensions", "dadrive-files.py"), files.ExtensionFile);
+        Assert.True(files.PointsAt(program));
+        Assert.False(nemo.PointsAt(program) && files.ExtensionFile == nemo.ExtensionFile);
+
+        if (Python() is { } python)
+        {
+            var (code, output) = await RunAsync(python, ["-I", "-c", "import importlib.util,sys; s=importlib.util.spec_from_file_location('x', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.HOST)", files.ExtensionFile]);
+            Assert.True(code == 0, output);
+            Assert.Equal("nautilus", output.Trim());
+        }
+
+        // Off for Files: the emblems stay for Nemo, and go with Nemo's.
+        files.Set(program, on: false);
+        Assert.False(files.IsOn);
+        Assert.Equal(NemoExtension.Emblems.Count, Directory.EnumerateFiles(nemo.EmblemFolder).Count());
+        nemo.Set(program, on: false);
+        Assert.Empty(Directory.EnumerateFiles(nemo.EmblemFolder));
+    }
+
+    [Fact]
+    public void Files_is_offered_where_it_is_installed_and_runs_the_extension_where_its_Python_support_is()
+    {
+        Assert.True(NemoExtension.FilesIsThere(path => path == "/usr/bin/nautilus"));
+        Assert.True(NemoExtension.FilesCanRun(path => path == "/usr/lib64/nautilus/extensions-4/libnautilus-python.so"));
+        Assert.True(NemoExtension.FilesCanRun(path => path == "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/libnautilus-python.so"));
+        Assert.False(NemoExtension.FilesCanRun(_ => false));
+    }
+
+    [Fact]
     public void It_is_offered_only_where_Nemo_can_run_it()
     {
         Assert.True(NemoExtension.IsAvailable(path => path == "/usr/lib/x86_64-linux-gnu/nemo/extensions-3.0/libnemo-python.so"));

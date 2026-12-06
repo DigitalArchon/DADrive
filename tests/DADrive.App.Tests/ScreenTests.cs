@@ -1056,6 +1056,32 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task The_About_page_says_the_service_s_version_and_copies_details_that_name_no_files_and_no_account() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        service.Set(FakeService.Busy() with { ServiceVersion = "0.1.0+other" });
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.About;
+        Assert.Contains("not the same build", model.About.ServiceVersionText, StringComparison.Ordinal);
+
+        string? copied = null;
+        model.About.CopyText = text =>
+        {
+            copied = text;
+
+            return Task.CompletedTask;
+        };
+        await model.About.CopyDetailsCommand.ExecuteAsync(null);
+        Assert.NotNull(copied);
+        Assert.Contains("Sync folders: ", copied, StringComparison.Ordinal);
+        Assert.DoesNotContain("jamie", copied, StringComparison.Ordinal);
+        Assert.DoesNotContain("/home", copied, StringComparison.Ordinal);
+        Assert.StartsWith("Copied.", model.About.CopiedNote, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "14b-about-details");
+    });
+
+    [Fact]
     public Task A_folder_is_put_back_as_it_was_from_its_card_after_a_look_at_what_it_would_do() => Headless.RunAsync(async () =>
     {
         var service = new FakeService();

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# DA Drive for Nemo: a mark on each item of a sync folder (synced, syncing, waiting for your answer, not synced, a
-# problem), and a "DA Drive" menu.
+# DA Drive for Nemo and for Files (GNOME's file manager, Nautilus): a mark on each item of a sync folder (synced,
+# syncing, waiting for your answer, not synced, a problem), and a "DA Drive" menu.
 #
-# Written into ~/.local/share/nemo-python/extensions/ by DA Drive (Settings, Desktop), which also takes it out again.
+# Written into ~/.local/share/nemo-python/extensions/ (or nautilus-python/extensions/) by DA Drive (Settings, Desktop),
+# which also takes it out again; which of the two it is for is filled in then (HOST), so that it never loads the other
+# file manager's library into this one, where both are installed.
 # It asks DA Drive's sync service over the service's own socket, in a folder only this user can enter, and never makes
 # Nemo wait for it: Nemo is answered at once from what is remembered (or with no mark), and the service is asked in
 # turns of Nemo's own main loop, over a socket that is never waited on. What the service sends is read when it is
@@ -31,6 +33,7 @@ from collections import OrderedDict, deque
 APP = "@DADRIVE_APP@"
 FOLDER_NAME = "@DADRIVE_FOLDER_NAME@"
 ICON = "@DADRIVE_ICON@"
+HOST = "@DADRIVE_HOST@"
 
 ANSWER_LIMIT = 2.0
 FOLDERS_REMEMBERED = 256
@@ -497,18 +500,29 @@ class Marks:
             self._on_folder_ready(folder, names)
 
 
+Nemo = None
+Nautilus = None
 try:
     import gi
 
-    gi.require_version("Nemo", "3.0")
-    gi.require_version("Gtk", "3.0")
-    from gi.repository import GLib, GObject, Gtk, Nemo
+    if HOST == "nautilus":
+        # Files 43 and later (its extension interface 4.0; 4.1 from Files 47).
+        try:
+            gi.require_version("Nautilus", "4.1")
+        except ValueError:
+            gi.require_version("Nautilus", "4.0")
+        from gi.repository import GLib, GObject, Nautilus
+    else:
+        gi.require_version("Nemo", "3.0")
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import GLib, GObject, Gtk, Nemo
 except (ImportError, ValueError):
-    # Not inside Nemo (the tests): the parts above are all there is.
+    # Not inside the file manager (the tests): the parts above are all there is.
     Nemo = None
+    Nautilus = None
 
 
-if Nemo is not None:
+if Nemo is not None or Nautilus is not None:
     from urllib.parse import quote
 
     try:
@@ -552,6 +566,7 @@ if Nemo is not None:
             if source is not None and not source.is_destroyed():
                 source.destroy()
 
+if Nemo is not None:
     class DADriveExtension(GObject.GObject, Nemo.InfoProvider, Nemo.MenuProvider):
         def __init__(self):
             super().__init__()
@@ -619,6 +634,75 @@ if Nemo is not None:
             dialog.format_secondary_text(text)
             dialog.run()
             dialog.destroy()
+
+        @staticmethod
+        def _path(file):
+            if file.get_uri_scheme() != "file":
+                return None
+            location = file.get_location()
+            return None if location is None else location.get_path()
+
+
+if Nautilus is not None:
+    class DADriveFilesExtension(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuProvider):
+        """The same as Nemo's, through Files' own interface: its menu provider is not handed the window, and "Why is it
+        marked so?" is said in a desktop notification (by DA Drive's command), as a dialog of GTK 4 cannot be shown
+        and waited for from here."""
+
+        def __init__(self):
+            super().__init__()
+            self._marks = Marks(GLibLoop(), on_folder_ready=self._look_again)
+
+        def update_file_info(self, file):
+            path = self._path(file)
+            if path is None:
+                return Nautilus.OperationResult.COMPLETE
+            folder, name = os.path.split(path)
+            if self._marks.concerns(folder):
+                state = self._marks.state(folder, name)
+                if state is not None:
+                    file.add_emblem(EMBLEMS[state[0]])
+            return Nautilus.OperationResult.COMPLETE
+
+        @staticmethod
+        def _look_again(folder, names):
+            parent = Nautilus.FileInfo.lookup_for_uri("file://" + quote(folder))
+            if parent is not None:
+                parent.invalidate_extension_info()
+            for name in names[:10000]:
+                item = Nautilus.FileInfo.lookup_for_uri("file://" + quote(os.path.join(folder, name)))
+                if item is not None:
+                    item.invalidate_extension_info()
+
+        def get_file_items(self, *arguments):
+            # Files 43 and later hand over the files only; earlier, the window first.
+            files = arguments[-1]
+            paths = [self._path(f) for f in files]
+            if not paths or any(p is None or self._marks.root_of(p) is None for p in paths):
+                return []
+            menu = Nautilus.Menu()
+            top = Nautilus.MenuItem(name="DADrive::Menu", label="DA Drive", tip="")
+            top.set_submenu(menu)
+            if len(paths) == 1:
+                show = Nautilus.MenuItem(name="DADrive::Show", label="Show in DA Drive", tip="Opens DA Drive at this item")
+                show.connect("activate", lambda _item: self._run(["show", paths[0]]))
+                menu.append_item(show)
+                folder, name = os.path.split(paths[0])
+                state = self._marks.state(folder, name)
+                if state is not None and state[1]:
+                    why = Nautilus.MenuItem(name="DADrive::Why", label="Why is it marked so?", tip="")
+                    why.connect("activate", lambda _item: self._run(["state", "--notify", paths[0]]))
+                    menu.append_item(why)
+            return [top]
+
+        @staticmethod
+        def _run(arguments):
+            try:
+                child = subprocess.Popen([APP, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                GLib.child_watch_add(GLib.PRIORITY_DEFAULT, child.pid, lambda _pid, _status: None)
+            except OSError:
+                # Nothing here can show a dialog; DA Drive's Settings says when the program has moved.
+                pass
 
         @staticmethod
         def _path(file):

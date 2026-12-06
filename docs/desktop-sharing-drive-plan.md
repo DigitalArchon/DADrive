@@ -2,7 +2,8 @@
 
 Written 2026-12-04. Status: **agreed** (the owner answered its decisions the same day; they
 are under "Decisions" below, and worked into the parts). Parts 1 and 2 are built (part 2 for
-Nemo and Dolphin: the marks, the menu and "Show in DA Drive"); parts 3 and 4 are not. It
+Nemo, Dolphin and, from 2026-12-06, Files: the marks, the menu and "Show in DA Drive"; and
+the command line and the About page's details); parts 3 and 4 are not. It
 follows the owner's decision that these four are the main things DA Drive still needs, and
 that the other Linux client's code may be read and its good parts replicated.
 
@@ -179,6 +180,8 @@ file types; the command line and "Settings, Desktop" below are to grow from thos
 2. **A command line**, the AppImage with arguments: `status`, `pause`, `resume`,
    `state <path>`, `open <path>`, later `share <path>`. Each gives up after a few seconds if
    the service does not answer.
+   *Built (2026-12-06):* `status`, `pause [<path>]`, `resume [<path>]` beside `state`, `open`,
+   `show` and `decrypt`.
 3. **Settings → Desktop:** a switch each for the menu entry, the file types and the extension
    of each file manager found. It shows what is written where, rewrites the entries when the
    AppImage has moved, and removes them again.
@@ -219,9 +222,18 @@ file types; the command line and "Settings, Desktop" below are to grow from thos
 6. **Files (GNOME), later**, sharing the Python core with Nemo. It needs the distribution's
    `nautilus-python` package, which neither Fedora nor Ubuntu installs by default. DA Drive
    says so and names the package.
+   *Built (2026-12-06):* the same extension file, told when it is written which file manager it
+   is for (it never loads the other's library). Files 43 and later (its interface 4.0; Files 50
+   has 4.1); "Why is it marked so?" is said in a notification, as Dolphin's is. Seen on Fedora 44
+   (Files 50) with `nautilus-python` installed: the marks, the menu, and "Show in DA Drive"
+   bringing up the Drive page at the item. The switch shows wherever Files is installed and
+   names the package until its Python support is there.
 7. Other file managers can follow the same way.
 8. Small things from the comparison: an About page with the app's and the service's versions,
    the log folder and "copy diagnostics"; a change log for users.
+   *Built (2026-12-06):* the service's version (and whether it is the window's build), the log
+   folder, and "Copy details for a report" (versions, system, desktop, how syncing stands in
+   numbers; no names, no paths, no account). The change log is not written.
 
 Checks: the extension's core is tested against a stand-in socket (answers late, never, wrong;
 the folder not the user's); the service's three requests have tests; each file manager is

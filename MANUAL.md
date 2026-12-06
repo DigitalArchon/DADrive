@@ -543,13 +543,36 @@ when you log in, so **the marks show from your next login**. The switch writes:
 Turning it off removes them all; the session keeps the plugin folder on its path until you
 log out.
 
+In **Files** (GNOME's file manager, on Fedora and Ubuntu for instance), Settings, **Marks and a
+DA Drive menu in Files**, does what the switch for Nemo does, with the same extension: the same
+marks, and **DA Drive** in the right-click menu, with **Show in DA Drive** and **Why is it marked
+so?** (said in a notification). Files needs its Python support for it, which Fedora and Ubuntu
+do not install by default: `nautilus-python` on Fedora, `python3-nautilus` on Ubuntu and Debian,
+`python-nautilus` on Arch. The switch shows wherever Files is installed, and names the package
+until it is there. It writes `~/.local/share/nautilus-python/extensions/dadrive-files.py` and
+the five icons; close Files' windows after turning it on. Files 43 and later.
+
 The same answer is there on the command line: `dadrive state <path>` prints what DA Drive
 knows of a file or folder, and why (with `--notify`, in a notification too). It asks the
 running DA Drive and gives up after a few seconds.
 
+### The command line
+
+The AppImage (or `dadrive`, if you have put it on your path under that name) takes these:
+
+- `dadrive status`: how syncing stands, and each sync folder, one per line.
+- `dadrive pause [<path>]` and `dadrive resume [<path>]`: every sync folder, or the one the
+  path is in.
+- `dadrive state [--notify] <path>`: what DA Drive knows of an item (above).
+- `dadrive show <path>`: the window, on the Drive page at an item of a sync folder.
+- `dadrive open <file>`: a Proton Doc or Sheet (see [Proton Docs and Sheets](#proton-docs-and-sheets)).
+- `dadrive decrypt`: a downloaded encrypted folder (see [encrypted folders](#encrypted-folders)).
+
+Each asks the running DA Drive and gives up after a few seconds if it does not answer.
+
 ### Settings
 
-- **Marks and a DA Drive menu in Nemo**, and **in Dolphin**: see
+- **Marks and a DA Drive menu in Nemo**, **in Dolphin** and **in Files**: see
   [marks in your file manager](#marks-in-your-file-manager).
 - **Many removals at once**: how many files may be removed or replaced in one sync folder, and
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
@@ -1320,7 +1343,7 @@ account shows none, and neither did either of the accounts DA Drive was tested o
 Drive accepted folders signed the way Proton's older apps signed them.
 
 Other things not built yet: thumbnails, sharing, marks and menus in file managers other than
-Nemo and Dolphin, a drive with files on demand (these three are planned in
+Nemo, Dolphin and Files, a drive with files on demand (these three are planned in
 [docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
 check and the settings for the corruption check.
 
@@ -1469,6 +1492,11 @@ Proton. For tracking down a problem, Settings has a **detailed log**. It
 has everything, names and addresses included, goes to a file of its own
 (`daemon-detailed.log`), and is deleted when you turn it off. Look at it before you pass it on
 to anyone.
+
+The About page shows the sync service's version (it says so if it is not the same build as the
+window), opens the log folder, and **Copy details for a report** puts on the clipboard what a
+report about a problem needs: the versions, your system and desktop, and how syncing stands,
+in numbers. It names no files, no folders and not your account.
 
 ## How it is built
 
