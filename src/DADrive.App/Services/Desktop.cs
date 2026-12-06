@@ -67,6 +67,20 @@ public static class Desktop
         }
     }
 
+    /// <summary>A path with the user's home folder at its start written as "~", as a terminal shows it.</summary>
+    public static string Home(string path, string? home = null)
+    {
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(home) || home == "/")
+        {
+            return path;
+        }
+
+        home = home.TrimEnd('/');
+
+        return path == home ? "~" : path.StartsWith(home + "/", StringComparison.Ordinal) ? "~" + path[home.Length..] : path;
+    }
+
     public static string Bytes(long? bytes)
     {
         if (bytes is not { } value)

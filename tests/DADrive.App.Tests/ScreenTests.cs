@@ -367,6 +367,35 @@ public sealed class ScreenTests
     }
 
     /// <summary>
+    /// The owner, 2026-12-06: "Uploaded" beside a file's name was not useful: it said neither where from nor where to, nor
+    /// whether it was a new file or a new version of one there already. Each line now says both.
+    /// </summary>
+    [Fact]
+    public void A_line_says_whether_a_file_is_new_or_a_new_version_and_where_it_came_from_and_went()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var folder = new FolderInfo(3, Path.Combine(home, "Documents", "Work"), "remote-3", "Work", false, FolderStatus.UpToDate, null);
+        ActivityItemViewModel Line(TransferDirection direction, bool newVersion, string inside = "2019", ActivityStatus status = ActivityStatus.Done) =>
+            new(new ActivityInfo(3, "report.pdf", inside, direction, status, 1, 52_980_000, null, DateTime.UtcNow, NewVersion: newVersion), folder);
+
+        var up = Line(TransferDirection.Upload, newVersion: true);
+        Assert.StartsWith("Uploaded a new version · ", up.What, StringComparison.Ordinal);
+        Assert.Equal("~/Documents/Work/2019 → Drive: Work/2019", up.Route);
+
+        var down = Line(TransferDirection.Download, newVersion: false, inside: "");
+        Assert.StartsWith("Downloaded, new here · ", down.What, StringComparison.Ordinal);
+        Assert.Equal("Drive: Work → ~/Documents/Work", down.Route);
+
+        Assert.StartsWith("Uploaded, new on the Drive", Line(TransferDirection.Upload, newVersion: false).What, StringComparison.Ordinal);
+        Assert.StartsWith("Waiting to download a new version", Line(TransferDirection.Download, newVersion: true, status: ActivityStatus.Waiting).What, StringComparison.Ordinal);
+        Assert.Equal("Drive: Work/2019", Line(TransferDirection.RemoveFromDrive, newVersion: false).Route);
+        Assert.Equal("~/Documents/Work/2019", Line(TransferDirection.RemoveHere, newVersion: false).Route);
+
+        // A folder outside the home folder is shown as it is.
+        Assert.Equal("/mnt/data/Work", Desktop.Home("/mnt/data/Work", home));
+    }
+
+    /// <summary>
     /// Seen on a real account: "syncing" for minutes with nothing in Recent Activity. A folder that is only looking for
     /// changes, with nothing found to sync and nothing on its way, says so, apart from syncing.
     /// </summary>

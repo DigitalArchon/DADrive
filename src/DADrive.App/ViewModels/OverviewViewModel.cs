@@ -9,7 +9,8 @@ using DADrive.Ipc;
 namespace DADrive.App.ViewModels;
 
 /// <summary>One line of the activity list.</summary>
-public sealed partial class ActivityItemViewModel(ActivityInfo info) : ObservableObject
+/// <param name="folder">The sync folder it is in, when known: to say where it came from and where it went.</param>
+public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo? folder = null) : ObservableObject
 {
     /// <summary>What the line was made from: while the service says the same, the line stays as it is.</summary>
     internal ActivityInfo Info { get; } = info;
@@ -29,21 +30,55 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info) : Observabl
         _ => "SyncIcon",
     };
 
-    public string What { get; } = (info.Direction, info.Status) switch
+    public string What { get; } = WhatOf(info) + (info is { IsFolder: false, Size: > 0 } && info.Direction is TransferDirection.Upload or TransferDirection.Download
+        ? " · " + Desktop.Bytes(info.Size)
+        : string.Empty);
+
+    /// <summary>
+    /// Where it came from and where it went: "~/Documents/Work/2019 → Drive: Work/2019" for one sent up, the other way for
+    /// one brought down, the one place for a removal or a move (which says from where itself). The folder inside the sync
+    /// folder alone where the sync folder is not known.
+    /// </summary>
+    public string Route { get; } = RouteOf(info, folder);
+
+    internal static string RouteOf(ActivityInfo info, FolderInfo? folder)
+    {
+        var inside = string.IsNullOrEmpty(info.Folder) ? string.Empty : "/" + info.Folder.Replace(System.IO.Path.DirectorySeparatorChar, '/');
+        if (folder is null)
+        {
+            return info.Direction is TransferDirection.MoveOnDrive or TransferDirection.MoveHere ? string.Empty : info.Folder;
+        }
+
+        var here = Desktop.Home(folder.LocalPath.TrimEnd('/')) + inside;
+        var drive = "Drive: " + folder.RemoteFolderName + inside;
+
+        return info.Direction switch
+        {
+            TransferDirection.Upload => $"{here} → {drive}",
+            TransferDirection.Download => $"{drive} → {here}",
+            TransferDirection.RemoveFromDrive or TransferDirection.MoveOnDrive => drive,
+            TransferDirection.RemoveHere or TransferDirection.MoveHere => here,
+            _ => here,
+        };
+    }
+
+    private static string WhatOf(ActivityInfo info) => (info.Direction, info.Status) switch
     {
         (_, ActivityStatus.Failed) => "Failed: " + (info.Error ?? "unknown error"),
         (TransferDirection.Upload, ActivityStatus.Done) when info.IsFolder => "Folder created on the Drive",
         (TransferDirection.Download, ActivityStatus.Done) when info.IsFolder => "Folder created here",
         (_, ActivityStatus.Skipped) => "Skipped",
         (_, ActivityStatus.Cancelled) => "Cancelled",
-        (TransferDirection.Upload, ActivityStatus.Done) => "Uploaded",
-        (TransferDirection.Download, ActivityStatus.Done) => "Downloaded",
+        (TransferDirection.Upload, ActivityStatus.Done) => info.NewVersion ? "Uploaded a new version" : "Uploaded, new on the Drive",
+        (TransferDirection.Download, ActivityStatus.Done) => info.NewVersion ? "Downloaded a new version" : "Downloaded, new here",
         (TransferDirection.RemoveFromDrive, ActivityStatus.Done) => "Moved to the Drive's trash, as it was removed here",
         (TransferDirection.RemoveHere, ActivityStatus.Done) => "Moved to the Trash here: it is gone from this folder on the Drive",
         (TransferDirection.MoveOnDrive or TransferDirection.MoveHere, ActivityStatus.Done) => Moved(info, done: true),
         (_, ActivityStatus.Done) => "Done",
-        (TransferDirection.Upload, _) => "Uploading",
-        (TransferDirection.Download, _) => "Downloading",
+        (TransferDirection.Upload, ActivityStatus.Waiting) => info.NewVersion ? "Waiting to upload a new version" : "Waiting to upload",
+        (TransferDirection.Download, ActivityStatus.Waiting) => info.NewVersion ? "Waiting to download a new version" : "Waiting to download",
+        (TransferDirection.Upload, _) => info.NewVersion ? "Uploading a new version" : "Uploading",
+        (TransferDirection.Download, _) => info.NewVersion ? "Downloading a new version" : "Downloading",
         (TransferDirection.RemoveFromDrive, _) => "Moving to the Drive's trash",
         (TransferDirection.RemoveHere, _) => "Moving to the Trash",
         (TransferDirection.MoveOnDrive or TransferDirection.MoveHere, _) => Moved(info, done: false),
@@ -192,7 +227,8 @@ public sealed partial class OverviewViewModel(IServiceClient service, Action<str
             StorageText = $"{Desktop.Bytes(used)} of {Desktop.Bytes(total)} used";
         }
 
-        ListSync.Update(Activity, [.. state.Activity.Take(100)], line => line.Info, item => new ActivityItemViewModel(item));
+        var folders = state.Folders.ToDictionary(f => f.Id);
+        ListSync.Update(Activity, [.. state.Activity.Take(100)], line => line.Info, item => new ActivityItemViewModel(item, folders.GetValueOrDefault(item.FolderId)));
         RefreshTimes();
 
         HasActivity = Activity.Count > 0;

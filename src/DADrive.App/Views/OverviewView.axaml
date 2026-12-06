@@ -69,10 +69,10 @@
                   </Border>
                   <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.Converter}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                      <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" />
-                      <TextBlock Classes="small muted" Text="{Binding Folder, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                    <TextBlock Classes="small" Text="{Binding What}" Classes.error="{Binding IsFailed}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Classes="small muted" Text="{Binding Route, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding Route, Converter={x:Static services:DisplayText.Converter}}"
+                               IsVisible="{Binding Route, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                   </StackPanel>
                   <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding When}" VerticalAlignment="Center" Margin="12,0,0,0" />
                   <ProgressBar Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Value="{Binding Progress}" Maximum="100" Height="4" Margin="0,6,0,0"

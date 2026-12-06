@@ -1,0 +1,40 @@
+# Says, of each file the engine sends or brings down, whether it is a new file or a new version of one it has
+# (both are a Create to it), so that the activity list can say which.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SyncActivityExtensions.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SyncActivityExtensions.cs
+index 15761d6..c0f89fb 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SyncActivityExtensions.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SyncActivityExtensions.cs
+@@ -50,7 +50,7 @@ public static class SyncActivityExtensions
+     public static SyncActivityItem<TId> GetSyncActivityItem<TId>(this ExecutableOperation<TId> operation)
+         where TId : IEquatable<TId>
+     {
+-        return operation.Model.GetSyncActivityItem(operation.GetActivityType());
++        return operation.Model.GetSyncActivityItem(operation.GetActivityType()) with { IsNewVersion = operation.Type is OperationType.Edit };
+     }
+ 
+     public static SyncActivityItem<TId> GetSyncActivityItem<TId>(this IIdentifiable<TId> node, SyncActivityType activityType)
+@@ -89,6 +89,9 @@ public static class SyncActivityExtensions
+             LocalRootPath = destinationInfo?.Root?.LocalPath ?? nodeInfo.Root?.LocalPath ?? string.Empty,
+             Size = nodeInfo.IsDirectory() ? null : (sourceRevision?.Size ?? (nodeInfo.Size >= 0 ? nodeInfo.Size : null)),
+             Stage = stage,
++
++            // DA Drive: a new version of a file it has, said apart from a new file.
++            IsNewVersion = operation.Type is OperationType.Edit,
+         };
+     }
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/SyncActivity/SyncActivityItem.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/SyncActivity/SyncActivityItem.cs
+index faa312a..e4c4272 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/SyncActivity/SyncActivityItem.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Shared/SyncActivity/SyncActivityItem.cs
+@@ -23,6 +23,9 @@ public sealed record SyncActivityItem<TId>
+     public string? OldRelativeParentFolderPath { get; init; }
+ 
+     public string LocalRootPath { get; init; } = string.Empty;
++
++    /// <summary>DA Drive: a file's new version (an edit), not a new file: both are said to be a Create.</summary>
++    public bool IsNewVersion { get; init; }
+     public long? Size { get; init; }
+     public SyncActivityStage Stage { get; init; }
+     public FileSystemErrorCode ErrorCode { get; init; }

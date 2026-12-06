@@ -162,6 +162,7 @@ public sealed record EarlierCopyAnswer(int FolderId, EarlierCopyChoice Choice, i
 /// </param>
 public sealed record NotEncryptedItemInfo(string Id, string ParentId, string Name, bool IsFolder, bool ContentNotOurs = false);
 
+/// <param name="NewVersion">For a file sent up or brought down: a new version of one already on the other side, not a new file.</param>
 public sealed record ActivityInfo(
     int FolderId,
     string Name,
@@ -174,7 +175,8 @@ public sealed record ActivityInfo(
     DateTime UpdatedUtc,
     bool IsFolder = false,
     string? OldName = null,
-    string? OldFolder = null);
+    string? OldFolder = null,
+    bool NewVersion = false);
 
 /// <param name="FolderId">The sync folder it is in; 0 where not known (held before this was kept).</param>
 public sealed record HeldFolderRemovalInfo(string RemoteFolderId, string Name, DateTime SinceUtc, int FolderId = 0);

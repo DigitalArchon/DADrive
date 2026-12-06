@@ -6074,7 +6074,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             DateTime.UtcNow,
             item.NodeType == Proton.Drive.Sdk.Sync.Shared.Trees.FileSystem.NodeType.Directory,
             item.OldName,
-            item.OldRelativeParentFolderPath);
+            item.OldRelativeParentFolderPath,
+            item.IsNewVersion);
 
         var heldBack = IsHeldBack(item);
         NoteItemChanged(folderId, item.RelativeParentFolderPath ?? string.Empty);
