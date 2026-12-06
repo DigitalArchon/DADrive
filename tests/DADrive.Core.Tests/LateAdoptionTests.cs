@@ -40,13 +40,14 @@ public sealed class LateAdoptionTests : IDisposable
         var (late, listing, _) = Setup(("a.txt", content, "r1", "rev1"));
         using var _late = late;
 
-        // The copy goes on while the folder is read, and gives the file its time a moment after its content.
+        // The copy goes on while the folder is read, and gives the file its time once its content is written. Each step
+        // well within the time a file has to be left alone (two seconds): with a second between them, a busy lab
+        // machine let more than two pass, and the file was judged, rightly, before the copy gave it its time.
         var copying = Task.Run(
             async () =>
             {
-                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(300), Ct);
                 await File.WriteAllBytesAsync(path, content, Ct);
-                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
                 File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
             },
             Ct);
