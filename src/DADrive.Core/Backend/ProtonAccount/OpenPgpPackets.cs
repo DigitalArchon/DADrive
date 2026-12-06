@@ -144,6 +144,35 @@ internal static class OpenPgpPackets
         return output;
     }
 
+    private const int PublicKeyPacket = 6;
+
+    /// <summary>
+    /// The fingerprint of a public key's primary key, lowercase hex (RFC 4880, 12.2, for a version 4 key; RFC 9580,
+    /// 5.5.4, for version 6): what the key is, whatever user IDs and signatures come with it.
+    /// </summary>
+    /// <exception cref="InvalidDataException">What was given is not a public key.</exception>
+    public static string Fingerprint(PgpPublicKey key)
+    {
+        var bytes = key.ToBytes(PgpEncoding.None).ToArray();
+        var (tag, headerLength, bodyLength) = Header(bytes);
+        if (tag != PublicKeyPacket || bodyLength < 1 || headerLength + bodyLength > bytes.Length)
+        {
+            throw new InvalidDataException("Not a public key");
+        }
+
+        var body = bytes.AsSpan(headerLength, bodyLength);
+        if (body[0] == 4)
+        {
+#pragma warning disable CA5350 // A version 4 key's fingerprint is SHA-1 by definition.
+            return Convert.ToHexStringLower(SHA1.HashData([0x99, (byte)(bodyLength >> 8), (byte)bodyLength, .. body]));
+#pragma warning restore CA5350
+        }
+
+        return body[0] == 6
+            ? Convert.ToHexStringLower(SHA256.HashData([0x9B, (byte)(bodyLength >> 24), (byte)(bodyLength >> 16), (byte)(bodyLength >> 8), (byte)bodyLength, .. body]))
+            : "x" + Convert.ToHexStringLower(SHA256.HashData(body));
+    }
+
     /// <summary>A packet's tag, the length of its header and of its body (RFC 4880, 4.2). Partial lengths are not taken.</summary>
     private static (int Tag, int HeaderLength, int BodyLength) Header(ReadOnlySpan<byte> packet)
     {

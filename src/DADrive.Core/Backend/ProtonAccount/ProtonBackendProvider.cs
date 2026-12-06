@@ -140,7 +140,7 @@ public sealed class ProtonBackendProvider : IBackendProvider
     /// when the account's items were last seen signed (<see cref="SignatureTimes"/>): the server can end a session, and
     /// must not wipe that record by doing so.
     /// </summary>
-    internal static void ForgetSession(SecretVault? vault) => vault?.DeleteAll(VaultRepositoryFactory.ItemPrefix, except: SignatureTimes.ItemName);
+    internal static void ForgetSession(SecretVault? vault) => vault?.DeleteAllBut(VaultRepositoryFactory.ItemPrefix, [SignatureTimes.ItemName, PinnedKeys.ItemName]);
 
     private async Task<IDriveBackend> CompleteSignInAsync(ProtonApi api, HttpClient auth, ForkSignIn.Pending pending, SecretVault? vault, CancellationToken cancellationToken)
     {

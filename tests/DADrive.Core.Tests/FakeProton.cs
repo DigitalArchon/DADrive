@@ -226,6 +226,41 @@ internal sealed partial class FakeProton : HttpMessageHandler
         });
     }
 
+    /// <summary>Further addresses of the account (an alias, a second address), as Proton lists addresses.</summary>
+    public List<JsonObject> OtherAddresses { get; } = [];
+
+    /// <summary>
+    /// Another address of the user's own, with a key of its own made as Proton's apps make one (its passphrase encrypted
+    /// to the user key and signed with it). Returns that key, unlocked: what only the user's apps hold.
+    /// </summary>
+    public PgpPrivateKey AddOtherAddress(string id, string email)
+    {
+        var key = PgpPrivateKey.Generate("address", email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
+        using var userKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(_userKey), Encoding.UTF8.GetBytes(KeyPassword), PgpEncoding.AsciiArmor);
+        var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var locked = key.Lock(Encoding.UTF8.GetBytes(passphrase));
+        OtherAddresses.Add(new JsonObject
+        {
+            ["ID"] = id,
+            ["Email"] = email,
+            ["Status"] = 1,
+            ["Order"] = OtherAddresses.Count + 2,
+            ["Keys"] = new JsonArray(new JsonObject
+            {
+                ["ID"] = id + "-key",
+                ["Version"] = 3,
+                ["Primary"] = 1,
+                ["Active"] = 1,
+                ["Flags"] = 3,
+                ["PrivateKey"] = Encoding.ASCII.GetString(locked.ToBytes(PgpEncoding.AsciiArmor)),
+                ["Token"] = Encoding.ASCII.GetString(PgpEncrypter.EncryptAndSign(Encoding.UTF8.GetBytes(passphrase), userKey.ToPublic(), new PgpPrivateKeyRing([userKey]), PgpEncoding.AsciiArmor, timeProviderOverride: TimeProvider.System)),
+                ["Signature"] = Encoding.ASCII.GetString(userKey.Sign(Encoding.UTF8.GetBytes(passphrase), PgpEncoding.AsciiArmor, SigningOutputType.SignatureOnly, timeProviderOverride: TimeProvider.System)),
+            }),
+        });
+
+        return key;
+    }
+
     /// <summary>
     /// The account's address key, unlocked: what only the user's own apps hold. For making items as an older Proton app
     /// made them (it signed with the address key where newer apps use the item's own key).
@@ -390,7 +425,7 @@ internal sealed partial class FakeProton : HttpMessageHandler
     private JsonNode Addresses() => new JsonObject
     {
         ["Code"] = 1000,
-        ["Addresses"] = new JsonArray(new JsonObject
+        ["Addresses"] = new JsonArray([new JsonObject
         {
             ["ID"] = "address-1",
             ["Email"] = Email,
@@ -405,7 +440,7 @@ internal sealed partial class FakeProton : HttpMessageHandler
                 ["Flags"] = AddressKeyFlags,
                 ["PrivateKey"] = _addressKey,
             }]),
-        }),
+        }, .. OtherAddresses.Select(a => (JsonNode)a.DeepClone())]),
     };
 
     /// <summary>The changes since a place in the feed: none are described, but the place moves on to the head.</summary>

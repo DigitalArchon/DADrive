@@ -232,7 +232,8 @@ public sealed record ServiceState(
     CodeInfo? Code = null,
     string? Reminder = null,
     ProtonChangeInfo? ProtonChange = null,
-    RestoreInfo? Restore = null)
+    RestoreInfo? Restore = null,
+    IReadOnlyList<string>? ChangedKeys = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -281,8 +282,16 @@ public sealed record ShareWithRequest(string Id, string Email, bool Editor);
 public sealed record PersonRequest(string Id, string PersonId, bool Pending);
 
 /// <summary>An invitation to an item someone shares with the user, not accepted yet.</summary>
-/// <param name="Verified">Its signature is that of the address it says it is from (by the keys Proton has for it).</param>
-public sealed record InvitationInfo(string Id, string From, string Name, bool IsFolder, bool Editor, DateTime SinceUtc, bool Verified);
+/// <param name="Verified">Its signature is that of the address it says it is from (by the keys DA Drive pinned for it).</param>
+/// <param name="Token">What it was when it was read: accepting it gives this back, and is refused if it changed since.</param>
+/// <param name="Readable">It could be read here; one that cannot (its name not known) can only be declined.</param>
+public sealed record InvitationInfo(string Id, string From, string Name, bool IsFolder, bool Editor, DateTime SinceUtc, bool Verified, string Token = "", bool Readable = true);
+
+/// <summary>An invitation to accept, as it was shown (<see cref="InvitationInfo.Token"/>).</summary>
+public sealed record InvitationAnswer(string Id, string Token);
+
+/// <summary>Someone's Proton address.</summary>
+public sealed record AddressRequest(string Email);
 
 /// <summary>A sync folder and a moment to put it back to.</summary>
 public sealed record RestoreRequest(int FolderId, DateTime MomentUtc);
@@ -620,8 +629,14 @@ public static class Methods
     /// <summary>Invitations to items others share with the user: a list of <see cref="InvitationInfo"/>.</summary>
     public const string ListInvitations = "listInvitations";
 
-    /// <summary>Accepts an invitation (<see cref="RemoteIdRequest"/>, the invitation's ID).</summary>
+    /// <summary>Accepts an invitation as it was shown (<see cref="InvitationAnswer"/>).</summary>
     public const string AcceptInvitation = "acceptInvitation";
+
+    /// <summary>
+    /// The user's word that the keys now listed for another's address are that person's (<see cref="AddressRequest"/>):
+    /// one of <see cref="ServiceState.ChangedKeys"/>.
+    /// </summary>
+    public const string TrustChangedKeys = "trustChangedKeys";
 
     /// <summary>Declines an invitation (<see cref="RemoteIdRequest"/>, the invitation's ID).</summary>
     public const string DeclineInvitation = "declineInvitation";

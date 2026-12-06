@@ -203,10 +203,12 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     public async Task<DrivePerson> InviteAsync(string id, string email, bool editor, CancellationToken cancellationToken)
     {
         var secrets = await SecretsAsync(id, cancellationToken).ConfigureAwait(false);
-        var keys = await PublicKeysAsync(email, cancellationToken).ConfigureAwait(false);
+        var keys = (await Keys().OthersKeysAsync(email, cancellationToken).ConfigureAwait(false)).Where(k => k.ForEncryption).Select(k => k.Key).ToList();
         if (keys.Count == 0)
         {
-            throw new ServiceException($"{email} is not a Proton address that can be shared with: an item is shared only with people who have Proton.");
+            throw new ServiceException(Keys().ChangedFor(email)
+                ? $"The keys Proton lists for {email} have changed since DA Drive first met that address, so nothing is shared with it until you say the new keys are theirs (check with them first)."
+                : $"{email} is not a Proton address that can be shared with: an item is shared only with people who have Proton.");
         }
 
         var (shareId, _) = await SharingOfAsync(id, cancellationToken).ConfigureAwait(false);
@@ -297,7 +299,9 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
 
     /// <summary>
     /// The invitations to items others share with the user, not yet accepted: each with who it is from (when their
-    /// signature on it is theirs) and the item's name, read with the key the invitation gives.
+    /// signature on it is theirs, by the keys pinned for them) and the item's name, read with the key the invitation
+    /// gives. One that cannot be read here is listed as such, to be declined: it was left out, and an invitation to
+    /// another of the user's addresses with it (review of 6 December, finding 6).
     /// </summary>
     public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken)
     {
@@ -308,7 +312,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             using var listed = await SendAsync(HttpMethod.Get, $"v2/shares/invitations?ShareTargetTypes[]=0&ShareTargetTypes[]=1&ShareTargetTypes[]=2{(anchor is null ? string.Empty : "&AnchorID=" + Escape(anchor))}", null, cancellationToken).ConfigureAwait(false);
             foreach (var invitation in ListOf(listed.RootElement, "Invitations"))
             {
-                if (Text(invitation, "InvitationID") is { } invitationId)
+                if (Text(invitation, "InvitationID") is { Length: > 0 and <= LongestId } invitationId)
                 {
                     ids.Add(invitationId);
                 }
@@ -321,33 +325,46 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             }
         }
 
-        var mine = await OwnAddressKeysAsync(cancellationToken).ConfigureAwait(false);
         var found = new List<DriveInvitation>();
         foreach (var invitationId in ids)
         {
             try
             {
-                found.Add(await InvitationAsync(invitationId, mine, cancellationToken).ConfigureAwait(false));
+                found.Add((await InvitationAsync(invitationId, cancellationToken).ConfigureAwait(false)).Invitation);
             }
-            catch (Exception ex) when (ex is InvalidDataException or PgpException or ServiceException or FormatException)
+            catch (Exception ex) when (ex is InvalidDataException or ServiceException or FormatException or JsonException)
             {
-                // One that cannot be read is not shown; the others are.
+                found.Add(new DriveInvitation(invitationId, string.Empty, string.Empty, false, false, DateTime.UtcNow, false, string.Empty, Readable: false));
             }
         }
 
         return found;
     }
 
-    /// <summary>Accepts an invitation: the share's session key, as given to the user's key, is signed by the user, and the item is theirs to open.</summary>
-    public async Task AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Accepts an invitation, as it was shown: read again, and accepted only if it is still the same (the same key
+    /// packet, from the same address, for the same share and item, verified as it was), with the keys of the address it
+    /// is to. Accepting signed whatever the server gave at that moment (review of 6 December, finding 4). The share's
+    /// session key, as given to the user's key, is signed by the user, and the item is theirs to open.
+    /// </summary>
+    /// <param name="token">What the invitation was when it was shown (<see cref="DriveInvitation.Token"/>).</param>
+    public async Task AcceptInvitationAsync(string invitationId, string token, CancellationToken cancellationToken)
     {
-        var mine = await OwnAddressKeysAsync(cancellationToken).ConfigureAwait(false);
-        using var details = await SendAsync(HttpMethod.Get, $"v2/shares/invitations/{Escape(invitationId)}", null, cancellationToken).ConfigureAwait(false);
-        var invitation = details.RootElement.TryGetProperty("Invitation", out var i) ? i : throw new InvalidDataException("Proton's answer holds no invitation");
-        var keyPacket = Convert.FromBase64String(Text(invitation, "KeyPacket") ?? throw new InvalidDataException("Proton's answer holds no key packet"));
-        using var sessionKey = PgpDecrypter.DecryptSessionKey(keyPacket, new PgpPrivateKeyRing([.. mine.Keys]));
+        var read = await InvitationAsync(invitationId, cancellationToken).ConfigureAwait(false);
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(read.Invitation.Token), Encoding.ASCII.GetBytes(token ?? string.Empty)))
+        {
+            throw new ServiceException("This invitation has changed since it was shown (what it gives, whom it is from, or whether that is checked). Look at it again before you accept it.");
+        }
+
+        if (!read.Invitation.Readable || read.Mine is null)
+        {
+            throw new ServiceException("This invitation cannot be read here, so it cannot be accepted. Decline it, or ask whoever sent it to send it again.");
+        }
+
+        var mine = read.Mine;
+        using var sessionKey = PgpDecrypter.DecryptSessionKey(read.KeyPacket, new PgpPrivateKeyRing([.. mine.Keys.Select(k => k.PrivateKey)]));
         using var context = PgpSigningContext.Create(MemberContext, isCritical: true);
-        var signature = PgpSigner.Sign(sessionKey.Export(), new PgpPrivateKeyRing([mine.Primary]), PgpEncoding.None, SigningOutputType.SignatureOnly, signingContext: context);
+        var signature = PgpSigner.Sign(sessionKey.Export(), new PgpPrivateKeyRing([mine.Keys[mine.PrimaryKeyIndex].PrivateKey]), PgpEncoding.None, SigningOutputType.SignatureOnly, signingContext: context);
         using var _ = await SendAsync(HttpMethod.Post, $"v2/shares/invitations/{Escape(invitationId)}/accept", new JsonObject { ["SessionKeySignature"] = Convert.ToBase64String(signature) }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -379,17 +396,30 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         await Client().LeaveSharedNodeAsync(node, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The most items listed of what others share with the user, or of one of their folders.</summary>
+    /// <summary>The most items listed of what others share with the user (the top of "Shared with me").</summary>
     private const int SharedListedAtMost = 50_000;
 
-    /// <summary>The items others share with the user, as the Drive page shows items.</summary>
+    /// <summary>
+    /// The most items of one folder another shares with the user that are read: more is refused, never cut short (a
+    /// folder download took a listing cut short at 50,000 for the whole folder; review of 6 December, finding 7).
+    /// </summary>
+    private const int SharedFolderAtMost = FolderDownload.MostItems;
+
+    /// <summary>
+    /// The items others share with the user, as the Drive page shows items. One that cannot be read (or checked) is shown
+    /// held, and the others as they are: one such failed the whole list (review of 6 December, finding 3).
+    /// </summary>
     public async Task<IReadOnlyList<DriveItem>> SharedWithMeItemsAsync(CancellationToken cancellationToken)
     {
         var client = Client();
         var uids = new List<NodeUid>();
         await foreach (var uid in client.EnumerateSharedWithMeNodeUidsAsync(cancellationToken).ConfigureAwait(false))
         {
-            uids.Add(uid);
+            if (!IsOwn(uid))
+            {
+                uids.Add(uid);
+            }
+
             if (uids.Count >= SharedListedAtMost)
             {
                 break;
@@ -399,19 +429,39 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         return await ItemsOfAsync(client, uids, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>What is in a folder another shares with the user.</summary>
+    /// <summary>What is in a folder another shares with the user: all of it, or a refusal.</summary>
     public async Task<IReadOnlyList<DriveItem>> SharedFolderItemsAsync(string uid, CancellationToken cancellationToken)
     {
         var client = Client();
         var folder = SharedUid(uid);
         var uids = new List<NodeUid>();
-        await foreach (var child in client.EnumerateFolderChildrenNodeUidsAsync(folder, cancellationToken).ConfigureAwait(false))
+        var children = client.EnumerateFolderChildrenNodeUidsAsync(folder, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        try
         {
-            uids.Add(child);
-            if (uids.Count >= SharedListedAtMost)
+            while (true)
             {
-                break;
+                bool more;
+                using (TrustedAddressKeys.ForSharedContent())
+                {
+                    more = await children.MoveNextAsync().ConfigureAwait(false);
+                }
+
+                if (!more)
+                {
+                    break;
+                }
+
+                if (uids.Count >= SharedFolderAtMost)
+                {
+                    throw new ServiceException($"This shared folder holds more than {SharedFolderAtMost:N0} items: too many to read in one go.");
+                }
+
+                uids.Add(children.Current);
             }
+        }
+        finally
+        {
+            await children.DisposeAsync().ConfigureAwait(false);
         }
 
         return await ItemsOfAsync(client, uids, cancellationToken).ConfigureAwait(false);
@@ -423,6 +473,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// </summary>
     public async Task<string> DownloadSharedAsync(string uid, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? onNamed = null)
     {
+        using var shared = TrustedAddressKeys.ForSharedContent();
         var client = Client();
         if (await client.GetNodeAsync(SharedUid(uid), cancellationToken).ConfigureAwait(false) is not FileNode file)
         {
@@ -488,18 +539,54 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         return digest;
     }
 
-    private static NodeUid SharedUid(string uid) =>
-        NodeUid.TryParse(uid, out var parsed) && parsed is { } node ? node : throw new ServiceException("That is not an item shared with you.");
+    /// <summary>
+    /// An item another shares with the user, by its ID ("volume~item"): never one of the user's own Drive, which is
+    /// read only as the user's own (its signatures by the user's own keys alone).
+    /// </summary>
+    private NodeUid SharedUid(string uid) =>
+        NodeUid.TryParse(uid, out var parsed) && parsed is { } node && !IsOwn(node) ? node : throw new ServiceException("That is not an item shared with you.");
 
-    /// <summary>Items of others' Drives as the Drive page shows items: one whose name cannot be read is shown held.</summary>
+    private bool IsOwn(NodeUid uid) => uid.ToString().StartsWith(volumeId + "~", StringComparison.Ordinal);
+
+    /// <summary>How many items of others' Drives are asked for at once; a batch that fails is asked for item by item.</summary>
+    private const int SharedBatch = 50;
+
+    /// <summary>
+    /// Items of others' Drives as the Drive page shows items: one that cannot be read or checked is shown held, and does
+    /// not take the others with it (Proton's client fails a whole batch for one item).
+    /// </summary>
     private static async Task<IReadOnlyList<DriveItem>> ItemsOfAsync(ProtonDriveClient client, List<NodeUid> uids, CancellationToken cancellationToken)
     {
+        using var shared = TrustedAddressKeys.ForSharedContent();
         var items = new List<DriveItem>();
-        if (uids.Count == 0)
+        foreach (var batch in uids.Chunk(SharedBatch))
         {
-            return items;
+            try
+            {
+                items.AddRange(await BatchOfAsync(client, batch, cancellationToken).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                foreach (var uid in batch)
+                {
+                    try
+                    {
+                        items.AddRange(await BatchOfAsync(client, [uid], cancellationToken).ConfigureAwait(false));
+                    }
+                    catch (Exception one) when (one is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        items.Add(new DriveItem(uid.ToString(), string.Empty, "Unreadable item", false, null, null, Held: true));
+                    }
+                }
+            }
         }
 
+        return items;
+    }
+
+    private static async Task<List<DriveItem>> BatchOfAsync(ProtonDriveClient client, NodeUid[] uids, CancellationToken cancellationToken)
+    {
+        var items = new List<DriveItem>();
         await foreach (var node in client.EnumerateNodesAsync(uids.ToAsyncEnumerable(), cancellationToken).ConfigureAwait(false))
         {
             if (node.TrashTime is not null)
@@ -525,90 +612,82 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         return items;
     }
 
-    private async Task<DriveInvitation> InvitationAsync(string invitationId, (PgpPrivateKey Primary, IReadOnlyList<PgpPrivateKey> Keys) mine, CancellationToken cancellationToken)
+    /// <summary>An invitation as read: what is shown, its key packet, and the user's own address it is to (null if none of theirs).</summary>
+    private sealed record ReadInvitation(DriveInvitation Invitation, byte[] KeyPacket, Proton.Drive.Sdk.Sync.Client.Cryptography.Address? Mine);
+
+    private async Task<ReadInvitation> InvitationAsync(string invitationId, CancellationToken cancellationToken)
     {
         using var details = await SendAsync(HttpMethod.Get, $"v2/shares/invitations/{Escape(invitationId)}", null, cancellationToken).ConfigureAwait(false);
         var root = details.RootElement;
         var invitation = root.TryGetProperty("Invitation", out var i) ? i : throw new InvalidDataException("No invitation");
         var share = root.TryGetProperty("Share", out var s) ? s : throw new InvalidDataException("No share");
         var link = root.TryGetProperty("Link", out var l) ? l : throw new InvalidDataException("No item");
-        var keyPacket = Convert.FromBase64String(Text(invitation, "KeyPacket") ?? throw new InvalidDataException("No key packet"));
+        var keyPacketText = Text(invitation, "KeyPacket") ?? throw new InvalidDataException("No key packet");
+        var keyPacket = Convert.FromBase64String(keyPacketText);
         var from = Text(invitation, "InviterEmail") ?? string.Empty;
+        var to = Text(invitation, "InviteeEmail") ?? string.Empty;
+        var signatureText = Text(invitation, "KeyPacketSignature");
+        var editor = Number(invitation, "Permissions") is { } permissions && (permissions & 2) != 0;
+        var since = Number(invitation, "CreateTime") is { } created and > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(created).UtcDateTime : DateTime.UtcNow;
+        var isFolder = Number(link, "Type") == 1;
 
-        // Said to be from whom it says only if its signature is theirs, by the keys Proton has for that address.
+        // Said to be from whom it says only if its signature is theirs, by the keys pinned for that address.
         var verified = false;
-        if (Text(invitation, "KeyPacketSignature") is { } signatureText && from.Length > 0)
+        if (signatureText is not null && from.Length > 0)
         {
-            var theirs = await PublicKeysAsync(from, cancellationToken).ConfigureAwait(false);
+            var theirs = await Keys().OthersKeysAsync(from, cancellationToken).ConfigureAwait(false);
             if (theirs.Count > 0)
             {
                 using var context = PgpVerificationContext.Create(InviterContext);
-                verified = PgpVerifier.Verify(keyPacket, Convert.FromBase64String(signatureText), new PgpKeyRing(theirs), PgpEncoding.None, context).Status == PgpVerificationStatus.Ok;
+                verified = PgpVerifier.Verify(keyPacket, Convert.FromBase64String(signatureText), new PgpKeyRing([.. theirs.Select(k => k.Key)]), PgpEncoding.None, context).Status == PgpVerificationStatus.Ok;
             }
         }
 
-        // The item's name, with the share's key opened through the session key given to the user.
-        string name;
-        using (var sessionKey = PgpDecrypter.DecryptSessionKey(keyPacket, new PgpPrivateKeyRing([.. mine.Keys])))
-        {
-            var passphraseMessage = OpenPgpPackets.Dearmor(Text(share, "Passphrase") ?? throw new InvalidDataException("No passphrase"));
-            var passphrase = PgpDecrypter.Decrypt(passphraseMessage.AsSpan(OpenPgpPackets.KeyPacketsLength(passphraseMessage)), sessionKey);
-            using var shareKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(Text(share, "ShareKey") ?? throw new InvalidDataException("No share key")), passphrase, PgpEncoding.AsciiArmor);
-            name = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(Text(link, "Name") ?? throw new InvalidDataException("No name")), new PgpPrivateKeyRing([shareKey])));
-        }
-
-        return new DriveInvitation(
+        // What acceptance is bound to: everything it signs for, and what was shown of it.
+        var token = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(
+            "\n",
             invitationId,
             from,
-            name,
-            Number(link, "Type") == 1,
-            Number(invitation, "Permissions") is { } permissions && (permissions & 2) != 0,
-            Number(invitation, "CreateTime") is { } created and > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(created).UtcDateTime : DateTime.UtcNow,
-            verified);
-    }
+            to,
+            keyPacketText,
+            signatureText ?? string.Empty,
+            Number(invitation, "Permissions")?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
+            Text(share, "ShareID") ?? string.Empty,
+            Text(share, "VolumeID") ?? string.Empty,
+            Text(share, "ShareKey") ?? string.Empty,
+            Text(share, "Passphrase") ?? string.Empty,
+            Text(link, "LinkID") ?? string.Empty,
+            Text(link, "Name") ?? string.Empty,
+            verified ? "verified" : "not verified"))));
 
-    /// <summary>The keys of the user's own address that items are shared with: the one the top of "My files" is reached through.</summary>
-    private async Task<(PgpPrivateKey Primary, IReadOnlyList<PgpPrivateKey> Keys)> OwnAddressKeysAsync(CancellationToken cancellationToken)
-    {
-        var client = Client();
-        var root = await client.GetMyFilesFolderAsync(cancellationToken).ConfigureAwait(false);
-        var secrets = await client.GetNodeSharingSecretsAsync(root.Uid, cancellationToken).ConfigureAwait(false);
-
-        return (secrets.AddressKey, secrets.AddressKeys);
-    }
-
-    /// <summary>The active keys Proton has for a Proton address (not one of another provider's), those not known to be compromised.</summary>
-    private async Task<IReadOnlyList<PgpPublicKey>> PublicKeysAsync(string email, CancellationToken cancellationToken)
-    {
-        JsonDocument answer;
-        try
+        // The item's name, with the share's key opened through the session key given to the address it is to.
+        var mine = await Keys().OwnAddressAsync(to, cancellationToken).ConfigureAwait(false);
+        string? name = null;
+        if (mine is not null)
         {
-            answer = await SendAsync(HttpMethod.Get, $"v4/keys/all?InternalOnly=1&Email={Uri.EscapeDataString(email)}", null, cancellationToken, core: true).ConfigureAwait(false);
-        }
-        catch (ServiceException)
-        {
-            // Not an address Proton knows (its answer: 33102, "address missing").
-            return [];
-        }
-
-        using (answer)
-        {
-            var keys = new List<PgpPublicKey>();
-            if (answer.RootElement.TryGetProperty("Address", out var address))
+            try
             {
-                foreach (var key in ListOf(address, "Keys"))
-                {
-                    // Flags: 1 not compromised, 2 not obsolete (fit to encrypt to).
-                    if (Number(key, "Flags") is { } flags && (flags & 3) == 3 && Text(key, "PublicKey") is { } armored)
-                    {
-                        keys.Add(PgpPublicKey.Import(Encoding.ASCII.GetBytes(armored), PgpEncoding.AsciiArmor));
-                    }
-                }
+                using var sessionKey = PgpDecrypter.DecryptSessionKey(keyPacket, new PgpPrivateKeyRing([.. mine.Keys.Select(k => k.PrivateKey)]));
+                var passphraseMessage = OpenPgpPackets.Dearmor(Text(share, "Passphrase") ?? throw new InvalidDataException("No passphrase"));
+                var passphrase = PgpDecrypter.Decrypt(passphraseMessage.AsSpan(OpenPgpPackets.KeyPacketsLength(passphraseMessage)), sessionKey);
+                using var shareKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(Text(share, "ShareKey") ?? throw new InvalidDataException("No share key")), passphrase, PgpEncoding.AsciiArmor);
+                name = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(Text(link, "Name") ?? throw new InvalidDataException("No name")), new PgpPrivateKeyRing([shareKey])));
             }
-
-            return keys;
+            catch (PgpException)
+            {
+                name = null;
+            }
         }
+
+        return new ReadInvitation(
+            new DriveInvitation(invitationId, from, name ?? string.Empty, isFolder, editor, since, verified, token, Readable: name is not null),
+            keyPacket,
+            name is null ? null : mine);
     }
+
+    /// <summary>The key provider every signature check gets its keys from: the user's own, and others' as pinned.</summary>
+    private TrustedAddressKeys Keys() => api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() as TrustedAddressKeys
+        ?? throw new InvalidOperationException("DA Drive's key provider is not the one in use");
 
     private static DrivePerson? Person(JsonElement element, bool pending)
     {
@@ -964,8 +1043,10 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
 public sealed record DrivePerson(string Id, string Email, bool Editor, bool Pending, DateTime SinceUtc);
 
 /// <summary>An invitation to an item someone shares with the user.</summary>
-/// <param name="Verified">Its signature is that of the address it says it is from, by the keys Proton has for it.</param>
-public sealed record DriveInvitation(string Id, string From, string Name, bool IsFolder, bool Editor, DateTime SinceUtc, bool Verified);
+/// <param name="Verified">Its signature is that of the address it says it is from, by the keys pinned for it.</param>
+/// <param name="Token">What it was when it was read: acceptance is bound to it.</param>
+/// <param name="Readable">It could be read with the keys of the user's address it is to; one that cannot can only be declined.</param>
+public sealed record DriveInvitation(string Id, string From, string Name, bool IsFolder, bool Editor, DateTime SinceUtc, bool Verified, string Token, bool Readable = true);
 
 /// <summary>A public link to an item: the whole address, the password after <c>#</c> included. Never logged.</summary>
 /// <param name="HasPassword">A password of the user's is asked for besides the link.</param>

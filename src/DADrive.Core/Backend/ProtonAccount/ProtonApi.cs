@@ -84,9 +84,10 @@ internal sealed class ProtonApi : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly SignatureTimes _signatureTimes;
 
-    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits, ReachWatch reach, ProtonChangeWatch changes)
+    private ProtonApi(ServiceProvider services, HeldDriveItems heldItems, SignatureTimes signatureTimes, CommitGate commits, ReachWatch reach, ProtonChangeWatch changes, PinnedKeys pins)
     {
         _services = services;
+        Pins = pins;
         Changes = changes;
         HeldItems = heldItems;
         _signatureTimes = signatureTimes;
@@ -114,6 +115,9 @@ internal sealed class ProtonApi : IAsyncDisposable
 
     /// <summary>Items Proton's client code could not read and held.</summary>
     public HeldDriveItems HeldItems { get; }
+
+    /// <summary>Other people's keys, as first seen: what is shared with the user is checked against these.</summary>
+    internal PinnedKeys Pins { get; }
 
     public DriveApiConfig Config => _services.GetRequiredService<DriveApiConfig>();
 
@@ -177,10 +181,14 @@ internal sealed class ProtonApi : IAsyncDisposable
         var signatureTimes = new SignatureTimes(vault, loggerFactory.CreateLogger<SignatureTimes>());
         services.AddSingleton<ISignatureTimes>(signatureTimes);
 
-        // Every signature check in both of Proton's clients gets its keys here: only keys DA Drive can trust.
+        // Every signature check in both of Proton's clients gets its keys here: only keys DA Drive can trust. Other
+        // people's only for what they share with the user, and only as first seen.
+        var pins = new PinnedKeys(vault, loggerFactory.CreateLogger<PinnedKeys>());
         services.AddSingleton<IAddressKeyProvider>(provider => new TrustedAddressKeys(
             ActivatorUtilities.CreateInstance<AddressKeyProvider>(provider),
-            provider.GetRequiredService<IAddressApiClient>()));
+            provider.GetRequiredService<IAddressApiClient>(),
+            provider.GetRequiredService<IKeyApiClient>(),
+            pins));
 
         // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(
@@ -242,7 +250,7 @@ internal sealed class ProtonApi : IAsyncDisposable
         // Drive's takes its place: the servers' time, but never more than an allowance from this computer's.
         Proton.Cryptography.Pgp.PgpConfiguration.DefaultTimeProviderOverride = ProtonClock.Shared;
 
-        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes) { CommitNotes = commitNotes };
+        return new ProtonApi(provider, heldItems, signatureTimes, commits, reach, changes, pins) { CommitNotes = commitNotes };
     }
 
     public async ValueTask DisposeAsync()

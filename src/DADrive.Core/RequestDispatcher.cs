@@ -232,7 +232,14 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(await service.ListInvitationsAsync(ct));
 
             case Methods.AcceptInvitation:
-                await service.AcceptInvitationAsync(Params<RemoteIdRequest>().Id, ct);
+            {
+                var request = Params<InvitationAnswer>();
+                await service.AcceptInvitationAsync(request.Id, request.Token, ct);
+                return null;
+            }
+
+            case Methods.TrustChangedKeys:
+                await service.TrustChangedKeysAsync(Params<AddressRequest>().Email, ct);
                 return null;
 
             case Methods.DeclineInvitation:

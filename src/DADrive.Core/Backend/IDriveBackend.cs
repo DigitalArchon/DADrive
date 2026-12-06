@@ -243,7 +243,7 @@ public interface IDriveBrowser
     Task<IReadOnlyList<ProtonAccount.DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ProtonAccount.DriveInvitation>>([]);
 
-    Task AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
+    Task AcceptInvitationAsync(string invitationId, string token, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
 
     Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
 
@@ -332,6 +332,22 @@ public interface IDriveBackend : IAsyncDisposable
 
     /// <summary>Items that could not be read (decrypted, or verified) and are held: kept as they were, not synced.</summary>
     IReadOnlyList<HeldDriveItem> HeldItems => [];
+
+    /// <summary>
+    /// Other people's addresses whose keys, as the server lists them, changed since DA Drive first saw them: what is
+    /// signed with the new ones is not taken for theirs until the user says so (<see cref="TrustChangedKeys"/>).
+    /// </summary>
+    IReadOnlyList<string> ChangedKeys => [];
+
+    /// <summary>The user's word that an address's changed keys are the person's. False if none had changed.</summary>
+    bool TrustChangedKeys(string email) => false;
+
+    /// <summary><see cref="ChangedKeys"/> changed.</summary>
+    event EventHandler? ChangedKeysChanged
+    {
+        add { }
+        remove { }
+    }
 
     /// <summary><see cref="HeldItems"/> changed.</summary>
     event EventHandler? HeldItemsChanged

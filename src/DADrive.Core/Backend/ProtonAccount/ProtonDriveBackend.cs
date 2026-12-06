@@ -184,6 +184,16 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public IReadOnlyList<HeldDriveItem> HeldItems => _api.HeldItems.Items;
 
+    public IReadOnlyList<string> ChangedKeys => _api.Pins.WithChangedKeys;
+
+    public bool TrustChangedKeys(string email) => _api.Pins.TrustChanged(email);
+
+    public event EventHandler? ChangedKeysChanged
+    {
+        add => _api.Pins.Changed += value;
+        remove => _api.Pins.Changed -= value;
+    }
+
     public event EventHandler? HeldItemsChanged
     {
         add => _api.HeldItems.Changed += value;

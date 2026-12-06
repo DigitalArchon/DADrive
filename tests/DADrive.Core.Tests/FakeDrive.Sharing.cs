@@ -191,10 +191,20 @@ internal sealed partial class FakeDrive
         return Ok(new JsonObject { ["Invitation"] = invitation.DeepClone() });
     }
 
-    private static HttpResponseMessage Answer(Incoming incoming, string answer, string? signature)
+    private HttpResponseMessage Answer(Incoming incoming, string answer, string? signature)
     {
         incoming.Answer = answer;
         incoming.SessionKeySignature = signature;
+
+        // Accepted, to a share of the friend's on the stand-in: the user is a member of it from now on.
+        if (answer == "accepted" && FriendShares.TryGetValue(Text(incoming.Share, "ShareID") ?? string.Empty, out var share))
+        {
+            share.MemberId = "member-" + Text(incoming.Invitation, "InvitationID");
+            share.MemberKeyPacket = Convert.FromBase64String(Text(incoming.Invitation, "KeyPacket")!);
+            share.InviterSignature = Armor(Convert.FromBase64String(Text(incoming.Invitation, "KeyPacketSignature")!), Proton.Cryptography.Pgp.PgpBlockType.Signature);
+            share.Permissions = incoming.Invitation["Permissions"]!.GetValue<int>();
+            share.InviteTime = long.Parse(incoming.Invitation["CreateTime"]!.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture);
+        }
 
         return Ok(new JsonObject());
     }

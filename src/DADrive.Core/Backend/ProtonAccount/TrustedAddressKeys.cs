@@ -2,6 +2,7 @@
 
 using Proton.Cryptography.Pgp;
 using Proton.Drive.Sdk.Sync.Client;
+using Proton.Drive.Sdk.Sync.Client.Contracts;
 using Proton.Drive.Sdk.Sync.Client.Cryptography;
 
 namespace DADrive.Core.Backend.ProtonAccount;
@@ -24,8 +25,11 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <item>the primary key of an address is always one of those, whichever key the server marked primary;</item>
 /// <item>emails are compared without regard to case (the server could otherwise spell yours differently and so
 /// reach its key directory);</item>
-/// <item>nobody else's keys, until DA Drive keeps keys of its own for other people (pinned, not taken from the
-/// server);</item>
+/// <item>someone else's keys only for what they share with the user (read within <see cref="ForSharedContent"/>),
+/// and only those DA Drive pinned when it first met the address (<see cref="PinnedKeys"/>): the user's own Drive is
+/// never taken to be signed by anyone else, so a server cannot make an item in it look signed by a key it lists for
+/// some address of its choosing (review of 6 December, finding 3; Proton's Windows client takes the listed keys
+/// everywhere);</item>
 /// <item>a key you marked compromised is never used to check a signature (anyone who stole it could sign), and the
 /// primary key, which new things are encrypted to and signed with, is one marked neither compromised nor obsolete
 /// where there is one.</item>
@@ -36,8 +40,30 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// here; that needs Proton's Key Transparency (out of scope).
 /// </para>
 /// </remarks>
-internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApiClient addresses) : IAddressKeyProvider
+/// <param name="directory">Proton's key directory, for others' keys; none in tests that need no one else's.</param>
+/// <param name="pins">Others' keys as first seen; none in tests that need no one else's.</param>
+internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApiClient addresses, IKeyApiClient? directory = null, PinnedKeys? pins = null) : IAddressKeyProvider
 {
+    /// <summary>Set for the reads of what others share with the user, and everything those reads do (it flows with them).</summary>
+    private static readonly AsyncLocal<bool> SharedContent = new();
+
+    /// <summary>
+    /// What is read until the result is disposed is content others share with the user: signatures in it are checked
+    /// against the pinned keys of the addresses they are made in. Nothing of the user's own Drive is to be read in it.
+    /// </summary>
+    public static IDisposable ForSharedContent()
+    {
+        var was = SharedContent.Value;
+        SharedContent.Value = true;
+
+        return new Restore(was);
+    }
+
+    private sealed class Restore(bool was) : IDisposable
+    {
+        public void Dispose() => SharedContent.Value = was;
+    }
+
     // Proton's key flags (as in its web app): the key is not compromised, so signatures by it count; the key is not
     // obsolete, so things may be encrypted to it. Proton's C# enum gives a third flag the value 3, so plain numbers here.
     private const int NotCompromised = 1;
@@ -73,13 +99,80 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         var ids = own.Addresses.Where(a => string.Equals(a.Email, emailAddress, StringComparison.OrdinalIgnoreCase)).Select(a => a.Id).ToList();
         if (ids.Count == 0)
         {
-            // Someone else's address: no key is trusted that DA Drive did not pin itself, and it pins none yet.
-            return [];
+            // Someone else's address: only in what they share with the user, and only the keys pinned for it.
+            return SharedContent.Value ? [.. (await OthersKeysAsync(emailAddress, cancellationToken).ConfigureAwait(false)).Select(k => k.Key)] : [];
         }
 
         var keys = await GetAddressKeysAsync(ids, cancellationToken).ConfigureAwait(false);
 
         return [.. keys.Where(k => Has(own.Flags, k.Id, NotCompromised)).Select(k => k.PrivateKey.ToPublic())];
+    }
+
+    /// <summary>
+    /// The keys of someone else's Proton address that DA Drive trusts: those Proton lists as the address's own (not ones
+    /// of another provider's, unverified) and not compromised, and pinned for it (<see cref="PinnedKeys"/>); each with
+    /// whether things may be encrypted to it (not obsolete). None for one of the user's own addresses.
+    /// </summary>
+    public async Task<IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>> OthersKeysAsync(string email, CancellationToken cancellationToken)
+    {
+        if (directory is null || pins is null)
+        {
+            return [];
+        }
+
+        var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
+        if (own.Addresses.Any(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase)))
+        {
+            return [];
+        }
+
+        PublicKeyListResponse listed;
+        try
+        {
+            listed = await directory.GetActivePublicKeysAsync(email, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Not an address Proton knows (its answer: 33102), or no answer: no keys, so nothing is taken as theirs.
+            return [];
+        }
+
+        var entries = new List<(PgpPublicKey Key, bool ForEncryption)>();
+        foreach (var entry in listed.Address?.Keys ?? [])
+        {
+            if (((int)entry.Flags & NotCompromised) == 0 || string.IsNullOrEmpty(entry.PublicKey))
+            {
+                continue;
+            }
+
+            try
+            {
+                entries.Add((PgpPublicKey.Import(System.Text.Encoding.ASCII.GetBytes(entry.PublicKey), PgpEncoding.AsciiArmor), ((int)entry.Flags & NotObsolete) != 0));
+            }
+            catch (PgpException)
+            {
+                // Not a key: left out.
+            }
+        }
+
+        var trusted = pins.Trusted(email, [.. entries.Select(e => e.Key)]);
+
+        return [.. entries.Where(e => trusted.Contains(e.Key))];
+    }
+
+    /// <summary>Whether the keys listed for someone else's address changed since it was first met (and wait for the user's word).</summary>
+    public bool ChangedFor(string email) => pins?.WithChangedKeys.Contains(email.Trim().ToLowerInvariant(), StringComparer.Ordinal) == true;
+
+    /// <summary>
+    /// The user's own address of that email, with its unlocked keys only and a usable primary key (as
+    /// <see cref="GetAddressAsync"/> gives it); null if it is not one of the user's.
+    /// </summary>
+    public async Task<Address?> OwnAddressAsync(string email, CancellationToken cancellationToken)
+    {
+        var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
+        var match = own.Addresses.FirstOrDefault(a => string.Equals(a.Email, email.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        return match.Id is { } id ? await GetAddressAsync(id, cancellationToken).ConfigureAwait(false) : null;
     }
 
     public void ClearUserAddressesCache()

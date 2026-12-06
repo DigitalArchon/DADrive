@@ -893,7 +893,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DescribeCode(),
                 reminder,
                 DescribeProtonChange(),
-                DescribeRestore());
+                DescribeRestore(),
+                [.. (_backend?.ChangedKeys ?? []).Take(ServiceState.ListedAtMost)]);
         }
     }
 
@@ -2891,6 +2892,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         backend.ConnectionChanged += OnBackendConnectionChanged;
         backend.HeldItemsChanged += OnHeldItemsChanged;
+        backend.ChangedKeysChanged += OnChangedKeysChanged;
         backend.Ended += OnBackendEnded;
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
@@ -3526,8 +3528,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         backend.ConnectionChanged -= OnBackendConnectionChanged;
         backend.HeldItemsChanged -= OnHeldItemsChanged;
+        backend.ChangedKeysChanged -= OnChangedKeysChanged;
         backend.Ended -= OnBackendEnded;
     }
+
+    /// <summary>Another's keys were found changed, or trusted again: the app shows which wait for the user's word.</summary>
+    private void OnChangedKeysChanged(object? sender, EventArgs e) => OnChanged();
 
     /// <summary>The backend whose storage use is kept fresh, so that it is asked by one round only.</summary>
     private IDriveBackend? _storageUseFor;

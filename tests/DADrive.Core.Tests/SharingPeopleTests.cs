@@ -181,7 +181,7 @@ public sealed class SharingPeopleTests : IDisposable
         Assert.All(invitations, i => Assert.False(i.Editor));
 
         // Accepted: the session key the invitation gave, signed by the user, in the sense Proton checks it in.
-        await service.AcceptInvitationAsync("invitation-a", Ct);
+        await service.AcceptInvitationAsync("invitation-a", invitations[0].Token, Ct);
         var accepted = _drive.Proton.Drive.IncomingInvitations["invitation-a"];
         Assert.Equal("accepted", accepted.Answer);
         using (var addressKey = _drive.Proton.UnlockedAddressKey())

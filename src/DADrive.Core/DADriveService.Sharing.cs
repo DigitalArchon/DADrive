@@ -162,16 +162,22 @@ public sealed partial class DADriveService
     {
         var invitations = await Browse(b => b.InvitationsAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
 
-        return [.. invitations.Select(i => new InvitationInfo(i.Id, i.From, i.Name, i.IsFolder, i.Editor, i.SinceUtc, i.Verified))];
+        return [.. invitations.Select(i => new InvitationInfo(i.Id, i.From, i.Name, i.IsFolder, i.Editor, i.SinceUtc, i.Verified, i.Token, i.Readable))];
     }
 
-    public async Task AcceptInvitationAsync(string invitationId, CancellationToken cancellationToken)
+    /// <summary>Accepts an invitation as it was shown: refused if it changed since (<see cref="InvitationInfo.Token"/>).</summary>
+    public async Task AcceptInvitationAsync(string invitationId, string token, CancellationToken cancellationToken)
     {
         ThrowIfBadId(invitationId);
+        if (token is not { Length: > 0 and <= 128 })
+        {
+            throw new ServiceException("Look at the invitation again before you accept it.");
+        }
+
         ThrowIfClockHeld();
         await Changing(async b =>
         {
-            await b.AcceptInvitationAsync(invitationId, cancellationToken).ConfigureAwait(false);
+            await b.AcceptInvitationAsync(invitationId, token, cancellationToken).ConfigureAwait(false);
 
             return true;
         }, cancellationToken).ConfigureAwait(false);
@@ -187,6 +193,24 @@ public sealed partial class DADriveService
 
             return true;
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The user's word that the keys now listed for another's address are that person's: what is signed with them is
+    /// taken for theirs from now on (they had checked with the person, it is to be hoped).
+    /// </summary>
+    public Task TrustChangedKeysAsync(string email, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_backend is not { } backend || !backend.TrustChangedKeys(email ?? string.Empty))
+        {
+            throw new ServiceException("No change of keys waits for your word for that address.");
+        }
+
+        _logger.LogInformation("The changed keys of an address were trusted on the user's word");
+        OnChanged();
+
+        return Task.CompletedTask;
     }
 
     /// <summary>What others share with the user: opened on the Drive page as any folder is, and downloaded as any file is.</summary>
