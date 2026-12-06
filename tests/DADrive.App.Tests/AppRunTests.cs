@@ -67,6 +67,10 @@ public sealed class AppRunTests : IDisposable
         Assert.Equal(Copy, started["unpacked"]);
         Assert.Equal(string.Empty, started["appimage"]);
         Assert.Equal(string.Empty, started["appdir"]);
+
+        // Nothing that holds the mount reaches the window: the runtime's pipe and the mount's folder stay with the entry point.
+        Assert.DoesNotContain(Path.Combine(_root, "runtime-pipe"), started["fds"], StringComparison.Ordinal);
+        Assert.DoesNotContain(Mount, started["fds"], StringComparison.Ordinal);
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Installs));
 
         // Started again: the copy is the one made before, not made anew.
@@ -213,6 +217,7 @@ public sealed class AppRunTests : IDisposable
         Directory.CreateDirectory(Path.Combine(lib, "app"));
         Directory.CreateDirectory(Path.Combine(lib, "daemon"));
         File.Copy(Path.Combine(AppContext.BaseDirectory, "AppRun"), Path.Combine(mount, "AppRun"), overwrite: true);
+        File.SetUnixFileMode(Path.Combine(mount, "AppRun"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         WriteProgram(Path.Combine(lib, "app", "dadrive"));
         WriteProgram(Path.Combine(lib, "daemon", "dadrive-daemon"));
         File.WriteAllBytes(Path.Combine(lib, "app", "data.bin"), RandomNumberGenerator.GetBytes(64 * 1024));
@@ -238,6 +243,7 @@ public sealed class AppRunTests : IDisposable
                 echo "appdir=${APPDIR:-}"
                 echo "dadrive_appimage=${DADRIVE_APPIMAGE:-}"
                 echo "unpacked=${DADRIVE_UNPACKED:-}"
+                echo "fds=$(for f in /proc/$$/fd/*; do readlink "$f"; done | tr '\n' ' ')"
             } >"$out.tmp" && mv "$out.tmp" "$out"
             if [ -n "${FAKE_HOLD:-}" ]; then
                 i=0
@@ -249,10 +255,16 @@ public sealed class AppRunTests : IDisposable
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
-    /// <summary>Runs the entry point as the AppImage runtime does: with APPIMAGE and APPDIR, in a home of the test's own.</summary>
+    /// <summary>
+    /// Runs the entry point as the AppImage runtime does: with APPIMAGE and APPDIR, and two descriptors open that hold
+    /// the mount (a pipe the runtime's helper waits on, here a file, and the mount's folder, as descriptor 1023); in a
+    /// home of the test's own.
+    /// </summary>
     private async Task<int> RunAsync(string[] arguments, Dictionary<string, string>? more = null)
     {
-        var start = new ProcessStartInfo("/bin/sh", [Path.Combine(Mount, "AppRun"), .. arguments]);
+        var pipe = Path.Combine(_root, "runtime-pipe");
+        File.WriteAllText(pipe, string.Empty);
+        var start = new ProcessStartInfo("/bin/bash", ["-c", "exec 3<\"$1\" 1023<\"$2\"; shift 2; exec \"$@\"", "runtime", pipe, Mount, Path.Combine(Mount, "AppRun"), .. arguments]);
         start.Environment["HOME"] = Home;
         start.Environment["APPIMAGE"] = AppImage;
         start.Environment["APPDIR"] = Mount;

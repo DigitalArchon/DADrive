@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The AppImage's entry point. Without arguments (or with the window's own) it starts the app; with --daemon, the
@@ -126,12 +126,22 @@ if [ "$role" = command ]; then
     exec "$target/$program" "$@" 9>&-
 fi
 
-# In a session of its own, so that it is not ended with the terminal it may have been started from.
-if command -v setsid >/dev/null 2>&1; then
-    setsid "$target/$program" "$@" 9>&- </dev/null &
-else
-    "$target/$program" "$@" 9>&- </dev/null &
-fi
+# In a session of its own, so that it is not ended with the terminal it may have been started from; and with none of
+# this script's descriptors but the first three. The AppImage runtime hands it two that hold the mount (a pipe its
+# helper waits on, and the mount's own folder): a program that kept them would keep the helper, and its memory, alive.
+(
+    for fd in /proc/$BASHPID/fd/*; do
+        fd=${fd##*/}
+        case "$fd" in
+            0 | 1 | 2) ;;
+            *) eval "exec $fd>&-" 2>/dev/null ;;
+        esac
+    done
+    if command -v setsid >/dev/null 2>&1; then
+        exec setsid "$target/$program" "$@" </dev/null
+    fi
+    exec "$target/$program" "$@" </dev/null
+) &
 pid=$!
 
 # The lock is held until the program runs from the copy (5 seconds at most), so that no other start removes it first.
