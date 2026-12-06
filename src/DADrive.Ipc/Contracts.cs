@@ -254,6 +254,22 @@ public sealed record ServiceState(
 /// <param name="Progress">How far it has got, from 0 to 1, while running.</param>
 public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress);
 
+/// <summary>
+/// A public link to an item of the Drive: the whole address, the password after <c>#</c> included. Shown to be copied;
+/// never logged.
+/// </summary>
+/// <param name="HasPassword">A password of the user's is asked for besides the link.</param>
+public sealed record DriveLinkInfo(string Url, DateTime CreatedUtc, DateTime? ExpiresUtc, bool HasPassword)
+{
+    public override string ToString() => "DriveLinkInfo";
+}
+
+/// <summary>A link to make or change: when it stops working (null for never), and a password of the user's (null for none).</summary>
+public sealed record DriveLinkRequest(string Id, DateTime? ExpiresUtc, string? Password)
+{
+    public override string ToString() => "DriveLinkRequest";
+}
+
 /// <summary>A sync folder and a moment to put it back to.</summary>
 public sealed record RestoreRequest(int FolderId, DateTime MomentUtc);
 
@@ -559,6 +575,24 @@ public static class Methods
 
     /// <summary>How far back the Drive history goes: a moment (UTC), or null when it holds nothing.</summary>
     public const string HistoryBegins = "historyBegins";
+
+    /// <summary>An item's public link (<see cref="RemoteIdRequest"/>): a <see cref="DriveLinkInfo"/>, or null for none.</summary>
+    public const string GetDriveLink = "getDriveLink";
+
+    /// <summary>Makes a read-only public link to an item (<see cref="DriveLinkRequest"/>); answers with it.</summary>
+    public const string CreateDriveLink = "createDriveLink";
+
+    /// <summary>Changes a link's expiry or password (<see cref="DriveLinkRequest"/>); the address stays the same.</summary>
+    public const string UpdateDriveLink = "updateDriveLink";
+
+    /// <summary>Removes an item's public link (<see cref="RemoteIdRequest"/>).</summary>
+    public const string RemoveDriveLink = "removeDriveLink";
+
+    /// <summary>Stops sharing an item (<see cref="RemoteIdRequest"/>): its link and everyone invited.</summary>
+    public const string StopSharing = "stopSharing";
+
+    /// <summary>The items the user shares ("Shared by me"): a list of <see cref="DriveItemInfo"/>.</summary>
+    public const string ListShared = "listShared";
     public const string UpdateSettings = "updateSettings";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";

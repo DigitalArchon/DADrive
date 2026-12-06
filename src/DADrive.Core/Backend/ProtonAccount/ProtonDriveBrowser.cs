@@ -21,8 +21,58 @@ internal sealed class ProtonDriveBrowser(
     Func<string, string, CancellationToken, Task<bool>>? hasNameAsync = null,
     IDriveVersions? versions = null,
     IDriveTrash? trash = null,
-    Func<string, CancellationToken, Task<string?>>? documentKindAsync = null) : IDriveBrowser
+    Func<string, CancellationToken, Task<string?>>? documentKindAsync = null,
+    ProtonDriveSharing? sharing = null) : IDriveBrowser
 {
+    public async Task<DriveLink?> GetLinkAsync(string id, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return sharing is null ? null : await sharing.GetLinkAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<DriveLink> CreateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await Sharing().CreateLinkAsync(id, expiresUtc, password, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await Sharing().UpdateLinkAsync(id, expiresUtc, password, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RemoveLinkAsync(string id, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().RemoveLinkAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task StopSharingAsync(string id, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await Sharing().StopSharingAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async IAsyncEnumerable<string> EnumerateSharedAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (sharing is null)
+        {
+            yield break;
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        await foreach (var id in sharing.EnumerateSharedAsync(cancellationToken).ConfigureAwait(false))
+        {
+            yield return id;
+        }
+    }
+
+    private ProtonDriveSharing Sharing() => sharing ?? throw new NotSupportedException("This Drive cannot share");
+
     public Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) =>
         documentKindAsync is null ? Task.FromResult<string?>(null) : documentKindAsync(id, cancellationToken);
 

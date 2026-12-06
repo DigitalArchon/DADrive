@@ -69,7 +69,7 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         FileSystemClients = api.Services.GetRequiredService<IRemoteFileSystemClientFactory>();
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
-        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync);
+        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, new ProtonDriveSharing(api, account.VolumeId));
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
         ProtonClock.Shared.SkewChanged += OnClockChanged;

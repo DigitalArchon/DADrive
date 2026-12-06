@@ -186,6 +186,32 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 service.DismissRestore();
                 return null;
 
+            case Methods.GetDriveLink:
+                return await service.GetDriveLinkAsync(Params<RemoteIdRequest>().Id, ct) is { } link ? Protocol.ToNode(link) : null;
+
+            case Methods.CreateDriveLink:
+            {
+                var request = Params<DriveLinkRequest>();
+                return Protocol.ToNode(await service.CreateDriveLinkAsync(request.Id, request.ExpiresUtc, request.Password, ct));
+            }
+
+            case Methods.UpdateDriveLink:
+            {
+                var request = Params<DriveLinkRequest>();
+                return Protocol.ToNode(await service.UpdateDriveLinkAsync(request.Id, request.ExpiresUtc, request.Password, ct));
+            }
+
+            case Methods.RemoveDriveLink:
+                await service.RemoveDriveLinkAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
+            case Methods.StopSharing:
+                await service.StopSharingAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
+            case Methods.ListShared:
+                return Protocol.ToNode(await service.ListSharedAsync(ct));
+
             case Methods.HistoryBegins:
                 return await service.HistoryBeginsAsync(ct) is { } begins ? JsonValue.Create(begins) : null;
 

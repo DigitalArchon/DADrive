@@ -201,6 +201,28 @@ public interface IDriveBrowser
     Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive has no trash to delete from");
 
+    // --- Sharing: public links (see ProtonAccount.ProtonDriveSharing)
+
+    /// <summary>The public link to an item, or null if it has none.</summary>
+    Task<ProtonAccount.DriveLink?> GetLinkAsync(string id, CancellationToken cancellationToken) => Task.FromResult<ProtonAccount.DriveLink?>(null);
+
+    /// <summary>Makes a read-only public link to an item.</summary>
+    Task<ProtonAccount.DriveLink> CreateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive cannot share");
+
+    /// <summary>Changes a link's expiry, or the password asked for besides it.</summary>
+    Task<ProtonAccount.DriveLink> UpdateLinkAsync(string id, DateTime? expiresUtc, string? password, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This Drive cannot share");
+
+    /// <summary>Removes an item's public link.</summary>
+    Task RemoveLinkAsync(string id, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Stops sharing an item: its link and everyone invited.</summary>
+    Task StopSharingAsync(string id, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>The items the user shares, by ID.</summary>
+    IAsyncEnumerable<string> EnumerateSharedAsync(CancellationToken cancellationToken) => AsyncEnumerable.Empty<string>();
+
     Task UploadAsync(string localFilePath, string parentId, IProgress<double>? progress, CancellationToken cancellationToken);
 
     /// <summary>Uploads a local file under a name that is not the local file's own.</summary>
