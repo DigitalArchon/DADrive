@@ -292,6 +292,15 @@ public sealed record RoleRequest(string Id, string PersonId, bool Pending, bool 
 /// <param name="Readable">It could be read here; one that cannot (its name not known) can only be declined.</param>
 public sealed record InvitationInfo(string Id, string From, string Name, bool IsFolder, bool Editor, DateTime SinceUtc, bool Verified, string Token = "", bool Readable = true);
 
+/// <summary>
+/// A folder at the top of the Drive that this computer cannot place: the user is asked whether it is plain or one of
+/// their encrypted folders, once, before anything is put into it from the Drive page.
+/// </summary>
+public sealed record TopFolderQuestionInfo(string Id, string Name);
+
+/// <summary>The user's word on a folder at the top of the Drive.</summary>
+public sealed record TopFolderAnswer(string Id, bool Encrypted);
+
 /// <summary>An invitation to accept, as it was shown (<see cref="InvitationInfo.Token"/>).</summary>
 public sealed record InvitationAnswer(string Id, string Token);
 
@@ -618,6 +627,12 @@ public static class Methods
 
     /// <summary>Stops sharing an item (<see cref="RemoteIdRequest"/>): its link and everyone invited.</summary>
     public const string StopSharing = "stopSharing";
+
+    /// <summary>The question about a folder at the top of the Drive (<see cref="RemoteIdRequest"/>): a <see cref="TopFolderQuestionInfo"/>, or null for none.</summary>
+    public const string TopFolderQuestion = "topFolderQuestion";
+
+    /// <summary>The user's word on a folder at the top of the Drive (<see cref="TopFolderAnswer"/>).</summary>
+    public const string AnswerTopFolder = "answerTopFolder";
 
     /// <summary>The items the user shares ("Shared by me"): a list of <see cref="DriveItemInfo"/>.</summary>
     public const string ListShared = "listShared";

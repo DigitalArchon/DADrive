@@ -35,6 +35,8 @@ internal static class Failures
         // Encrypted folders (the layer and the guard): what the user can do something about.
         Encrypted.EncryptedFileSystemClient.LockedText,
         "Where this folder is on the Drive could not be made out for sure, so nothing was changed in it",
+        Encrypted.BrowsingEncryptedFolders.NotAnsweredText,
+        Encrypted.BrowsingEncryptedFolders.EncryptedButUnreadableText,
         "An item cannot be moved into or out of an encrypted folder: it would be left in the wrong form there",
         "This is an encrypted folder, which is synced only as a sync folder of its own",
         "marks an encrypted folder for DA Drive on every computer: it is not uploaded from a sync folder that is not encrypted",

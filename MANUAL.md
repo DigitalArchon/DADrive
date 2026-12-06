@@ -1326,6 +1326,20 @@ same: when the top of your Drive is listed, each folder there is asked whether i
 header (one small request each, which does not read the folder). If DA Drive cannot make out
 for sure where a folder is on the Drive, it changes nothing in it and says so.
 
+**A folder at the top that this computer cannot place.** An encrypted folder that is not set
+up on a computer is known there only by its header, and a server that had your account's keys
+could leave the header out of what it lists: the Drive page would then take the folder for a
+plain one, and what you put into it, or a new name there, would go up with Proton's
+encryption alone. So when you open a folder at the top of your Drive that this computer has
+never been told about, has not made itself, does not sync, and in which no header shows, the
+Drive page asks once: **Is it a plain folder, or one of your encrypted folders?** Until you
+answer, nothing is put into it or renamed there from that computer. The answer is kept on that
+computer (in its vault, out of the server's reach), so each folder is asked about once per
+computer; folders you make on the Drive page, and plain sync folders, are known plain without
+asking. A folder whose header was seen once stays known as encrypted: if its header is hidden
+later, nothing is put into it from the Drive page until the header can be read again. Answers
+are forgotten when you sign out.
+
 **Signing out, and another account.** Signing out forgets the code and the folders' keys on
 that computer; the code and each folder's header on the Drive open them again, so the
 sign-out question asks first whether you have kept the code. A computer is

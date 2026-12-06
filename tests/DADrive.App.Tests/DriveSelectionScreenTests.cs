@@ -206,6 +206,36 @@ public sealed class DriveSelectionScreenTests
         Assert.True(drive.InOwnFolder);
     });
 
+    [Fact]
+    public Task A_folder_at_the_top_this_computer_cannot_place_is_asked_about_before_anything_is_put_into_it() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.TopQuestions["docs"] = new TopFolderQuestionInfo("docs", "Documents");
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        Assert.True(drive.CanWriteHere);
+
+        // Opened: asked, and nothing can be put into it or renamed there until the user answers.
+        await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Name == "Documents"));
+        await WaitForAsync(() => drive.TopQuestion is not null);
+        Assert.Contains("\"Documents\"", drive.TopQuestionText, StringComparison.Ordinal);
+        Assert.False(drive.CanWriteHere);
+        drive.Selected = drive.Items.Single(i => i.Name == "Welcome.txt");
+        Assert.False(drive.SelectedCanRename);
+        Headless.Screenshot(window, "10r-drive-top-folder-question");
+
+        // Its folders below are the same folder at the top: still asked.
+        await drive.OpenCommand.ExecuteAsync(drive.Items.Single(i => i.Name == "Taxes"));
+        await WaitForAsync(() => drive.TopQuestion is not null);
+
+        await drive.AnswerTopFolderCommand.ExecuteAsync("plain");
+        Assert.Equal([new TopFolderAnswer("docs", false)], Sent(service, Methods.AnswerTopFolder));
+        Assert.Null(drive.TopQuestion);
+        Assert.True(drive.CanWriteHere);
+    });
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         for (var i = 0; i < 300 && !condition(); i++)

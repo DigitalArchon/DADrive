@@ -396,7 +396,7 @@ public sealed partial class DADriveService
         // not be read this time: then nothing says which folders there are, and every key would go.
         try
         {
-            var leftOver = !_foldersReadWhole ? 0 : _vault.DeleteAllBut(EncryptedItemPrefix, [.. _folders.Folders.Where(f => f.Encrypted).Select(f => EncryptedItemName(f.RemoteFolderId))]);
+            var leftOver = !_foldersReadWhole ? 0 : _vault.DeleteAllBut(EncryptedItemPrefix, [TopAnswersItemName, .. _folders.Folders.Where(f => f.Encrypted).Select(f => EncryptedItemName(f.RemoteFolderId))]);
             if (leftOver > 0)
             {
                 _logger.LogInformation("{Count} keys of encrypted folders that are no longer on the list were deleted", leftOver);
@@ -457,6 +457,7 @@ public sealed partial class DADriveService
 
         _insideOf.Clear();
         _topWithoutHeader.Clear();
+        _topAnswers?.Forget();
 
         if (forget)
         {
@@ -1651,7 +1652,9 @@ public sealed partial class DADriveService
                 }
             },
             () => _code,
-            id => _insideOf.TryGetValue(id, out var root) && root.Length > 0 ? root : null);
+            id => _insideOf.TryGetValue(id, out var root) && root.Length > 0 ? root : null,
+            topKnown: TopFolderKnown,
+            headerAtTop: id => TopAnswers.Set(id, encrypted: true, "header"));
         lock (_lock)
         {
             _browsing = browsing;
@@ -1661,6 +1664,102 @@ public sealed partial class DADriveService
         // The view is told what its own listings find inside an encrypted folder, and holds to it. An item there that
         // DA Drive did not make is shown as the Drive has it: the user is to see what it is.
         return new EncryptedFileSystemClient(client, browsing, browsing, showsForeign: true);
+    }
+
+    /// <summary>What this computer knows for good of the folders at the top of the Drive it cannot place by itself (see <see cref="TopFolderAnswers"/>).</summary>
+    private TopFolderAnswers TopAnswers => _topAnswers ??= new TopFolderAnswers(_vault, TopAnswersItemName, _loggerFactory.CreateLogger<TopFolderAnswers>());
+
+    /// <summary>Kept with the encrypted folders' keys, and deleted with them at sign-out (not with a removed folder's key).</summary>
+    private const string TopAnswersItemName = EncryptedItemPrefix + "top-folders";
+
+    private TopFolderAnswers? _topAnswers;
+
+    /// <summary>
+    /// Whether a folder at the top of the Drive is known here to be encrypted (true) or plain (false), for good: by what
+    /// was kept (the user's word, made plain here, a header seen), or by being the Drive folder of a plain sync folder of
+    /// this computer's. Null if nothing is known.
+    /// </summary>
+    private bool? TopFolderKnown(string folderId)
+    {
+        if (TopAnswers.Of(folderId) is { } known)
+        {
+            return known;
+        }
+
+        lock (_lock)
+        {
+            return _folders.Folders.Any(f => f.RemoteFolderId == folderId && !f.Encrypted) ? false : null;
+        }
+    }
+
+    /// <summary>
+    /// The question for the Drive page about a folder at the top of the Drive, before anything is put into it or changed
+    /// there: whether it is plain or one of the user's encrypted folders. Null where none is needed (it is known here,
+    /// or holds a header, which makes it known as encrypted). Asked once per folder on each computer.
+    /// </summary>
+    public async Task<TopFolderQuestionInfo?> TopFolderQuestionAsync(string folderId, CancellationToken cancellationToken)
+    {
+        if (_backend is not { Kind: "proton" } backend || folderId == backend.RootFolderId || IsEncryptedFolderOnDrive(folderId) || TopFolderKnown(folderId) is not null)
+        {
+            return null;
+        }
+
+        var browser = backend.Browser;
+        bool? named;
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(EncryptedAskLimit);
+            named = await browser.HasNameAsync(folderId, FolderHeader.FileName, limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is not ServiceException)
+        {
+            named = null;
+        }
+
+        if (named == true)
+        {
+            // A header: an encrypted folder, known as such from now on (and opened, where the code here opens it).
+            TopAnswers.Set(folderId, encrypted: true, "header");
+            BrowsingEncryptedFolders? browsing;
+            lock (_lock)
+            {
+                browsing = _browsing;
+            }
+
+            if (browsing is not null)
+            {
+                try
+                {
+                    await browsing.OfChildrenAsync(folderId, toChange: false, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // Known encrypted all the same: nothing is put into it as plain.
+                }
+            }
+
+            return null;
+        }
+
+        var name = await Browse(b => b.NameOfAsync(folderId, cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        return new TopFolderQuestionInfo(folderId, name ?? "this folder");
+    }
+
+    /// <summary>The user's word on a folder at the top of the Drive: plain, or one of their encrypted folders. Kept on this computer.</summary>
+    public Task AnswerTopFolderAsync(string folderId, bool encrypted, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (folderId is not { Length: > 0 and <= 256 } || folderId.Any(c => char.IsControl(c) || c is '/' or '~'))
+        {
+            throw new ServiceException("That is not a folder of your Drive.");
+        }
+
+        TopAnswers.Set(folderId, encrypted, "user");
+        _logger.LogInformation("A folder at the top of the Drive was said by the user to be {What}", encrypted ? "one of their encrypted folders" : "plain");
+
+        return Task.CompletedTask;
     }
 
     /// <summary>How long a folder at the top of the Drive found without the header's name is taken to have none.</summary>

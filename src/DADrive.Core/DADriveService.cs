@@ -1839,7 +1839,20 @@ public sealed partial class DADriveService : IAsyncDisposable
         ThrowIfHeaderName(name);
         ThrowIfClockHeld();
 
-        return Changing(b => b.CreateFolderAsync(parentId, name, cancellationToken), cancellationToken);
+        return CreateAsync();
+
+        async Task<string> CreateAsync()
+        {
+            var made = await Changing(b => b.CreateFolderAsync(parentId, name, cancellationToken), cancellationToken).ConfigureAwait(false);
+
+            // Made plain at the top here: known plain on this computer, and not asked about.
+            if (_backend is { Kind: "proton" } backend && parentId == backend.RootFolderId)
+            {
+                TopAnswers.Set(made, encrypted: false, "made");
+            }
+
+            return made;
+        }
     }
 
     public Task RenameDriveItemAsync(string id, string newName, CancellationToken cancellationToken)

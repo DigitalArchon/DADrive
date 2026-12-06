@@ -209,6 +209,16 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.StopSharingAsync(Params<RemoteIdRequest>().Id, ct);
                 return null;
 
+            case Methods.TopFolderQuestion:
+                return Protocol.ToNode(await service.TopFolderQuestionAsync(Params<RemoteIdRequest>().Id, ct));
+
+            case Methods.AnswerTopFolder:
+            {
+                var request = Params<TopFolderAnswer>();
+                await service.AnswerTopFolderAsync(request.Id, request.Encrypted, ct);
+                return null;
+            }
+
             case Methods.ListSharedIds:
                 return Protocol.ToNode(await service.ListSharedIdsAsync(ct));
 

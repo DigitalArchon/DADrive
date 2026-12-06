@@ -635,7 +635,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -1028,6 +1028,68 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>An item like any other: one that can be renamed. (One DA Drive did not make is renamed where it was made.)</summary>
     public bool SelectedIsOwn => Selected is { IsNotOurs: false };
+
+    /// <summary>Renamed here: not while the folder at the top it is under waits for the user's word (<see cref="TopQuestion"/>).</summary>
+    public bool SelectedCanRename => SelectedIsOwn && TopQuestion is null;
+
+    /// <summary>
+    /// The question about the folder at the top of the Drive that the page is in, when this computer cannot tell whether
+    /// it is plain or one of the user's encrypted folders (one not set up here, with no header to be seen): asked once,
+    /// before anything is put into it or changed there from this page. Null when there is none.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanWriteHere), nameof(SelectedCanRename), nameof(TopQuestionText))]
+    public partial TopFolderQuestionInfo? TopQuestion { get; set; }
+
+    /// <summary>Something can be put into the folder shown, or made there: one of the user's own, placed.</summary>
+    public bool CanWriteHere => InOwnFolder && TopQuestion is null;
+
+    public string TopQuestionText => TopQuestion is { } question
+        ? $"Is \"{DisplayText.Safe(question.Name)}\" a plain folder, or one of your encrypted folders? DA Drive cannot tell from this computer (the folder is not set up here, and the Drive shows no header in it), and asks once before anything is put into it or changed there from this page: an encrypted folder whose header the Drive left out would otherwise take files without DA Drive's encryption."
+        : string.Empty;
+
+    [RelayCommand]
+    private async Task AnswerTopFolderAsync(string? encrypted)
+    {
+        if (TopQuestion is not { } question)
+        {
+            return;
+        }
+
+        var isEncrypted = encrypted == "encrypted";
+        if (await TryAsync(() => Service.CallAsync(Methods.AnswerTopFolder, new TopFolderAnswer(question.Id, isEncrypted), ChangeLimit)) && TopQuestion == question)
+        {
+            TopQuestion = null;
+            Report(isEncrypted
+                ? $"\"{DisplayText.Safe(question.Name)}\" is kept as one of your encrypted folders: nothing is put into it from this computer until its header can be read here (set it up as a sync folder here, or let a computer that syncs it put the header back)."
+                : $"\"{DisplayText.Safe(question.Name)}\" is kept as a plain folder on this computer.");
+        }
+    }
+
+    /// <summary>Asks the service whether the folder at the top the page is in needs the user's word, once the folder is listed.</summary>
+    private async Task AskAboutTopFolderAsync(CancellationTokenSource loading)
+    {
+        if (Path.Count < 2 || !InOwnFolder)
+        {
+            return;
+        }
+
+        var top = Path[1].Id;
+        TopFolderQuestionInfo? question = null;
+        try
+        {
+            question = await Service.CallAsync<TopFolderQuestionInfo>(Methods.TopFolderQuestion, new RemoteIdRequest(top), timeout: ChangeLimit, cancellationToken: loading.Token);
+        }
+        catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException or OperationCanceledException)
+        {
+            return;
+        }
+
+        if (loading == _loading && Path.Count >= 2 && Path[1].Id == top)
+        {
+            TopQuestion = question;
+        }
+    }
 
     /// <summary>A file like any other: one whose versions DA Drive can read.</summary>
     public bool SelectedIsOwnFile => Selected is { IsFolder: false, IsNotOurs: false, IsDocument: false };
@@ -2244,6 +2306,11 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         _listedWhole = false;
+        if (TopQuestion is { } asked && !(Path.Count >= 2 && Path[1].Id == asked.Id && InOwnFolder))
+        {
+            TopQuestion = null;
+        }
+
         IsLoading = true;
         IsEmpty = false;
         LoadingText = reading;
@@ -2309,6 +2376,7 @@ public sealed partial class DriveViewModel : PageViewModel
             if (problem is null && InOwnFolder)
             {
                 _ = MarkSharedAsync(loading);
+                _ = AskAboutTopFolderAsync(loading);
             }
             if (problem is not null)
             {

@@ -36,6 +36,11 @@ namespace DADrive.Core.Encrypted;
 /// the header out of the folder's listing the first time the folder is looked at has it taken as plain. (One set up
 /// here is known by its key, and this does not touch it.)</item>
 /// </list>
+/// <para>
+/// Against the second, a change under a folder at the top of the Drive that holds no header goes ahead only where this
+/// computer knows for good that the folder is plain (<see cref="TopFolderAnswers"/>: the user said so, or it was made
+/// plain here); a folder whose header was seen once stays encrypted, and one not known is asked about first.
+/// </para>
 /// </remarks>
 internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionWitness, IDisposable
 {
@@ -60,6 +65,8 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     private readonly Func<string, EncryptedFolder?> _keptHere;
     private readonly Func<DADriveCode?> _code;
     private readonly Func<string, string?>? _insideHere;
+    private readonly Func<string, bool?>? _topKnown;
+    private readonly Action<string>? _headerAtTop;
     private readonly TimeProvider _clock;
 
     /// <summary>The encrypted folder (by its ID) a folder was found to be in, or none, and when. "In one" is for the session.</summary>
@@ -91,14 +98,23 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     /// <param name="code">The DA Drive code this computer has, if any.</param>
     /// <param name="insideHere">The ID of the encrypted folder set up on this computer that a folder is known to be inside (from what its sync has listed); null if not known.</param>
     /// <param name="clock">What ages are measured with: the system's steady clock unless a test gives its own.</param>
+    /// <param name="topKnown">
+    /// What this computer knows for good of a folder at the top of the Drive: encrypted (true), plain (false), or nothing
+    /// (null). Given, a change under a folder at the top that holds no header goes ahead only where it is known plain.
+    /// </param>
+    /// <param name="headerAtTop">Told of a folder at the top of the Drive found to hold a header: kept as encrypted for good.</param>
     public BrowsingEncryptedFolders(
         IFileSystemClient<string> drive,
         string driveRootId,
         Func<string, EncryptedFolder?> keptHere,
         Func<DADriveCode?> code,
         Func<string, string?>? insideHere = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        Func<string, bool?>? topKnown = null,
+        Action<string>? headerAtTop = null)
     {
+        _topKnown = topKnown;
+        _headerAtTop = headerAtTop;
         _drive = drive;
         _driveRootId = driveRootId;
         _keptHere = keptHere;
@@ -346,11 +362,29 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             var atTop = info.ParentId == _driveRootId;
             if (await EncryptedHereAsync(current, toChange && atTop ? TopKeptFor : KeptFor, cancellationToken).ConfigureAwait(false) is { } found)
             {
+                if (atTop)
+                {
+                    _headerAtTop?.Invoke(current);
+                }
+
                 return Found(found);
             }
 
             if (atTop)
             {
+                // No header seen: plain only where this computer knows so for good. A server that hid the header of an
+                // encrypted folder made elsewhere would otherwise have what goes in readable by it.
+                if (toChange && _topKnown is not null)
+                {
+                    switch (_topKnown(current))
+                    {
+                        case true:
+                            throw EncryptedButUnreadable();
+                        case null:
+                            throw NotAnswered();
+                    }
+                }
+
                 return null;
             }
 
@@ -379,6 +413,16 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             return folder;
         }
     }
+
+    /// <summary>What a change under a folder at the top that this computer cannot place is refused with: the Drive page asks.</summary>
+    internal const string NotAnsweredText = "DA Drive does not know yet whether the folder at the top of your Drive that this is in is one of your encrypted folders, so nothing was put into it or changed there. Open that folder on the Drive page and answer its question, then try again";
+
+    private static FileSystemClientException<string> NotAnswered() => new(NotAnsweredText, FileSystemErrorCode.UnauthorizedAccess, null);
+
+    /// <summary>What a change under a folder known encrypted whose header cannot be read now is refused with.</summary>
+    internal const string EncryptedButUnreadableText = "This is in one of your encrypted folders, and its header cannot be read from here just now, so nothing was put into it or changed there: it would have gone up without DA Drive's encryption. A computer that syncs the folder puts its header back";
+
+    private static FileSystemClientException<string> EncryptedButUnreadable() => new(EncryptedButUnreadableText, FileSystemErrorCode.UnauthorizedAccess, null);
 
     private static FileSystemClientException<string> Unplaceable() =>
         new("Where this folder is on the Drive could not be made out for sure, so nothing was changed in it. If this goes on, quit DA Drive and start it again", FileSystemErrorCode.UnauthorizedAccess, null);
@@ -431,7 +475,14 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
         var look = LookAsync(folderId, foundBefore);
         try
         {
-            return await look.ConfigureAwait(false);
+            var found = await look.ConfigureAwait(false);
+            if (found is not null)
+            {
+                // A header seen: kept for good (only a folder at the top of the Drive is ever asked about).
+                _headerAtTop?.Invoke(folderId);
+            }
+
+            return found;
         }
         finally
         {

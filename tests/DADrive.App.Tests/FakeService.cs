@@ -142,6 +142,7 @@ internal sealed class FakeService : IServiceClient
             Methods.ListInvitations => Invitations,
             Methods.ListSharedWithMe => SharedWithMe,
             Methods.ListShared => SharedByMe,
+            Methods.TopFolderQuestion => TopQuestions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
             Methods.ListSharedIds => SharedByMe.Select(i => i.Id).ToList(),
             Methods.CreateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = new DriveLinkInfo($"https://drive.proton.me/urls/TOKEN{Links.Count + 1}#abcdefGHIJ12", Now, ((DriveLinkRequest)parameters).ExpiresUtc, ((DriveLinkRequest)parameters).Password is not null),
             Methods.UpdateDriveLink => Links[((DriveLinkRequest)parameters!).Id] = LinkChanged(Links[((DriveLinkRequest)parameters).Id], (DriveLinkRequest)parameters),
@@ -193,6 +194,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>What others share with the user, at the top of "Shared with me".</summary>
     public List<DriveItemInfo> SharedWithMe { get; } = [];
+
+    /// <summary>The folders at the top of the Drive the service asks the user about, by their IDs.</summary>
+    public Dictionary<string, TopFolderQuestionInfo> TopQuestions { get; } = [];
 
     /// <summary>What the user shares ("Shared by me").</summary>
     public List<DriveItemInfo> SharedByMe { get; } = [];
