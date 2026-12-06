@@ -63,6 +63,26 @@ public sealed class TopFolderQuestionTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task Adding_a_folder_at_the_top_as_a_plain_sync_folder_is_the_answer_and_one_said_encrypted_is_not_added_so()
+    {
+        await using var a = await A.StartServiceAsync();
+        var web = await Web.SignInAsync();
+        await using var _web = web;
+        var music = await web.Browser.CreateFolderAsync(web.RootFolderId, "Music", Ct);
+        var secret = await web.Browser.CreateFolderAsync(web.RootFolderId, "Secret stuff", Ct);
+
+        // Chosen as a plain sync folder: the user's word that it is plain. Not asked about on the Drive page after.
+        var local = Directory.CreateDirectory(A.Folder.Combine("Music here")).FullName;
+        await a.AddFolderAsync(local, music, "Music", Ct);
+        Assert.Null(await a.TopFolderQuestionAsync(music, Ct));
+
+        // Said to be encrypted: not added as a plain one.
+        await a.AnswerTopFolderAsync(secret, encrypted: true, Ct);
+        var elsewhere = Directory.CreateDirectory(A.Folder.Combine("Secret here")).FullName;
+        Assert.Contains("You said", (await Assert.ThrowsAsync<ServiceException>(() => a.AddFolderAsync(elsewhere, secret, "Secret stuff", Ct))).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task An_encrypted_folder_of_another_computers_whose_header_is_hidden_later_is_not_taken_for_plain()
     {
         // The second of the two openings in point 3: the header left out of a listing once the folder had been seen.

@@ -355,6 +355,8 @@ public sealed class NotEncryptedItemsTests : EncryptedFolderSyncBase
         await Assert.ThrowsAsync<ServiceException>(() => a.MoveNotEncryptedOutAsync(added.Id, folder.RemoteFolderId, Ct));
 
         // Out, as it is: a plain file in a plain folder, and nothing more on the card.
+        // "Documents", made on the web, is plain by the user's word (the Drive page asks once, when it is opened).
+        await a.AnswerTopFolderAsync(documents, encrypted: false, Ct);
         await a.MoveNotEncryptedOutAsync(added.Id, documents, Ct);
         Assert.Equal(["added on the web.txt"], (await a.ListDriveAsync(documents, Ct)).Where(i => !i.NotEncrypted && !i.Held).Select(i => i.Name));
         Assert.Equal(["Sub", "kept.txt"], (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Select(i => i.Name));

@@ -401,7 +401,8 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
             Assert.Contains("did not answer with a new", refused.Message, StringComparison.Ordinal);
             A.Proton.AnswerWith = null;
             Assert.Empty(a.GetState().Folders);
-            Assert.Empty(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"));
+            // No key kept (what is known of the folders at the top, "Documents" made here among them, is kept beside the keys).
+            Assert.DoesNotContain(Directory.EnumerateFiles(A.Paths.VaultDirectory, "encrypted-*"), f => !Path.GetFileName(f).StartsWith("encrypted-top-folders", StringComparison.Ordinal));
             Assert.Equal(["Documents"], (await a.ListDriveAsync(a.DriveRoot(), Ct)).Select(i => i.Name));
             Assert.Equal(["Taxes"], (await a.ListDriveAsync(documents, Ct)).Select(i => i.Name));
             Assert.Empty(await a.ListDriveAsync(taxes, Ct));

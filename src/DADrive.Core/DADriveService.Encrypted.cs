@@ -1936,6 +1936,7 @@ public sealed partial class DADriveService
         const string isOne = "That Drive folder is an encrypted folder. Add it as \"an encrypted Drive folder from another computer\" instead: as a plain folder, everything put into it here would go up unencrypted.";
         const string insideOne = "That Drive folder is inside an encrypted folder. An encrypted folder is synced whole, as a sync folder of its own: add that one as \"an encrypted Drive folder from another computer\".";
         const string notAsked = "Whether that Drive folder is an encrypted folder, or inside one, could not be asked of the Drive just now, so it was not added. Try again.";
+        const string saidEncrypted = "You said that this Drive folder, or the folder at the top of your Drive that it is in, is one of your encrypted folders, so it is not added as a plain folder: everything put into it here would go up unencrypted. Add it as \"an encrypted Drive folder from another computer\" once its header can be read.";
         const string namesOfOne = "That Drive folder holds items of an encrypted folder of yours (their names open with its key), though the Drive shows no header file in it. It is not added as a plain folder: everything put into it here would go up unencrypted. If its header was removed, put it back from a computer that syncs the folder.";
         if (IsEncryptedFolderOnDrive(remoteFolderId))
         {
@@ -1972,8 +1973,24 @@ public sealed partial class DADriveService
                 return notAsked;
             }
 
-            // The folder itself and every folder above it are looked at for a header.
-            if (await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false) is { } found)
+            // The folder itself and every folder above it are looked at for a header. A folder at the top that this
+            // computer has no word on yet is not asked about here: adding it (or a folder in it) as a plain sync folder
+            // is the user's word that it is plain. One they said is encrypted is not added as plain.
+            EncryptedFolder? found;
+            try
+            {
+                found = await browsing.OfChildrenAsync(remoteFolderId, toChange: true, limit.Token).ConfigureAwait(false);
+            }
+            catch (Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException<string> ex) when (ex.Message == BrowsingEncryptedFolders.NotAnsweredText)
+            {
+                found = null;
+            }
+            catch (Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException<string> ex) when (ex.Message == BrowsingEncryptedFolders.EncryptedButUnreadableText)
+            {
+                return saidEncrypted;
+            }
+
+            if (found is not null)
             {
                 return found.RootId == remoteFolderId ? isOne : insideOne;
             }
