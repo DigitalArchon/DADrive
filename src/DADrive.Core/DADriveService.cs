@@ -47,6 +47,16 @@ public sealed partial class DADriveService : IAsyncDisposable
     private const string EncryptedRecordDamagedText = "DA Drive's own record of what is synced in this encrypted folder is damaged, so the folder cannot be synced as it is. Nothing in the folder or on your Drive is lost or changed. DA Drive does not compare the two sides of an encrypted folder, so to sync it again: stop syncing it, move its files aside, and add it again into an empty folder. Its files then come down from your Drive; move back in whatever had not gone up yet.";
 
     private const string NotInPlace = "The folder is not where it was, or is not the folder that was set up. Put it back, or remove it from the list.";
+
+    /// <summary>How each of two sync folders whose Drive folders became one inside the other says so (ends it, as <see cref="IsApartProblem"/> knows it).</summary>
+    private const string OverlapEnd = "Two sync folders would then sync the same files, so neither is synced. Move it back out on the Drive, or remove one of the two from the list, and syncing goes on by itself.";
+
+    private static string OverlapText(SyncFolder other, bool inside) => inside
+        ? $"The folder on your Drive that this one is synced with was moved into the one that {other.LocalPath} is synced with, on the web or by another computer. {OverlapEnd}"
+        : $"The folder on your Drive that this one is synced with now holds the one that {other.LocalPath} is synced with: it was moved there on the web or by another computer. {OverlapEnd}";
+
+    private static bool IsApartProblem(string message) => message.EndsWith(OverlapEnd, StringComparison.Ordinal);
+
     private const int PreviewCountLimit = 10_000;
 
     /// <summary>How long an engine is given to stop before it is let go of (and kept track of until it has stopped).</summary>
@@ -174,6 +184,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>The sync folders whose Drive folder is gone from the Drive and is being asked for (<see cref="StartWhenOnDriveAgainAsync"/>).</summary>
     private readonly HashSet<int> _awaitedOnDrive = [];
+
+    /// <summary>The sync folders whose Drive folder is inside another's, or holds it, waiting for the two to be apart (<see cref="StartWhenApartAsync"/>).</summary>
+    private readonly HashSet<int> _awaitedApart = [];
 
     /// <summary>Engines whose folder went away before they were taken into use: stopped as soon as they are.</summary>
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FolderSync, object> _goneEarly = [];
@@ -3508,6 +3521,13 @@ public sealed partial class DADriveService : IAsyncDisposable
                 return;
             }
 
+            if (_folderProblems.TryGetValue(folder.Id, out var said) && IsApartProblem(said.Message))
+            {
+                // Its Drive folder and another sync folder's are one inside the other: started once they are apart
+                // (StartWhenApartAsync), or one of the two is taken off the list.
+                return;
+            }
+
             if (IsStillStopping(folder.Id))
             {
                 // Two engines on one folder's records would each act on what the other did: started once the old one has
@@ -3597,7 +3617,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>A sync folder's engine as far as its disk has to answer for it: started, or why not.</summary>
     /// <param name="Problem">Why no engine was made though the folder is where it was set up (an encrypted folder whose key is not here); null otherwise.</param>
-    private sealed record PreparedEngine(SyncFolder Folder, FolderSync? Engine, ContentRecords? Content, bool Started, bool InPlace, string? TrashProblem, string? Problem = null);
+    /// <param name="Inside">The sync folder whose Drive folder this one's was found inside: no engine was made, and that one is stopped too.</param>
+    private sealed record PreparedEngine(SyncFolder Folder, FolderSync? Engine, ContentRecords? Content, bool Started, bool InPlace, string? TrashProblem, string? Problem = null, SyncFolder? Inside = null);
 
     /// <summary>
     /// Everything about starting a folder's engine that waits on the folder's disk. Changes nothing that is shared (but
@@ -3632,6 +3653,15 @@ public sealed partial class DADriveService : IAsyncDisposable
         if (await DriveFolderStateAsync(folder.RemoteFolderId, backend, cancellationToken).ConfigureAwait(false) == DriveFolderState.Gone)
         {
             return new PreparedEngine(folder, null, null, Started: false, InPlace: true, null, DriveFolderGoneText);
+        }
+
+        // Moved into another sync folder's Drive folder on the web, or by another computer, while DA Drive was not
+        // looking: both would sync the same files. Asked at every start; the other way round (another moved into this
+        // one) is found by that one's start, and by this one's engine as soon as a listing reaches it.
+        whileWanted.ThrowIfCancellationRequested();
+        if (await InsideAnotherAsync(folder, backend, cancellationToken).ConfigureAwait(false) is { } outer)
+        {
+            return new PreparedEngine(folder, null, null, Started: false, InPlace: true, null, OverlapText(outer, inside: true), outer);
         }
 
         // A sync folder set up as encrypted is never synced as a plain one: without its key, or away from the top of
@@ -3698,9 +3728,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             Encrypted = encrypted,
             EncryptionWitness = encrypted is null ? null : new FolderWitness(this, folder.Id),
             IsNameOfAnEncryptedFolder = encrypted is null ? OpensWithAKeyHere : null,
+            IsOtherSyncFolder = id => Volatile.Read(ref _folders).Folders.Any(f => f.Id != folder.Id && f.RemoteFolderId == id),
         };
 
         engine.EncryptedInsideChanged += (_, _) => OnChanged();
+        engine.OtherSyncFolderInside += (_, id) => _ = Task.Run(() => StopWhereOverlappingAsync(folder.Id, engine, id));
 
         engine.StatusChanged += (_, _) => OnChanged();
         engine.LeftWhenIdleChanged += (_, _) => OnChanged();
@@ -3794,7 +3826,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Takes a prepared engine into use, or says on the folder's card why it is not syncing. Called holding <see cref="_changes"/>.</summary>
     private void TakeUp(PreparedEngine prepared)
     {
-        var (folder, engine, content, started, inPlace, trashProblem, _) = prepared;
+        var (folder, engine, content, started, inPlace, trashProblem, _, _) = prepared;
         if (_folders.Folders.FirstOrDefault(f => f.Id == folder.Id) is { LocalFileSystemId: 0 } listed && folder.LocalFileSystemId != 0)
         {
             SaveFolders(_folders with { Folders = [.. _folders.Folders.Select(f => f.Id == folder.Id ? listed with { LocalFileSystemId = folder.LocalFileSystemId } : f)] });
@@ -3809,6 +3841,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     SayDriveFolderGone(folder.Id);
                 }
+                else if (prepared.Inside is { } outer)
+                {
+                    SayApart(folder.Id, prepared.Problem!);
+                    _ = Task.Run(() => HoldAlsoWhenFreeAsync(outer.Id, folder, otherInside: false));
+                }
                 else if (prepared.Problem is { } why)
                 {
                     _folderProblems[folder.Id] = (why, Missing: false);
@@ -3819,7 +3856,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
 
-            _logger.LogWarning(prepared.Problem is null ? "Sync folder {FolderId} is not the folder that was set up; it is not synced" : "Encrypted sync folder {FolderId} cannot be synced as things are", folder.Id);
+            _logger.LogWarning(
+                prepared.Problem is null ? "Sync folder {FolderId} is not the folder that was set up; it is not synced"
+                : prepared.Inside is not null ? "The Drive folder of sync folder {FolderId} is inside another sync folder's; neither is synced"
+                : "Sync folder {FolderId} cannot be synced as things are",
+                folder.Id);
 
             return;
         }
@@ -3869,6 +3910,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     // Its folder went away while it started: it stops as soon as this change is through.
                     _ = Task.Run(() => StopWhereGoneAsync(folder.Id, engine));
+                }
+                else if (_insideEarly.TryGetValue(engine, out var inner))
+                {
+                    // Another sync folder's Drive folder was found inside its own while it started: the same.
+                    _insideEarly.Remove(engine);
+                    _ = Task.Run(() => StopWhereOverlappingAsync(folder.Id, engine, inner));
                 }
             }
             else if (inPlace)
@@ -4272,6 +4319,315 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Whether a sync folder's Drive folder lies inside another sync folder's, as the Drive says now: that one, or null.
+    /// Null too when the Drive does not answer within its limit: the other folder's start, or its engine's listings
+    /// (<see cref="OtherSyncFoldersGuard"/>), find it then.
+    /// </summary>
+    private async Task<SyncFolder?> InsideAnotherAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        var others = Volatile.Read(ref _folders).Folders.Where(f => f.Id != folder.Id).ToList();
+        if (others.Count == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(DriveFolderAskLimit);
+            var above = await backend.Browser.AncestryAsync(folder.RemoteFolderId, limit.Token)
+                .WaitAsync(DriveFolderAskLimit + TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+
+            return others.FirstOrDefault(other => above.Contains(other.RemoteFolderId));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Whether sync folder {FolderId}'s Drive folder lies in another's could not be asked: {ExceptionType}", folder.Id, ex.GetType().Name);
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Says that a sync folder's Drive folder and another's are one inside the other, and has the Drive asked now and
+    /// then whether they are apart again. Called holding <see cref="_lock"/>.
+    /// </summary>
+    private void SayApart(int folderId, string text)
+    {
+        _folderProblems[folderId] = (text, Missing: false);
+        if (_awaitedApart.Add(folderId))
+        {
+            _ = Task.Run(() => StartWhenApartAsync(folderId));
+        }
+    }
+
+    /// <summary>Engines that found another sync folder's Drive folder inside their own before they were taken into use: stopped as soon as they are.</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FolderSync, string> _insideEarly = [];
+
+    /// <summary>
+    /// A listing by a sync folder's engine reached another sync folder's Drive folder, moved into this one's on the web
+    /// or by another computer (sync-failure review of 6 December, item 9). Both folders stop, and say why: two engines
+    /// would sync the same files to two places here, and what one removed the other would take for a removal on the
+    /// Drive. They sync again once the two are apart (<see cref="StartWhenApartAsync"/>).
+    /// </summary>
+    private async Task StopWhereOverlappingAsync(int folderId, FolderSync engine, string innerLinkId)
+    {
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            SyncFolder? folder;
+            SyncFolder? inner;
+            bool running;
+            lock (_lock)
+            {
+                folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+                inner = _folders.Folders.FirstOrDefault(f => f.Id != folderId && f.RemoteFolderId == innerLinkId);
+                var current = _engines.GetValueOrDefault(folderId);
+                running = current == engine;
+                if (folder is not { Paused: false } || inner is null || (current is not null && !running))
+                {
+                    // Taken off the list or paused, or another engine of it runs by now; or the other folder was taken
+                    // off the list, and its Drive folder is this one's to sync now.
+                    return;
+                }
+
+                if (!running && _stillStarting.TryGetValue(folderId, out var starting) && !starting.IsCompleted)
+                {
+                    // Its start has not come back from the disk yet: stopped as soon as it is taken up (TakeUp).
+                    _insideEarly.AddOrUpdate(engine, innerLinkId);
+
+                    return;
+                }
+            }
+
+            _logger.LogWarning("The Drive folder of sync folder {InnerId} is inside that of sync folder {FolderId}; neither is synced until they are apart", inner.Id, folderId);
+            if (running)
+            {
+                await StopEngineAsync(folderId, apart: OverlapText(inner, inside: false)).ConfigureAwait(false);
+            }
+            else
+            {
+                lock (_lock)
+                {
+                    SayApart(folderId, OverlapText(inner, inside: false));
+                }
+            }
+
+            await HoldAlsoAsync(inner.Id, folder, otherInside: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>The other of two sync folders found one inside the other at a start (<see cref="TakeUp"/>): stopped too.</summary>
+    private async Task HoldAlsoWhenFreeAsync(int otherId, SyncFolder by, bool otherInside)
+    {
+        try
+        {
+            await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            await HoldAlsoAsync(otherId, by, otherInside).ConfigureAwait(false);
+        }
+        finally
+        {
+            _changes.Release();
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>
+    /// Stops the other of two sync folders whose Drive folders are one inside the other, and has it say why; one that
+    /// is not syncing says so too, unless something else is said of it already (it is missing, say), or it is paused.
+    /// Called holding <see cref="_changes"/>.
+    /// </summary>
+    /// <param name="by">The sync folder it was found with.</param>
+    /// <param name="otherInside">Whether the other's Drive folder is the one inside.</param>
+    private async Task HoldAlsoAsync(int otherId, SyncFolder by, bool otherInside)
+    {
+        var text = OverlapText(by, otherInside);
+        lock (_lock)
+        {
+            if (_folders.Folders.FirstOrDefault(f => f.Id == otherId) is not { Paused: false } || !_folders.Folders.Any(f => f.Id == by.Id))
+            {
+                return;
+            }
+
+            if (!_engines.ContainsKey(otherId))
+            {
+                if (!_folderProblems.ContainsKey(otherId))
+                {
+                    SayApart(otherId, text);
+                }
+
+                return;
+            }
+        }
+
+        await StopEngineAsync(otherId, apart: text).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Asks the Drive every couple of minutes whether a sync folder's Drive folder, found inside another sync folder's
+    /// or holding it, is apart from the others again (moved back, or one of the two taken off the list), and starts
+    /// syncing the folder once it is. Ends when the folder syncs, is paused or is taken off the list.
+    /// </summary>
+    private async Task StartWhenApartAsync(int folderId)
+    {
+        var every = _folderOptions.DriveFolderLookEvery ?? TimeSpan.FromMinutes(2);
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(every, _stopping.Token).ConfigureAwait(false);
+                if (StillAwaitedApart(folderId) is not { } folder)
+                {
+                    return;
+                }
+
+                if (_backend is not { } backend || !_backendReady)
+                {
+                    continue;
+                }
+
+                string? still;
+                try
+                {
+                    still = await OverlapNowAsync(folder, backend, _stopping.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+                {
+                    _logger.LogInformation("Whether sync folder {FolderId}'s Drive folder is apart from the others could not be asked: {ExceptionType}", folderId, ex.GetType().Name);
+                    continue;
+                }
+
+                if (still is not null)
+                {
+                    lock (_lock)
+                    {
+                        // Said as it is now: the other folder may be another by now.
+                        if (_folderProblems.TryGetValue(folderId, out var said) && IsApartProblem(said.Message))
+                        {
+                            _folderProblems[folderId] = (still, Missing: false);
+                        }
+                    }
+
+                    continue;
+                }
+
+                await _changes.WaitAsync(_stopping.Token).ConfigureAwait(false);
+                try
+                {
+                    if (StillAwaitedApart(folderId) is not { } now)
+                    {
+                        return;
+                    }
+
+                    _logger.LogInformation("The Drive folder of sync folder {FolderId} is apart from the other sync folders' again", folderId);
+                    lock (_lock)
+                    {
+                        _folderProblems.Remove(folderId);
+                    }
+
+                    await StartEngineAsync(now, _stopping.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _changes.Release();
+                }
+
+                OnChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_lock)
+            {
+                _awaitedApart.Remove(folderId);
+            }
+
+            if (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning("Asking whether the Drive folder of sync folder {FolderId} is apart from the others failed: {ExceptionType}", folderId, ex.GetType().Name);
+            }
+        }
+    }
+
+    private SyncFolder? StillAwaitedApart(int folderId)
+    {
+        lock (_lock)
+        {
+            var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId);
+            if (folder is { Paused: false } && !_engines.ContainsKey(folderId) && _folderProblems.TryGetValue(folderId, out var problem) && IsApartProblem(problem.Message))
+            {
+                return folder;
+            }
+
+            _awaitedApart.Remove(folderId);
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What a sync folder says while its Drive folder lies inside another sync folder's, or holds one, as the Drive says
+    /// now; null when it is apart from all of them. A Drive folder that is gone from the Drive (in its trash, say) holds
+    /// nothing a sync folder lists. Throws when the Drive does not answer within the limit.
+    /// </summary>
+    private async Task<string?> OverlapNowAsync(SyncFolder folder, IDriveBackend backend, CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(DriveChecksLimit);
+        var others = Volatile.Read(ref _folders).Folders.Where(f => f.Id != folder.Id).ToList();
+        var above = await AncestryOrNoneAsync(folder.RemoteFolderId).ConfigureAwait(false);
+        if (others.FirstOrDefault(other => above.Contains(other.RemoteFolderId)) is { } outer)
+        {
+            return OverlapText(outer, inside: true);
+        }
+
+        foreach (var other in others)
+        {
+            if ((await AncestryOrNoneAsync(other.RemoteFolderId).ConfigureAwait(false)).Contains(folder.RemoteFolderId))
+            {
+                return OverlapText(other, inside: false);
+            }
+        }
+
+        return null;
+
+        async Task<IReadOnlyList<string>> AncestryOrNoneAsync(string id)
+        {
+            try
+            {
+                return await backend.Browser.AncestryAsync(id, budget.Token).WaitAsync(BrowserCallLimit, budget.Token).ConfigureAwait(false);
+            }
+            catch (FileSystemClientException ex) when (ex.ErrorCode is FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.PathNotFound or FileSystemErrorCode.DirectoryNotFound)
+            {
+                return [];
+            }
+        }
+    }
+
 
     /// <summary>
     /// Waits for an engine start that overran its time to come back from the disk. If the folder should still be syncing
@@ -4393,7 +4749,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Stops a folder's engine and check; false if the engine did not stop in time and was let go of.</summary>
     /// <param name="missing">The engine is stopped because its folder is not where it was: the folder goes on saying so.</param>
     /// <param name="driveFolderGone">The engine is stopped because the folder's Drive folder is gone from the Drive: the folder goes on saying so.</param>
-    private async Task<bool> StopEngineAsync(int folderId, bool missing = false, bool driveFolderGone = false)
+    /// <param name="apart">The engine is stopped because the folder's Drive folder and another sync folder's are one inside the other: what the folder goes on saying.</param>
+    private async Task<bool> StopEngineAsync(int folderId, bool missing = false, bool driveFolderGone = false, string? apart = null)
     {
         // A start that is still out ends here too: it must not go on comparing, or bring an engine, for a folder that
         // was just stopped.
@@ -4410,6 +4767,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             else if (driveFolderGone)
             {
                 SayDriveFolderGone(folderId);
+            }
+            else if (apart is not null)
+            {
+                SayApart(folderId, apart);
             }
             foreach (var failure in _listingFailures.Keys.Where(k => k.FolderId == folderId).ToList())
             {

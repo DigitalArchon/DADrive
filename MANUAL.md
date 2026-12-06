@@ -152,12 +152,27 @@ off the list again), and nothing is synced. Some details:
   cannot tell that the second place is the same folder when you add it. Do not add it: two
   sync folders would then sync the same files, and what one removes the other takes for a
   removal of yours. (A bind mount *inside* a sync folder is left out; see below.)
+  The same holds on the Drive: a Drive folder that is synced already, lies in one, or holds
+  one, is refused. Should one sync folder's Drive folder be moved into another's later, on
+  the web or by another computer, both stop as soon as DA Drive sees it (at once while it
+  runs, or at its next start), nothing of the one is downloaded into the other, and both
+  say why. Move it back out on the Drive, or remove one of the two from the list: the other
+  then syncs what is in its Drive folder now, the moved one included. Either way, syncing goes
+  on by itself.
 - **Pause**, **Remove** and signing out stop a folder at once, also while it is still at the
   comparison before its first sync: the comparison ends, nothing more is asked of the Drive
   for it, and no syncing starts. Resumed, it is compared from where it had got to.
 
 - A file being written is left alone until it has not changed for a few seconds, then
   uploaded. The app shows it as waiting.
+- A file is known for changed by its size and time, as Proton's engine knows it, and also when
+  another file has been put in its place: moved or copied over it (an older copy put back with
+  `mv`, `rsync -a` or `tar`), even with the same size and time, it goes up as a new version.
+- Editors that save by renaming the file to a backup name and writing it anew (vim, by
+  default: `notes.md` becomes `notes.md~`, a new `notes.md` is written, and `notes.md~`
+  removed) save a new version of the same file on the Drive, which keeps its history, as any
+  other save does. A backup an editor keeps (emacs keeps `notes.md~`) is synced as the file
+  renamed, and the new file as a new one; and so is a file you rename to such a name yourself.
 - A folder left paused, or an account left signed out with folders set up, is not forgotten:
   after three days, and then once a week, DA Drive says so with a desktop notification and
   asks for your attention until it is resumed or signed in. A paused folder's card says for
@@ -606,7 +621,10 @@ DA Drive's first rule is not to lose your files.
   Trash whole, so it is looked through first. If it holds anything sync does not carry
   (another disk or btrfs subvolume, a link, a special file, a name that is not valid text, or a
   temporary file such as an office lock file or a partial download), the folder stays where it
-  is, and the app says why. Once those are moved out, it goes to the Trash as usual.
+  is, and the app says why. Once those are moved out, it goes to the Trash as usual. Nor
+  does it take along a change of yours not yet synced: if a file in it was saved or made here
+  since it was last synced (as the folder was being removed on the Drive), the folder stays,
+  and the file goes up to the Drive.
 - **Many removals or replacements are held.** When more files would be removed or replaced
   than the limit in Settings, in either direction, the rest are held, and the app asks you
   before passing them on. Files inside a removed folder count. This is what stops a server

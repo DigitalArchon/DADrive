@@ -228,6 +228,15 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Raised when an encrypted folder is found inside this (plain) sync folder: it is not synced through it.</summary>
     public event EventHandler? EncryptedInsideChanged;
 
+    /// <summary>
+    /// Raised, with its link ID, when a listing of the Drive reached the Drive folder of another sync folder, moved into
+    /// this one's on the web or by another computer. Nothing of it is synced through this folder.
+    /// </summary>
+    public event EventHandler<string>? OtherSyncFolderInside;
+
+    /// <summary>Says whether a Drive folder is the one another sync folder is synced with. Set before the engine starts.</summary>
+    public Func<string, bool>? IsOtherSyncFolder { get; init; }
+
     public SyncFolder Folder => _folder;
 
     /// <summary>The encrypted Drive folder this sync folder is, with its key; null for a plain sync folder. Set before the engine starts.</summary>
@@ -329,6 +338,12 @@ public sealed class FolderSync : IAsyncDisposable
             _encryptedInside.Changed += (_, _) => EncryptedInsideChanged?.Invoke(this, EventArgs.Empty);
             driveFiles = _encryptedInside.Wrap(driveFiles);
             driveEvents = _encryptedInside.Wrap(driveEvents);
+        }
+
+        // Another sync folder's Drive folder, moved into this one's, is not synced through this one as well.
+        if (IsOtherSyncFolder is { } isOther)
+        {
+            driveFiles = new OtherSyncFoldersGuard(driveFiles, isOther, id => OtherSyncFolderInside?.Invoke(this, id));
         }
 
         IRemoteFileSystemClientFactory remoteFiles = new JournalingRemoteFileSystemClientFactory(driveFiles, _journal);
