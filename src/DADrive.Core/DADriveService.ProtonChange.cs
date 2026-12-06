@@ -13,10 +13,20 @@ namespace DADrive.Core;
 /// all: see <see cref="ProtonChangeWatch"/>), syncing stops on this computer and the user is told to update DA Drive.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Nothing is known to be lost by syncing on: items this build cannot read are held, not removed. But what the sync
 /// engine does with a Drive it can only partly read was never tried, and the user asked to be stopped and told. So
 /// syncing waits, as it does for a wrong clock, and the hold is kept across restarts of this build. A build that differs
 /// (DA Drive updated) starts without it and looks for itself. The user may sync on all the same with this build.
+/// </para>
+/// <para>
+/// Proton refusing this app (its answers 5002 and 5003) outweighs every other sign: it takes the place of a hold for
+/// another, also one the user chose to sync on past, and the user may not sync on past it. It is let go of once Proton
+/// answers a request sent after it as it answers an app it takes: in practice at the next start, as Proton's library
+/// sends nothing more once refused, and Proton's own app tries again when started anew. Otherwise a refusal Proton took
+/// back would stop this build for good, with no way on. The weaker hold it took the place of is then held again, for
+/// the user to choose anew.
+/// </para>
 /// </remarks>
 public sealed partial class DADriveService
 {
@@ -31,7 +41,11 @@ public sealed partial class DADriveService
     /// <summary>What is kept of a change of Proton's this build cannot follow.</summary>
     /// <param name="Build">The build that saw it: a build that differs does not take it up.</param>
     /// <param name="SyncAnyway">The user chose to sync on with this build all the same.</param>
-    internal sealed record ProtonChangeRecord(ProtonChangeKind Kind, string What, DateTime SeenUtc, string Build, bool SyncAnyway);
+    /// <param name="Beneath">
+    /// The weaker hold this one took the place of, held again once this one is let go of; the user's word to sync on
+    /// past it no longer stands (they gave it for less than came after).
+    /// </param>
+    internal sealed record ProtonChangeRecord(ProtonChangeKind Kind, string What, DateTime SeenUtc, string Build, bool SyncAnyway, ProtonChangeRecord? Beneath = null);
 
     /// <summary>Takes up the hold kept by this build, at start. A record of another build is removed.</summary>
     private void TakeUpProtonChange()
@@ -62,10 +76,32 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>A sign was seen on the backend in use: syncing stops, and the hold is kept.</summary>
+    /// <summary>What the backend in use tells of Proton changes the hold: a stronger sign, or Proton taking this app again.</summary>
+    private enum ProtonChangeStep
+    {
+        None,
+        Hold,
+        LetGo,
+    }
+
+    /// <summary>What the backend's signs ask of the hold in force.</summary>
+    private ProtonChangeStep NextProtonChangeStep(IDriveBackend backend)
+    {
+        var held = _protonChange;
+        if (held is { Kind: ProtonChangeKind.AppRefused } && backend.ProtonTakesThisApp)
+        {
+            return ProtonChangeStep.LetGo;
+        }
+
+        return backend.ProtonChange is { } signal && (held is null || ProtonChangeWatch.Outweighs(signal.Kind, held.Kind))
+            ? ProtonChangeStep.Hold
+            : ProtonChangeStep.None;
+    }
+
+    /// <summary>The backend in use saw a sign, or Proton taking this app again: the hold follows.</summary>
     private async Task FollowProtonChangeAsync(IDriveBackend backend)
     {
-        if (backend.ProtonChange is null || _protonChange is not null)
+        if (NextProtonChangeStep(backend) == ProtonChangeStep.None)
         {
             return;
         }
@@ -81,13 +117,21 @@ public sealed partial class DADriveService
 
         try
         {
-            if (_backend != backend || _protonChange is not null || backend.ProtonChange is not { } signal)
+            if (_backend != backend)
             {
                 return;
             }
 
-            await TakeUpProtonChangeAsync(signal).ConfigureAwait(false);
-            await StopEnginesAsync().ConfigureAwait(false);
+            var wasWaiting = SyncWaits;
+            await SettleProtonChangeAsync(backend).ConfigureAwait(false);
+            if (SyncWaits && !wasWaiting)
+            {
+                await StopEnginesAsync().ConfigureAwait(false);
+            }
+            else if (!SyncWaits && wasWaiting && _backendReady)
+            {
+                await StartSyncingAsync(backend, _stopping.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -101,12 +145,58 @@ public sealed partial class DADriveService
         OnChanged();
     }
 
-    /// <summary>A sign becomes the hold, and is written down. Called holding <see cref="_changes"/>.</summary>
+    /// <summary>
+    /// Brings the hold in line with the backend's signs: a stronger sign takes the hold's place, and a refusal Proton
+    /// took back is let go of (a weaker sign standing is then held in its place). Called holding <see cref="_changes"/>.
+    /// </summary>
+    private async Task SettleProtonChangeAsync(IDriveBackend backend)
+    {
+        switch (NextProtonChangeStep(backend))
+        {
+            case ProtonChangeStep.LetGo:
+                _logger.LogInformation("Proton takes this version of DA Drive again: its refusal is let go of");
+                if (_protonChange?.Beneath is { } beneath)
+                {
+                    _protonChange = beneath;
+                    await SaveProtonChangeAsync(beneath).ConfigureAwait(false);
+                }
+                else
+                {
+                    _protonChange = null;
+                    await RemoveProtonChangeAsync().ConfigureAwait(false);
+                }
+
+                if (backend.ProtonChange is { } other && (_protonChange is null || ProtonChangeWatch.Outweighs(other.Kind, _protonChange.Kind)))
+                {
+                    await TakeUpProtonChangeAsync(other).ConfigureAwait(false);
+                }
+
+                break;
+
+            case ProtonChangeStep.Hold when backend.ProtonChange is { } signal:
+                await TakeUpProtonChangeAsync(signal).ConfigureAwait(false);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// A sign becomes the hold, and is written down. A hold the user chose to sync on past is replaced too: they chose
+    /// for a weaker sign. Called holding <see cref="_changes"/>.
+    /// </summary>
     private async Task TakeUpProtonChangeAsync(ProtonChangeSignal signal)
     {
-        var record = new ProtonChangeRecord(signal.Kind, signal.What, signal.SeenUtc, BuildInfo.Version, SyncAnyway: false);
+        var replaced = _protonChange;
+        var record = new ProtonChangeRecord(signal.Kind, signal.What, signal.SeenUtc, BuildInfo.Version, SyncAnyway: false, replaced is null ? null : replaced with { SyncAnyway = false, Beneath = null });
         _protonChange = record;
-        _logger.LogWarning("Proton changed something this build cannot follow ({Kind}): syncing stops until DA Drive is updated", signal.Kind);
+        if (replaced is null)
+        {
+            _logger.LogWarning("Proton changed something this build cannot follow ({Kind}): syncing stops until DA Drive is updated", signal.Kind);
+        }
+        else
+        {
+            _logger.LogWarning("Proton changed something this build cannot follow ({Kind}), more than seen before ({Before}{Anyway}): syncing stops until DA Drive is updated", signal.Kind, replaced.Kind, replaced.SyncAnyway ? ", synced on past" : string.Empty);
+        }
+
         await SaveProtonChangeAsync(record).ConfigureAwait(false);
     }
 
@@ -141,6 +231,20 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+    }
+
+    /// <summary>Removes the hold's record, within a limit as <see cref="SaveProtonChangeAsync"/> writes it.</summary>
+    private async Task RemoveProtonChangeAsync()
+    {
+        try
+        {
+            await Task.Run(() => File.Delete(ProtonChangeFile), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10), _stopping.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            // Taken up again at the next start, and let go of again once Proton is seen to take this app.
+            _logger.LogWarning("The record of a change of Proton's could not be removed: {ExceptionType}", ex.GetType().Name);
+        }
     }
 
     /// <summary>Writes the hold down, within a limit: the data folder is the user's, and may be on a share.</summary>

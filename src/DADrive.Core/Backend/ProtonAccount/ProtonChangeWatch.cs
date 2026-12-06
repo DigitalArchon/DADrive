@@ -26,7 +26,7 @@ public enum ProtonChangeKind
     AppRefused,
 }
 
-/// <summary>A change of Proton's this build cannot follow, as first seen.</summary>
+/// <summary>A change of Proton's this build cannot follow, as seen.</summary>
 /// <param name="What">What was seen, in words for the user: never the server's own words.</param>
 public sealed record ProtonChangeSignal(ProtonChangeKind Kind, string What, DateTime SeenUtc);
 
@@ -55,7 +55,11 @@ public sealed record ProtonChangeSignal(ProtonChangeKind Kind, string What, Date
 /// </list>
 /// <para>
 /// None of this is sent today, as far as is known; nothing here changes a request or an answer. The first sign is
-/// kept, and every later one is logged only.
+/// kept, unless a stronger one follows: Proton refusing this app outweighs every other sign (the user may sync on past
+/// the others, never past a refusal). A refusal is let go of once Proton answers, as it does when it takes an app, a
+/// request sent after it. Proton's library sends nothing more once it is refused, until it is started again (its own
+/// Windows app stops on a refusal so, and tries again when started anew): in practice that request is one of the next
+/// start's.
 /// </para>
 /// </remarks>
 internal sealed class ProtonChangeWatch(TimeProvider? clock = null)
@@ -67,21 +71,118 @@ internal sealed class ProtonChangeWatch(TimeProvider? clock = null)
     private const long KnownFeatures = 1;
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private ProtonChangeSignal? _seen;
+    private readonly Lock _lock = new();
+
+    /// <summary>Proton's refusal of this app, until a request sent after it is answered as Proton answers an app it takes.</summary>
+    private ProtonChangeSignal? _refused;
+
+    /// <summary>The first sign of any other kind.</summary>
+    private ProtonChangeSignal? _other;
+
+    /// <summary>How many requests have been sent; each is numbered by it as it goes.</summary>
+    private long _sent;
+
+    /// <summary>The number of the last request sent when the last refusal came; 0 when none came.</summary>
+    private long _refusedAt;
+
+    /// <summary>The number of the latest request answered as Proton answers an app it takes; 0 when none was.</summary>
+    private long _taken;
 
     /// <summary>The version of Proton's Drive library this build is made with, as the library tells Proton.</summary>
     public static string LibraryVersion { get; } = VersionOf(typeof(Proton.Drive.Sdk.ProtonDriveClient).Assembly);
 
-    /// <summary>The first sign seen, or null.</summary>
-    public ProtonChangeSignal? Seen => Volatile.Read(ref _seen);
+    /// <summary>The strongest sign seen and still standing, or null: a refusal of this app, else the first other sign.</summary>
+    public ProtonChangeSignal? Seen
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _refused ?? _other;
+            }
+        }
+    }
 
-    /// <summary>A first sign was seen. Raised once, on whatever thread saw it.</summary>
+    /// <summary>
+    /// Proton answered, as it answers an app it takes, a request sent after the last refusal this process saw (or after
+    /// it started, when it saw none): evidence that it takes this app now.
+    /// </summary>
+    public bool TakesThisApp
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _taken > _refusedAt;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Seen"/> or <see cref="TakesThisApp"/> changed: a stronger sign, a refusal let go of, or the first answer
+    /// taking this app. Raised on whatever thread saw it.
+    /// </summary>
     public event EventHandler? Changed;
+
+    /// <summary>Whether a sign of <paramref name="kind"/> speaks more strongly than one of <paramref name="than"/>.</summary>
+    public static bool Outweighs(ProtonChangeKind kind, ProtonChangeKind than) => Weight(kind) > Weight(than);
+
+    private static int Weight(ProtonChangeKind kind) => kind == ProtonChangeKind.AppRefused ? 2 : 1;
+
+    /// <summary>A request is being sent: its number, for <see cref="LookAt(ReadOnlySpan{byte}, long, bool)"/>.</summary>
+    public long Sending() => Interlocked.Increment(ref _sent);
 
     /// <summary>For a sign of the test's own.</summary>
     internal void Report(ProtonChangeKind kind, string what)
     {
-        if (Interlocked.CompareExchange(ref _seen, new ProtonChangeSignal(kind, what, _clock.GetUtcNow().UtcDateTime), null) is null)
+        var signal = new ProtonChangeSignal(kind, what, _clock.GetUtcNow().UtcDateTime);
+        bool changed;
+        lock (_lock)
+        {
+            var before = _refused ?? _other;
+            if (kind == ProtonChangeKind.AppRefused)
+            {
+                // Every refusal moves the mark: only a request sent after the latest one shows that Proton takes this app.
+                _refusedAt = Interlocked.Read(ref _sent);
+                _refused ??= signal;
+            }
+            else
+            {
+                _other ??= signal;
+            }
+
+            changed = !ReferenceEquals(before, _refused ?? _other);
+        }
+
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>The request numbered <paramref name="sent"/> was answered as Proton answers an app it takes.</summary>
+    private void Taken(long sent)
+    {
+        bool changed;
+        lock (_lock)
+        {
+            var before = _taken > _refusedAt;
+            if (sent <= _taken)
+            {
+                return;
+            }
+
+            _taken = sent;
+            if (_taken <= _refusedAt)
+            {
+                return;
+            }
+
+            changed = !before || _refused is not null;
+            _refused = null;
+        }
+
+        if (changed)
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
@@ -106,11 +207,19 @@ internal sealed class ProtonChangeWatch(TimeProvider? clock = null)
         }
     }
 
-    /// <summary>Looks at an answer's JSON body. A body that is not JSON is passed over.</summary>
-    public void LookAt(ReadOnlySpan<byte> json)
+    /// <summary>Looks at an answer's JSON body, of a request not numbered. A body that is not JSON is passed over.</summary>
+    public void LookAt(ReadOnlySpan<byte> json) => LookAt(json, sent: 0, succeeded: false);
+
+    /// <summary>
+    /// Looks at an answer's JSON body. A body that is not JSON is passed over. An answer to a request numbered by
+    /// <see cref="Sending"/> that <paramref name="succeeded"/> (its status) and says so in its code (Proton's 1000 and
+    /// 1001) shows that Proton takes this app.
+    /// </summary>
+    public void LookAt(ReadOnlySpan<byte> json, long sent, bool succeeded)
     {
         var reader = new Utf8JsonReader(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, MaxDepth = 256 });
         string? property = null;
+        var taken = false;
         try
         {
             while (reader.Read())
@@ -123,6 +232,10 @@ internal sealed class ProtonChangeWatch(TimeProvider? clock = null)
 
                     case JsonTokenType.Number when property == "Code" && reader.CurrentDepth == 1 && reader.TryGetInt32(out var code) && code is 5002 or 5003:
                         Report(ProtonChangeKind.AppRefused, $"Proton answered that this app must be updated (code {code})");
+                        break;
+
+                    case JsonTokenType.Number when property == "Code" && reader.CurrentDepth == 1 && reader.TryGetInt32(out var code) && code is 1000 or 1001:
+                        taken = true;
                         break;
 
                     case JsonTokenType.String when property == "NodeKey" && !IsArmouredKey(ref reader):
@@ -148,6 +261,12 @@ internal sealed class ProtonChangeWatch(TimeProvider? clock = null)
         catch (JsonException)
         {
             // Not JSON, or cut short: whoever reads it says so.
+            return;
+        }
+
+        if (taken && succeeded && sent > 0)
+        {
+            Taken(sent);
         }
     }
 
@@ -247,6 +366,7 @@ internal sealed class ProtonChangeHandler(ProtonChangeWatch watch) : DelegatingH
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        var sent = watch.Sending();
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         watch.LookAt(response.Headers);
 
@@ -256,7 +376,7 @@ internal sealed class ProtonChangeHandler(ProtonChangeWatch watch) : DelegatingH
         {
             await response.Content.LoadIntoBufferAsync(cancellationToken).ConfigureAwait(false);
             var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            watch.LookAt(body);
+            watch.LookAt(body, sent, response.IsSuccessStatusCode);
         }
 
         return response;

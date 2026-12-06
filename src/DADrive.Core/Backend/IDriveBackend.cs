@@ -268,10 +268,17 @@ public interface IDriveBackend : IAsyncDisposable
     TimeSpan? ClockSkew => null;
 
     /// <summary>
-    /// The first sign that Proton changed something this build cannot follow (its encryption model, above all), or null.
-    /// <see cref="ConnectionChanged"/> is raised when it is first seen.
+    /// The strongest sign standing that Proton changed something this build cannot follow (its encryption model, above
+    /// all), or null: Proton refusing this app, else the first other sign. <see cref="ConnectionChanged"/> is raised
+    /// when it changes, and when <see cref="ProtonTakesThisApp"/> does.
     /// </summary>
     ProtonAccount.ProtonChangeSignal? ProtonChange => null;
+
+    /// <summary>
+    /// Proton answered, as it answers an app it takes, a request sent after it last refused this app (or, when it has
+    /// not refused it since this backend was made, any request): what lets go of a hold for its refusal.
+    /// </summary>
+    bool ProtonTakesThisApp => false;
 
     /// <summary>Has the held items read again, with every check, in case what held them has passed.</summary>
     Task RecheckHeldItemsAsync(CancellationToken cancellationToken) => Task.CompletedTask;

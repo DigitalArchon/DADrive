@@ -1315,7 +1315,15 @@ library. When it sees one, syncing stops on this computer, nothing here is chang
 banner at the top of the window says to update DA Drive, and the desktop shows a notice (the
 Drive page keeps working). This lasts across restarts until DA Drive is updated; the updated
 build looks for itself. If you are sure it is a false alarm, **Sync anyway** on the banner
-goes on with this build until the next update. The signs are taken
+goes on with this build until the next update.
+
+Proton's answer that this app must be updated outweighs the other signs. It has no **Sync
+anyway** (nothing would go through), and it takes the place of another sign, even one you
+chose to sync on past. Proton's library then sends nothing more until DA Drive is started
+again, as Proton's own app does, so the Drive page says so at once instead of waiting. When
+DA Drive starts and Proton takes its requests again (Proton refused it by mistake, or took
+the refusal back), the refusal is let go of by itself; the sign it took the place of is held
+again, and **Sync anyway** has to be chosen again for it. The signs are taken
 from Proton's published code as of December 2026; what the change will really look like is
 not known yet, so an item DA Drive cannot read may still show up first as a held item
 (see [Held items](#held-items)): many of them at once are a reason to stop and update.

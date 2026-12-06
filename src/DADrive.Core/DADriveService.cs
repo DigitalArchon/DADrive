@@ -2367,6 +2367,13 @@ public sealed partial class DADriveService : IAsyncDisposable
         var backend = _backend ?? throw new ServiceException("Not signed in");
         ThrowIfOtherAccount();
 
+        // Proton's library sends nothing more once Proton refused this app, until DA Drive is started again: a request
+        // would wait out its limit for nothing.
+        if (backend.ProtonChange is { Kind: ProtonChangeKind.AppRefused })
+        {
+            throw new ServiceException("Proton no longer accepts this version of DA Drive, so the Drive cannot be reached with it. Update DA Drive.");
+        }
+
         return _backendReady ? backend.Browser : throw new ServiceException(backend.ConnectionProblem ?? "Not connected to the Drive yet");
     }
 
@@ -3050,11 +3057,9 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         _clockHeld = false;
 
-        // A sign seen before the backend was taken up (at sign-in) is taken up here.
-        if (_protonChange is null && backend.ProtonChange is { } signal)
-        {
-            await TakeUpProtonChangeAsync(signal).ConfigureAwait(false);
-        }
+        // A sign seen before the backend was taken up (at sign-in) is taken up here, and so is Proton taking this app
+        // again after a refusal kept from before.
+        await SettleProtonChangeAsync(backend).ConfigureAwait(false);
 
         if (_protonChange is { SyncAnyway: false })
         {
@@ -3337,6 +3342,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.Ended -= OnBackendEnded;
     }
 
+    /// <summary>The backend whose storage use is kept fresh, so that it is asked by one round only.</summary>
+    private IDriveBackend? _storageUseFor;
+
     /// <summary>How often Proton is asked how much of the Drive is used, while signed in: what syncs changes it.</summary>
     private static readonly TimeSpan StorageUseEvery = TimeSpan.FromMinutes(10);
 
@@ -3346,6 +3354,12 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     private async Task KeepStorageUseFreshAsync(IDriveBackend backend)
     {
+        // Syncing is started again after a hold (the clock, a change of Proton's, the user's word): one round for a backend.
+        if (Interlocked.Exchange(ref _storageUseFor, backend) == backend)
+        {
+            return;
+        }
+
         try
         {
             while (_backend == backend)

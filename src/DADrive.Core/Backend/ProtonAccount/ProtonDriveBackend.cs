@@ -244,6 +244,8 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public ProtonChangeSignal? ProtonChange => _api.Changes.Seen;
 
+    public bool ProtonTakesThisApp => _api.Changes.TakesThisApp;
+
     internal ProtonApi Api => _api;
 
     /// <summary>Marks the session as started (just signed in).</summary>
