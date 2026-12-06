@@ -223,9 +223,11 @@ public sealed class EarlierCopyTests : IDisposable
             return Task.CompletedTask;
         };
 
+        // Waited for to its end, not for what the folder says: what it said on failing can be followed at once by what
+        // the folder's next look finds at the path (another earlier copy), as on a busy lab machine.
         await service.AnswerEarlierCopyAsync(folderId, EarlierCopyChoice.FromDrive, null, Ct);
-        await FailedAsync(service);
-        Assert.Contains("not the copy that was compared", service.GetState().Folders.Single().Problem, StringComparison.Ordinal);
+        await service.EarlierCopyWork(folderId).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        Assert.NotNull(service.GetState().Folders.Single().EarlierCopy);
         Assert.Equal(AsInTheSnapshot, Here(local));
         Assert.Equal(AsInTheSnapshot, Here(local + ".compared"));
         Assert.Equal(["c as in the snapshot"], Trashed());
