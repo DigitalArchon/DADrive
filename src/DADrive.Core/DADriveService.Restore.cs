@@ -336,8 +336,32 @@ public sealed partial class DADriveService
         return true;
     }
 
-    /// <summary>The folder on the Drive now, and the Drive's trash, read for a restore.</summary>
+    /// <summary>
+    /// The folder on the Drive now, and the Drive's trash, read for a restore. With change records on, an item as no DA
+    /// Drive of the user's left it (changed on the web, say, and waiting for the user's answer on the Account page) is
+    /// held, as the sync engine is shown it: the restore leaves it, and the folders above it, as they are (public beta
+    /// review of 7 December, second check: such a change could be put back over before the user had answered).
+    /// </summary>
     private async Task<(Dictionary<string, DriveNow> Now, Dictionary<string, Trashed> Trash)> ReadForRestoreAsync(RestoreJob job, SyncFolder folder, IDriveBackend backend)
+    {
+        var (now, trash) = await ReadDriveForRestoreAsync(job, folder, backend).ConfigureAwait(false);
+        if (GateRecords(folder.Id) is { } records)
+        {
+            var waiting = records.Held.Where(h => h.FolderId == folder.Id).Select(h => h.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var item in now.Values.Where(i => !i.Held).ToList())
+            {
+                var seen = new Records.ObservedItem(Records.IdKey.Of(item.Id), Records.IdKey.Of(item.ParentId), item.Name, item.IsFolder, item.IsFolder ? UInt128.Zero : Records.IdKey.Of(item.RevisionId), false);
+                if (waiting.Contains(item.Id) || !records.Vouches(seen))
+                {
+                    now[item.Id] = item with { Held = true };
+                }
+            }
+        }
+
+        return (now, trash);
+    }
+
+    private async Task<(Dictionary<string, DriveNow> Now, Dictionary<string, Trashed> Trash)> ReadDriveForRestoreAsync(RestoreJob job, SyncFolder folder, IDriveBackend backend)
     {
         var now = await ReadSyncFolderAsync(folder, backend, null, count =>
         {

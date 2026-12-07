@@ -892,7 +892,8 @@ What it acts on is only what the history knows:
 - **A version Proton no longer keeps** cannot be put back: Proton keeps old versions for a
   time that depends on your plan. Such files are listed.
 - Items held by DA Drive's checks, and the file that marks an encrypted folder, are never
-  touched.
+  touched; with change records on, nor is a change none of your DA Drives recorded (one
+  waiting for your answer on the Account page), nor the folders it is in.
 - It puts back one sync folder at a time, and only sync folders: the history records what
   syncing sees.
 

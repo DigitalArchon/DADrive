@@ -450,3 +450,38 @@ public sealed class EncryptedRestoreTests : EncryptedFolderSyncBase
         Assert.DoesNotContain(seen.Values, content => content is not null && Encoding.UTF8.GetString(content).Contains("TOP SECRET", StringComparison.Ordinal));
     }
 }
+
+/// <summary>Putting a folder back with change records on: a change waiting for the user's answer is not acted on.</summary>
+public sealed class ChangeRecordsRestoreTests : ChangeRecordsSyncBase
+{
+    /// <summary>
+    /// Public beta review of 7 December, second check: the restore read the Drive as it is, past the change records'
+    /// holds, so a file edited on the web, held for the user's answer, was offered to be put back to its old version.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_web_edit_held_by_change_records_is_left_as_it_is_by_a_restore()
+    {
+        var (a, local, remote) = await FirstComputerAsync();
+        await using var _ = a;
+        await a.UpdateSettingsAsync(a.GetState().Settings with { JournalEnabled = true }, Ct);
+        await a.HistoryStartingPoint.WaitAsync(Ct);
+        var folderId = a.GetState().Folders.Single().Id;
+        var moment = await RestoreSteps.MomentAllSeenAsync(A, a, folderId);
+
+        // Edited on the web: no DA Drive recorded it, so it is held for the user's answer.
+        var before = (await a.ListDriveAsync(remote, Ct)).Single(i => i.Name == "before.txt");
+        var web = await B.SignInAsync();
+        await using var _web = web;
+        var edited = B.Folder.Combine("edited.txt");
+        await File.WriteAllTextAsync(edited, "edited on the web", Ct);
+        await web.Browser.UploadNewVersionAsync(before.Id, edited, null, Ct);
+
+        a.DismissRestore();
+        a.LookForRestore(folderId, moment);
+        var looked = await RestoreSteps.RestoreReachesAsync(A, a, "ready");
+        Assert.DoesNotContain("given back", looked.Text, StringComparison.Ordinal);
+        Assert.True(looked.Text.Contains("1 item held by DA Drive's checks", StringComparison.Ordinal), looked.Text);
+        Assert.Equal("from before", await File.ReadAllTextAsync(Path.Combine(local, "before.txt"), Ct));
+    }
+}
