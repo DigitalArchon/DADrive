@@ -735,9 +735,11 @@ DA Drive's first rule is not to lose your files.
   What sync puts in the Trash stays there until you empty it: a large file changed often on
   another device adds its old version each time. In a btrfs subvolume you made
   inside another (not mounted on its own), file managers show no Trash, so what is removed
-  there is copied into your home Trash, quickly where btrfs can share the content, and only
-  then removed, and only if it is still as it was copied: a folder something writes into while
-  it is copied stays where it is, and goes to the Trash on a later try.
+  there is copied into your home Trash, quickly where btrfs can share the content, with its
+  extended attributes ("user." ones: tags, comments), and only then removed, once the copy is
+  on the disk and only if the item is still as it was copied: a file or folder something
+  writes into while it is copied stays where it is, and goes to the Trash on a later try. A
+  home Trash on a disk that cannot keep such attributes is not used for an item that has them.
 - **A folder removed on the Drive takes nothing along that was never on it.** It goes to the
   Trash whole, so it is looked through first. If it holds anything sync does not carry
   (another disk or btrfs subvolume, a link, a special file, a name that is not valid text, or a

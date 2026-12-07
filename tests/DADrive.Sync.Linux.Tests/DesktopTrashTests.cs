@@ -86,15 +86,116 @@ public sealed class DesktopTrashTests : IDisposable
                 files,
                 Path.Combine(homeTrash, "info"),
                 homeTrash,
+
+                // The Trash's own name, and that of the test's folder, made for it.
+                _shm,
+                Path.GetDirectoryName(_shm)!,
             }.Order(StringComparer.Ordinal),
             writtenThrough.Order(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// Second check of the public beta review, 7 December: a home Trash made by this very move has its name in the folder
+    /// above it, and so on up for any folder made on the way: those are written through too before the original goes.
+    /// </summary>
+    [Fact]
+    public void A_home_Trash_made_for_the_move_is_on_the_disk_up_to_a_folder_that_was_there()
+    {
+        var photo = _folder.Combine("photo.jpg");
+        File.WriteAllText(photo, "photo");
+        var homeTrash = Path.Combine(_shm, "share", "deeper", "Trash");
+        var writtenThrough = new List<string>();
+        var trash = new DesktopTrash(homeTrash, _ => false)
+        {
+            WriteThroughFd = fd =>
+            {
+                writtenThrough.Add(new FileInfo($"/proc/self/fd/{fd}").LinkTarget!);
+                return Libc.FSync(fd);
+            },
+        };
+
+        MoveToTrash(trash, photo);
+
+        Assert.Equal("photo", File.ReadAllText(Path.Combine(homeTrash, "files", "photo.jpg")));
+        Assert.Contains(Path.Combine(_shm, "share", "deeper"), writtenThrough);
+        Assert.Contains(Path.Combine(_shm, "share"), writtenThrough);
+        Assert.Contains(_shm, writtenThrough);
+    }
+
+    /// <summary>
+    /// Second check of the public beta review, 7 December: written to after it was copied, with its size kept and its
+    /// modification time put back, a file looked as copied, and the original with what was written went. Its change
+    /// time, which no program can put back, tells.
+    /// </summary>
+    [Fact]
+    public void A_file_written_after_it_was_copied_with_its_size_and_time_kept_stays_where_it_is()
+    {
+        var file = _folder.Combine("value.txt");
+        File.WriteAllText(file, "value A");
+        var time = File.GetLastWriteTimeUtc(file);
+        var homeTrash = Path.Combine(_shm, "Trash");
+        var trash = new DesktopTrash(homeTrash, _ => false)
+        {
+            AfterCopy = () =>
+            {
+                File.WriteAllText(file, "value B");
+                File.SetLastWriteTimeUtc(file, time);
+            },
+        };
+
+        Assert.Throws<LinuxIoException>(() => MoveToTrash(trash, file));
+
+        Assert.Equal("value B", File.ReadAllText(file));
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(homeTrash, "files")));
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(homeTrash, "info")));
+    }
+
+    /// <summary>Second check of the public beta review, 7 December: a copy into the Trash lost the file's user attributes.</summary>
+    [Fact]
+    public void The_users_extended_attributes_go_to_the_Trash_with_a_copied_item()
+    {
+        var album = Directory.CreateDirectory(_folder.Combine("album")).FullName;
+        var file = Path.Combine(album, "notes.txt");
+        File.WriteAllText(file, "notes");
+        if (!SetAttribute(file, "user.review", "approved") || !SetAttribute(album, "user.colour", "green"))
+        {
+            Assert.Skip("The test folder's file system keeps no user attributes");
+        }
+
+        var homeTrash = Path.Combine(_shm, "Trash");
+        MoveToTrash(new DesktopTrash(homeTrash, _ => false), album);
+
+        Assert.False(Directory.Exists(album));
+        Assert.Equal("approved", GetAttribute(Path.Combine(homeTrash, "files", "album", "notes.txt"), "user.review"));
+        Assert.Equal("green", GetAttribute(Path.Combine(homeTrash, "files", "album"), "user.colour"));
+    }
+
+    private static bool SetAttribute(string path, string name, string value)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+
+        return SetXAttr(path, name, bytes, (nuint)bytes.Length, 0) == 0;
+    }
+
+    private static string? GetAttribute(string path, string name)
+    {
+        var buffer = new byte[256];
+        var read = GetXAttr(path, name, buffer, (nuint)buffer.Length);
+
+        return read < 0 ? null : System.Text.Encoding.UTF8.GetString(buffer, 0, (int)read);
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
+    private static extern int SetXAttr([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size, int flags);
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "getxattr", SetLastError = true)]
+    private static extern nint GetXAttr([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size);
 
     [Fact]
     public void A_copy_into_the_Trash_that_cannot_be_written_through_is_taken_back_and_the_original_stays()
     {
         var homeTrash = Path.Combine(_shm, "Trash");
-        for (var failing = 0; failing < 8; failing++)
+        for (var failing = 0; failing < 9; failing++)
         {
             var album = Directory.CreateDirectory(_folder.Combine("album", "inner")).Parent!.FullName;
             File.WriteAllText(Path.Combine(album, "inner", "p.jpg"), "photo");

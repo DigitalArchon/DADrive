@@ -194,7 +194,11 @@ internal static unsafe partial class Libc
     [LibraryImport(LibraryName, EntryPoint = "fremovexattr", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int FRemoveXAttr(int fd, string name);
 
+    [LibraryImport(LibraryName, EntryPoint = "flistxattr", SetLastError = true)]
+    public static partial nint FListXAttr(int fd, byte* list, nuint size);
+
     public const int ENODATA = 61;
+    public const int ERANGE = 34;
 
     [LibraryImport(LibraryName, EntryPoint = "pread64", SetLastError = true)]
     public static partial nint PRead(int fd, byte* buffer, nuint count, long offset);

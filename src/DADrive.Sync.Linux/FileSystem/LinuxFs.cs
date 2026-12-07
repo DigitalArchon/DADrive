@@ -196,6 +196,43 @@ internal static unsafe class LinuxFs
     }
 
     /// <summary>
+    /// When the object an open descriptor refers to last changed in any way (its status change time, ctime): its content,
+    /// size, times, mode, links or extended attributes. Unlike the modification time, no program can set it back.
+    /// </summary>
+    public static (long Seconds, uint Nanoseconds) ChangeTime(int fd)
+    {
+        Libc.StatxBuffer buffer;
+        var emptyPath = stackalloc byte[1];
+        if (Libc.Statx(fd, emptyPath, Libc.AT_EMPTY_PATH | Libc.AT_SYMLINK_NOFOLLOW | Libc.AT_NO_AUTOMOUNT, Libc.STATX_BASIC_STATS, &buffer) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "statx");
+        }
+
+        return (buffer.StatusChangeTimeSeconds, buffer.StatusChangeTimeNanoseconds);
+    }
+
+    /// <summary>The status change time of the entry <paramref name="name"/> of an open directory (see <see cref="ChangeTime(int)"/>); false if it is not there.</summary>
+    public static bool TryChangeTimeAt(int dirFd, string name, out (long Seconds, uint Nanoseconds) changed)
+    {
+        SafeFd fd;
+        try
+        {
+            fd = OpenPath(dirFd, name);
+        }
+        catch (LinuxIoException ex) when (ex.Errno is Libc.ENOENT or Libc.ENOTDIR)
+        {
+            changed = default;
+            return false;
+        }
+
+        using (fd)
+        {
+            changed = ChangeTime(fd.Value);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Whether the folder <paramref name="name"/> in an open directory can be listed. False when that is refused (no
     /// permission, as for lost+found at the top of a disk, or a folder of another user's); other errors are thrown.
     /// </summary>

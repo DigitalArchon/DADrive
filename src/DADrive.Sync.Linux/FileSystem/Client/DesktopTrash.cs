@@ -87,7 +87,7 @@ public sealed unsafe class DesktopTrash
     /// <exception cref="LinuxIoException">No usable Trash, or the move failed. The entry is then still in place.</exception>
     internal void MoveToTrash(SafeFd parent, string name, string originalPath, ulong device, string? trashedAs = null, long? expectedId = null)
     {
-        using var trash = OpenTrashFor(parent, device, out var topDirectoryPath, out var byCopy);
+        using var trash = OpenTrashFor(parent, device, out var topDirectoryPath, out var byCopy, out var madeAbove);
         using var files = LinuxFs.Open(trash.Value, "files", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
         using var info = LinuxFs.Open(trash.Value, "info", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
 
@@ -136,7 +136,7 @@ public sealed unsafe class DesktopTrash
                 BeforeMove?.Invoke();
                 if (byCopy)
                 {
-                    if (CopyThenRemove(parent, name, trash, files, info, trashedName, ref copyIsNeeded, expectedId))
+                    if (CopyThenRemove(parent, name, trash, files, info, madeAbove, trashedName, ref copyIsNeeded, expectedId))
                     {
                         return;
                     }
@@ -186,7 +186,8 @@ public sealed unsafe class DesktopTrash
     }
 
     /// <summary>What was copied into the Trash: an entry as it was when it was read, and for a folder, each entry in it.</summary>
-    private sealed record Copied(string Name, NodeStat Stat, IReadOnlyList<Copied> Children);
+    /// <param name="Changed">The entry's status change time when it was read: any write since moves it, whatever the size and modification time say.</param>
+    private sealed record Copied(string Name, NodeStat Stat, IReadOnlyList<Copied> Children, (long Seconds, uint Nanoseconds) Changed);
 
     /// <summary>
     /// Copies an entry into the Trash's files folder, whole, then removes the original: exactly what was copied, and
@@ -203,7 +204,8 @@ public sealed unsafe class DesktopTrash
     /// new name is not on the disk until the file system next commits (review of 7 December). One that cannot be written
     /// through is taken back, and the original stays.
     /// </remarks>
-    private bool CopyThenRemove(SafeFd parent, string name, SafeFd trash, SafeFd files, SafeFd info, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
+    /// <param name="madeAbove">Folders made on the way to the Trash for this move: the folder each is in is written through too.</param>
+    private bool CopyThenRemove(SafeFd parent, string name, SafeFd trash, SafeFd files, SafeFd info, IReadOnlyList<string> madeAbove, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
     {
         Copied copied;
 
@@ -222,6 +224,15 @@ public sealed unsafe class DesktopTrash
             WriteThroughFolder(files);
             WriteThroughFolder(info);
             WriteThroughFolder(trash);
+
+            // The Trash folder's own name, and those of any folders made on the way to it, are entries of the folders
+            // above (second check of the public beta review, 7 December): a Trash made just now is not on the disk until
+            // they are written through.
+            foreach (var above in madeAbove.Prepend(_homeTrashPath).Select(Path.GetDirectoryName).Distinct(StringComparer.Ordinal))
+            {
+                using var folder = LinuxFs.OpenDirectory(Libc.AT_FDCWD, above!);
+                WriteThrough(folder);
+            }
 
             AfterCopy?.Invoke();
             CheckUnchanged(parent, copied);
@@ -254,6 +265,10 @@ public sealed unsafe class DesktopTrash
     {
         using var source = LinuxFs.Open(fromFolder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
         var stat = LinuxFs.Describe(source);
+
+        // Taken before anything is read: a write while it is copied, or after, moves it (second check of the public
+        // beta review, 7 December: a write that kept the size and put the modification time back went unseen).
+        var changed = LinuxFs.ChangeTime(source.Value);
         if (stat.MountRoot)
         {
             // Another file system mounted here (a bind mount of a folder elsewhere on the disk, say): copied and then
@@ -278,13 +293,14 @@ public sealed unsafe class DesktopTrash
                     children.Add(Copy(source, entry, target, entry));
                 }
 
+                CopyAttributes(source, target);
                 _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
                 SetTime(target, stat.LastWriteTimeUtc);
 
                 // The folder's entries: without this, its files may be on the disk and their names not.
                 WriteThrough(target);
 
-                return new Copied(name, stat, children);
+                return new Copied(name, stat, children, changed);
             }
 
             case NodeKind.File:
@@ -301,13 +317,14 @@ public sealed unsafe class DesktopTrash
                     to.Flush();
                 }
 
+                CopyAttributes(source, target);
                 _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
                 SetTime(target, stat.LastWriteTimeUtc);
 
                 // Copied or reflinked: either way the new file is not on the disk until written through.
                 WriteThrough(target);
 
-                return new Copied(name, stat, []);
+                return new Copied(name, stat, [], changed);
             }
 
             default:
@@ -316,12 +333,113 @@ public sealed unsafe class DesktopTrash
         }
     }
 
-    /// <summary>Whether the entry is still the one that was copied, with the size and time it had then.</summary>
+    /// <summary>Whether the entry is still the one that was copied, with the size and times it had then, and for a file, unchanged since.</summary>
     private static bool IsAsCopied(SafeFd folder, Copied copied) =>
         LinuxFs.TryDescribeAt(folder.Value, copied.Name, out var now)
         && now.Kind == copied.Stat.Kind
         && now.Id == copied.Stat.Id
-        && (now.Kind == NodeKind.Directory || (now.Size == copied.Stat.Size && now.LastWriteTimeUtc == copied.Stat.LastWriteTimeUtc));
+        && (now.Kind == NodeKind.Directory
+            || (now.Size == copied.Stat.Size && now.LastWriteTimeUtc == copied.Stat.LastWriteTimeUtc
+                && LinuxFs.TryChangeTimeAt(folder.Value, copied.Name, out var changed) && changed == copied.Changed));
+
+    /// <summary>
+    /// Copies the user's extended attributes ("user.*": tags, comments, an origin a browser recorded) and checks that the
+    /// copy has them (second check of the public beta review, 7 December: they were lost with the original). A Trash on a
+    /// disk that cannot keep them fails the move, and the original stays. Others ("security.*", "trusted.*") belong to
+    /// the system where the item is, not to the user's data.
+    /// </summary>
+    /// <exception cref="LinuxIoException">One could not be read, or the copy could not take it.</exception>
+    private static void CopyAttributes(SafeFd source, SafeFd target)
+    {
+        foreach (var attribute in ListAttributes(source).Where(n => n.StartsWith("user.", StringComparison.Ordinal)))
+        {
+            var value = ReadAttribute(source, attribute) ?? throw new LinuxIoException(Libc.ENODATA, "trash");
+            fixed (byte* pointer = value)
+            {
+                if (Libc.FSetXAttr(target.Value, attribute, pointer, (nuint)value.Length, 0) != 0)
+                {
+                    throw new LinuxIoException(Marshal.GetLastPInvokeError(), "trash");
+                }
+            }
+
+            if (ReadAttribute(target, attribute) is not { } kept || !kept.AsSpan().SequenceEqual(value))
+            {
+                throw new LinuxIoException(Libc.EIO, "trash");
+            }
+        }
+    }
+
+    private static List<string> ListAttributes(SafeFd file)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var size = Libc.FListXAttr(file.Value, null, 0);
+            if (size < 0)
+            {
+                var errno = Marshal.GetLastPInvokeError();
+                return errno == Libc.EOPNOTSUPP ? [] : throw new LinuxIoException(errno, "trash");
+            }
+
+            if (size == 0)
+            {
+                return [];
+            }
+
+            var buffer = new byte[size];
+            fixed (byte* pointer = buffer)
+            {
+                var read = Libc.FListXAttr(file.Value, pointer, (nuint)buffer.Length);
+                if (read < 0)
+                {
+                    var errno = Marshal.GetLastPInvokeError();
+                    if (errno == Libc.ERANGE)
+                    {
+                        continue;
+                    }
+
+                    throw new LinuxIoException(errno, "trash");
+                }
+
+                return [.. Encoding.UTF8.GetString(buffer, 0, (int)read).Split('\0', StringSplitOptions.RemoveEmptyEntries)];
+            }
+        }
+
+        throw new LinuxIoException(Libc.ERANGE, "trash");
+    }
+
+    /// <summary>The value of an extended attribute; null if it is not there.</summary>
+    private static byte[]? ReadAttribute(SafeFd file, string name)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var size = Libc.FGetXAttr(file.Value, name, null, 0);
+            if (size < 0)
+            {
+                var errno = Marshal.GetLastPInvokeError();
+                return errno == Libc.ENODATA ? null : throw new LinuxIoException(errno, "trash");
+            }
+
+            var buffer = new byte[size];
+            fixed (byte* pointer = buffer)
+            {
+                var read = size == 0 ? 0 : Libc.FGetXAttr(file.Value, name, pointer, (nuint)buffer.Length);
+                if (read < 0)
+                {
+                    var errno = Marshal.GetLastPInvokeError();
+                    if (errno == Libc.ERANGE)
+                    {
+                        continue;
+                    }
+
+                    return errno == Libc.ENODATA ? null : throw new LinuxIoException(errno, "trash");
+                }
+
+                return buffer[..(int)read];
+            }
+        }
+
+        throw new LinuxIoException(Libc.ERANGE, "trash");
+    }
 
     /// <summary>Fails unless the original is, all through, what was copied: nothing changed, nothing added, nothing gone.</summary>
     /// <exception cref="LinuxIoException">It is not (<see cref="Libc.EBUSY"/>): it was in use while it was copied.</exception>
@@ -562,7 +680,7 @@ public sealed unsafe class DesktopTrash
         {
             using var folder = LinuxFs.OpenDirectory(Libc.AT_FDCWD, folderPath);
             var device = LinuxFs.StatRaw(folder).Device;
-            using var trash = OpenTrashFor(folder, device, out _, out _);
+            using var trash = OpenTrashFor(folder, device, out _, out _, out _);
             using var info = LinuxFs.Open(trash.Value, "info", Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW, "open");
             var probe = $".dadrive-check-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6))}";
             using (LinuxFs.Open(info.Value, probe, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "trash", mode: 0x180))
@@ -579,14 +697,21 @@ public sealed unsafe class DesktopTrash
         }
     }
 
-    private SafeFd OpenTrashFor(SafeFd parent, ulong device, out string? topDirectoryPath, out bool byCopy)
+    /// <param name="madeAbove">Folders made just now on the way to the home Trash, from the nearest the top down.</param>
+    private SafeFd OpenTrashFor(SafeFd parent, ulong device, out string? topDirectoryPath, out bool byCopy, out List<string> madeAbove)
     {
         topDirectoryPath = null;
         byCopy = false;
+        madeAbove = [];
 
         SafeFd? homeTrash = null;
         try
         {
+            for (var above = Path.GetDirectoryName(_homeTrashPath); above is not null && !Directory.Exists(above); above = Path.GetDirectoryName(above))
+            {
+                madeAbove.Insert(0, above);
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(_homeTrashPath)!);
             homeTrash = EnsureTrashLayout(Libc.AT_FDCWD, _homeTrashPath);
             if (LinuxFs.StatRaw(homeTrash).Device == device)
