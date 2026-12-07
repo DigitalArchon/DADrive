@@ -77,7 +77,9 @@ public sealed class NemoExtensionTests : IDisposable
         {
             var (code, output) = await RunAsync(python, ["-I", "-c", "import importlib.util,sys,json; s=importlib.util.spec_from_file_location('x', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps([m.APP, m.FOLDER_NAME, m.ICON]))", nemo.ExtensionFile]);
             Assert.True(code == 0, output);
-            var read = JsonNode.Parse(output)!.AsArray();
+            // The printed line only: loading GTK may warn of a desktop service it cannot reach (the accessibility bus, on
+            // a machine where it has gone away), and that warning is in the output too.
+            var read = JsonNode.Parse(output.Split('\n', StringSplitOptions.TrimEntries).Single(l => l.StartsWith('[')))!.AsArray();
             Assert.Equal((program, AppFolders.Name, AppIcon.File(_dataHome)), (read[0]!.GetValue<string>(), read[1]!.GetValue<string>(), read[2]!.GetValue<string>()));
         }
 
