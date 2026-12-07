@@ -199,6 +199,69 @@ public sealed class DriveTrashTests : IDisposable
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
+    /// <summary>
+    /// Public beta review of 7 December, second check: an empty folder was shown in the trash; from another computer it
+    /// was put back, given a file, and trashed again; deleting it for good on the first look took the new file too.
+    /// </summary>
+    [Fact]
+    public async Task An_item_put_back_and_trashed_again_since_it_was_shown_is_not_deleted_on_that_look()
+    {
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var scratch = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Scratch", Ct);
+        await service.TrashDriveItemAsync(scratch, Ct);
+        var shown = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal(scratch, shown.Id);
+
+        // Another computer: back, a file into it, and to the trash again (a second later at least, as Proton counts).
+        var other = await _drive.SignInAsync();
+        await other.Browser.RestoreFromTrashAsync([scratch], Ct);
+        var later = _drive.Folder.Combine("later.txt");
+        await File.WriteAllTextAsync(later, "made after the look", Ct);
+        await other.Browser.UploadAsync(later, scratch, null, Ct);
+        var second = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        await _drive.WaitUntilAsync(() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() > second, "the next second");
+        await other.Browser.TrashAsync(scratch, Ct);
+
+        var kept = await service.DeleteFromTrashAsync([scratch], Ct);
+        Assert.Equal(0, kept.Done);
+        Assert.Contains("changed since the trash was shown", Assert.Single(kept.Failed).Problem, StringComparison.Ordinal);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+
+        // Looked at again, it is the user's to delete.
+        var again = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal(1, (await service.DeleteFromTrashAsync([again.Id], Ct)).Done);
+        Assert.Equal(2, _drive.Proton.Drive.DeletedForGood.Count);
+    }
+
+    /// <summary>
+    /// Public beta review of 7 December, second check: a sync folder's Drive folder was protected from deleting for good
+    /// only by its own ID, and went when a folder above it was deleted.
+    /// </summary>
+    [Fact]
+    public async Task A_folder_in_the_trash_that_holds_a_sync_folders_Drive_folder_is_not_deleted_for_good()
+    {
+        var service = await _drive.StartServiceAsync();
+        await using var _ = service;
+        var outer = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Outer", Ct);
+        var remote = await service.CreateDriveFolderAsync(outer, "Sync root", Ct);
+        var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "paper.txt"), "paper");
+        await service.AddFolderAsync(local, remote, "Sync root", Ct);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 1, "the file on the Drive");
+
+        var other = await _drive.SignInAsync();
+        await other.Browser.TrashAsync(outer, Ct);
+        var shown = Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Equal(outer, shown.Id);
+
+        var kept = await service.DeleteFromTrashAsync([outer], Ct);
+        Assert.Equal(0, kept.Done);
+        Assert.Contains("holds the Drive folder synced with", Assert.Single(kept.Failed).Problem, StringComparison.Ordinal);
+        Assert.Empty(_drive.Proton.Drive.DeletedForGood);
+        Assert.True(File.Exists(Path.Combine(local, "paper.txt")));
+    }
+
     [Fact]
     public async Task A_sync_folders_own_Drive_folder_in_the_trash_is_not_deleted_for_good_from_here_and_restored_it_syncs_again()
     {

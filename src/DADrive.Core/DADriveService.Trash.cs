@@ -15,8 +15,11 @@ public sealed partial class DADriveService
     /// <summary>The most items put back or deleted in one request: each request answers within its time whatever the trash holds.</summary>
     internal const int TrashActionMost = 100;
 
-    /// <summary>The items the newest look at the trash showed. Guarded by <see cref="_lock"/>.</summary>
-    private readonly HashSet<string> _listedInTrash = new(StringComparer.Ordinal);
+    /// <summary>The items the newest look at the trash showed, as shown. Guarded by <see cref="_lock"/>.</summary>
+    private readonly Dictionary<string, ListedTrash> _listedInTrash = new(StringComparer.Ordinal);
+
+    /// <summary>An item as the trash was shown with it: when it went there, and whether it is a folder.</summary>
+    private sealed record ListedTrash(DateTime? TrashedUtc, bool IsFolder);
 
     /// <summary>Of those, the items that have the header's name, each with the folder it was in and goes back to.</summary>
     private readonly Dictionary<string, string> _headerNamedInTrash = new(StringComparer.Ordinal);
@@ -93,20 +96,67 @@ public sealed partial class DADriveService
         return new TrashActionResult(asked.Count - failed.Count, [.. kept, .. failed.Select(f => new TrashFailureInfo(f.Id, f.Problem))]);
     }
 
-    /// <summary>Deletes items in the Drive's trash for good.</summary>
+    /// <summary>
+    /// Deletes items in the Drive's trash for good: each only if it is in the trash as the trash was shown with it, read
+    /// afresh just before, and only if no sync folder of this computer is it or is in it.
+    /// </summary>
+    /// <remarks>
+    /// Public beta review of 7 December, second check: an item was deleted on the strength of having been shown, though
+    /// it had been put back and trashed again since (from another computer, with a file added to it meanwhile), and a
+    /// folder holding a sync folder was deleted with it, as only the sync folder's own ID was checked. Proton deletes a
+    /// folder with all that is in it, and offers no way to make that depend on what it holds: what is checked here is
+    /// checked a moment before, not as one with the deletion.
+    /// </remarks>
     public async Task<TrashActionResult> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
         var asked = ListedInTrash(ids);
+        Dictionary<string, ListedTrash> shown;
+        lock (_lock)
+        {
+            shown = asked.ToDictionary(id => id, id => _listedInTrash[id], StringComparer.Ordinal);
+        }
 
-        // What a sync folder here is synced with is not deleted for good while the folder is on the list: restored, it
-        // syncs again; deleted, it never can.
+        // As each is now: still in the trash, put there when it was as shown.
+        var now = await Browse(browser => browser.TrashedNowAsync(asked, cancellationToken), cancellationToken).ConfigureAwait(false)
+            ?? throw new ServiceException("This Drive cannot say what is in its trash now, so nothing was deleted.");
+
+        // The sync folders of this computer, and every folder above each on the Drive: none of them is deleted for good
+        // while the folder is on the list. Restored, it syncs again; deleted, it never can.
+        var holdsSyncFolder = new Dictionary<string, Configuration.SyncFolder>(StringComparer.Ordinal);
+        var unknownAbove = false;
+        foreach (var folder in _folders.Folders)
+        {
+            holdsSyncFolder.TryAdd(folder.RemoteFolderId, folder);
+            try
+            {
+                foreach (var above in await Browse(browser => browser.AncestryThroughTrashAsync(folder.RemoteFolderId, cancellationToken), cancellationToken).ConfigureAwait(false))
+                {
+                    holdsSyncFolder.TryAdd(above, folder);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                unknownAbove = true;
+            }
+        }
+
         var kept = new List<TrashFailureInfo>();
         var toDelete = new List<string>(asked.Count);
         foreach (var id in asked)
         {
-            if (_folders.Folders.FirstOrDefault(f => f.RemoteFolderId == id) is { } synced)
+            if (holdsSyncFolder.TryGetValue(id, out var synced))
             {
-                kept.Add(new TrashFailureInfo(id, $"That Drive folder is synced with {synced.LocalPath} on this computer. Restore it to sync again, or take the folder off the list of sync folders first (Folders page)."));
+                kept.Add(new TrashFailureInfo(id, synced.RemoteFolderId == id
+                    ? $"That Drive folder is synced with {synced.LocalPath} on this computer. Restore it to sync again, or take the folder off the list of sync folders first (Folders page)."
+                    : $"It holds the Drive folder synced with {synced.LocalPath} on this computer. Restore it to sync again, or take that folder off the list of sync folders first (Folders page)."));
+            }
+            else if (unknownAbove && shown[id].IsFolder)
+            {
+                kept.Add(new TrashFailureInfo(id, "Where this computer's sync folders are on the Drive could not be read just now, so it could not be told whether this folder holds one. It was not deleted. Try again in a moment."));
+            }
+            else if (!now.TryGetValue(id, out var trashedNow) || trashedNow != shown[id].TrashedUtc)
+            {
+                kept.Add(new TrashFailureInfo(id, "It changed since the trash was shown: it was put back, or moved to the trash again (perhaps from another computer), and may hold more now. It was not deleted. Open the trash again, and look before deleting it."));
             }
             else
             {
@@ -154,7 +204,7 @@ public sealed partial class DADriveService
         var asked = ids.Distinct(StringComparer.Ordinal).ToList();
         lock (_lock)
         {
-            if (asked.Any(id => id is not { Length: > 0 and <= LongestId } || !_listedInTrash.Contains(id)))
+            if (asked.Any(id => id is not { Length: > 0 and <= LongestId } || !_listedInTrash.ContainsKey(id)))
             {
                 throw new ServiceException("The trash has changed since it was shown. Open it again.");
             }
@@ -170,7 +220,10 @@ public sealed partial class DADriveService
         var still = failed.Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
         lock (_lock)
         {
-            _listedInTrash.ExceptWith(asked.Where(id => !still.Contains(id)));
+            foreach (var id in asked.Where(id => !still.Contains(id)))
+            {
+                _listedInTrash.Remove(id);
+            }
         }
     }
 }

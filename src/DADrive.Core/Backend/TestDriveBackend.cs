@@ -119,6 +119,14 @@ public sealed class TestDriveBackend : IDriveBackend
         public Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
             Task.FromResult(Each(ids, drive.DeleteTrashedItem));
 
+        public Task<IReadOnlyDictionary<string, DateTime?>?> TrashedNowAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+        {
+            var asked = ids.ToHashSet(StringComparer.Ordinal);
+            IReadOnlyDictionary<string, DateTime?> now = drive.ListTrash().Where(i => asked.Contains(i.Id)).ToDictionary(i => i.Id, i => (DateTime?)i.Trashed, StringComparer.Ordinal);
+
+            return Task.FromResult<IReadOnlyDictionary<string, DateTime?>?>(now);
+        }
+
         private static IReadOnlyList<TrashFailure> Each(IReadOnlyList<string> ids, Action<string> act)
         {
             var failed = new List<TrashFailure>();

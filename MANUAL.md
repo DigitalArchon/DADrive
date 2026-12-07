@@ -497,8 +497,13 @@ come, and the reading can be stopped.
 - **Deleting for good is the one thing DA Drive does that cannot be undone.** Sync never does
   it: only these two buttons do, and only for items the trash was just shown to hold. Proton
   cannot bring a deleted item back, and its earlier versions go with it. The Drive folder of
-  a sync folder that is on this computer's list is not deleted while it is on the list:
-  restore it, or take the sync folder off the list first.
+  a sync folder that is on this computer's list is not deleted while it is on the list, nor
+  is a folder in the trash that holds one: restore it, or take the sync folder off the list
+  first. Just before deleting, DA Drive reads each item afresh: one put back and moved to
+  the trash again since it was shown (from another computer, say, with more in it by then)
+  is not deleted, and DA Drive says to open the trash again and look. Proton keeps the time
+  an item went to the trash to the second, so this cannot tell apart an item put back and
+  trashed again within the same second.
 - An item from an [encrypted folder](#encrypted-folders) is listed by its real name on a
   computer that has the folder's key at hand: one that syncs the folder, or has opened it on
   the Drive page since DA Drive started. On any other it is listed as Proton has it, under a

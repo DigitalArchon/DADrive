@@ -166,6 +166,9 @@ public interface IDriveBrowser
     /// <summary>The item's ID and those of the folders above it, up to "My files": the item first.</summary>
     Task<IReadOnlyList<string>> AncestryAsync(string id, CancellationToken cancellationToken);
 
+    /// <summary>As <see cref="AncestryAsync"/>, also where a folder above is in the trash (it is then followed up from there).</summary>
+    Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken) => AncestryAsync(id, cancellationToken);
+
     /// <summary>Whether an item is a folder, as the Drive has it now; null if this Drive does not say.</summary>
     Task<bool?> IsFolderAsync(string id, CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
 
@@ -207,6 +210,14 @@ public interface IDriveBrowser
     /// </summary>
     Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive has no trash to delete from");
+
+    /// <summary>
+    /// Of the items asked about, those in the trash now, each with when it went there, read afresh: checked just before
+    /// deleting for good, so that an item put back and trashed again since it was shown (perhaps holding more by then)
+    /// is not deleted on the strength of the older look. Null if this Drive cannot say.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, DateTime?>?> TrashedNowAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyDictionary<string, DateTime?>?>(null);
 
     // --- Sharing: public links (see ProtonAccount.ProtonDriveSharing)
 

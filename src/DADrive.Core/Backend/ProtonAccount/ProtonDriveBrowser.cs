@@ -200,6 +200,24 @@ internal sealed class ProtonDriveBrowser(
         return [.. failed.Select(f => new TrashFailure(f.Id, Failures.DescribeRestore(f.Error)))];
     }
 
+    public async Task<IReadOnlyDictionary<string, DateTime?>?> TrashedNowAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        if (trash is null)
+        {
+            return null;
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        var read = await trash.ReadAsync(ids, cancellationToken).ConfigureAwait(false);
+        var now = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
+        foreach (var node in read)
+        {
+            now.TryAdd(node.Id, node.TrashedUtc);
+        }
+
+        return now;
+    }
+
     public async Task<IReadOnlyList<TrashFailure>> DeleteFromTrashAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
         if (trash is null)
@@ -409,6 +427,32 @@ internal sealed class ProtonDriveBrowser(
             chain.Add(current);
             var info = await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false);
             current = info.ParentId;
+        }
+
+        return chain;
+    }
+
+    public async Task<IReadOnlyList<string>> AncestryThroughTrashAsync(string id, CancellationToken cancellationToken)
+    {
+        var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        var chain = new List<string>();
+        for (var current = id; current is { Length: > 0 } && chain.Count < MaxDepth;)
+        {
+            if (chain.Contains(current))
+            {
+                throw new InvalidDataException("The folders above an item lead round in a circle");
+            }
+
+            chain.Add(current);
+
+            // A folder in the trash is not one the sync client reads: where it was is read with the trash's own request.
+            if (trash is not null && (await trash.ReadAsync([current], cancellationToken).ConfigureAwait(false)).FirstOrDefault(n => n.Id == current) is { } trashed)
+            {
+                current = trashed.ParentId ?? throw new InvalidDataException("A folder in the trash does not say where it was");
+                continue;
+            }
+
+            current = (await CurrentAsync(client, current, cancellationToken).ConfigureAwait(false)).ParentId;
         }
 
         return chain;

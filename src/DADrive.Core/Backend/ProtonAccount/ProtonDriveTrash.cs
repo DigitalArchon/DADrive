@@ -28,6 +28,9 @@ internal interface IDriveTrash
 
     /// <returns>The items that were not deleted, each with what Proton answered.</returns>
     Task<IReadOnlyList<(string Id, Exception Error)>> DeleteAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken);
+
+    /// <summary>Those of the items that are in the trash now, as they are now (when each went there); the rest are not.</summary>
+    Task<IReadOnlyList<TrashedNode>> ReadAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -192,6 +195,22 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
         failed.AddRange(uids.Select(IdOf).Where(id => id is not null && !answered.Contains(id)).Select(id => (id!, (Exception)new InvalidDataException("Proton did not answer for the item"))));
 
         return failed;
+    }
+
+    public async Task<IReadOnlyList<TrashedNode>> ReadAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var client = Client();
+        var read = new List<TrashedNode>(ids.Count);
+        var uids = ids
+            .Select(id => id.Length is > 0 and <= LongestId && NodeUid.TryParse($"{volumeId}~{id}", out var parsed) && parsed is { } uid && IdOf(uid) == id ? uid : (NodeUid?)null)
+            .OfType<NodeUid>()
+            .ToList();
+        foreach (var batch in uids.Chunk(Batch))
+        {
+            read.AddRange(await ReadAsync(client, [.. batch], cancellationToken).ConfigureAwait(false));
+        }
+
+        return read;
     }
 
     private ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
