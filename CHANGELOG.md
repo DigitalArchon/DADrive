@@ -8,6 +8,30 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.8] - 2026-12-07
+
+### Changed
+
+- Opening a newer DA Drive while an older one runs now closes the older one and starts the newer in its place, sync
+  service and all. Before, the older window simply came up again. DA Drive 1.0.0-rc.7 and earlier do not know to close:
+  to move on from one of them, use Quit DA Drive first, then start the new AppImage.
+- Putting a folder back as it was now does only what the look showed. If the Drive changed since (a file synced up after
+  you looked, or one that comes back from the trash inside a folder brought back), nothing more is done, and what it
+  would do now is shown for you to put back again.
+
+### Fixed
+
+- Putting a folder back no longer sends a folder made since to the trash when a held item is inside it: the held item
+  and the folders above it stay where they are.
+- An item in a btrfs subvolume made inside another, copied into the home Trash, is written to the disk before the
+  original is removed. A power cut just after could lose the copy, or its record of where it came from.
+- `dadrive-decrypt.py` no longer puts two folders whose names differ only in case into one on a disk that does not tell
+  them apart (a vfat or exFAT stick): the second is reported and left out, as `dadrive decrypt` does.
+- The third-party notices now list the Inter and Roboto fonts built into Avalonia's libraries, with their own licences
+  (SIL Open Font License 1.1 and Apache License 2.0).
+- The README's rules say where you can make an exception (using an item not signed by your keys) and that the keys of
+  people you share with are trusted as first seen; the version header Proton is sent is given correctly.
+
 ## [1.0.0-rc.7] - 2026-12-07
 
 ### Added
