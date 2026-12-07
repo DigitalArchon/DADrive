@@ -662,6 +662,17 @@ public sealed class FolderRecoveryTests : IDisposable
             var opened = Assert.Single(Directory.GetDirectories(Path.Combine(folding, "opened")));
             Assert.Single(Directory.GetFiles(opened));
             Assert.Contains(result.NotOpened, item => item.Why.Contains("upper and lower case", StringComparison.Ordinal));
+
+            // The script does the same (public beta review of 7 December: it put both into one).
+            if (ReferenceScriptTests.HasPython)
+            {
+                var script = _folder.Combine("dadrive-decrypt.py");
+                await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
+                Assert.Equal(2, ReferenceScriptTests.Run("python3", ["-I", script, zip, Path.Combine(folding, "by the script")], _code.ToString(), out _, out var problems));
+                var theirs = Assert.Single(Directory.GetDirectories(Path.Combine(folding, "by the script")));
+                Assert.Single(Directory.GetFiles(theirs));
+                Assert.Contains("upper and lower case", problems, StringComparison.Ordinal);
+            }
         }
         finally
         {

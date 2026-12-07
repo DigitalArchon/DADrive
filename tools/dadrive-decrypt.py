@@ -338,6 +338,25 @@ def main():
     # Each encrypted name met, once, by the folder it is in: (folder's number, name) to (its own number, plain name).
     names, opened, skipped, taken = {}, 0, [], 0
 
+    # The folders this run made, by their exact names. The output folder is new, so a folder there that this run did not
+    # make under that name is one it made under another: on a disk that does not tell upper and lower case apart (a vfat
+    # or exFAT stick), "Photos" and "photos" would be one folder, and what is in both would go into it. As the C# command.
+    made_folders = set()
+
+    def make_folders(parts):
+        """Makes the folders of a path's plain parts under the output folder; refuses one this run did not make."""
+        target = arguments.output
+        for part in parts:
+            target = os.path.join(target, part)
+            if target in made_folders:
+                continue
+            if os.path.lexists(target):
+                raise NotOpened("a folder of the same name, but for upper and lower case, is there already: "
+                                "the disk it goes to does not tell such names apart")
+            os.mkdir(target)
+            made_folders.add(target)
+        return target
+
     def plain_parts(parts):
         """The plain names of a path's parts, up to (not including) the first that is not a name of this folder's."""
         plain, parent = [], 0
@@ -376,11 +395,10 @@ def main():
                                 else "it is in a folder whose name is not one DA Drive encrypted for this folder")
             if item.problem:
                 raise NotOpened(item.problem)
-            target = os.path.join(arguments.output, *plain)
             if item.is_folder:
-                os.makedirs(target, exist_ok=True)
+                make_folders(plain)
                 continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
+            target = os.path.join(make_folders(plain[:-1]), plain[-1])
             if os.path.lexists(target):
                 raise NotOpened("another item of the download has the same name")
             if item.size > most_bytes - taken:
