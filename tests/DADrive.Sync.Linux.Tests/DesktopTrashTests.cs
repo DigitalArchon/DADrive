@@ -48,6 +48,83 @@ public sealed class DesktopTrashTests : IDisposable
         Assert.Contains($"Path={album}\n", Uri.UnescapeDataString(File.ReadAllText(Path.Combine(homeTrash, "info", "album.trashinfo"))), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Found by the public beta review of 7 December: a reflinked file, the new folders' entries and the Trash record were
+    /// not written through to the disk before the original was removed, so a power cut could lose both. Everything of the
+    /// copy is written through first, whichever way its files were copied (the check is after either).
+    /// </summary>
+    [Fact]
+    public void A_copy_into_the_Trash_is_on_the_disk_before_the_original_is_removed()
+    {
+        var album = Directory.CreateDirectory(_folder.Combine("album", "inner")).Parent!.FullName;
+        File.WriteAllText(Path.Combine(album, "inner", "p.jpg"), "photo");
+        File.WriteAllText(Path.Combine(album, "notes.txt"), "notes");
+        var homeTrash = Path.Combine(_shm, "Trash");
+        var writtenThrough = new List<string>();
+        var trash = new DesktopTrash(homeTrash, _ => false)
+        {
+            WriteThroughFd = fd =>
+            {
+                writtenThrough.Add(new FileInfo($"/proc/self/fd/{fd}").LinkTarget!);
+                return Libc.FSync(fd);
+            },
+            AfterCopy = () => Assert.True(Directory.Exists(album), "removed before it was written through"),
+        };
+
+        MoveToTrash(trash, album);
+
+        Assert.False(Directory.Exists(album));
+        var files = Path.Combine(homeTrash, "files");
+        Assert.Equal(
+            new[]
+            {
+                Path.Combine(homeTrash, "info", "album.trashinfo"),
+                Path.Combine(files, "album", "inner", "p.jpg"),
+                Path.Combine(files, "album", "inner"),
+                Path.Combine(files, "album", "notes.txt"),
+                Path.Combine(files, "album"),
+                files,
+                Path.Combine(homeTrash, "info"),
+                homeTrash,
+            }.Order(StringComparer.Ordinal),
+            writtenThrough.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_copy_into_the_Trash_that_cannot_be_written_through_is_taken_back_and_the_original_stays()
+    {
+        var homeTrash = Path.Combine(_shm, "Trash");
+        for (var failing = 0; failing < 8; failing++)
+        {
+            var album = Directory.CreateDirectory(_folder.Combine("album", "inner")).Parent!.FullName;
+            File.WriteAllText(Path.Combine(album, "inner", "p.jpg"), "photo");
+            File.WriteAllText(Path.Combine(album, "notes.txt"), "notes");
+            var calls = 0;
+            var trash = new DesktopTrash(homeTrash, _ => false)
+            {
+                WriteThroughFd = fd =>
+                {
+                    if (calls++ == failing)
+                    {
+                        System.Runtime.InteropServices.Marshal.SetLastPInvokeError(Libc.EIO);
+                        return -1;
+                    }
+
+                    return Libc.FSync(fd);
+                },
+            };
+
+            var ex = Assert.Throws<LinuxIoException>(() => MoveToTrash(trash, album));
+
+            Assert.Equal(Libc.EIO, ex.Errno);
+            Assert.Equal("photo", File.ReadAllText(Path.Combine(album, "inner", "p.jpg")));
+            Assert.Equal("notes", File.ReadAllText(Path.Combine(album, "notes.txt")));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(homeTrash, "files")));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(homeTrash, "info")));
+            Directory.Delete(album, recursive: true);
+        }
+    }
+
     [Fact]
     public void A_folder_that_changes_while_it_is_copied_into_the_Trash_is_left_whole_and_nothing_of_it_is_removed()
     {

@@ -68,6 +68,12 @@ public sealed unsafe class DesktopTrash
     internal Action? BeforeMove { get; set; }
 
     /// <summary>
+    /// Writes an open file or folder through to the disk (fsync): zero, or -1 with the error set. A stand-in in tests,
+    /// to see what is written through and to make it fail.
+    /// </summary>
+    internal Func<int, int> WriteThroughFd { get; set; } = Libc.FSync;
+
+    /// <summary>
     /// Moves the entry <paramref name="name"/> of the open folder <paramref name="parent"/> to the Trash.
     /// </summary>
     /// <param name="originalPath">The entry's full path, recorded so the file manager can put it back.</param>
@@ -118,12 +124,19 @@ public sealed unsafe class DesktopTrash
                 using (infoFile)
                 {
                     WriteAll(infoFile, record);
+
+                    // A copy's original is removed once it is copied: its record must be on the disk by then, or after a
+                    // power cut the copy may be in the Trash with nothing to say where it came from (review of 7 December).
+                    if (byCopy)
+                    {
+                        WriteThrough(infoFile);
+                    }
                 }
 
                 BeforeMove?.Invoke();
                 if (byCopy)
                 {
-                    if (CopyThenRemove(parent, name, files, trashedName, ref copyIsNeeded, expectedId))
+                    if (CopyThenRemove(parent, name, trash, files, info, trashedName, ref copyIsNeeded, expectedId))
                     {
                         return;
                     }
@@ -183,7 +196,14 @@ public sealed unsafe class DesktopTrash
     /// </summary>
     /// <param name="copyIsNeeded">Set once removing has begun: from then on the copy must stay in the Trash.</param>
     /// <returns>False if something is in files/ under that name already (left without its record): nothing was done.</returns>
-    private bool CopyThenRemove(SafeFd parent, string name, SafeFd files, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
+    /// <remarks>
+    /// The copy, every file and folder of it, and the Trash's own folders (which hold its name and its record) are written
+    /// through to the disk before anything of the original is removed. Otherwise a power cut just after could lose the
+    /// copy, or its record, with the original already gone: the home Trash is often on another disk, and a reflink or a
+    /// new name is not on the disk until the file system next commits (review of 7 December). One that cannot be written
+    /// through is taken back, and the original stays.
+    /// </remarks>
+    private bool CopyThenRemove(SafeFd parent, string name, SafeFd trash, SafeFd files, SafeFd info, string trashedName, ref bool copyIsNeeded, long? expectedId = null)
     {
         Copied copied;
 
@@ -198,6 +218,10 @@ public sealed unsafe class DesktopTrash
                 // Something else took the name since it was looked at: nothing of it is removed.
                 throw new LinuxIoException(Libc.ESTALE, "trash");
             }
+
+            WriteThroughFolder(files);
+            WriteThroughFolder(info);
+            WriteThroughFolder(trash);
 
             AfterCopy?.Invoke();
             CheckUnchanged(parent, copied);
@@ -225,7 +249,8 @@ public sealed unsafe class DesktopTrash
     }
 
     /// <param name="made">Called once the entry at <paramref name="newName"/> has been made, by this copy.</param>
-    private static Copied Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName, Action? made = null)
+    /// <remarks>Each file and folder made is written through to the disk, a reflinked file as much as a copied one.</remarks>
+    private Copied Copy(SafeFd fromFolder, string name, SafeFd toFolder, string newName, Action? made = null)
     {
         using var source = LinuxFs.Open(fromFolder.Value, name, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK, "open");
         var stat = LinuxFs.Describe(source);
@@ -256,6 +281,9 @@ public sealed unsafe class DesktopTrash
                 _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
                 SetTime(target, stat.LastWriteTimeUtc);
 
+                // The folder's entries: without this, its files may be on the disk and their names not.
+                WriteThrough(target);
+
                 return new Copied(name, stat, children);
             }
 
@@ -270,11 +298,14 @@ public sealed unsafe class DesktopTrash
                     using var from = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(source.DangerousGetHandle(), ownsHandle: false), FileAccess.Read);
                     using var to = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(target.DangerousGetHandle(), ownsHandle: false), FileAccess.Write);
                     from.CopyTo(to);
-                    to.Flush(flushToDisk: true);
+                    to.Flush();
                 }
 
                 _ = Libc.FChmod(target.Value, stat.Mode & 0x1FF);
                 SetTime(target, stat.LastWriteTimeUtc);
+
+                // Copied or reflinked: either way the new file is not on the disk until written through.
+                WriteThrough(target);
 
                 return new Copied(name, stat, []);
             }
@@ -344,6 +375,23 @@ public sealed unsafe class DesktopTrash
         {
             throw new LinuxIoException(Marshal.GetLastPInvokeError(), "trash");
         }
+    }
+
+    /// <exception cref="LinuxIoException">It could not be written through.</exception>
+    private void WriteThrough(SafeFd file)
+    {
+        if (WriteThroughFd(file.Value) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "fsync");
+        }
+    }
+
+    /// <summary>Writes a folder's entries through to the disk; the handle may be a path-only one, which fsync does not take.</summary>
+    /// <exception cref="LinuxIoException">It could not be opened or written through.</exception>
+    private void WriteThroughFolder(SafeFd folder)
+    {
+        using var readable = LinuxFs.Open(folder.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open");
+        WriteThrough(readable);
     }
 
     private static void SetTime(SafeFd file, DateTime lastWriteTimeUtc)
