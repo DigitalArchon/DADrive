@@ -114,6 +114,72 @@ public sealed class RestoreTests : IDisposable
         Assert.True(File.Exists(Path.Combine(local, "Docs", "a.txt")));
     }
 
+    /// <summary>
+    /// Found by the public beta review of 7 December: putting back worked the plan out again and did that, so a file synced
+    /// up after the look went to the trash with those shown. Now it is shown first, and done on the user's word again.
+    /// </summary>
+    [Fact]
+    public async Task What_comes_after_the_look_is_shown_again_before_anything_is_done_with_it()
+    {
+        var (service, local, remote, folderId, moment) = await SyncedFolderAsync(new() { ["Docs"] = null, ["Docs/a.txt"] = "a" });
+        await using var _ = service;
+        var docs = (await service.ListDriveAsync(remote, Ct)).Single();
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "made since.txt"), "new");
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(docs.Id, Ct)).Count == 2, "the new file up");
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 item made since", StringComparison.Ordinal) && r.Details.All(d => !d.StartsWith("Left as it is", StringComparison.Ordinal)));
+
+        // After the look, another file comes, and the history knows it as made since.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "later.txt"), "after the look");
+        var later = await WaitForDriveItemAsync(service, docs.Id, "later.txt");
+        await _drive.WaitUntilAsync(() => service.HistoryHasArrivedAsync(later, Ct), "the history to know the later file");
+
+        service.StartRestore(folderId);
+        var again = await RestoreSteps.RestoreReachesAsync(_drive, service, "ready", "done", "failed");
+        var said = again.Text + " | " + string.Join("; ", again.Details) + " | looked: " + looked.Text;
+        Assert.True(again.Stage == "ready", said);
+        Assert.True(again.Text.Contains("changed since you looked", StringComparison.Ordinal) && again.Text.Contains("2 items made since", StringComparison.Ordinal), said);
+        Assert.Equal(["a.txt", "later.txt", "made since.txt"], (await service.ListDriveAsync(docs.Id, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal));
+
+        // Put back on the user's word, as now shown.
+        service.StartRestore(folderId);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(["a.txt"], (await service.ListDriveAsync(docs.Id, Ct)).Select(i => i.Name));
+    }
+
+    /// <summary>
+    /// The same, for what the look could not see: a file made in a folder that was then trashed comes back with the
+    /// folder, and putting back would trash it. Only the bringing back, which was shown, is done before the user is asked.
+    /// </summary>
+    [Fact]
+    public async Task What_a_folder_brought_back_from_the_trash_holds_unseen_is_shown_before_anything_is_done_with_it()
+    {
+        var (service, local, remote, folderId, moment) = await SyncedFolderAsync(new() { ["Album"] = null, ["Album/1.jpg"] = "photo one" });
+        await using var _ = service;
+        var album = (await service.ListDriveAsync(remote, Ct)).Single();
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Album", "new.jpg"), "made since");
+        var made = await WaitForDriveItemAsync(service, album.Id, "new.jpg");
+        await _drive.WaitUntilAsync(() => service.HistoryHasArrivedAsync(made, Ct), "the history to know the new file");
+        Directory.Delete(Path.Combine(local, "Album"), recursive: true);
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == 0 && service.GetState().Status == OverallStatus.UpToDate, "the folder trashed on the Drive");
+
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 item brought back", StringComparison.Ordinal) && r.Details.All(d => !d.StartsWith("Left as it is", StringComparison.Ordinal)));
+        Assert.DoesNotContain("made since", looked.Text, StringComparison.Ordinal);
+
+        service.StartRestore(folderId);
+        var again = await RestoreSteps.RestoreReachesAsync(_drive, service, "ready", "done", "failed");
+        var said = again.Text + " | " + string.Join("; ", again.Details) + " | looked: " + looked.Text;
+        Assert.True(again.Stage == "ready", said);
+        Assert.True(again.Text.Contains("1 item was brought back", StringComparison.Ordinal) && again.Text.Contains("1 item made since", StringComparison.Ordinal), said);
+        Assert.Equal(["1.jpg", "new.jpg"], (await service.ListDriveAsync(album.Id, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal));
+
+        service.StartRestore(folderId);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(["1.jpg"], (await service.ListDriveAsync(album.Id, Ct)).Select(i => i.Name));
+        await _drive.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "Album", "new.jpg")) && File.Exists(Path.Combine(local, "Album", "1.jpg")), "the folder here as it was");
+    }
+
     [Fact]
     public async Task Without_the_history_or_before_it_began_nothing_is_looked_at()
     {
@@ -132,6 +198,38 @@ public sealed class RestoreTests : IDisposable
         service.LookForRestore(folderId, DateTime.UtcNow.AddDays(-3));
         Assert.Contains("goes back to", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
         Assert.Throws<ServiceException>(() => service.StartRestore(folderId));
+    }
+
+    /// <summary>A service with the history on and a sync folder holding <paramref name="tree"/>, synced; and a moment by which the history has seen it all.</summary>
+    private async Task<(DADriveService Service, string Local, string Remote, int FolderId, DateTime Moment)> SyncedFolderAsync(SortedDictionary<string, string?> tree)
+    {
+        var service = await _drive.StartServiceAsync();
+        try
+        {
+            await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
+            var local = Directory.CreateDirectory(_drive.Folder.Combine("Sync here")).FullName;
+            await WriteAsync(local, tree);
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+            var folderId = service.GetState().Folders.Single().Id;
+            await _drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == tree.Keys.Count(k => !k.Contains('/', StringComparison.Ordinal)) && service.GetState().Status == OverallStatus.UpToDate, "the folder synced");
+
+            return (service, local, remote, folderId, await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId));
+        }
+        catch
+        {
+            await service.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>The ID of the item of that name in a folder on the Drive, once it is there.</summary>
+    private async Task<string> WaitForDriveItemAsync(DADriveService service, string folderId, string name)
+    {
+        string? id = null;
+        await _drive.WaitUntilAsync(async () => (id = (await service.ListDriveAsync(folderId, Ct)).FirstOrDefault(i => i.Name == name)?.Id) is not null, $"{name} on the Drive");
+
+        return id!;
     }
 
     private static async Task<List<string>> TrashAsync(DADriveService service) => [.. (await TrashListing.ReadAsync(service, Ct)).Select(i => i.Name)];

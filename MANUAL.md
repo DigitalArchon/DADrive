@@ -843,7 +843,10 @@ every folder whole from then on; a folder added later is known whole from its fi
 On the Folders page, **Put back as it was…** on a sync folder's card (shown while the Drive
 history is on). Choose the day and time, and **Look**: DA Drive works out what it would do and
 says so, with examples, before anything is changed. **Put back** then does it; **Stop** stops it
-part-way (what was done stays done).
+part-way (what was done stays done). **Put back** reads the Drive and the history again first: if
+it would now do anything the look did not show (a file synced up since you looked, or one that
+comes back from the trash inside a folder brought back), it does nothing more and shows what it
+would do now, for you to put back again.
 
 - **A file with another version since** is given the version it had then, as a new version,
   made and signed now. The versions since stay in its history on the Drive, so this too can be

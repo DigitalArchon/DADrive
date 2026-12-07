@@ -52,6 +52,9 @@ public sealed partial class DADriveService
         public double? Progress { get; set; }
 
         public RestorePlan? Plan { get; set; }
+
+        /// <summary>What the look showed would be done (see <see cref="Effect"/>): all that putting back may do.</summary>
+        public IReadOnlySet<string> Shown { get; set; } = new HashSet<string>(StringComparer.Ordinal);
     }
 
     /// <summary>The restore looked at, running or last done; guarded by <see cref="_lock"/>.</summary>
@@ -59,6 +62,17 @@ public sealed partial class DADriveService
 
     /// <summary>The Drive history's reading of the sync folders when it was last turned on (for tests to wait on).</summary>
     internal Task HistoryStartingPoint { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Whether the Drive history has recorded an item as come into a sync folder by now (for tests to wait on).</summary>
+    internal async Task<bool> HistoryHasArrivedAsync(string id, CancellationToken cancellationToken)
+    {
+        if (_journal is not { } journal || !await journal.FlushAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        return journal.ViewAt(DateTime.UtcNow).Arrived.ContainsKey(id);
+    }
 
     /// <summary>How far back the Drive history goes; null when it is off or holds nothing.</summary>
     public async Task<DateTime?> HistoryBeginsAsync(CancellationToken cancellationToken)
@@ -201,21 +215,16 @@ public sealed partial class DADriveService
             }
 
             var (now, trash) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
-            var plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: true, LeftAloneBy(backend));
+            var (plan, rest) = PlanRestore(view, folder, now, trash, backend);
             if (!view.TreeOf(folder.RemoteFolderId).Any() && now.Count > 0 && !plan.Complete)
             {
                 throw new ServiceException($"The Drive history knows nothing of what was in this folder on {Shown(job.MomentUtc)}: it was not recording it then.");
             }
 
-            // What comes back from the trash is done first, and the rest worked out once it is back: shown as it would
-            // be, with it back where it was.
-            var rest = plan.BringsBackFirst
-                ? RestorePlanner.Plan(view, folder.RemoteFolderId, AssumingBack(view, folder.RemoteFolderId, now, plan), trash.Where(t => !plan.Steps.Any(s => s.Id == t.Key)).ToDictionary(), bringBack: false, LeftAloneBy(backend))
-                : null;
-
             lock (_lock)
             {
                 job.Plan = plan;
+                job.Shown = Effects(plan, rest);
             }
 
             var (text, details) = DescribePlan(job.MomentUtc, plan, rest, view);
@@ -230,6 +239,74 @@ public sealed partial class DADriveService
             _logger.LogWarning("Working out how to put a folder back failed: {ExceptionType}", ex.GetType().Name);
             SetRestore(job, "failed", ex is ServiceException ? ex.Message : $"Could not work out how to put the folder back: {Failures.Describe(ex)}. Nothing was changed.", []);
         }
+    }
+
+    /// <summary>
+    /// What putting the folder back would do. What comes back from the trash is done first, and the rest worked out once
+    /// it is back: <c>Then</c> is that, as it would be with it back where it was (null when nothing comes back).
+    /// </summary>
+    private (RestorePlan Plan, RestorePlan? Then) PlanRestore(JournalView view, SyncFolder folder, Dictionary<string, DriveNow> now, Dictionary<string, Trashed> trash, IDriveBackend backend)
+    {
+        var plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: true, LeftAloneBy(backend));
+        var rest = plan.BringsBackFirst
+            ? RestorePlanner.Plan(view, folder.RemoteFolderId, AssumingBack(view, folder.RemoteFolderId, now, plan), trash.Where(t => !plan.Steps.Any(s => s.Id == t.Key)).ToDictionary(), bringBack: false, LeftAloneBy(backend))
+            : null;
+
+        return (plan, rest);
+    }
+
+    /// <summary>
+    /// What a step does, as far as the user is concerned: which item, what is done to it, and where it goes or which
+    /// version it gets. The name an item in the way is put aside under is not part of it, nor one an item passes through
+    /// on its way to its name then: they depend on the other names there at the time.
+    /// </summary>
+    private static string Effect(RestoreStep step) => step.Kind switch
+    {
+        RestoreStepKind.Move => $"{step.Kind}|{step.Id}|{step.ParentId}",
+        RestoreStepKind.MakeFolder => $"{step.Kind}|{step.Id}|{step.ParentId}|{step.Name}",
+        RestoreStepKind.PutBackVersion => $"{step.Kind}|{step.Id}|{step.RevisionId}",
+        _ => $"{step.Kind}|{step.Id}",
+    };
+
+    private static HashSet<string> Effects(RestorePlan plan, RestorePlan? rest) => [.. plan.Steps.Concat(rest?.Steps ?? []).Select(Effect)];
+
+    /// <summary>
+    /// Whether putting back, worked out again from the Drive and the history as they are now, would do anything the look
+    /// did not show: a file synced up since the look that the history now has as made since, say, or one that came back
+    /// from the trash inside a folder brought back (public beta review of 7 December). If so, it is shown as a new look,
+    /// worked out from what was read now, and nothing more is done until the user says so again.
+    /// </summary>
+    /// <param name="plan">What would be done now.</param>
+    /// <param name="rest">With items to bring back from the trash first: what the rest would be, once they are.</param>
+    /// <param name="preview">What a look now would show: the same, or worked out from it when it is to be shown.</param>
+    /// <param name="broughtBack">How many items were brought back from the trash before it was found.</param>
+    private bool ShowAgainIfMore(RestoreJob job, JournalView view, RestorePlan plan, RestorePlan? rest, Func<(RestorePlan Plan, RestorePlan? Then)> preview, int broughtBack)
+    {
+        IReadOnlySet<string> shown;
+        lock (_lock)
+        {
+            shown = job.Shown;
+        }
+
+        if (Effects(plan, rest).IsSubsetOf(shown))
+        {
+            return false;
+        }
+
+        var (newPlan, newRest) = preview();
+        var (text, details) = DescribePlan(job.MomentUtc, newPlan, newRest, view);
+        var what = broughtBack > 0
+            ? $"{Items(broughtBack)} {(broughtBack == 1 ? "was" : "were")} brought back from the Drive's trash, as shown. After that, putting the folder back would do more than was shown, so nothing more was changed. Look at what it would do now, and put it back if that is right."
+            : "The folder on the Drive, or what the Drive history knows of it, has changed since you looked: putting the folder back would now do more than was shown, so nothing was changed. Look at what it would do now, and put it back if that is right.";
+        lock (_lock)
+        {
+            job.Plan = newPlan;
+            job.Shown = Effects(newPlan, newRest);
+        }
+
+        SetRestore(job, "ready", what + " " + text, details, progress: null);
+
+        return true;
     }
 
     /// <summary>The folder on the Drive now, and the Drive's trash, read for a restore.</summary>
@@ -357,7 +434,12 @@ public sealed partial class DADriveService
             await journal.FlushAsync(TimeSpan.FromSeconds(10), job.Cancel.Token).ConfigureAwait(false);
             var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
             var (now, trashNow) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
-            plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trashNow, bringBack: true, LeftAloneBy(backend));
+            var (first, expected) = PlanRestore(view, folder, now, trashNow, backend);
+            plan = first;
+            if (ShowAgainIfMore(job, view, plan, expected, () => (first, expected), broughtBack: 0))
+            {
+                return;
+            }
 
             if (plan.BringsBackFirst)
             {
@@ -387,6 +469,12 @@ public sealed partial class DADriveService
                 var (read, trash) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
                 now = read;
                 plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: false, LeftAloneBy(backend));
+
+                // Brought back, a folder may hold what the look could not see in the trash: something made in it since.
+                if (ShowAgainIfMore(job, view, plan, null, () => PlanRestore(view, folder, read, trash, backend), done.GetValueOrDefault(RestoreStepKind.BringBack)?.Count ?? 0))
+                {
+                    return;
+                }
             }
 
             var made = new Dictionary<string, string>(StringComparer.Ordinal);
