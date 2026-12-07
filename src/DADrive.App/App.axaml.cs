@@ -127,7 +127,7 @@ public sealed class App : Application
                     return;
                 }
                 tray = icon;
-                void Update(object? sender, EventArgs e) => icon.Update(BackgroundTray.Describe(service));
+                void Update(object? sender, EventArgs e) => icon.Update(BackgroundTray.Describe(service), BackgroundTray.Badge(service));
                 service.Changed += Update;
                 Update(null, EventArgs.Empty);
                 desktop.Exit += (_, _) => service.Changed -= Update;

@@ -38,7 +38,7 @@ internal static class BackgroundTray
                 using var tray = await StatusNotifier.RegisterAsync(quit => instance.Request(new(AskToQuit: quit)));
                 void Refresh(object? sender, EventArgs e)
                 {
-                    tray.Update(Describe(service));
+                    tray.Update(Describe(service), Badge(service));
                     if (service.State is { } state)
                         DesktopNotices.Current.Update(state, SessionDesktop.NotifyAsync, SessionDesktop.NotifyAsync);
                 }
@@ -62,6 +62,24 @@ internal static class BackgroundTray
         await SessionDesktop.NotifyAsync("DA Drive is syncing in the background",
             "There is no system tray here to show it in. Start DA Drive again to open its window.");
         return !instance.CloseUnlessRequested();
+    }
+
+    /// <summary>The badge for the tray icon: what the service's state comes to at a glance.</summary>
+    internal static TrayBadge Badge(IServiceClient service)
+    {
+        if (service.Status != ConnectionStatus.Connected || service.State is not { } state)
+            return TrayBadge.Offline;
+        if (!state.Account.SignedIn)
+            return state.Account.Starting ? TrayBadge.Syncing : TrayBadge.Attention;
+        return state.Status switch
+        {
+            OverallStatus.UpToDate => TrayBadge.Synced,
+            OverallStatus.Syncing or OverallStatus.Starting => TrayBadge.Syncing,
+            OverallStatus.Paused => TrayBadge.Paused,
+            OverallStatus.NeedsAttention or OverallStatus.Failed => TrayBadge.Attention,
+            OverallStatus.Offline => TrayBadge.Offline,
+            _ => TrayBadge.None,
+        };
     }
 
     internal static string Describe(IServiceClient service)

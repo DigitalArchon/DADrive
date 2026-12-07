@@ -15,7 +15,9 @@ internal sealed class StatusNotifier : IDisposable
     private const string MenuPath = "/Menu";
     private readonly Connection _bus;
     private readonly Action<bool> _open;
-    private readonly byte[] _pixels;
+    private readonly byte[] _plain;
+    private byte[] _pixels;
+    private TrayBadge _badge = TrayBadge.None;
     private string _status = "Starting…";
     private int _revision = 1;
 
@@ -24,8 +26,9 @@ internal sealed class StatusNotifier : IDisposable
         _bus = bus;
         _open = open;
         using var icon = typeof(StatusNotifier).Assembly.GetManifestResourceStream("DADrive.Desktop.tray-64.argb")!;
-        _pixels = new byte[64 * 64 * 4];
-        icon.ReadExactly(_pixels);
+        _plain = new byte[TrayIcon.Size * TrayIcon.Size * 4];
+        icon.ReadExactly(_plain);
+        _pixels = _plain;
         bus.AddMethodHandler(new Handler(ItemPath, HandleItem));
         bus.AddMethodHandler(new Handler(MenuPath, HandleMenu));
     }
@@ -73,8 +76,30 @@ internal sealed class StatusNotifier : IDisposable
         return _bus.CallMethodAsync(writer.CreateMessage()).WaitAsync(TimeSpan.FromSeconds(3));
     }
 
-    internal void Update(string status)
+    /// <summary>The words shown for the status, and the badge on the icon. A changed badge redraws the icon and tells the panel.</summary>
+    internal void Update(string status, TrayBadge badge = TrayBadge.None)
     {
+        if (badge != _badge)
+        {
+            var attentionBefore = _badge == TrayBadge.Attention;
+            _badge = badge;
+            Volatile.Write(ref _pixels, TrayIcon.Draw(_plain, badge));
+            foreach (var signal in new[] { "NewIcon", "NewAttentionIcon" })
+            {
+                using var changed = _bus.GetMessageWriter();
+                changed.WriteSignalHeader(null, ItemPath, Item, signal);
+                _bus.TrySendMessage(changed.CreateMessage());
+            }
+
+            if (attentionBefore != (badge == TrayBadge.Attention))
+            {
+                using var newStatus = _bus.GetMessageWriter();
+                newStatus.WriteSignalHeader(null, ItemPath, Item, "NewStatus", "s");
+                newStatus.WriteString(ItemStatus);
+                _bus.TrySendMessage(newStatus.CreateMessage());
+            }
+        }
+
         if (Interlocked.Exchange(ref _status, status) == status) return;
         var revision = Interlocked.Increment(ref _revision);
         using var tooltip = _bus.GetMessageWriter();
@@ -86,6 +111,12 @@ internal sealed class StatusNotifier : IDisposable
         menu.WriteInt32(0);
         _bus.TrySendMessage(menu.CreateMessage());
     }
+
+    /// <summary>
+    /// "NeedsAttention" when something needs the user, so that the panel can draw attention to it; "Active" otherwise.
+    /// Never "Passive", not even when all is synced: KDE moves a passive icon out of sight, into the hidden icons.
+    /// </summary>
+    private string ItemStatus => _badge == TrayBadge.Attention ? "NeedsAttention" : "Active";
 
     internal static bool IsUnavailable(Exception ex) =>
         ex is IOException or TimeoutException or DBusException or DisconnectedException or InvalidOperationException or System.Net.Sockets.SocketException;
@@ -135,6 +166,9 @@ internal sealed class StatusNotifier : IDisposable
         <method name="ContextMenu"><arg type="i"/><arg type="i"/></method>
         <method name="Scroll"><arg type="i"/><arg type="s"/></method>
         <signal name="NewToolTip"/>
+        <signal name="NewIcon"/>
+        <signal name="NewAttentionIcon"/>
+        <signal name="NewStatus"><arg type="s"/></signal>
         """);
     private static readonly byte[] MenuXml = InterfaceXml(Menu, MenuProperties, """
         <method name="GetLayout"><arg type="i"/><arg type="i"/><arg type="as"/><arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
@@ -211,7 +245,7 @@ internal sealed class StatusNotifier : IDisposable
             case "Id": writer.WriteVariantString("dadrive"); break;
             case "Title": writer.WriteVariantString("DA Drive"); break;
             case "Category": writer.WriteVariantString("ApplicationStatus"); break;
-            case "Status": writer.WriteVariantString(iface == Menu ? "normal" : "Active"); break;
+            case "Status": writer.WriteVariantString(iface == Menu ? "normal" : ItemStatus); break;
             case "WindowId": writer.WriteVariantUInt32(0); break;
             case "Version": writer.WriteVariantUInt32(3); break;
             case "TextDirection": writer.WriteVariantString("ltr"); break;
@@ -222,7 +256,7 @@ internal sealed class StatusNotifier : IDisposable
             case "AttentionIconPixmap":
             case "OverlayIconPixmap":
                 writer.WriteSignature("a(iiay)");
-                WritePixmap(ref writer, name == "IconPixmap");
+                WritePixmap(ref writer, name is "IconPixmap" or "AttentionIconPixmap");
                 break;
             case "ToolTip":
                 writer.WriteSignature("(sa(iiay)ss)");
@@ -242,9 +276,9 @@ internal sealed class StatusNotifier : IDisposable
         if (icon)
         {
             writer.WriteStructureStart();
-            writer.WriteInt32(64);
-            writer.WriteInt32(64);
-            writer.WriteArray(_pixels);
+            writer.WriteInt32(TrayIcon.Size);
+            writer.WriteInt32(TrayIcon.Size);
+            writer.WriteArray(Volatile.Read(ref _pixels));
         }
         writer.WriteArrayEnd(array);
     }

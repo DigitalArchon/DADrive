@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using DADrive.App.Services;
+using DADrive.Ipc;
 using Tmds.DBus.Protocol;
 
 namespace DADrive.App.Tests;
@@ -85,6 +86,142 @@ public sealed class BackgroundTrayTests
             daemon.Kill();
             await daemon.WaitForExitAsync(TestContext.Current.CancellationToken);
         }
+    }
+
+    /// <summary>
+    /// The tray icon says at a glance how things are (the owner, 2026-12-07: "it is always the same, unchanging"): synced,
+    /// syncing, paused, something needs you, or not connected.
+    /// </summary>
+    [Fact]
+    public void The_tray_badge_follows_the_service_state()
+    {
+        var service = new FakeService { State = FakeService.Busy() with { Status = OverallStatus.UpToDate } };
+        Assert.Equal(TrayBadge.Synced, BackgroundTray.Badge(service));
+        service.State = FakeService.Busy();
+        Assert.Equal(TrayBadge.Syncing, BackgroundTray.Badge(service));
+        service.State = FakeService.Busy() with { Status = OverallStatus.Paused };
+        Assert.Equal(TrayBadge.Paused, BackgroundTray.Badge(service));
+        service.State = FakeService.NeedsAttention();
+        Assert.Equal(TrayBadge.Attention, BackgroundTray.Badge(service));
+        service.State = FakeService.SignedOut();
+        Assert.Equal(TrayBadge.Attention, BackgroundTray.Badge(service));
+        service.Status = ConnectionStatus.Unavailable;
+        Assert.Equal(TrayBadge.Offline, BackgroundTray.Badge(service));
+    }
+
+    /// <summary>The badge is drawn in the icon's lower right corner only, and each one differs from the others.</summary>
+    [Fact]
+    public void Each_badge_is_drawn_in_the_corner_and_differs_from_the_others()
+    {
+        var plain = new byte[TrayIcon.Size * TrayIcon.Size * 4];
+        for (var i = 0; i < plain.Length; i += 4)
+        {
+            (plain[i], plain[i + 1], plain[i + 2], plain[i + 3]) = (255, 0x1F, 0x7A, 0x8C);
+        }
+
+        Assert.Equal(plain, TrayIcon.Draw(plain, TrayBadge.None));
+        var drawn = new List<byte[]>();
+        foreach (var badge in new[] { TrayBadge.Synced, TrayBadge.Syncing, TrayBadge.Paused, TrayBadge.Attention, TrayBadge.Offline })
+        {
+            var pixels = TrayIcon.Draw(plain, badge);
+            for (var y = 0; y < TrayIcon.Size; y++)
+            {
+                for (var x = 0; x < TrayIcon.Size; x++)
+                {
+                    var i = ((y * TrayIcon.Size) + x) * 4;
+                    if (x < 32 || y < 32)
+                    {
+                        Assert.Equal(plain.AsSpan(i, 4).ToArray(), pixels.AsSpan(i, 4).ToArray());
+                    }
+                }
+            }
+
+            Assert.DoesNotContain(drawn, other => other.AsSpan().SequenceEqual(pixels));
+            drawn.Add(pixels);
+        }
+    }
+
+    /// <summary>A changed badge reaches the panel: it is told the icon changed, and reads the new one; something that needs the user also changes the item's status.</summary>
+    [Fact]
+    public async Task A_panel_is_told_of_a_new_badge_and_of_one_that_needs_attention()
+    {
+        using var daemon = Process.Start(new ProcessStartInfo("dbus-daemon", ["--session", "--nofork", "--nopidfile", "--print-address=1"])
+        {
+            RedirectStandardOutput = true, UseShellExecute = false,
+        })!;
+        try
+        {
+            var address = await daemon.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken);
+            using var panel = new Connection(address!);
+            await panel.ConnectAsync();
+            var watcher = new Watcher();
+            panel.AddMethodHandler(watcher);
+            await panel.CallMethodAsync(RequestName(panel));
+            using var tray = await StatusNotifier.RegisterAsync(_ => { }, address);
+            var (owner, path) = await watcher.Item.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            var plain = await panel.CallMethodAsync(GetProperty(panel, owner, path, "IconPixmap"), ReadPixmap);
+
+            var told = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            await panel.AddMatchAsync(
+                new MatchRule { Type = MessageType.Signal, Sender = owner, Interface = StatusNotifier.Item },
+                static (m, _) => m.MemberAsString!,
+                (error, member, _, _) => { if (error is null) told.Enqueue(member); },
+                ObserverFlags.None,
+                emitOnCapturedContext: false);
+
+            tray.Update("Up to date", TrayBadge.Synced);
+            tray.Update("Something needs you", TrayBadge.Attention);
+
+            // A round trip after the signals: they are delivered first.
+            var attention = await panel.CallMethodAsync(GetProperty(panel, owner, path, "IconPixmap"), ReadPixmap);
+            var status = await panel.CallMethodAsync(GetProperty(panel, owner, path, "Status"), static (m, _) => m.GetBodyReader().ReadVariantValue().GetString());
+            await WaitForAsync(() => told.Count(t => t == "NewIcon") == 2 && told.Contains("NewStatus"));
+
+            Assert.Equal("NeedsAttention", status);
+            Assert.False(plain.AsSpan().SequenceEqual(attention));
+            Assert.Equal(TrayIcon.Draw(plain, TrayBadge.Attention), attention);
+        }
+        finally
+        {
+            daemon.Kill();
+            await daemon.WaitForExitAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        var started = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), "the panel was not told");
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static MessageBuffer GetProperty(Connection connection, string owner, string path, string name)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(owner, path, "org.freedesktop.DBus.Properties", "Get", "ss");
+        writer.WriteString(StatusNotifier.Item);
+        writer.WriteString(name);
+        return writer.CreateMessage();
+    }
+
+    private static byte[] ReadPixmap(Message message, object? state)
+    {
+        var reader = message.GetBodyReader();
+        reader.ReadSignature("a(iiay)");
+        var array = reader.ReadArrayStart(DBusType.Struct);
+        byte[] pixels = [];
+        while (reader.HasNext(array))
+        {
+            reader.AlignStruct();
+            reader.ReadInt32();
+            reader.ReadInt32();
+            pixels = reader.ReadArrayOfByte();
+        }
+
+        return pixels;
     }
 
     private sealed class Watcher : IMethodHandler
