@@ -96,7 +96,12 @@ others; on GNOME, with the AppIndicator extension), DA Drive puts an icon there 
 runs: its tooltip and the top of its menu say how syncing is going, a click opens the
 window, and its menu has Quit. Closing the window then leaves DA Drive in the tray. Without
 a tray, closing the window ends the app as before; syncing carries on either way. Started a
-second time, DA Drive shows the window of the one already running.
+second time, DA Drive shows the window of the one already running. A DA Drive of another
+version (a new AppImage, opened while the old one runs) does not: the one running closes to
+make way, and the new one starts in its place, with its own sync service. Versions up to
+1.0.0-rc.7 do not know to make way: to move on from one of them, use **Quit DA Drive** first
+(closing the window leaves it in the tray), then start the new AppImage. **About** shows the
+version of the app and of the sync service.
 
 The icon's corner shows how things are at a glance:
 

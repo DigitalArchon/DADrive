@@ -79,7 +79,9 @@ try
             instance.DesktopMaintenance = Task.Run(BackgroundTray.RefreshDesktopIntegrations);
         }
 
-        if (!BackgroundTray.WaitForWindowAsync(instance).GetAwaiter().GetResult())
+        // Ends, too, to make way for a DA Drive of another build started meanwhile.
+        var waiting = BackgroundTray.WaitForWindowAsync(instance);
+        if (Task.WhenAny(waiting, instance.MakeWayRequested).GetAwaiter().GetResult() != waiting || !waiting.Result)
         {
             return 0;
         }

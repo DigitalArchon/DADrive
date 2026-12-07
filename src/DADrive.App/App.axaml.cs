@@ -106,6 +106,12 @@ public sealed class App : Application
                 await model.ShowLocalPathAsync(path, request.Share || request.CopyLink, request.CopyLink);
             }
         }));
+        // A DA Drive of another build was started: this one ends, the sync service left to it (it replaces it).
+        Instance?.MakeWayRequested.ContinueWith(_ => Dispatcher.UIThread.Post(() =>
+        {
+            quitting = true;
+            desktop.Shutdown();
+        }), TaskScheduler.Default);
         if (ServiceOverride is null)
             _ = SetUpTrayAsync();
 

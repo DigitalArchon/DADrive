@@ -53,5 +53,9 @@ internal static class ShowCommand
     }
 }
 
-/// <summary>What a second start of DA Drive asks the one running to show: an item by its path, and whether to open its share box.</summary>
-internal sealed record ShowRequest(string Path, bool Share, bool CopyLink = false);
+/// <summary>
+/// What a second start of DA Drive asks the one running to show: an item by its path (or just the window), and whether to
+/// open its share box. <paramref name="Version"/> is the build of the one starting: a running one of another build makes
+/// way for it instead (see <see cref="DADrive.App.Services.DesktopInstance"/>).
+/// </summary>
+internal sealed record ShowRequest(string? Path, bool Share, bool CopyLink = false, string? Version = null);

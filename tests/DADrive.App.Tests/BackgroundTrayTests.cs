@@ -36,6 +36,50 @@ public sealed class BackgroundTrayTests
         }
     }
 
+    /// <summary>
+    /// Found by the public beta review of 7 December: an updated AppImage opened while the old one ran only brought up the
+    /// old window, of the old build, with the old sync service. A start of another build now has the one running make
+    /// way, and starts in its place.
+    /// </summary>
+    [Fact]
+    public async Task A_start_of_another_build_has_the_one_running_make_way_and_starts_in_its_place()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var runtime = Directory.CreateTempSubdirectory("dad-tray-");
+        try
+        {
+            var old = await DesktopInstance.StartAsync(runtime.FullName, false, new(), version: "1.0.0-rc.7+old");
+            Assert.NotNull(old);
+            try
+            {
+                // The same build: handed over, as ever.
+                Assert.Null(await DesktopInstance.StartAsync(runtime.FullName, false, new(), version: "1.0.0-rc.7+old"));
+                await old.OpenRequested.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.False(old.MakeWayRequested.IsCompleted);
+
+                // Another build: the one running is asked to make way, and is waited for.
+                var starting = DesktopInstance.StartAsync(runtime.FullName, false, new("/files/a.txt"), version: "1.0.0-rc.8+new");
+                await old.MakeWayRequested.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.False(old.Request(new()));
+                Assert.False(starting.IsCompleted);
+
+                // It ends, as its process does: the new one is the one running now.
+                await old.DisposeAsync();
+                await using var started = await starting.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.NotNull(started);
+                Assert.Null(await DesktopInstance.StartAsync(runtime.FullName, true, new(), version: "1.0.0-rc.8+new"));
+            }
+            finally
+            {
+                await old.DisposeAsync();
+            }
+        }
+        finally
+        {
+            runtime.Delete(true);
+        }
+    }
+
     [Fact]
     public void Notifications_are_remembered_across_a_window_handoff()
     {
