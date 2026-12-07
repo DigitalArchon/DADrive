@@ -34,7 +34,11 @@ namespace DADrive.Core;
 /// </remarks>
 public sealed partial class DADriveService : IAsyncDisposable
 {
+    /// <summary>The most lines of finished work (done, failed, skipped) kept in the activity list.</summary>
     private const int MaxActivity = 300;
+
+    /// <summary>The most lines of work still on its way (waiting, in progress) kept in the activity list, beside those.</summary>
+    private const int MaxActivityOnItsWay = 100;
 
     /// <summary>The most folders that failed to list kept track of, over all sync folders.</summary>
     private const int ListingFailuresKept = 1000;
@@ -6120,10 +6124,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             _activity.AddFirst(info);
-            while (_activity.Count > MaxActivity)
-            {
-                _activity.RemoveLast();
-            }
+            TrimActivity(_activity, MaxActivity, MaxActivityOnItsWay);
         }
 
         if (heldBack)
@@ -6218,13 +6219,32 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             _activity.AddFirst(info);
-            while (_activity.Count > MaxActivity)
-            {
-                _activity.RemoveLast();
-            }
+            TrimActivity(_activity, MaxActivity, MaxActivityOnItsWay);
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// Keeps the newest <paramref name="finished"/> lines of finished work and, apart from them, the newest
+    /// <paramref name="onItsWay"/> of work still on its way. Under one limit for both, the lines of downloads waiting their
+    /// turn in a first sync pushed out every line of work done, and were then taken away themselves once the folder was up
+    /// to date: the list was left all but empty (the owner, 2026-12-07: "there was no recent activity shown at all").
+    /// </summary>
+    internal static void TrimActivity(LinkedList<ActivityInfo> activity, int finished, int onItsWay)
+    {
+        int done = 0, coming = 0;
+        for (var node = activity.First; node is not null;)
+        {
+            var next = node.Next;
+            var isOnItsWay = node.Value.Status is ActivityStatus.Waiting or ActivityStatus.InProgress;
+            if (isOnItsWay ? ++coming > onItsWay : ++done > finished)
+            {
+                activity.Remove(node);
+            }
+
+            node = next;
+        }
     }
 
     /// <summary>
