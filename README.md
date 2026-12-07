@@ -189,7 +189,8 @@ the pins, the patches and the Rust crates' lock, which anyone can work out from 
 repository and compare.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
-`x-pm-appversion: external-drive-dadrive@<version>-alpha`. Besides the work itself, the only
+`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (1.0.0-rc.7 sends
+`external-drive-dadrive@1.0.0-beta+rc.7`). Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.
 
@@ -246,13 +247,18 @@ closed.
 ## Rules this project holds itself to
 
 - Nothing sync removes or replaces is destroyed: the desktop Trash locally, Proton's trash
-  and version history remotely.
+  and version history remotely (Proton keeps old versions for a time that depends on your
+  plan).
 - Many removals or replacements at once are held until you confirm them, in both directions.
 - A missing local folder is never taken as a delete without asking you.
 - When two versions conflict, both are kept.
-- A signature that fails is a refusal, never a log line. An item that fails is held, never
-  synced and never taken as deleted.
-- Only your own keys are trusted, and only ones that prove themselves.
+- A signature that fails is a refusal, never a log line. An item that fails is held, not
+  synced and never taken as deleted. The one exception is yours to make: an item whose only
+  fault is that your keys did not sign it (an old upload, or one made with a key you no
+  longer have) can be used anyway from the Account page, after a warning.
+- Only your own keys are trusted, and only ones that prove themselves. The keys of people
+  you share with are trusted as they are first seen (Proton's key directory is the server's
+  word), and a later change of them is not taken without your say.
 - The app talks only to Proton, over HTTPS. No analytics, no crash reports.
 - Secrets live encrypted, with the key in the system keyring, never in a plaintext file.
   Without a keyring, DA Drive does not sign in.

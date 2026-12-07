@@ -1639,7 +1639,8 @@ Only the requests the work needs, to Proton, over HTTPS:
 - The browser's sign-in page is opened through the desktop portal where
   there is one, so that its address, which carries a key, is not on a command line other
   users of the computer can read.
-- Requests carry `x-pm-appversion: external-drive-dadrive@<version>-alpha`, as Proton asks of
+- Requests carry `x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>`
+  (1.0.0-rc.7 sends `external-drive-dadrive@1.0.0-beta+rc.7`), as Proton asks of
   third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the one request that is always made is the Drive's change feed:
