@@ -64,6 +64,93 @@ public sealed class ContentRestorerTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Second check of the public beta review, 7 December: with one place unreadable, the copy was written in small
+    /// pieces, and a write that failed (a full disk) was counted as unreadable: the copy was kept, blank where the
+    /// data had been good, and the file then written over. A copy that cannot be written fails.
+    /// </summary>
+    [Fact]
+    public void A_copy_that_cannot_be_written_fails_rather_than_taking_good_data_for_unreadable()
+    {
+        var content = RandomNumberGenerator.GetBytes(1024 * 1024);
+        int Read(Memory<byte> buffer, long offset)
+        {
+            if (offset <= 4096 && offset + buffer.Length > 4096)
+            {
+                throw new IOException("Input/output error");
+            }
+
+            var count = (int)Math.Min(buffer.Length, content.Length - offset);
+            content.AsSpan((int)offset, count).CopyTo(buffer.Span);
+
+            return count;
+        }
+
+        // A disk with room for 256 KiB of the copy.
+        void Write(ReadOnlyMemory<byte> data, long offset)
+        {
+            if (offset + data.Length > 256 * 1024)
+            {
+                throw new IOException("No space left on device");
+            }
+        }
+
+        long length = content.Length;
+        Assert.Throws<IOException>(() => ContentRestorer.CopyReadable(Read, Write, ref length));
+    }
+
+    /// <summary>
+    /// Second check of the public beta review, 7 December: something saved into the file while it was being repaired (the
+    /// sync engine stops, other programs do not) was written over by the Drive's copy. It is now left as it is.
+    /// </summary>
+    [Fact]
+    public void A_file_saved_into_while_it_is_repaired_is_left_with_what_was_saved()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "notes.txt");
+        File.WriteAllText(path, "damaged");
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))
+        {
+            // As the damaged copy goes to the Trash, an editor saves into the file, in place.
+            BeforeMove = () => File.WriteAllText(path, "saved just now"),
+        };
+
+        Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash));
+
+        Assert.Equal("saved just now", File.ReadAllText(path));
+        Assert.Equal("damaged", File.ReadAllText(Assert.Single(Directory.GetFiles(_folder.Combine("Trash", "files")))));
+    }
+
+    /// <summary>
+    /// Second check of the public beta review, 7 December: a file with another name outside the sync folder (a hard link
+    /// in a backup folder) was written into, and changed under that name too. It is refused, and nothing is touched.
+    /// </summary>
+    [Fact]
+    public void A_file_with_other_names_is_not_written_into()
+    {
+        var sync = Directory.CreateDirectory(_folder.Combine("sync")).FullName;
+        var path = Path.Combine(sync, "notes.txt");
+        File.WriteAllText(path, "damaged");
+        var backup = _folder.Combine("backup of notes.txt");
+        Assert.Equal(0, Link(path, backup));
+        var good = _folder.Combine("good");
+        File.WriteAllText(good, "the Drive's copy");
+        var trash = new FileSystem.Client.DesktopTrash(_folder.Combine("Trash"));
+
+        var refused = Assert.Throws<ContentRestorer.RefusedException>(() => ContentRestorer.Restore(sync, path, TestFolder.IdOf(path), good, DateTime.UtcNow, trash));
+
+        Assert.Contains("hard links", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("damaged", File.ReadAllText(path));
+        Assert.Equal("damaged", File.ReadAllText(backup));
+        Assert.False(Directory.Exists(_folder.Combine("Trash", "files")) && Directory.GetFiles(_folder.Combine("Trash", "files")).Length > 0);
+        Assert.Equal(["notes.txt"], Directory.GetFiles(sync).Select(Path.GetFileName));
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int Link([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string existing, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string made);
+
     [Fact]
     public void A_link_left_where_the_files_folder_was_does_not_lead_a_restore_or_a_new_time_out_of_the_sync_folder()
     {

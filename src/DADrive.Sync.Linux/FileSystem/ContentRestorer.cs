@@ -9,6 +9,9 @@ namespace DADrive.Sync.Linux.FileSystem;
 /// <summary>Puts good content back into a damaged local file, keeping a copy of the damaged one in the Trash.</summary>
 internal static class ContentRestorer
 {
+    /// <summary>The file was left as it is, for the reason given (in words for the user).</summary>
+    internal sealed class RefusedException(string message) : IOException(message);
+
     private const int ChunkSize = 1 << 20;
     private const int PieceSize = 4096;
 
@@ -46,6 +49,16 @@ internal static class ContentRestorer
             throw new IOException("The file is no longer the one found damaged");
         }
 
+        // A file with other names (hard links, a backup folder's say) is one file: writing into it changes it under
+        // every name, outside the sync folder too (second check of the public beta review, 7 December).
+        if (stat.LinkCount > 1)
+        {
+            throw new RefusedException("This file has other names on this disk (hard links), so putting the Drive's copy into it would change it under those too. It was left as it is: download the Drive's copy from the Drive page instead, and put it in place yourself.");
+        }
+
+        // Any write from here on moves it, whatever the file's size and time say.
+        var changed = LinuxFs.ChangeTime(targetFd.Value);
+
         using var target = new SafeFileHandle(targetFd.DangerousGetHandle(), ownsHandle: false);
 
         // The damaged copy goes to the Trash first: if anything below fails, it is still there to look at. Its own name is
@@ -61,6 +74,17 @@ internal static class ContentRestorer
             using (var copy = new SafeFileHandle(copyFd.DangerousGetHandle(), ownsHandle: false))
             {
                 unreadable = CopyReadable((buffer, offset) => RandomAccess.Read(target, buffer.Span, offset), copy, stat.Size);
+
+                // On the disk, name and all, before the file it was copied from is written over.
+                RandomAccess.FlushToDisk(copy);
+            }
+
+            using (var folder = LinuxFs.Open(parent.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY, "open"))
+            {
+                if (Libc.FSync(folder.Value) != 0)
+                {
+                    throw new LinuxIoException(System.Runtime.InteropServices.Marshal.GetLastPInvokeError(), "fsync");
+                }
             }
 
             trash.MoveToTrash(parent, copyName, path, stat.Device);
@@ -69,6 +93,13 @@ internal static class ContentRestorer
         {
             Libc.UnlinkAt(parent.Value, copyName, 0);
             throw;
+        }
+
+        // Saved into meanwhile (another program does not stop with the sync engine): what was saved stays, and so does
+        // the hold (second check of the public beta review, 7 December). The damaged copy is in the Trash all the same.
+        if (LinuxFs.ChangeTime(targetFd.Value) != changed)
+        {
+            throw new RefusedException("The file was saved into while it was being put right, so it was left as it is, with what was saved. Its damaged version is in the Trash. Look at it again, then choose.");
         }
 
         // Into the same file: written whole from the start, cut to length, flushed to disk, given its time.
@@ -89,7 +120,31 @@ internal static class ContentRestorer
         RandomAccess.FlushToDisk(target);
         File.SetLastWriteTimeUtc(target, lastWriteTimeUtc);
 
+        // Written into by something else in the moment between the look above and the end of the write: not the Drive's
+        // copy, and not that program's either. Said, and the file stays held.
+        if (!SameContent(target, goodContent))
+        {
+            throw new RefusedException("Something else wrote to the file while the Drive's copy was being put into it, so it is neither. Its damaged version is in the Trash; look at the file, then choose again.");
+        }
+
         return unreadable;
+    }
+
+    private static bool SameContent(SafeFileHandle file, string other)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var buffer = new byte[ChunkSize];
+        long offset = 0;
+        int read;
+        while ((read = RandomAccess.Read(file, buffer, offset)) > 0)
+        {
+            hash.AppendData(buffer, 0, read);
+            offset += read;
+        }
+
+        using var stream = File.OpenRead(other);
+
+        return hash.GetHashAndReset().AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(stream));
     }
 
     /// <summary>
@@ -124,10 +179,25 @@ internal static class ContentRestorer
     /// <summary>
     /// Copies <paramref name="length"/> bytes read with <paramref name="read"/> into <paramref name="copy"/>. Where the
     /// disk cannot read, the place is read again in small pieces, so that only what cannot be read is lost; that is left
-    /// blank (zeros).
+    /// blank (zeros). Only reading is forgiven: a write to the copy that fails (a full disk) fails the copy (second check
+    /// of the public beta review, 7 December: such a failure was counted as unreadable, and the copy kept with blanks
+    /// where there had been good data).
     /// </summary>
     /// <returns>How many bytes could not be read.</returns>
+    /// <exception cref="IOException">The copy could not be written.</exception>
     internal static long CopyReadable(Func<Memory<byte>, long, int> read, SafeFileHandle copy, long length)
+    {
+        var unreadable = CopyReadable(read, (data, offset) => RandomAccess.Write(copy, data.Span, offset), ref length);
+
+        // As long as what was there (shorter, if it shrank since it was looked at), blanks included.
+        RandomAccess.SetLength(copy, length);
+
+        return unreadable;
+    }
+
+    /// <param name="write">Writes to the copy; a stand-in in tests, to fail as a full disk does.</param>
+    /// <param name="length">How much to copy; cut to what there was, if the file ended sooner.</param>
+    internal static long CopyReadable(Func<Memory<byte>, long, int> read, Action<ReadOnlyMemory<byte>, long> write, ref long length)
     {
         var buffer = new byte[ChunkSize];
         long offset = 0;
@@ -154,11 +224,9 @@ internal static class ContentRestorer
                 break;
             }
 
-            RandomAccess.Write(copy, buffer.AsSpan(0, got), offset);
+            write(buffer.AsMemory(0, got), offset);
             offset += got;
         }
-
-        RandomAccess.SetLength(copy, length);
 
         return unreadable;
 
@@ -168,16 +236,19 @@ internal static class ContentRestorer
             for (var at = 0; at < count; at += PieceSize)
             {
                 var piece = Math.Min(PieceSize, count - at);
+                int got;
                 try
                 {
-                    var got = read(buffer.AsMemory(0, piece), start + at);
-                    RandomAccess.Write(copy, buffer.AsSpan(0, got), start + at);
-                    lost += piece - got;
+                    got = read(buffer.AsMemory(0, piece), start + at);
                 }
                 catch (IOException)
                 {
                     lost += piece;
+                    continue;
                 }
+
+                write(buffer.AsMemory(0, got), start + at);
+                lost += piece - got;
             }
 
             return lost;

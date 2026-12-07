@@ -931,7 +931,12 @@ and reports a rotted block as a read error, but nothing would tell you about tha
     back into the same file. The download shows with the other transfers and takes as long
     as it needs; it is given up only if it stops making progress for a minute, and then the
     file is left as it was. If the disk cannot read parts of the damaged file, the copy in the
-    Trash has those parts blank and the rest as it was.
+    Trash has those parts blank and the rest as it was; if that copy cannot be written in full
+    (a full disk), nothing is written over. If the file is saved into while it is being put
+    right, it is left with what was saved, and stays held. A file with other names on the disk
+    (hard links, as some backup tools make) is not written into, since that would change it
+    under those names too: download the Drive's copy from the Drive page and put it in place
+    yourself.
   - **Keep this version**: for the rare case where the change was yours (some tools put back
     a file's old time after changing it). The file is then synced as an ordinary edit.
 - **Until you choose, the file is held.** If you edit it in the meantime, the edit is not

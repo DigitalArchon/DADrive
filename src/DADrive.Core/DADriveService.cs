@@ -5427,6 +5427,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                         var size = new FileInfo(download).Length;
                         unreadable = await restoring.WaitAsync(RestoreLocalLimit + TimeSpan.FromSeconds(size / (20 * 1024 * 1024)), _stopping.Token).ConfigureAwait(false);
                     }
+                    catch (DADrive.Sync.Linux.FileSystem.ContentRestorer.RefusedException refused)
+                    {
+                        // Left as it is, for a reason the user is to hear; the file stays held.
+                        throw new ServiceException(refused.Message);
+                    }
                     catch (TimeoutException)
                     {
                         letGo = true;
