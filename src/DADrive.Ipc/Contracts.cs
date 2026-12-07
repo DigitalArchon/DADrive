@@ -772,7 +772,9 @@ public static class Methods
 
 // Parameters of the methods that take any.
 
-public sealed record MemoryRequest(bool Compact = false);
+/// <param name="Compact">Compact the .NET heap whole first, large objects too.</param>
+/// <param name="Trim">Then have the C library hand the memory it holds free back to the system (malloc_trim).</param>
+public sealed record MemoryRequest(bool Compact = false, bool Trim = false);
 
 /// <summary>
 /// The service's memory, in bytes: the process's private memory, and the .NET heap's size, the free gaps in it, what is
