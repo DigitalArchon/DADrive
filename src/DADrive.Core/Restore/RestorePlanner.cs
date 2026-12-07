@@ -233,8 +233,10 @@ internal static class RestorePlanner
         }
 
         // A folder that holds anything that stays (left as it is, or held) stays too: it would take that to the trash.
+        // A held item stays where it is now even if it was there then, in a folder made since, say: that folder stays
+        // with it (public beta review of 7 December: only items not there then were counted).
         var holdsWhatStays = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in now.Values.Where(i => i.Id != rootId && !thenIds.Contains(i.Id) && !newcomers.Contains(i.Id)))
+        foreach (var item in now.Values.Where(i => i.Id != rootId && (i.Held || (!thenIds.Contains(i.Id) && !newcomers.Contains(i.Id)))))
         {
             foreach (var above in Above(item.Id, now))
             {

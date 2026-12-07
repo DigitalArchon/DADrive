@@ -204,6 +204,43 @@ public sealed class RestorePlannerTests
         Assert.Empty(plan.Lost);
     }
 
+    /// <summary>
+    /// Found by the public beta review of 7 December: a held file that was there then, moved since into a folder made
+    /// since, was said to be left alone while that folder went to the trash, and the file with it.
+    /// </summary>
+    [Fact]
+    public void A_held_item_in_a_folder_made_since_stays_where_it_is_and_the_folders_above_it_with_it()
+    {
+        var then = new Tree()
+            .File("h", Root, "held.txt", "r1")
+            .Folder("f", Root, "Album")
+            .File("a", Root, "a.txt", "r1");
+        var now = new Tree()
+            .Folder("new", Root, "New folder")
+            .Folder("deeper", "new", "Deeper")
+            .File("h", "deeper", "held.txt", "r2", held: true)
+            .Folder("f", "new", "Album")
+            .File("a", "new", "a.txt", "r1")
+            .File("x", "new", "made since.txt", "r1");
+
+        var plan = Plan(then, now, arrived: ["new", "deeper", "x"]);
+
+        // What was there then and is not held is moved out; what came since and holds nothing that stays goes.
+        Assert.DoesNotContain(plan.Steps, s => s.Id is "h" or "new" or "deeper");
+        Assert.Contains(plan.Steps, s => s.Kind == RestoreStepKind.Trash && s.Id == "x");
+        Assert.Equal(["held.txt"], plan.Held);
+        Assert.Contains("New folder", plan.LeftAsTheyAre);
+
+        // Carried out: the held file and the folders above it are where they are now.
+        var drive = Carry(now, plan);
+        Assert.Equal(("deeper", "held.txt"), (drive["h"].Parent, drive["h"].Name));
+        Assert.Equal(("new", "Deeper"), (drive["deeper"].Parent, drive["deeper"].Name));
+        Assert.Equal((Root, "New folder"), (drive["new"].Parent, drive["new"].Name));
+        Assert.Equal((Root, "Album"), (drive["f"].Parent, drive["f"].Name));
+        Assert.Equal((Root, "a.txt"), (drive["a"].Parent, drive["a"].Name));
+        Assert.False(drive.ContainsKey("x"));
+    }
+
     [Fact]
     public void What_DA_Drive_keeps_of_its_own_is_never_touched_nor_said_anything_of()
     {
@@ -244,8 +281,23 @@ public sealed class RestorePlannerTests
     /// <summary>Carries the plan out on a stand-in Drive and checks that what was there then is where it was.</summary>
     private static void AssertPutsBack(Tree then, Tree now, RestorePlan plan, IReadOnlyList<string>? lost = null)
     {
-        var drive = now.Items.ToDictionary(i => i.Key, i => i.Value, StringComparer.Ordinal);
         var made = new Dictionary<string, string>(StringComparer.Ordinal);
+        var drive = Carry(now, plan, made);
+        string Actual(string id) => made.TryGetValue(id, out var m) ? m : id;
+
+        foreach (var (id, item) in then.Items.Where(i => i.Value.Name != DADrive.Encryption.FolderHeader.FileName && !(lost ?? []).Contains(i.Key)))
+        {
+            Assert.True(drive.TryGetValue(Actual(id), out var there), $"{item.Name} is not there");
+            Assert.Equal((Actual(item.Parent), item.Name, item.IsFolder ? null : item.Revision), (there.Parent, there.Name, there.IsFolder ? null : there.Revision));
+        }
+    }
+
+    /// <summary>Carries the plan out on a stand-in Drive that refuses what the real one refuses; the Drive as it is after.</summary>
+    /// <param name="made">Each folder made, by its ID then: filled in.</param>
+    private static Dictionary<string, Item> Carry(Tree now, RestorePlan plan, Dictionary<string, string>? made = null)
+    {
+        var drive = now.Items.ToDictionary(i => i.Key, i => i.Value, StringComparer.Ordinal);
+        made ??= new Dictionary<string, string>(StringComparer.Ordinal);
         string Actual(string id) => made.TryGetValue(id, out var m) ? m : id;
 
         void Place(string id, string parent, string name)
@@ -290,11 +342,7 @@ public sealed class RestorePlannerTests
             }
         }
 
-        foreach (var (id, item) in then.Items.Where(i => i.Value.Name != DADrive.Encryption.FolderHeader.FileName && !(lost ?? []).Contains(i.Key)))
-        {
-            Assert.True(drive.TryGetValue(Actual(id), out var there), $"{item.Name} is not there");
-            Assert.Equal((Actual(item.Parent), item.Name, item.IsFolder ? null : item.Revision), (there.Parent, there.Name, there.IsFolder ? null : there.Revision));
-        }
+        return drive;
     }
 
     private static bool Below(string id, string folder, Dictionary<string, Item> drive)
