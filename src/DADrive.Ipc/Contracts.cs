@@ -761,9 +761,35 @@ public static class Methods
     public const string CheckForDamageNow = "checkForDamageNow";
     public const string StartDriveCheck = "startDriveCheck";
     public const string StopDriveCheck = "stopDriveCheck";
+
+    /// <summary>
+    /// Where the service's memory is (<see cref="MemoryRequest"/>, optional): a <see cref="MemoryReport"/>. With
+    /// <see cref="MemoryRequest.Compact"/>, the heap is first compacted whole, large objects too, and the report says
+    /// what that gave back. For finding out what the memory is, not for everyday use.
+    /// </summary>
+    public const string MemoryInfo = "memoryInfo";
 }
 
 // Parameters of the methods that take any.
+
+public sealed record MemoryRequest(bool Compact = false);
+
+/// <summary>
+/// The service's memory, in bytes: the process's private memory, and the .NET heap's size, the free gaps in it, what is
+/// committed for it, and the large-object heap's share. Before and after a compaction when one was asked for.
+/// </summary>
+public sealed record MemoryReport(
+    long PrivateBytes,
+    long HeapBytes,
+    long FragmentedBytes,
+    long CommittedBytes,
+    long LargeObjectBytes,
+    long LargeObjectFragmentedBytes,
+    long TotalAllocatedBytes,
+    int Collections0,
+    int Collections1,
+    int Collections2,
+    MemoryReport? BeforeCompacting = null);
 
 public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName);
 

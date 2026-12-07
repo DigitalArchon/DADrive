@@ -27,6 +27,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.Ping:
                 return null;
 
+            case Methods.MemoryInfo:
+                return Protocol.ToNode(MemoryUse.Report(parameters is not null && Params<MemoryRequest>().Compact));
+
             case Methods.StartListing:
                 return Protocol.ToNode(service.StartListing(Params<RemoteIdRequest>().Id));
 
