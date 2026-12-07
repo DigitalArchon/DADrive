@@ -85,16 +85,16 @@ public sealed class DesktopSessionTests
         var limit = TimeSpan.FromSeconds(30);
         var every = TimeSpan.FromMilliseconds(10);
 
-        Assert.True(await SessionDesktop.WaitForTrayHostAsync(startedForTray: true, limit, every, ComesThirdTime));
+        Assert.True(await SessionDesktop.WaitForTrayHostAsync(startedForTray: true, limit, every, ComesThirdTime, TestContext.Current.CancellationToken));
         Assert.Equal(3, asked);
 
         asked = 0;
-        Assert.False(await SessionDesktop.WaitForTrayHostAsync(startedForTray: false, limit, every, ComesThirdTime));
+        Assert.False(await SessionDesktop.WaitForTrayHostAsync(startedForTray: false, limit, every, ComesThirdTime, TestContext.Current.CancellationToken));
         Assert.Equal(1, asked);
 
         // None comes: it gives up at its limit.
         asked = 0;
-        Assert.False(await SessionDesktop.WaitForTrayHostAsync(startedForTray: true, TimeSpan.FromMilliseconds(200), every, () => Task.FromResult(Interlocked.Increment(ref asked) < 0)));
+        Assert.False(await SessionDesktop.WaitForTrayHostAsync(startedForTray: true, TimeSpan.FromMilliseconds(200), every, () => Task.FromResult(Interlocked.Increment(ref asked) < 0), TestContext.Current.CancellationToken));
         Assert.True(asked > 1);
     }
 

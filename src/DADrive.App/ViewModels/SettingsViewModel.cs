@@ -11,6 +11,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 {
     private SettingsInfo? _saved;
 
+    internal void AfterTrayMaintenance(Task earlier)
+    {
+        DocumentTypesSettled = NemoSettled = DolphinSettled = earlier;
+    }
+
     public override string Title => "Settings";
 
     /// <summary>Where the autostart entry goes; another place in tests.</summary>
@@ -143,21 +148,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         DocumentTypesSettled = DocumentTypesSettled.ContinueWith(
             _ =>
             {
-                try
-                {
-                    if (program is not null && target.IsOn && !target.PointsAt(program))
-                    {
-                        target.Set(program, on: true);
-                    }
-                    else if (target.IsOn)
-                    {
-                        // Written, but the desktop's tools could not be run then: run now, as was said.
-                        target.RefreshIfStale();
-                    }
-                }
-                catch (IOException)
-                {
-                }
+                target.KeepCurrent(program);
             },
             TaskScheduler.Default);
 
@@ -236,16 +227,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         NemoSettled = NemoSettled.ContinueWith(
             _ =>
             {
-                try
-                {
-                    if (program is not null && target.IsOn && !target.PointsAt(program))
-                    {
-                        target.Set(program, on: true);
-                    }
-                }
-                catch (IOException)
-                {
-                }
+                target.KeepCurrent(program);
             },
             TaskScheduler.Default);
 
@@ -325,16 +307,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         NemoSettled = NemoSettled.ContinueWith(
             _ =>
             {
-                try
-                {
-                    if (program is not null && target.IsOn && !target.PointsAt(program))
-                    {
-                        target.Set(program, on: true);
-                    }
-                }
-                catch (IOException)
-                {
-                }
+                target.KeepCurrent(program);
             },
             TaskScheduler.Default);
 
@@ -443,16 +416,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         DolphinSettled = DolphinSettled.ContinueWith(
             _ =>
             {
-                try
-                {
-                    if (program is not null && dolphin.IsOn && !dolphin.PointsAt(program))
-                    {
-                        dolphin.Set(program, on: true);
-                    }
-                }
-                catch (IOException)
-                {
-                }
+                dolphin.KeepCurrent(program);
 
                 // The note looks at the system's libraries: worked out here, off the window's thread.
                 var note = NoteOf(dolphin, dolphin.IsOn);

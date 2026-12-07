@@ -117,10 +117,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     /// <param name="notify">Puts a notice on the desktop (summary, body); null for none (tests: never the real session bus).</param>
     public MainWindowViewModel(IServiceClient service, Action exitApp, Func<string, string, Task>? notify = null)
+        : this(service, exitApp, notify, new DesktopNotices())
+    {
+    }
+
+    internal MainWindowViewModel(IServiceClient service, Action exitApp, Func<string, string, Task>? notify, DesktopNotices notices)
     {
         _service = service;
         _exitApp = exitApp;
         _notify = notify;
+        _notices = notices;
 
         Welcome = new WelcomeViewModel(service, ShowMessage);
         Overview = new OverviewViewModel(service, ShowMessage, page => SelectedPage = page);
@@ -415,7 +421,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         OnPropertyChanged(nameof(ShowMessageOutsideShell));
     }
 
-    private string? _remindedOf;
+    private readonly DesktopNotices _notices;
 
     /// <summary>What shows a reminder on the desktop; the desktop's notifications if not set (tests set it).</summary>
     public Func<string, string, Task>? Remind { get; set; }
@@ -435,6 +441,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         OverallStatus.Offline => "Offline",
         _ => "Something is wrong",
     };
+
+    internal static string StatusOf(ServiceState state) =>
+        state.Status == OverallStatus.Syncing && IsOnlyChecking(state) ? "Checking for changes…" : Describe(state.Status);
 
     private void Refresh()
     {
@@ -467,20 +476,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Problem = _service.Status == ConnectionStatus.Connected && _service.Problem is { } connection
             ? state.Problem is { } service ? connection + "\n" + service : connection
             : state.Problem;
-        StatusText = state.Status == OverallStatus.Syncing && IsOnlyChecking(state) ? "Checking for changes…" : Describe(state.Status);
+        StatusText = StatusOf(state);
         StatusTone = StatusTones.Of(state.Status);
 
-        // Said once per wording, also with the window closed: that nothing has synced for days is otherwise seen
-        // only by whoever opens the window.
-        if (state.Reminder is { } reminder && reminder != _remindedOf)
-        {
-            _remindedOf = reminder;
-            _ = (Remind ?? Services.SessionDesktop.NotifyAsync)("DA Drive is not syncing", reminder);
-        }
-        else if (state.Reminder is null)
-        {
-            _remindedOf = null;
-        }
+        _notices.Update(state, Remind ?? SessionDesktop.NotifyAsync, _notify);
 
         Welcome.Update(state);
         foreach (var page in Pages)
@@ -492,9 +491,6 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     }
 
     private readonly Func<string, string, Task>? _notify;
-
-    /// <summary>Whether the desktop was told, in this run, that syncing stopped for a change of Proton's.</summary>
-    private bool _protonChangeNotified;
 
     /// <summary>Said in a banner and on the desktop: syncing stopped for a change of Proton's this build cannot follow.</summary>
     internal static (string Message, string Detail) ProtonChangeWords(ProtonChangeInfo change) => (
@@ -524,11 +520,6 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     "Sync anyway",
                     () => CallAsync(Methods.SyncDespiteProtonChange),
                     "Sync with this version all the same, until DA Drive is updated? Only if you are sure this is a false alarm: what this version does with items it cannot read was never tried.")));
-            if (!_protonChangeNotified && _notify is not null)
-            {
-                _protonChangeNotified = true;
-                _ = _notify("DA Drive: " + message, "Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated.");
-            }
         }
 
         // One banner each for the first few; the rest are counted in one more, so that they cannot fill the window.

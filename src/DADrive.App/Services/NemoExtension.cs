@@ -62,6 +62,20 @@ public sealed class NemoExtension(string dataHome, bool files = false)
 
     public bool IsOn => File.Exists(ExtensionFile);
 
+    internal void KeepCurrent(string? program)
+    {
+        try
+        {
+            if (program is not null && IsOn && !PointsAt(program))
+            {
+                Set(program, on: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    }
+
     /// <summary>
     /// The extension as it is written: with the program its menu runs, the name of DA Drive's folders, the app's icon
     /// file (<see cref="AppIcon"/>) for its menu, and the file manager it is for.

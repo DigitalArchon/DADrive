@@ -41,11 +41,11 @@ public sealed class ScreenTests
         Headless.Screenshot(window, "01b-starting");
 
         // The tray says so too, rather than that the account is signed out, until the service knows which it is.
-        Assert.Equal("Starting…", DADrive.App.Services.Tray.Describe(model));
+        Assert.Equal("Starting…", DADrive.App.Services.BackgroundTray.Describe(service));
 
         service.Set(FakeService.SignedOut());
         Assert.True(model.Welcome.CanSignIn);
-        Assert.Equal("Signed out", DADrive.App.Services.Tray.Describe(model));
+        Assert.Equal("Signed out", DADrive.App.Services.BackgroundTray.Describe(service));
         await Task.CompletedTask;
     });
 

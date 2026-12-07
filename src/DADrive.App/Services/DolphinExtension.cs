@@ -102,6 +102,20 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
 
     public bool IsOn => File.Exists(MenuFile);
 
+    internal void KeepCurrent(string? program)
+    {
+        try
+        {
+            if (program is not null && IsOn && !PointsAt(program))
+            {
+                Set(program, on: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    }
+
     /// <summary>
     /// Whether Plasma has told this session of the plugin folder already (it was on at login): new Dolphin windows then
     /// have the marks at once; otherwise from the next login.

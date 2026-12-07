@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.App.ViewModels;
+using DADrive.Ipc;
+
+namespace DADrive.App.Services;
+
+internal static class BackgroundTray
+{
+    internal static void RefreshDesktopIntegrations()
+    {
+        var data = DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable);
+        var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
+        new DocumentFileTypes(data).KeepCurrent(program);
+        new NemoExtension(data).KeepCurrent(program);
+        new NemoExtension(data, files: true).KeepCurrent(program);
+        DolphinExtension.ForThisUser(Environment.GetEnvironmentVariable).KeepCurrent(program);
+    }
+
+    internal static async Task<bool> WaitForWindowAsync(DesktopInstance instance)
+    {
+        var gate = new Lock();
+        await using var service = new ServiceConnection(App.SocketPath(), ServiceConnection.FindDaemon(),
+            action => { lock (gate) action(); });
+        var connecting = service.ConnectAsync();
+        using var search = new CancellationTokenSource();
+        var watching = SessionDesktop.WaitForTrayHostAsync(true, SessionDesktop.TrayHostLookFor, TimeSpan.FromSeconds(2), cancellationToken: search.Token);
+        if (await Task.WhenAny(watching, instance.OpenRequested) == instance.OpenRequested)
+        {
+            await search.CancelAsync();
+            return true;
+        }
+
+        if (await watching)
+        {
+            try
+            {
+                using var tray = await StatusNotifier.RegisterAsync(quit => instance.Request(new(AskToQuit: quit)));
+                void Refresh(object? sender, EventArgs e)
+                {
+                    tray.Update(Describe(service));
+                    if (service.State is { } state)
+                        DesktopNotices.Current.Update(state, SessionDesktop.NotifyAsync, SessionDesktop.NotifyAsync);
+                }
+                lock (gate)
+                {
+                    service.Changed += Refresh;
+                    Refresh(null, EventArgs.Empty);
+                }
+                try { await Task.WhenAny(instance.OpenRequested, tray.Disconnected); }
+                finally { lock (gate) service.Changed -= Refresh; }
+                return !instance.CloseUnlessRequested();
+            }
+            catch (Exception ex) when (StatusNotifier.IsUnavailable(ex))
+            {
+                // A panel can disappear between discovering it and registering with it.
+            }
+        }
+
+        if (await Task.WhenAny(connecting, instance.OpenRequested) == instance.OpenRequested)
+            return true;
+        await SessionDesktop.NotifyAsync("DA Drive is syncing in the background",
+            "There is no system tray here to show it in. Start DA Drive again to open its window.");
+        return !instance.CloseUnlessRequested();
+    }
+
+    internal static string Describe(IServiceClient service)
+    {
+        if (service.Status != ConnectionStatus.Connected || service.State is not { } state)
+            return "Not connected to the sync service";
+        if (!state.Account.SignedIn)
+            return state.Account.Starting ? "Starting…" : "Signed out";
+        return MainWindowViewModel.StatusOf(state);
+    }
+}

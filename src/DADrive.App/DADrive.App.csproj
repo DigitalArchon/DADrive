@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- For the one call into libc at start (Program.KeepOutOfCoreDumps). -->
+    <!-- The Linux process setup and the handoff from the window to the tray call libc. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OutputType>WinExe</OutputType>
     <AssemblyName>dadrive</AssemblyName>
@@ -49,7 +49,7 @@
   <!-- What DA Drive writes into the user's data folder for the desktop (Settings, Desktop): Nemo's extension, its
        emblems, and the app's icon that the entries and Nemo's menu name. -->
   <ItemGroup>
-    <EmbeddedResource Include="Desktop/**/*.py;Desktop/**/*.svg" LogicalName="DADrive.Desktop.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Desktop/**/*.py;Desktop/**/*.svg;Desktop/tray-64.argb" LogicalName="DADrive.Desktop.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Assets/dadrive.png" LogicalName="DADrive.Desktop.dadrive.png" />
   </ItemGroup>
 

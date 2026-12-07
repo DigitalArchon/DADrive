@@ -73,6 +73,25 @@ public sealed class DocumentFileTypes(string dataHome, Func<string, string, bool
 
     public bool IsOn => File.Exists(TypesFile) && File.Exists(HandlerFile);
 
+    internal void KeepCurrent(string? program)
+    {
+        try
+        {
+            if (program is not null && IsOn && !PointsAt(program))
+            {
+                Set(program, on: true);
+            }
+            else if (IsOn)
+            {
+                // Written, but the desktop's tools could not be run then: run now, as was said.
+                RefreshIfStale();
+            }
+        }
+        catch (IOException)
+        {
+        }
+    }
+
     /// <summary>
     /// Whether the entry runs this program, with its icon there: after the AppImage was moved it does not, and is
     /// written again.

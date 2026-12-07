@@ -3,6 +3,7 @@
 using System.Runtime.InteropServices;
 using Avalonia;
 using DADrive.App;
+using DADrive.App.Services;
 
 // The window shows the DA Drive code and takes it when it is pasted, and "dadrive decrypt" takes it too: if the app
 // crashes, its memory must not be written out as a core file, or handed to the system's crash collector.
@@ -55,19 +56,63 @@ if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) && strin
     return 1;
 }
 
+var trayOnly = args is ["--tray"] or ["--tray", _];
+if (trayOnly && args.Length == 2)
+{
+    DesktopNotices.Current.Restore(args[1]);
+}
+
+var request = WindowRequest.FromArgs(args);
+var runtime = Path.GetDirectoryName(App.SocketPath())!;
+var instance = DesktopInstance.StartAsync(runtime, trayOnly, request).GetAwaiter().GetResult();
+if (instance is null)
+{
+    return 0;
+}
+
 try
 {
-    return AppBuilder.Configure<App>()
-        .UsePlatformDetect()
-        .WithInterFont()
-        .StartWithClassicDesktopLifetime(args);
-}
-catch (Exception ex) when (ex.Message.Contains("XOpenDisplay", StringComparison.Ordinal))
-{
-    // A display is named, and cannot be opened (the session it belonged to has ended, or is another user's).
-    Console.Error.WriteLine(NoDesktop);
+    if (trayOnly)
+    {
+        if (args.Length == 1)
+        {
+            instance.DesktopMaintenance = Task.Run(BackgroundTray.RefreshDesktopIntegrations);
+        }
 
-    return 1;
+        if (!BackgroundTray.WaitForWindowAsync(instance).GetAwaiter().GetResult())
+        {
+            return 0;
+        }
+    }
+    else
+    {
+        instance.Request(request);
+    }
+    App.Instance = instance;
+    return ShowDesktop(args);
+}
+finally
+{
+    instance.DisposeAsync().AsTask().GetAwaiter().GetResult();
+}
+
+
+static int ShowDesktop(string[] arguments)
+{
+    try
+    {
+        return AppBuilder.Configure<App>()
+            .UsePlatformDetect()
+            .WithInterFont()
+            .StartWithClassicDesktopLifetime(arguments);
+    }
+    catch (Exception ex) when (ex.Message.Contains("XOpenDisplay", StringComparison.Ordinal))
+    {
+        // A display is named, and cannot be opened (the session it belonged to has ended, or is another user's).
+        Console.Error.WriteLine(NoDesktop);
+
+        return 1;
+    }
 }
 
 internal static partial class Program

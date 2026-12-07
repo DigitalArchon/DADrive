@@ -38,12 +38,13 @@ public static class SessionDesktop
     /// can come up after it: asked once, the app said "There is no system tray here" and left. Started for the tray, it
     /// asks again every couple of seconds for up to <paramref name="lookFor"/>; started for its window, once.
     /// </summary>
-    public static async Task<bool> WaitForTrayHostAsync(bool startedForTray, TimeSpan lookFor, TimeSpan lookEvery, Func<Task<bool>>? hasTrayHost = null)
+    public static async Task<bool> WaitForTrayHostAsync(bool startedForTray, TimeSpan lookFor, TimeSpan lookEvery, Func<Task<bool>>? hasTrayHost = null, CancellationToken cancellationToken = default)
     {
         hasTrayHost ??= HasTrayHostAsync;
         var looking = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (await hasTrayHost().ConfigureAwait(false))
             {
                 return true;
@@ -54,7 +55,7 @@ public static class SessionDesktop
                 return false;
             }
 
-            await Task.Delay(lookEvery).ConfigureAwait(false);
+            await Task.Delay(lookEvery, cancellationToken).ConfigureAwait(false);
         }
     }
 
