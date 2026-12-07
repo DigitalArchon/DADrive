@@ -180,6 +180,58 @@ public sealed class RestoreTests : IDisposable
         await _drive.WaitUntilAsync(() => !File.Exists(Path.Combine(local, "Album", "new.jpg")) && File.Exists(Path.Combine(local, "Album", "1.jpg")), "the folder here as it was");
     }
 
+    /// <summary>
+    /// Public beta review of 7 December, second check: what the look said goes to the trash was taken by its ID alone. An
+    /// empty folder made since that a file came into after the look, and a file made since that was renamed after the
+    /// look, went to the trash without asking again. Each is now shown again first.
+    /// </summary>
+    [Theory]
+    [InlineData("a file into the folder")]
+    [InlineData("the file renamed")]
+    public async Task What_the_look_said_goes_to_the_trash_and_changed_since_is_shown_again_first(string change)
+    {
+        var (service, local, remote, folderId, moment) = await SyncedFolderAsync(new() { ["keep.txt"] = "kept" });
+        await using var _ = service;
+        string made;
+        if (change == "a file into the folder")
+        {
+            Directory.CreateDirectory(Path.Combine(local, "Scratch"));
+            made = await WaitForDriveItemAsync(service, remote, "Scratch");
+        }
+        else
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "draft.txt"), "a draft");
+            made = await WaitForDriveItemAsync(service, remote, "draft.txt");
+        }
+
+        await _drive.WaitUntilAsync(() => service.HistoryHasArrivedAsync(made, Ct), "the history to know what was made since");
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 item made since", StringComparison.Ordinal) && r.Details.All(d => !d.StartsWith("Left as it is", StringComparison.Ordinal)));
+
+        // After the look: work goes into what was to go.
+        if (change == "a file into the folder")
+        {
+            await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Scratch", "later.txt"), "after the look");
+            var later = await WaitForDriveItemAsync(service, made, "later.txt");
+            await _drive.WaitUntilAsync(() => service.HistoryHasArrivedAsync(later, Ct), "the history to know the later file");
+        }
+        else
+        {
+            File.Move(Path.Combine(local, "draft.txt"), Path.Combine(local, "final.txt"));
+            await WaitForDriveItemAsync(service, remote, "final.txt");
+        }
+
+        service.StartRestore(folderId);
+        var again = await RestoreSteps.RestoreReachesAsync(_drive, service, "ready", "done", "failed");
+        var said = again.Text + " | " + string.Join("; ", again.Details) + " | looked: " + looked.Text;
+        Assert.True(again.Stage == "ready" && again.Text.Contains("changed since you looked", StringComparison.Ordinal), said);
+        var names = (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(change == "a file into the folder" ? ["Scratch", "keep.txt"] : ["final.txt", "keep.txt"], names);
+        if (change == "a file into the folder")
+        {
+            Assert.Equal(["later.txt"], (await service.ListDriveAsync(made, Ct)).Select(i => i.Name));
+        }
+    }
+
     [Fact]
     public async Task Without_the_history_or_before_it_began_nothing_is_looked_at()
     {
