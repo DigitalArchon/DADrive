@@ -162,7 +162,14 @@ public sealed class RestoreTests : IDisposable
                 continue;
             }
 
-            all[relative] = Directory.Exists(path) ? null : File.ReadAllText(path);
+            try
+            {
+                all[relative] = Directory.Exists(path) ? null : File.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Moved or removed by the sync between listing it and reading it: the snapshot is taken again by the wait.
+            }
         }
 
         return all;
