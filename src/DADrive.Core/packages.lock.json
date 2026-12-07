@@ -416,7 +416,7 @@
       "dadrive.sync.linux": {
         "type": "Project",
         "dependencies": {
-          "DADrive.Sync.Safety": "[1.0.0-rc.3, )",
+          "DADrive.Sync.Safety": "[1.0.0-rc.6, )",
           "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
           "Proton.Drive.Shared": "[3.1.0, )"
         }

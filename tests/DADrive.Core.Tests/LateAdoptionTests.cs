@@ -433,6 +433,80 @@ public sealed class LateAdoptionTests : IDisposable
     }
 
     /// <summary>
+    /// Live (1.0.0-rc.5, 2026-12-07): the originals copied in the Dolphin way (written beside, then moved over the file
+    /// already downloaded) went up again as new versions: the engine takes a new file in a synced one's place for an edit of
+    /// it. The removal and the new file are kept back together, and the new file compared with what the synced one held:
+    /// the same bytes are told as unchanged; other bytes of the same size are not. The removal always goes on first.
+    /// </summary>
+    [Fact]
+    public async Task A_synced_file_replaced_by_a_copy_of_what_it_held_is_no_edit_and_one_replaced_by_other_bytes_is()
+    {
+        var same = RandomNumberGenerator.GetBytes(50_000);
+        var before = RandomNumberGenerator.GetBytes(50_000);
+        await File.WriteAllBytesAsync(_folder.Combine("same.mp4"), same, Ct);
+        await File.WriteAllBytesAsync(_folder.Combine("other.mp4"), before, Ct);
+        var synced = DateTime.UtcNow.AddDays(-1);
+        File.SetLastWriteTimeUtc(_folder.Combine("same.mp4"), synced);
+        File.SetLastWriteTimeUtc(_folder.Combine("other.mp4"), synced);
+        var records = new Dictionary<long, DADrive.Core.Integrity.ContentRecord>
+        {
+            [Stat("same.mp4").Id] = new(same.Length, synced, SHA256.HashData(same), SHA1.HashData(same), synced, synced),
+            [Stat("other.mp4").Id] = new(before.Length, synced, SHA256.HashData(before), SHA1.HashData(before), synced, synced),
+        };
+        _recordOf = id => records.TryGetValue(id, out var record) ? record : null;
+        var watcher = new Watcher();
+        var witness = new Witness();
+        var (late, _, told, _) = SetupWith(watcher, records.ContainsKey, null, null, null, witness);
+        using var _late = late;
+        var reported = new System.Collections.Concurrent.ConcurrentBag<(string Path, bool Unchanged)>();
+        late.Matched = (path, _, unchanged) => reported.Add((path, unchanged));
+
+        // As Dolphin copies over a file: written beside under another name, given its time, then moved into place. The
+        // watcher tells of the synced file gone and the new one there, together.
+        var gone = new Dictionary<string, long>();
+        foreach (var (name, content) in new[] { ("same.mp4", same), ("other.mp4", RandomNumberGenerator.GetBytes(50_000)) })
+        {
+            var path = _folder.Combine(name);
+            var removed = Changed(name) with { ChangeType = EventLogChangeType.DeletedOrMovedFrom };
+            gone[name] = removed.Id;
+            await File.WriteAllBytesAsync(path + ".part", content, Ct);
+            File.SetLastWriteTimeUtc(path + ".part", synced.AddHours(-5));
+            File.Move(path + ".part", path, overwrite: true);
+            var put = Created(name);
+            Assert.NotEqual(removed.Id, put.Id);
+            watcher.Tell(removed, put);
+        }
+
+        bool BothOf(string name)
+        {
+            lock (told)
+            {
+                return told.Count(e => e.Name == name) == 2;
+            }
+        }
+
+        await WaitAsync(() => BothOf("same.mp4") && BothOf("other.mp4"), "both pairs passed on");
+        lock (told)
+        {
+            foreach (var name in new[] { "same.mp4", "other.mp4" })
+            {
+                var pair = told.Where(e => e.Name == name).ToList();
+                Assert.Equal(EventLogChangeType.DeletedOrMovedFrom, pair[0].ChangeType);
+                Assert.Equal(gone[name], pair[0].Id);
+                Assert.Equal(EventLogChangeType.CreatedOrMovedTo, pair[1].ChangeType);
+                Assert.Equal(Stat(name).Id, pair[1].Id);
+                Assert.Equal(name == "same.mp4", pair[1].ContentUnchanged);
+            }
+        }
+
+        // Shown as done, with nothing sent; the other one is not.
+        Assert.Equal([("same.mp4", true)], reported.ToArray());
+
+        // The new file recorded as it is now: known from here on.
+        Assert.True(witness.Knows(Stat("same.mp4").Id, same.Length, File.GetLastWriteTimeUtc(_folder.Combine("same.mp4"))));
+    }
+
+    /// <summary>
     /// The engine's refusals to put the Drive's file in the place of one here found the same as it (a download it had in
     /// hand before it heard of the file) are no failures, even once the file is recorded; one in the place of a synced file
     /// that is not the Drive's is.

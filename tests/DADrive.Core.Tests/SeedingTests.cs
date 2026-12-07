@@ -571,6 +571,67 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
     }
 
     /// <summary>
+    /// Live, 2026-12-07 (1.0.0-rc.5): the originals copied in the Dolphin way over files already downloaded (written beside,
+    /// then moved into place, with their own times) went up again as new versions of them, a hundred in a row, until the
+    /// guard against mass changes stopped the rest. A synced file replaced by the same bytes is no edit: no new version,
+    /// nothing sent, shown as unchanged; and a file replaced by other bytes after it still goes up.
+    /// </summary>
+    [Fact]
+    public async Task A_synced_file_replaced_by_a_copy_of_the_same_file_gets_no_new_version_and_one_replaced_by_other_bytes_does()
+    {
+        var (a, remote) = await ArchiveOnTheDriveAsync();
+        await using var _a = a;
+        var b = await B.StartServiceAsync();
+        await using var _b = b;
+        var local = Directory.CreateDirectory(B.Folder.Combine("Archive copy")).FullName;
+        await b.AddFolderAsync(local, remote, "Archive", Ct);
+        await B.WaitUntilAsync(() => b.GetState().Status == OverallStatus.UpToDate && Snapshot(local).Count == Files.Length + 2, "all of it down");
+        var listed = await b.ListDriveAsync(remote, Ct);
+        var sameId = listed.Single(i => i.Name == "paper 11.txt").Id;
+        var otherId = listed.Single(i => i.Name == "paper 10.txt").Id;
+        var up = Transfers(B, "/storage/blocks");
+
+        // A copy of the very same file, with the time the original has, moved over the downloaded one.
+        var same = Path.Combine(local, "paper 11.txt");
+        var content = await File.ReadAllBytesAsync(same, Ct);
+        var time = File.GetLastWriteTimeUtc(same);
+        var inode = Stat(same);
+        await File.WriteAllBytesAsync(same + ".part", content, Ct);
+        File.SetLastWriteTimeUtc(same + ".part", time.AddDays(-3));
+        File.Move(same + ".part", same, overwrite: true);
+        Assert.NotEqual(inode, Stat(same));
+        await B.WaitUntilAsync(
+            () => b.GetState().Activity.Any(x => x is { Name: "paper 11.txt", Direction: TransferDirection.Unchanged }) && b.GetState().Status == OverallStatus.UpToDate,
+            "the copy found unchanged");
+
+        // Then one of other bytes, the same size, the same way: the engine has had its chance at the first by then.
+        var other = Path.Combine(local, "paper 10.txt");
+        var otherContent = await File.ReadAllBytesAsync(other, Ct);
+        Array.Reverse(otherContent);
+        otherContent[0] ^= 0x20;
+        await File.WriteAllBytesAsync(other + ".part", otherContent, Ct);
+        File.SetLastWriteTimeUtc(other + ".part", File.GetLastWriteTimeUtc(other));
+        File.Move(other + ".part", other, overwrite: true);
+        await B.WaitUntilAsync(() => A.Proton.Drive.Find(otherId)!.Revisions.Count == 2 && b.GetState().Status == OverallStatus.UpToDate, "the other bytes up as a new version");
+
+        Assert.Single(A.Proton.Drive.Find(sameId)!.Revisions);
+        Assert.Equal(FakeDrive.LinkState.Active, A.Proton.Drive.Find(sameId)!.State);
+        Assert.Equal(content, await File.ReadAllBytesAsync(same, Ct));
+        Assert.DoesNotContain(b.GetState().Activity, x => x is { Name: "paper 11.txt", Direction: TransferDirection.Upload });
+        Assert.Equal(1, Transfers(B, "/storage/blocks") - up);
+        Assert.DoesNotContain(Snapshot(local).Keys, k => k.Contains("Name clash", StringComparison.Ordinal));
+        Assert.Equal(14, (await b.ListDriveAsync(remote, Ct)).Count);
+        Assert.Empty(A.Proton.Unexpected);
+
+        static long Stat(string path)
+        {
+            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path);
+
+            return DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd).Id;
+        }
+    }
+
+    /// <summary>
     /// As above, but the Drive does not wait: its files keep coming down while the same files are copied in, so the engine
     /// finishes downloading a file into a place where a copy is being written, or has just been, and not yet judged. Live,
     /// 2026-12-06 (1.0.0-rc.1): 229 files said "Something of the same name is already there" and were shown failing.

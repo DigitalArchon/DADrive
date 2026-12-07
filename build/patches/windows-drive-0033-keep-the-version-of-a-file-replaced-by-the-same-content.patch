@@ -1,0 +1,64 @@
+# A synced file replaced by another of the same content (a copy of the same file moved over it, as Dolphin copies),
+# which DA Drive compared with what the synced one held and found the same, keeps its content version when the engine
+# takes the new file for an edit of the old: nothing goes up.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
+index c137e26..389fcfd 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/Shared/SuccessStep.cs
+@@ -59,7 +59,8 @@ internal abstract partial class SuccessStep<TId, TAltId>
+         IncomingAdapterTreeNodeModel<TId, TAltId> incomingNodeModel,
+         AdapterTreeNode<TId, TAltId> parentNode,
+         bool isLogBased = false,
+-        bool isOneStepMoveExpected = false)
++        bool isOneStepMoveExpected = false,
++        bool contentUnchanged = false)
+     {
+         Ensure.IsTrue(
+             parentNode.Id.Equals(incomingNodeModel.ParentId),
+@@ -152,7 +153,16 @@ internal abstract partial class SuccessStep<TId, TAltId>
+             return;
+         }
+ 
+-        node = _fileEditDetection.Execute(node, incomingNodeModel, parentNode);
++        var edited = _fileEditDetection.Execute(node, incomingNodeModel, parentNode);
++
++        // DA Drive: a new file taken for an edit of the synced file it replaced, whose content DA Drive found to be what
++        // that one held when last synced (see EventLogEntry.ContentUnchanged): it keeps that file's content version.
++        if (node == null && edited != null && contentUnchanged && edited.Model.Type == NodeType.File && incomingNodeModel.Type == NodeType.File)
++        {
++            incomingNodeModel = incomingNodeModel.WithContentVersion(edited.Model.ContentVersion);
++        }
++
++        node = edited;
+ 
+         var incomingNodeModelWithUpdatedStatus = incomingNodeModel.Copy().WithStatus(status);
+ 
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+index da93cc4..1910da8 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/LogBased/IdentityBasedEventLogProcessingStep.cs
+@@ -252,7 +252,7 @@ internal class IdentityBasedEventLogProcessingStep<TId, TAltId> : SuccessStep<TI
+         }
+             .WithStateUpdateFlags(GetStateUpdateFlags(parentNode, entry));
+ 
+-        ValidateAndUpdate(node, model, parentNode, isLogBased: true, isOneStepMoveExpected);
++        ValidateAndUpdate(node, model, parentNode, isLogBased: true, isOneStepMoveExpected, contentUnchanged: entry.ContentUnchanged);
+     }
+ 
+     private AdapterTreeNode<TId, TAltId>? ExistingNode(LooseCompoundAltIdentity<TAltId> altId, EventLogEntry<TAltId> entry)
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+index 237ed14..b138883 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Adapter/UpdateDetection/StateBased/Enumeration/ChildrenEnumerationSuccessStep.cs
+@@ -121,8 +121,8 @@ internal class ChildrenEnumerationSuccessStep<TId, TAltId> : SuccessStep<TId, TA
+                 incomingNodeModel.ContentVersion = nodeInfo.ContentVersionHint;
+             }
+ 
+-            // A new node
+-            ValidateAndUpdate(null, incomingNodeModel, parentNode);
++            // A new node (DA Drive: or a file replacing a synced one with what that held, see NodeInfo.ContentUnchanged)
++            ValidateAndUpdate(null, incomingNodeModel, parentNode, contentUnchanged: nodeInfo.ContentUnchanged);
+         }
+     }
+ 

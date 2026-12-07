@@ -496,7 +496,8 @@ internal sealed class LateAdoption : IDisposable
     /// Judges a file here that the engine is told of: the content version to give it, when it is the same as the Drive's
     /// file of its name in its place. Never throws: a file that cannot be judged is left as it is.
     /// </summary>
-    private async Task<(Finding Finding, long Version)> JudgeAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken)
+    /// <param name="replaced">The file ID of a synced file this one was put in the place of; 0 if none.</param>
+    private async Task<(Finding Finding, long Version)> JudgeAsync(string relativePath, long id, long size, DateTime lastWriteTimeUtc, CancellationToken cancellationToken, long replaced = 0)
     {
         if (relativePath.Length == 0 || id == 0)
         {
@@ -515,7 +516,8 @@ internal sealed class LateAdoption : IDisposable
 
         // A file synced before, with another time or size than then: compared with what it held then, as Seafile does, not
         // with the Drive's. The same bytes are no edit, and do not go up again as a new version.
-        if (_recordOf(id) is { } record)
+        // One put in the place of a synced file is compared with what that one held.
+        if ((_recordOf(id) ?? (replaced != 0 ? _recordOf(replaced) : null)) is { } record)
         {
             return record.Size == size ? await UnchangedAsync(relativePath, id, size, record, cancellationToken).ConfigureAwait(false) : (Finding.None, 0);
         }
@@ -1154,6 +1156,18 @@ internal sealed class LateAdoption : IDisposable
             public Task<(Finding Finding, long Version)>? Judging { get; set; }
 
             public long JudgedAt { get; set; }
+
+            /// <summary>
+            /// The removal of the synced file this one was put in the place of (moved over it, as a file manager puts a copy
+            /// in place), kept back with it: passed on just before it, whatever becomes of it.
+            /// </summary>
+            public EventLogEntry<long>? Replaced { get; init; }
+
+            /// <summary>The file ID of the synced file this one replaced; 0 if none.</summary>
+            public long ReplacedId { get; init; }
+
+            /// <summary>What the engine is told when this is let go of, as <paramref name="entry"/>: the removal it came with first.</summary>
+            public IEnumerable<EventLogEntry<long>> With(EventLogEntry<long> entry) => Replaced is { } replaced ? [replaced, entry] : [entry];
         }
 
         public void Enable(IRootDirectory<long> rootDirectory)
@@ -1272,11 +1286,20 @@ internal sealed class LateAdoption : IDisposable
                         var entries = new List<EventLogEntry<long>>();
                         if (args is not null)
                         {
-                            foreach (var entry in args.Entries)
+                            var told = args.Entries as IReadOnlyList<EventLogEntry<long>> ?? [.. args.Entries];
+                            for (var i = 0; i < told.Count; i++)
                             {
+                                var entry = told[i];
                                 if (entry.ChangeType == EventLogChangeType.Skipped)
                                 {
                                     Volatile.Write(ref _overflowed, 0);
+                                }
+
+                                // A synced file and the file put in its place, told of together, are kept back together.
+                                if (i + 1 < told.Count && TakeReplaced(entry, told[i + 1]))
+                                {
+                                    i++;
+                                    continue;
                                 }
 
                                 entries.AddRange(Take(entry));
@@ -1311,6 +1334,42 @@ internal sealed class LateAdoption : IDisposable
             }
         }
 
+        /// <summary>
+        /// A synced file removed and another file put in its place at once (a copy moved over it: Dolphin writes a copy
+        /// beside, then moves it into place). The engine takes the new file for an edit of the synced one, and sent it up
+        /// as a new version though it held the same bytes (live, 2026-12-07: a hundred music videos copied in the Dolphin
+        /// way while their folder was downloading went up again). Both are kept back, together, until the new file has
+        /// been left alone, then it is compared with what the synced file held when last synced: the same, and the engine
+        /// is told its content is unchanged. Kept back together, never the new file alone: the removal passed on by itself
+        /// sent the Drive's file to its trash (HostileServerTests.E5, 2026-12-05).
+        /// </summary>
+        /// <returns>Whether the two were kept back.</returns>
+        private bool TakeReplaced(EventLogEntry<long> gone, EventLogEntry<long> put)
+        {
+            if (gone.ChangeType is not (EventLogChangeType.DeletedOrMovedFrom or EventLogChangeType.Deleted)
+                || put.ChangeType is not (EventLogChangeType.CreatedOrMovedTo or EventLogChangeType.Created)
+                || gone.Attributes.HasFlag(FileAttributes.Directory) || put.Attributes.HasFlag(FileAttributes.Directory)
+                || gone.Path is not { Length: > 0 } path || put.Path != path || gone.Id == put.Id || put.Id == 0
+                || put.Size is not { } size || _owner._recordOf(gone.Id) is not { } record || record.Size != size)
+            {
+                return false;
+            }
+
+            lock (_heldLock)
+            {
+                // Something about either kept back already: left to the usual way.
+                if (_held.ContainsKey(gone.Id) || _held.ContainsKey(put.Id) || _held.Values.Any(held => held.Entry.Path == path))
+                {
+                    return false;
+                }
+            }
+
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            Keep(put.Id, new Kept { Entry = put, Since = now, Written = now, Replaced = gone, ReplacedId = gone.Id });
+
+            return true;
+        }
+
         /// <summary>What becomes of one entry: passed on as it is, kept back, or let go of with one kept back before it.</summary>
         private List<EventLogEntry<long>> Take(EventLogEntry<long> entry)
         {
@@ -1332,7 +1391,7 @@ internal sealed class LateAdoption : IDisposable
                             foreach (var (heldId, there) in _held.Where(pair => pair.Value.Entry.Path == gone && pair.Key != id).ToList())
                             {
                                 _held.Remove(heldId);
-                                released.Add(there.Entry);
+                                released.AddRange(there.With(there.Entry));
                                 _owner.Waiting(there.Entry.Path, kept: false);
                             }
                         }
@@ -1342,7 +1401,7 @@ internal sealed class LateAdoption : IDisposable
                 if (Forget(id) is { } kept)
                 {
                     // Moved or removed while kept back: the engine hears of the file first, then of this.
-                    released.Insert(0, kept.Entry);
+                    released.InsertRange(0, kept.With(kept.Entry));
                 }
 
                 return released;
@@ -1353,6 +1412,14 @@ internal sealed class LateAdoption : IDisposable
             lock (_heldLock)
             {
                 held = _held.GetValueOrDefault(id);
+            }
+
+            // Kept back with the removal of the file it replaced, and told of as new again: both go on now, then this.
+            if (held is { Replaced: not null } && isNew)
+            {
+                Forget(id);
+
+                return [.. held.With(held.Entry), entry];
             }
 
             // A new file, or one never seen before first told of as changed: one found in a folder that came in with it
@@ -1446,7 +1513,7 @@ internal sealed class LateAdoption : IDisposable
             // Anything else: the engine hears of the file first, then of this.
             Forget(id);
 
-            return [held.Entry, entry];
+            return [.. held.With(held.Entry), entry];
         }
 
         /// <summary>
@@ -1532,7 +1599,7 @@ internal sealed class LateAdoption : IDisposable
 
             foreach (var (_, held, entry, at) in toJudge)
             {
-                var judging = _owner.JudgeAsync(entry.Path ?? string.Empty, entry.Id, entry.Size ?? 0, entry.LastWriteTimeUtc, CancellationToken.None);
+                var judging = _owner.JudgeAsync(entry.Path ?? string.Empty, entry.Id, entry.Size ?? 0, entry.LastWriteTimeUtc, CancellationToken.None, held.ReplacedId);
                 lock (_heldLock)
                 {
                     if (held.JudgedAt == at)
@@ -1550,7 +1617,11 @@ internal sealed class LateAdoption : IDisposable
         /// <summary>Lets go of one kept back, passing <paramref name="entry"/> on. Called holding the lock.</summary>
         private void Release(long id, EventLogEntry<long> entry, List<EventLogEntry<long>> passed)
         {
-            _held.Remove(id);
+            if (_held.Remove(id, out var held) && held.Replaced is { } replaced)
+            {
+                passed.Add(replaced);
+            }
+
             _owner.Waiting(entry.Path, kept: false);
             passed.Add(entry);
         }
