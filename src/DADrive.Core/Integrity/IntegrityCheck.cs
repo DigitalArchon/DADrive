@@ -179,7 +179,19 @@ internal sealed class IntegrityCheck(
                 _soon[path] = Stopwatch.GetTimestamp();
             }
         }
+
+        try
+        {
+            _soonWaiting.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Woken already.
+        }
     }
+
+    /// <summary>Wakes the looking at written files from its rest: one is waiting to be looked at.</summary>
+    private readonly SemaphoreSlim _soonWaiting = new(0, 1);
 
     private async Task RunSoonAsync(CancellationToken cancellationToken)
     {
@@ -188,6 +200,19 @@ internal sealed class IntegrityCheck(
         {
             while (true)
             {
+                // With nothing written waiting, it rests until something is: looking every few seconds for nothing woke
+                // the service all day, in every folder.
+                bool none;
+                lock (_soon)
+                {
+                    none = _soon.Count == 0;
+                }
+
+                if (none)
+                {
+                    await _soonWaiting.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 await Task.Delay(every, cancellationToken).ConfigureAwait(false);
                 List<string> due;
                 lock (_soon)

@@ -27,6 +27,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.Ping:
                 return null;
 
+            case Methods.TimersInfo:
+                return Protocol.ToNode(MemoryUse.Timers());
+
             case Methods.MemoryInfo:
             {
                 var asked = parameters is null ? new MemoryRequest() : Params<MemoryRequest>();

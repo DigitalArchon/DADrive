@@ -768,6 +768,9 @@ public static class Methods
     /// what that gave back. For finding out what the memory is, not for everyday use.
     /// </summary>
     public const string MemoryInfo = "memoryInfo";
+
+    /// <summary>The timers waiting in the service, with their periods and what they call: what wakes it while idle. A list of lines.</summary>
+    public const string TimersInfo = "timersInfo";
 }
 
 // Parameters of the methods that take any.

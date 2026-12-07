@@ -1120,6 +1120,11 @@ internal sealed class LateAdoption : IDisposable
         private CancellationTokenSource? _running;
         private Timer? _timer;
 
+        /// <summary>Whether <see cref="_timer"/> is ticking: while anything is kept back. Guarded by <see cref="_heldLock"/>.</summary>
+        private bool _ticking;
+
+        private static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(1);
+
         /// <summary>Batches told of by the watcher and not yet passed on (queued, or being passed on).</summary>
         private int _outstanding;
 
@@ -1176,16 +1181,33 @@ internal sealed class LateAdoption : IDisposable
             _running = running;
             _ = Task.Run(() => PassOnAsync(running.Token));
 
-            // What is kept back is looked at now and then, so that one that never grows is passed on all the same.
-            _timer = new Timer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+            // What is kept back is looked at now and then, so that one that never grows is passed on all the same: only
+            // while something is kept back (Keep starts it; Settled rests it). Ticking every second for nothing, each
+            // sync folder woke the service once a second, all day.
+            lock (_heldLock)
+            {
+                _timer = new Timer(_ => Tick(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                _ticking = false;
+                if (_held.Count > 0)
+                {
+                    _timer.Change(TickEvery, TickEvery);
+                    _ticking = true;
+                }
+            }
+
             _inner.Enable(rootDirectory);
         }
 
         public void Disable()
         {
             _inner.Disable();
-            _timer?.Dispose();
-            _timer = null;
+            lock (_heldLock)
+            {
+                _timer?.Dispose();
+                _timer = null;
+                _ticking = false;
+            }
+
             _running?.Cancel();
             _running = null;
 
@@ -1595,6 +1617,13 @@ internal sealed class LateAdoption : IDisposable
                         toJudge.Add((id, held, held.Entry, held.Written));
                     }
                 }
+
+                // Nothing kept back: the timer rests until something is (see Keep).
+                if (_held.Count == 0 && _ticking)
+                {
+                    _timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                    _ticking = false;
+                }
             }
 
             foreach (var (_, held, entry, at) in toJudge)
@@ -1644,6 +1673,13 @@ internal sealed class LateAdoption : IDisposable
             lock (_heldLock)
             {
                 _held[id] = kept;
+
+                // What is kept back is looked at every second from now, until nothing is.
+                if (!_ticking && _timer is not null)
+                {
+                    _timer.Change(TickEvery, TickEvery);
+                    _ticking = true;
+                }
             }
 
             _owner.Waiting(kept.Entry.Path, kept: true);
