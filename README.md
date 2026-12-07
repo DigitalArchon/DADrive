@@ -191,8 +191,8 @@ the pins, the patches and the Rust crates' lock, which anyone can work out from 
 repository and compare.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
-`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (1.0.0-rc.8 sends
-`external-drive-dadrive@1.0.0-beta+rc.8`). Besides the work itself, the only
+`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (1.0.0-rc.9 sends
+`external-drive-dadrive@1.0.0-beta+rc.9`). Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.
 

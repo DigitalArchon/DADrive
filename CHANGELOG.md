@@ -8,6 +8,34 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.9] - 2026-12-07
+
+### Fixed
+
+- A file saved in the moment a new version from the Drive had taken its name is no longer lost when the old version
+  cannot go to the Trash (a full disk): what was saved is kept beside the file as "name (kept by DA Drive)".
+- Restore from Drive (a damaged file) no longer writes over something saved into the file while it was being put right,
+  no longer changes a file's other names (hard links, as backup tools make), and stops, leaving the file as it is, when
+  the copy of the damaged file kept in the Trash cannot be written in full. Before, a full disk left that copy blank
+  where its data had been readable.
+- Delete for good and Empty trash take an item only as the trash was shown with it: one put back and trashed again
+  since (from another computer, perhaps holding more by then) is not deleted. A folder in the trash that holds a sync
+  folder of this computer is not deleted either.
+- Putting a folder back as it was goes on only while each item is as the look showed it: a file renamed since, or a
+  folder going to the trash that has had something put into it since, is shown again first. A version put back is now
+  noted in the Drive history as the one the upload made, not whichever is newest afterwards. With change records on, a
+  change waiting for your answer, and the folders it is in, are left alone.
+- An item in a btrfs subvolume copied into the home Trash keeps its extended attributes ("user." ones), and stays where
+  it is if it was written to after it was copied, even with its size and time put back. A home Trash made by the move
+  is on the disk before the item is removed.
+- `dadrive-decrypt.py` never puts an opened file in place of one another program made in the output folder meanwhile.
+- The Test Drive changes nothing of the desktop: not the login entry, the file managers' extensions or the file types.
+
+### Changed
+
+- The README says what protects your files, and to keep an independent copy during the beta, rather than that nothing
+  can be lost.
+
 ## [1.0.0-rc.8] - 2026-12-07
 
 ### Changed
