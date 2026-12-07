@@ -8,6 +8,30 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.7] - 2026-12-07
+
+### Added
+
+- The tray icon shows how things are, with a badge in its corner: a green tick when everything is synced, blue arrows
+  while syncing, a pause sign when paused, a red exclamation mark when something needs you, and a dash when DA Drive
+  cannot reach its service or Proton.
+
+### Changed
+
+- DA Drive uses much less memory. The sync service gives back the memory its work left behind once nothing has synced
+  for a minute: measured after sending 8,000 files up, it settled at 167 MB instead of 407 MB. With the window closed,
+  DA Drive in the tray now runs as a small process of its own, without the window's toolkit: about 10 MB instead of
+  about 70-200 MB.
+- DA Drive uses less CPU while idle: sync folders with nothing to do no longer wake the service every second.
+
+### Fixed
+
+- Files copied into a sync folder the way Dolphin copies (written beside, then moved into place) over files already
+  synced, with the same content, no longer go up again as new versions. A hundred such files could go up before the
+  guard against mass changes stopped the rest.
+- Recent Activity no longer ends up all but empty after a big first sync: the downloads waiting their turn pushed every
+  finished line out of the list.
+
 ## [1.0.0-rc.6] - 2026-12-07
 
 ### Changed

@@ -98,6 +98,19 @@ window, and its menu has Quit. Closing the window then leaves DA Drive in the tr
 a tray, closing the window ends the app as before; syncing carries on either way. Started a
 second time, DA Drive shows the window of the one already running.
 
+The icon's corner shows how things are at a glance:
+
+| Badge | Means |
+|---|---|
+| Green tick | Everything is synced, and nothing is waiting |
+| Blue arrows | Syncing, starting, or looking for changes |
+| Grey pause sign | Syncing is paused |
+| Red exclamation mark | Something needs you: open the window to see what (the panel may also highlight the icon) |
+| Grey dash | DA Drive cannot reach its sync service, or Proton |
+
+With the window closed, the tray icon is kept by a small process of its own, which loads
+none of the window's toolkit; opening the window starts it again.
+
 **Starting at login** (Settings) puts an entry in `~/.config/autostart`, which starts DA
 Drive in the tray at login, and with it syncing. A panel that comes up after it is waited
 for, up to a minute. Where there is no tray, it starts the sync service, says so in a
