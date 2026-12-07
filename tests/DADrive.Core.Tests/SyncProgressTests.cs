@@ -63,7 +63,8 @@ public sealed class SyncProgressTests : IDisposable
 
         await service.AddFolderAsync(local, remote, "Sync", Ct);
         var said = new List<(int Left, int Of)>();
-        await _drive.WaitUntilAsync(
+        // As long as it takes while what is left keeps falling: 120 files on a busy machine take more than 90 seconds.
+        await _drive.WaitWhileProgressingAsync(
             () =>
             {
                 var state = service.GetState();
@@ -75,6 +76,7 @@ public sealed class SyncProgressTests : IDisposable
 
                 return state.Status == OverallStatus.UpToDate && folder.ItemsLeft is null;
             },
+            () => (service.GetState().Folders.Single().ItemsLeft, service.GetState().Folders.Single().Status),
             "up to date with nothing left");
 
         // It was said while it synced, and from one saying to the next what is left only fell: from about everything

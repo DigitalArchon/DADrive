@@ -142,6 +142,34 @@ internal sealed class ProtonDriveHarness : IDisposable
         }
     }
 
+    /// <summary>
+    /// Waits for <paramref name="condition"/> for as long as <paramref name="progress"/> keeps changing: it gives up only
+    /// after 90 seconds in which it stayed the same. For work whose length depends on the machine (a first sync of many
+    /// files on a busy one): a fixed limit timed out while the work was well on its way (lab run of 7 December).
+    /// </summary>
+    public async Task WaitWhileProgressingAsync(Func<bool> condition, Func<object?> progress, string what)
+    {
+        var last = progress();
+        var deadline = DateTime.UtcNow.AddSeconds(90);
+        while (!condition())
+        {
+            var now = progress();
+            if (!Equals(now, last))
+            {
+                last = now;
+                deadline = DateTime.UtcNow.AddSeconds(90);
+            }
+            else if (DateTime.UtcNow > deadline)
+            {
+                var kept = await KeepLogAsync();
+                var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
+                Assert.Fail($"Timed out waiting for {what}: no progress for 90 s (last: {last}). Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}\nSaved log: {kept}");
+            }
+
+            await Task.Delay(100, Ct);
+        }
+    }
+
     /// <summary>The captured log, kept next to the tests for a failure that does not come again when looked for; where it is.</summary>
     public async Task<string> KeepLogAsync()
     {

@@ -707,14 +707,14 @@ public sealed class FolderRecoveryTests : IDisposable
             except module.NotOpened as problem:
                 sys.exit("refused: " + str(problem))
             """;
-        Assert.Equal(1, ReferenceScriptTests.Run("python3", ["-I", "-c", Call, script, partial, target], "", out _, out var problems));
+        Assert.Equal(1, ReferenceScriptTests.Run("python3", ["-I", "-c", Call, script, partial, target], null, out _, out var problems));
 
         Assert.Contains("refused: something else made a file of that name", problems, StringComparison.Ordinal);
         Assert.Equal("saved by another program", await File.ReadAllTextAsync(target, Ct));
 
         // With the name free, it is put in place.
         File.Delete(target);
-        Assert.Equal(0, ReferenceScriptTests.Run("python3", ["-I", "-c", Call, script, partial, target], "", out _, out _));
+        Assert.Equal(0, ReferenceScriptTests.Run("python3", ["-I", "-c", Call, script, partial, target], null, out _, out _));
         Assert.Equal("opened", await File.ReadAllTextAsync(target, Ct));
         Assert.False(File.Exists(partial));
     }

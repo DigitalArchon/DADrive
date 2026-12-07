@@ -119,8 +119,11 @@ public sealed class ScreenTests
         // While it syncs the service sends its state several times a second. Each one used to empty the lists and
         // fill them again: every control made anew, a new button under the pointer each time, and the window as
         // busy as the sync itself.
-        static ActivityInfo Line(int i, double progress = 1) =>
-            new(1, $"file {i:D3}.txt", "Work", TransferDirection.Upload, progress < 1 ? ActivityStatus.InProgress : ActivityStatus.Done, progress, 1000, null, FakeService.Now);
+        // Stamped now, not with FakeService.Now (the moment the class was loaded): on a slow machine the suite reached
+        // this test over a minute later, and the line said "1 min ago" (lab run of 7 December).
+        var at = DateTime.UtcNow;
+        ActivityInfo Line(int i, double progress = 1) =>
+            new(1, $"file {i:D3}.txt", "Work", TransferDirection.Upload, progress < 1 ? ActivityStatus.InProgress : ActivityStatus.Done, progress, 1000, null, at);
         var lines = Enumerable.Range(0, 100).Select(i => Line(i)).ToList();
         lines[3] = Line(3, 0.2);
         var service = new FakeService { State = FakeService.Busy() with { Activity = lines } };
