@@ -610,20 +610,20 @@ public sealed partial class DADriveService
         {
             await WatchedAsync(new Progress<double>(), cancellationToken, (watched, limited) => browser.DownloadVersionAsync(step.Id, step.RevisionId!, fetched, watched, limited), restoring: true).ConfigureAwait(false);
             // Stop is not kept waiting by an upload that does not take notice of it.
-            await browser.UploadNewVersionAsync(step.Id, fetched, null, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var made = await browser.UploadNewVersionAsync(step.Id, fetched, null, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
 
-            // Noted in the history: the new version is the one from then, and the file is as it was then.
-            try
+            // Noted in the history: the version this upload made is the one from then. That version, as the upload's own
+            // answer names it: not whichever is newest when asked afterwards, which a save from elsewhere in between
+            // makes another (public beta review of 7 December, second check: that one was noted as the version from
+            // then, and a later look said there was nothing to put back). Not said, it is not noted: a later look then
+            // offers it again.
+            if (made is not null)
             {
-                if ((await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false))?.FirstOrDefault(v => v.Current) is { } current)
-                {
-                    journal.RecordSameVersion(step.Id, current.Id, step.RevisionId!);
-                }
+                journal.RecordSameVersion(step.Id, made, step.RevisionId!);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            else
             {
-                // Put back all the same: only a later look would offer it again.
-                _logger.LogInformation("The version put back could not be noted in the Drive history: {ExceptionType}", ex.GetType().Name);
+                _logger.LogInformation("The version put back could not be noted in the Drive history: the Drive did not say which it is");
             }
         }
         finally

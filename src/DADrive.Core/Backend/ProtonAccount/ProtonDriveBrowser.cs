@@ -326,7 +326,7 @@ internal sealed class ProtonDriveBrowser(
         progress?.Report(1);
     }
 
-    public async Task UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
@@ -350,8 +350,10 @@ internal sealed class ProtonDriveBrowser(
             await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
         }
 
-        await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
+        var made = await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
         progress?.Report(1);
+
+        return made.RevisionId is { Length: > 0 } id ? id : null;
     }
 
     public async Task ReadyAsync(CancellationToken cancellationToken) => await clientAsync(cancellationToken).ConfigureAwait(false);

@@ -232,6 +232,45 @@ public sealed class RestoreTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Public beta review of 7 December, second check: a file's version from then was put back, and another computer saved
+    /// a newer one before the upload's answer came. The history noted whichever version was newest afterwards as the
+    /// one from then, and a fresh look said there was nothing to put back. It notes the version the upload made.
+    /// </summary>
+    [Fact]
+    public async Task A_save_from_elsewhere_just_after_a_version_is_put_back_is_not_noted_as_the_version_from_then()
+    {
+        var (service, local, remote, folderId, moment) = await SyncedFolderAsync(new() { ["doc.txt"] = "original" });
+        await using var _ = service;
+        var doc = await WaitForDriveItemAsync(service, remote, "doc.txt");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "doc.txt"), "damaged");
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveVersionsAsync(doc, Ct)).Count == 2, "the damaged version on the Drive");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+
+        // The version put back is taken by the Drive; before the answer reaches this computer, another one saves anew.
+        var other = await _drive.SignInAsync();
+        var newer = _drive.Folder.Combine("newer.txt");
+        await File.WriteAllTextAsync(newer, "saved elsewhere meanwhile", Ct);
+        var held = 0;
+        _drive.Proton.HoldAnswer = request =>
+            request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.Contains($"/files/{doc}/revisions/", StringComparison.Ordinal) && Interlocked.Exchange(ref held, 1) == 0
+                ? Task.Run(() => other.Browser.UploadNewVersionAsync(doc, newer, null, Ct))
+                : null;
+
+        service.StartRestore(folderId);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        _drive.Proton.HoldAnswer = null;
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(1, held);
+        await _drive.WaitUntilAsync(() => File.ReadAllText(Path.Combine(local, "doc.txt")) == "saved elsewhere meanwhile", "the newer save here");
+
+        // A fresh look still offers to put the file back as it was then.
+        service.DismissRestore();
+        service.LookForRestore(folderId, moment);
+        var looked = await RestoreSteps.RestoreReachesAsync(_drive, service, "ready");
+        Assert.True(looked.Text.Contains("1 file given back", StringComparison.Ordinal), looked.Text);
+    }
+
     [Fact]
     public async Task Without_the_history_or_before_it_began_nothing_is_looked_at()
     {

@@ -138,7 +138,8 @@ public interface IDriveBrowser
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>Makes a local file's content the file's newest version on the Drive (a new version: the ones before stay).</summary>
-    Task UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
+    /// <returns>The ID of the version made, as the upload's own answer gives it; null if this Drive does not say.</returns>
+    Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>Completes once the browser has what it works with (it is made when first asked for).</summary>
