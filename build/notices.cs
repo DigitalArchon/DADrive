@@ -20,6 +20,7 @@ var depsFiles = args[3..];
 
 var texts = new List<(string Hash, string Text)>();
 var entries = new SortedDictionary<string, string>(StringComparer.Ordinal);
+var withFonts = new List<(string Id, string Version, string Folder)>();
 
 // --- .NET packages, from what was published.
 foreach (var deps in depsFiles)
@@ -54,6 +55,7 @@ foreach (var deps in depsFiles)
         }
 
         entries.TryAdd($"NuGet {id} {version}", Entry($"{id} {version} (NuGet)", licence, Field("copyright"), Field("projectUrl"), LicenceFiles(folder), licence));
+        withFonts.Add((id, version, folder));
     }
 }
 
@@ -94,6 +96,12 @@ using (var metadata = JsonDocument.Parse(File.ReadAllText(cargoMetadata)))
         var licence = Text("license") ?? (Text("license_file") is { } file ? $"see {file}" : "not stated");
         entries.TryAdd($"Rust {name} {version}", Entry($"{name} {version} (Rust crate)", licence, authors.Count > 0 ? string.Join(", ", authors) : null, Text("repository"), LicenceFiles(folder), licence));
     }
+}
+
+// --- Fonts built into the packages' DLLs (once the crates have given the Apache text some of them refer to).
+foreach (var (id, version, folder) in withFonts)
+{
+    AddEmbeddedFonts(id, version, folder);
 }
 
 var result = new StringBuilder();
@@ -151,11 +159,69 @@ string Entry(string title, string licence, string? copyright, string? home, List
     return lines.ToString();
 }
 
-// The number of a carried text that is the Apache License 2.0 itself; one is always among the crates' texts.
+// Fonts built into a package's DLLs come under their own licences, not the package's, and the package carries neither
+// (public beta review of 7 December: Inter, under the SIL Open Font License, was listed only as Avalonia's MIT). Each
+// is listed with the copyright its own name table gives, checked against the DLL, and the full text of its licence. A
+// DLL with a font in it that is not known here stops the build, to be looked at and added.
+void AddEmbeddedFonts(string id, string version, string folder)
+{
+    var lib = Path.Combine(folder, "lib");
+    if (!Directory.Exists(lib))
+    {
+        return;
+    }
+
+    foreach (var dll in Directory.GetFiles(lib, "*.dll", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+    {
+        var bytes = File.ReadAllBytes(dll);
+        if (!System.Text.RegularExpressions.Regex.IsMatch(Encoding.Latin1.GetString(bytes), @"\.(ttf|otf|ttc|woff2?)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            continue;
+        }
+
+        var name = Path.GetFileName(dll);
+        var font = EmbeddedFonts.FirstOrDefault(f => f.Package == id && f.Dll == name)
+            ?? throw new InvalidOperationException($"{id} {version}: {name} has a font built in that build/notices.cs does not know; find its licence and add it to EmbeddedFonts");
+
+        // The copyright as the font's name table has it (UTF-16, big-endian): a font changed by an update fails here.
+        if (bytes.AsSpan().IndexOf(Encoding.BigEndianUnicode.GetBytes(font.Copyright)) < 0)
+        {
+            throw new InvalidOperationException($"{id} {version}: the font in {name} no longer says \"{font.Copyright}\"; check its licence and update EmbeddedFonts");
+        }
+
+        var licenceText = font.Licence switch
+        {
+            "OFL-1.1" => Number(Ofl),
+            "Apache-2.0" => ApacheText(),
+            _ => throw new InvalidOperationException($"no text for {font.Licence}"),
+        };
+        entries.TryAdd($"NuGet {id} {version} font {font.Title}", Entry($"{font.Title} (font built into {name}, {id} {version})", font.Licence, font.Copyright, font.Home, [licenceText], font.Licence));
+    }
+}
+
+// The number of a text, written out once.
+int Number(string text)
+{
+    text = text.ReplaceLineEndings("\n");
+    var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    var index = texts.FindIndex(t => t.Hash == hash);
+    if (index < 0)
+    {
+        texts.Add((hash, text));
+        index = texts.Count - 1;
+    }
+
+    return index + 1;
+}
+
+// The number of a carried text that is the Apache License 2.0 itself; one is always among the crates' texts. One that
+// is that licence alone, rather than a file of notices that has it somewhere inside (SkiaSharp's, say).
 int ApacheText()
 {
-    var index = texts.FindIndex(t => t.Text.Contains("Apache License", StringComparison.Ordinal) && t.Text.Contains("Version 2.0, January 2004", StringComparison.Ordinal)
-        && t.Text.Contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", StringComparison.Ordinal));
+    bool IsApache(string text) => text.Contains("Apache License", StringComparison.Ordinal) && text.Contains("Version 2.0, January 2004", StringComparison.Ordinal)
+        && text.Contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", StringComparison.Ordinal);
+    var index = texts.FindIndex(t => IsApache(t.Text) && t.Text.TrimStart().StartsWith("Apache License", StringComparison.Ordinal));
+    index = index >= 0 ? index : texts.FindIndex(t => IsApache(t.Text));
 
     return index >= 0 ? index + 1 : throw new InvalidOperationException("no Apache License 2.0 text among those carried");
 }
@@ -174,16 +240,7 @@ List<int> LicenceFiles(string folder)
             continue;
         }
 
-        var text = File.ReadAllText(file).ReplaceLineEndings("\n");
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-        var index = texts.FindIndex(t => t.Hash == hash);
-        if (index < 0)
-        {
-            texts.Add((hash, text));
-            index = texts.Count - 1;
-        }
-
-        numbers.Add(index + 1);
+        numbers.Add(Number(File.ReadAllText(file)));
     }
 
     return numbers;
@@ -196,8 +253,64 @@ static (string Id, string Version) Split(string library)
     return (library[..slash], library[(slash + 1)..]);
 }
 
+/// <summary>A font built into a package's DLL, with the copyright its name table gives and its own licence.</summary>
+internal sealed record EmbeddedFont(string Package, string Dll, string Title, string Licence, string Copyright, string Home);
+
 public static partial class Program
 {
+    private static readonly EmbeddedFont[] EmbeddedFonts =
+    [
+        new("Avalonia.Fonts.Inter", "Avalonia.Fonts.Inter.dll", "Inter 3.019 typeface", "OFL-1.1", "Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)", "https://github.com/rsms/inter"),
+        new("Avalonia", "Avalonia.Dialogs.dll", "Roboto Light 2.137 typeface", "Apache-2.0", "Copyright 2011 Google Inc. All Rights Reserved.", "https://github.com/googlefonts/roboto"),
+    ];
+
+    // The SIL Open Font License 1.1, as published (https://openfontlicense.org/open-font-license-official-text/).
+    private const string Ofl = """
+        SIL OPEN FONT LICENSE
+
+        Version 1.1 - 26 February 2007
+
+        PREAMBLE
+
+        The goals of the Open Font License (OFL) are to stimulate worldwide development of collaborative font projects, to support the font creation efforts of academic and linguistic communities, and to provide a free and open framework in which fonts may be shared and improved in partnership with others.
+
+        The OFL allows the licensed fonts to be used, studied, modified and redistributed freely as long as they are not sold by themselves. The fonts, including any derivative works, can be bundled, embedded, redistributed and/or sold with any software provided that any reserved names are not used by derivative works. The fonts and derivatives, however, cannot be released under any other type of license. The requirement for fonts to remain under this license does not apply to any document created using the fonts or their derivatives.
+
+        DEFINITIONS
+
+        "Font Software" refers to the set of files released by the Copyright Holder(s) under this license and clearly marked as such. This may include source files, build scripts and documentation.
+
+        "Reserved Font Name" refers to any names specified as such after the copyright statement(s).
+
+        "Original Version" refers to the collection of Font Software components as distributed by the Copyright Holder(s).
+
+        "Modified Version" refers to any derivative made by adding to, deleting, or substituting — in part or in whole — any of the components of the Original Version, by changing formats or by porting the Font Software to a new environment.
+
+        "Author" refers to any designer, engineer, programmer, technical writer or other person who contributed to the Font Software.
+
+        PERMISSION & CONDITIONS
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy of the Font Software, to use, study, copy, merge, embed, modify, redistribute, and sell modified and unmodified copies of the Font Software, subject to the following conditions:
+
+        1) Neither the Font Software nor any of its individual components, in Original or Modified Versions, may be sold by itself.
+
+        2) Original or Modified Versions of the Font Software may be bundled, redistributed and/or sold with any software, provided that each copy contains the above copyright notice and this license. These can be included either as stand-alone text files, human-readable headers or in the appropriate machine-readable metadata fields within text or binary files as long as those fields can be easily viewed by the user.
+
+        3) No Modified Version of the Font Software may use the Reserved Font Name(s) unless explicit written permission is granted by the corresponding Copyright Holder. This restriction only applies to the primary font name as presented to the users.
+
+        4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font Software shall not be used to promote, endorse or advertise any Modified Version, except to acknowledge the contribution(s) of the Copyright Holder(s) and the Author(s) or with their explicit written permission.
+
+        5) The Font Software, modified or unmodified, in part or in whole, must be distributed entirely under this license, and must not be distributed under any other license. The requirement for fonts to remain under this license does not apply to any document created using the Font Software.
+
+        TERMINATION
+
+        This license becomes null and void if any of the above conditions are not met.
+
+        DISCLAIMER
+
+        THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
+        """;
+
     private const string Bsd3 = """
         Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
         following conditions are met:
