@@ -1,0 +1,48 @@
+# Lets DA Drive give back the transfer buffers the SDK keeps between transfers, once the service is quiet: the pool of
+# recyclable streams keeps every block it was ever given back, with no limit, for the life of the process. A fresh pool
+# is put in its place; streams in use go on returning their blocks to the old one, which goes once they are done.
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.DADrive.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.DADrive.cs
+new file mode 100644
+index 00000000..9a065d97
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.DADrive.cs
+@@ -0,0 +1,23 @@
++using Microsoft.IO;
++using Proton.Drive.Sdk.Cryptography;
++
++namespace Proton.Drive.Sdk;
++
++/// <summary>DA Drive's additions to the client.</summary>
++public sealed partial class ProtonDriveClient
++{
++    private static RecyclableMemoryStreamManager _memoryStreamManager = NewMemoryStreamManager();
++
++    /// <summary>
++    /// DA Drive: gives back the transfer buffers kept between transfers. The pool of recyclable streams keeps every block
++    /// given back to it, with no limit, for the life of the process: a fresh pool is put in its place. Streams in use go on
++    /// returning their blocks to the old pool, which is collected once they are done. Meant for when nothing transfers.
++    /// </summary>
++    public static void ReleaseFreeTransferBuffers()
++    {
++        Volatile.Write(ref _memoryStreamManager, NewMemoryStreamManager());
++    }
++
++    private static RecyclableMemoryStreamManager NewMemoryStreamManager() =>
++        new(new RecyclableMemoryStreamManager.Options { BlockSize = PgpDefaults.MinimumDecryptionInputLength });
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+index 4f721773..416784c9 100644
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs
+@@ -108,8 +108,8 @@ public sealed partial class ProtonDriveClient
+         UnverifiedItemAcceptance = parameters.UnverifiedItemAcceptance;
+     }
+ 
+-    internal static RecyclableMemoryStreamManager MemoryStreamManager { get; } =
+-        new(new RecyclableMemoryStreamManager.Options { BlockSize = PgpDefaults.MinimumDecryptionInputLength });
++    // DA Drive: replaceable, so that the blocks it keeps can be given back (see ReleaseFreeTransferBuffers).
++    internal static RecyclableMemoryStreamManager MemoryStreamManager => Volatile.Read(ref _memoryStreamManager);
+ 
+     internal HttpClient? DefaultApiHttpClient => _defaultApiHttpClient;
+ 

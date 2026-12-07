@@ -18,6 +18,9 @@ public static class MemoryUse
         var before = Now();
         if (compact)
         {
+            // Proton's SDK keeps every transfer buffer it was given back, with no limit (sdk-0008): those go first, so
+            // that the compaction can take them. Measured on the lab VM: 70 MB of the large-object heap after an upload.
+            Proton.Drive.Sdk.ProtonDriveClient.ReleaseFreeTransferBuffers();
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
