@@ -97,9 +97,11 @@ what that covered, what it did not, and what to try first on your own.
 Some of this is still in progress, and some of it no client can do. The
 [manual](MANUAL.md#how-far-it-goes) has the full list, attack by attack.
 
-**It does not lose your files**
+**How it keeps your files.** This is beta software: keep a copy of anything that matters
+somewhere DA Drive does not sync, and try it on files you can afford to lose first.
 - Deletes go to the desktop Trash locally and to Proton's trash on the Drive. A local file
-  replaced by a newer version from the Drive goes to the Trash too.
+  replaced by a newer version from the Drive goes to the Trash too. Proton keeps a file's
+  older versions for a time that depends on your plan.
 - Proton's trash is on the Drive page: an item is put back with one click, and deleted for
   good only when you ask for exactly that. Sync never deletes anything for good.
 - When many files are removed or replaced at once, in either direction, the rest is held
