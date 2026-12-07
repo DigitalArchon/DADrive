@@ -32,6 +32,30 @@ public sealed class MemoryUseTests
         Assert.NotNull(report.BeforeCompacting);
     }
 
+    /// <summary>
+    /// Once everything has been quiet for a while after work, the service gives back what the work left behind (the heap
+    /// compacted, the C library's free memory handed back), and says so. Not while a folder syncs.
+    /// </summary>
+    [Fact]
+    public async Task Quiet_after_work_the_service_gives_back_memory_and_says_so()
+    {
+        using var drive = new ProtonDriveHarness { Options = options => options with { TrimAfterQuiet = TimeSpan.FromMilliseconds(400) } };
+        await using var service = await drive.StartServiceAsync();
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Work", Ct);
+        var local = Directory.CreateDirectory(drive.Folder.Combine("Work")).FullName;
+        await service.AddFolderAsync(local, remote, "Work", Ct);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "report.txt"), "the work");
+        await drive.WaitUntilAsync(() => service.GetState().Status == Ipc.OverallStatus.UpToDate && service.GetState().Activity.Any(a => a.Name == "report.txt"), "the work done");
+
+        // Work enough to be worth giving back (counted for the whole process, as the service counts it).
+        for (var i = 0; i < 48; i++)
+        {
+            GC.KeepAlive(new byte[1 << 20]);
+        }
+
+        await drive.WaitUntilAsync(() => drive.Log.Lines.Any(l => l.Contains("memory given back", StringComparison.Ordinal)), "memory given back");
+    }
+
     private static async Task WaitsAnHourAsync(CancellationToken cancellationToken) =>
         await Task.Delay(TimeSpan.FromHours(1), cancellationToken);
 }

@@ -566,6 +566,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         TakeUpProtonChange();
         _ = PruneJournalDailyAsync();
         _ = KeepRemindersFreshAsync();
+        _ = GiveBackMemoryWhenQuietAsync();
         _ = WatchProgressAsync();
         _ = CountRunningTimeAsync();
         _ = RecheckHeldItemsRegularlyAsync();

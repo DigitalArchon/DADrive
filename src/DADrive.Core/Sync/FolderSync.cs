@@ -83,6 +83,12 @@ public sealed record FolderSyncOptions
     /// <summary>How often a folder that is syncing is asked how much it has left. Every three seconds if not given (tests shorten it).</summary>
     public TimeSpan? ProgressEvery { get; init; }
 
+    /// <summary>
+    /// How long everything must have been quiet (nothing syncing, nothing transferring) before the service gives back the
+    /// memory its work left behind; a minute if not given (tests shorten it). Looked at every half of it.
+    /// </summary>
+    public TimeSpan? TrimAfterQuiet { get; init; }
+
     /// <summary>How often the Drive is asked whether a sync folder's Drive folder, found gone from the Drive, is back; two minutes if not given.</summary>
     public TimeSpan? DriveFolderLookEvery { get; init; }
 

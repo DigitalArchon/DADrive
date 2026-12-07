@@ -92,6 +92,20 @@ public sealed class AppRunTests : IDisposable
     }
 
     /// <summary>
+    /// The programs run with two memory arenas in the C library, not eight per core: what a busy hour freed stayed with
+    /// the service for good (2026-12-07). A number the user set is kept.
+    /// </summary>
+    [Fact]
+    public async Task The_programs_run_with_two_memory_arenas_unless_the_user_set_a_number()
+    {
+        Assert.Equal(0, await RunAsync(["--daemon"], new() { ["MALLOC_ARENA_MAX"] = string.Empty }));
+        Assert.Equal("2", (await StartedAsync("dadrive-daemon"))["arenas"]);
+
+        Assert.Equal(0, await RunAsync([], new() { ["MALLOC_ARENA_MAX"] = "4" }));
+        Assert.Equal("4", (await StartedAsync("dadrive"))["arenas"]);
+    }
+
+    /// <summary>
     /// The window is started on its own and the entry point ends at once, which ends the AppImage's mount: the window
     /// keeps running.
     /// </summary>
@@ -243,6 +257,7 @@ public sealed class AppRunTests : IDisposable
                 echo "appdir=${APPDIR:-}"
                 echo "dadrive_appimage=${DADRIVE_APPIMAGE:-}"
                 echo "unpacked=${DADRIVE_UNPACKED:-}"
+                echo "arenas=${MALLOC_ARENA_MAX:-}"
                 echo "fds=$(for f in /proc/$$/fd/*; do readlink "$f"; done | tr '\n' ' ')"
             } >"$out.tmp" && mv "$out.tmp" "$out"
             if [ -n "${FAKE_HOLD:-}" ]; then

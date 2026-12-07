@@ -37,6 +37,11 @@ case "${1:-}" in
         ;;
 esac
 
+# Two memory arenas in the C library, not eight per CPU core: each thread that allocates gets an arena of its own, and
+# what an arena frees it keeps for reuse, so the memory of a busy hour stayed with the service for good (measured on the
+# lab VM, 2026-12-07). One set already is kept.
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+
 say() {
     printf 'DA Drive: %s\n' "$*" >&2
     state=${XDG_STATE_HOME:-}
