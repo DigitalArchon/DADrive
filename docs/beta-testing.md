@@ -1,0 +1,346 @@
+# How we tested DA Drive for the public beta
+
+DA Drive is an independent Linux client for Proton Drive. An important question for a sync client is *which copy survives when something goes wrong*. We tested that by comparing file contents, revision IDs and Trash entries after interrupted transfers, conflicting edits, disk failures and recoveries. We also checked whether the app told the user what actually happened.
+
+**Evidence through 7 December 2026, candidate `1.0.0-rc.8`.** Its standard Linux Mint run passed 1,068 tests with 23 skipped or opt-in. Separate checks then found ways that this candidate could still lose a successful save or permanently delete newer work. The results below identify the build tested. For a newer beta, use its release notes to identify fixes and repeat-test results. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
+
+[Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [RC.8 findings](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
+
+## What ran, and where
+
+| RC.8 suite on Linux Mint 22.3, x86-64, ext4 | Passed | Skipped or opt-in | What it exercises |
+| --- | ---: | ---: | --- |
+| [Linux file layer](../tests/DADrive.Sync.Linux.Tests) | 128 | 3 | Real files, directory events, names and permissions, replacing files, and desktop Trash. |
+| [Sync engine](../tests/DADrive.Sync.EngineTests) | 126 | 2 | Proton’s sync engine with DA Drive’s Linux file layer. Local and remote edits, renames, conflicts, holds and restarts. |
+| [Secrets](../tests/DADrive.Secrets.Tests) | 24 | 6 | Storing and reopening accounts and keys, handling damaged vault data, and dealing with a locked or unavailable keyring. |
+| [Core service](../tests/DADrive.Core.Tests) | 599 | 12 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
+| [Desktop app](../tests/DADrive.App.Tests) | 191 | 0 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
+| **Total** | **1,068** | **23** | **0 failures in this run.** |
+
+**Filesystems and desktop.** The RC.8 file-layer run on CachyOS with btrfs passed 130 cases with one bind-mount case skipped. The engine also passed the test that swaps a btrfs snapshot into the place of a running sync folder. Separate runs exercised six keyring cases with a private keyring or an unresponsive desktop bus. Both recovery tools were checked on a filesystem where names differing only in case collide. Earlier bind-mount tests used a private mount namespace so the test could verify the original files outside the sync folder. These figures overlap the standard-suite counts. [Snapshot test](../tests/DADrive.Sync.EngineTests/RootReplacedTests.cs) · [Bind-mount test](../tests/DADrive.Sync.EngineTests/MountInsideTests.cs) · [Keyring runner](../tests/run-keyring-tests.sh) · [Recovery tests](../tests/DADrive.Core.Tests/FolderRecoveryTests.cs)
+
+**Encryption and offline recovery.** We compared encrypted names and file contents byte for byte with test vectors made with Google Tink, and checked name encryption against RFC 5297 and Project Wycheproof vectors. We also opened encrypted directories and ZIPs with the C# recovery command and the separate Python reader. Those tests check empty files, lengths on either side of an encryption segment boundary, long names, altered data and partial input. Successfully opening a file proves its contents authenticated with the folder key. It cannot establish that the download contains every expected file or its newest version. [Test-vector provenance](../tests/DADrive.Core.Tests/EncryptionVectors/README.md) · [Format tests](../tests/DADrive.Core.Tests/EncryptionFormatTests.cs) · [Independent reader tests](../tests/DADrive.Core.Tests/ReferenceScriptTests.cs)
+
+**When a server response is wrong.** The stand-in lets us return incomplete listings, unverified metadata or a previously seen revision without using anyone’s account. We check whether the affected item is held, whether its last local copy survives and whether other files can still sync. In one test, a user accepts an unverified file, its name later changes, and the new change is held again. Separate process and screen tests exercise lost service connections, cancellation and status reporting. [Verification tests](../tests/DADrive.Core.Tests/HostileServerTests.cs) · [Held-item decisions](../tests/DADrive.Core.Tests/AcceptHeldItemTests.cs) · [Service timeouts](../tests/DADrive.Core.Tests/ServiceWaitsTests.cs) · [App connection tests](../tests/DADrive.App.Tests/ServiceConnectionTests.cs)
+
+**Scale and real accounts.** In an opt-in run, the client uploaded 60,000 files totalling 120 GB, in 3,000 folders, using real cryptography and a local stand-in for Proton. After a restart, each file still had one revision and nothing uploaded again. In a separate live KDE trial, the client discovered 20,480 small files while downloading 512 others. All 512 downloads matched the sources by SHA-256. We stopped the upload workload after observing 415 distinct completions. The scale run measured client behavior without internet latency, and the live run sampled concurrent transfers. [Scale harness](../tests/DADrive.Core.Tests/ScaleTests.cs) · [Mixed-transfer harness](../tests/DADrive.Core.Tests/MixedTransferTests.cs)
+
+Ordinary sync, conflicts, sign-in and the integrity controls were tried across two real Proton accounts. The encrypted-folder trial was narrower. On one computer with one real account, empty files, long multilingual names and files up to 300 MB came back byte for byte. The trial also interrupted an upload and recovered after removing the local folder key. Public sharing links were exercised with a real account, including opening a link as a visitor. Two computers syncing the same encrypted folder concurrently, offline recovery of a ZIP obtained from Proton’s web app, and an invitation between two real accounts still lacked a documented live result at the cutoff. [Account coverage](../README.md#where-it-stands) · [Encrypted-folder trial](../MANUAL.md#encrypted-folders) · [Sharing trial](desktop-sharing-drive-plan.md#stages)
+
+**The shipped program.** We opened the packaged RC.8 in an isolated desktop, checked the daemon’s build identity and used the packaged executables for the process tests. All 596 program-file hashes checked out. The AppImage runtime matched its pin, the upstream source check matched the pinned commits with 42 project patches, and the package contained the font licences. An earlier RC.1 AppImage built byte-identically twice. The RC.8 package checks establish the identity and contents of that image. Reproducing the eventual public binary requires building its own tag and comparing its published checksum. [Upstream pins](../build/upstream.lock) · [Source-tree verifier](../build/check-upstream.sh) · [AppImage build check](../build/check-appimage.sh) · [Build requirements](../README.md#the-appimage)
+
+## How we reviewed 199 ways sync can fail
+
+We drew up 199 scenarios from documented sync failures across several products and from DA Drive’s own design. Each went through a source review of the Linux client and its pinned Proton engine. Uncertain cases and findings judged medium or high severity received another trace or a lab exercise. Reports about other products suggested questions to test on DA Drive. These scenarios overlap. For example, crossing a mount boundary and destroying a backup mounted beneath the sync folder led to one underlying fix. [Research on OneDrive, Dropbox and Google Drive](research/sync-failures-onedrive-dropbox-google-drive.md) · [Research on Proton Drive, Seafile and other clients](research/sync-failures-proton-seafile-and-others.md)
+
+The **initial assessment on 6 December** found **105 guarded**, **28 needing a change**, **36 limitations**, **24 outside the feature set**, and **6 unresolved**. “Guarded” means the reviewers identified a protection for the stated scenario in source or in a lab run. The 28 are scenario counts. They include two high-severity entries for the same bind-mount defect. The nine main corrective findings received fixes and regression checks. For several, we restored the old behavior and saw the new test fail. Some lower-priority items were documented, partly addressed or deferred. Later checks, including the RC.8 results below, found additional ways past some protections.
+
+| Catalogue entries | What could go wrong | What we tested, changed or documented |
+| --- | --- | --- |
+| **1–14 · Choosing the folder and account** | A missing disk looks empty, another volume takes its place, or two pairs end up managing the same tree. | Swapped in an actual btrfs snapshot and moved remote folders inside each other. The client checks filesystem identity as well as folder identity and pauses overlapping pairs. A recognized earlier snapshot offers a choice of which side to bring up to date. [Root replacement](../tests/DADrive.Sync.EngineTests/RootReplacedTests.cs) · [Overlap](../tests/DADrive.Core.Tests/OverlappingSyncFoldersTests.cs) · [Snapshot choices](../tests/DADrive.Core.Tests/EarlierCopyTests.cs) |
+| **15–35 · Seeing all changes** | A partial listing looks complete, a watcher misses a rename, or an editor replaces a file with different bytes of the same size and timestamp. | Replayed editor backup-and-rename saves and replaced a file while preserving its size and time. The watcher and engine now recognize the new file identity while retaining the document’s remote history. Server pagination under concurrent changes remains a limit. [Editor saves](../tests/DADrive.Sync.EngineTests/BackupSaveTests.cs) · [Same-size replacements](../tests/DADrive.Sync.EngineTests/ReplacedInPlaceTests.cs) |
+| **36–51 · Deletion and retention** | One folder deletion conceals hundreds of files, a new child gets swept up, or the desktop Trash cannot take the old copy. | Removed large trees from each side and saved files inside a folder being removed. The bulk-removal limit counts descendants. A newly saved or unrecognized file can hold the folder in place. We also forced the Trash copy path to fail. RC.8 still has the rollback and permanent-delete failures described below. [Bulk-removal tests](../tests/DADrive.Sync.EngineTests/MassRemovalTests.cs) · [Saves during removal](../tests/DADrive.Sync.EngineTests/SavedWhileRemovedTests.cs) |
+| **52–69 · Conflicts and stale decisions** | Two devices edit the same revision, one deletes while another edits, or a stale approval applies to different work. | Exercised edits, moves and conflict copies. Proton’s single-file rule gives an edit precedence over a competing deletion. DA Drive’s bulk-removal approval identifies the set shown to the user. History restore has its own approval path and needs separate concurrency tests. [Conflict behavior](../MANUAL.md#conflicts) · [Removal approvals](../tests/DADrive.Sync.EngineTests/RemovalGateTests.cs) · [Restore tests](../tests/DADrive.Core.Tests/RestoreTests.cs) |
+| **70–94 · Names and folder structure** | Case, Unicode, duplicate names, path length or a missing parent puts a file in the wrong place. | Tried long multibyte names and recovered two folders whose names differed only in case onto a case-folding filesystem. Recovery reported the collision and kept their contents separate. Generated conflict names are shortened at whole-character boundaries. [Recovery tests](../tests/DADrive.Core.Tests/FolderRecoveryTests.cs) · [Name-length patch](../build/patches/windows-drive-0027-cut-made-up-names-by-bytes.patch) |
+| **95–114 · Getting the right bytes** | An upload reads a moving target, a transfer is cut short, or authenticated bytes belong to a different revision or rendition. | Used known contents and checked what reached disk. The download path verifies block lengths and the full result against verified signed details when available. Separate tests check the encrypted-folder layer and changes during a transfer. [Signed-content tests](../tests/DADrive.Core.Tests/SignedContentTests.cs) · [Encrypted transfers](../tests/DADrive.Core.Tests/EncryptionLayerTests.cs) |
+| **115–133 · Crashes, retries, limits and upgrades** | A write fails at flush, an old worker finishes after cancellation, two daemons start, or a retry consumes the last free space. | Interrupted transfers, restarted the service and contested its data-directory lock. Sync downloads reserve free space. Cross-filesystem Trash tests check copy and flush failures before removal. A physical power cut during first-time Trash creation and recovery from mixed generations of engine databases remain unverified. [File I/O tests](../tests/DADrive.Sync.Linux.Tests/FdStreamTests.cs) · [Daemon tests](../tests/DADrive.Core.Tests/DaemonProcessTests.cs) · [Trash tests](../tests/DADrive.Sync.Linux.Tests/DesktopTrashTests.cs) |
+| **134–149 · Linux file types and metadata** | Links or mounts lead outside the root, hard links join a backup to a live file, or metadata disappears during recovery. | Put a same-filesystem bind mount inside a sync tree, then removed its parent on the remote side. The fix skips the mount and protects the parent. Linux metadata needs separate checks. In RC.8 the cross-filesystem Trash copy preserved file bytes in one test but lost a user extended attribute. [Mount-boundary tests](../tests/DADrive.Sync.EngineTests/MountInsideTests.cs) · [Linux file layer](../tests/DADrive.Sync.Linux.Tests/LinuxFileSystemClientTests.cs) |
+| **150–164 · Application data and online-only files** | A database and its journal arrive from different moments, or a placeholder gets mistaken for the document. | Tested the handling of Proton Docs and Sheets. DA Drive uses explicit placeholders for those cloud documents and stores ordinary synced files as full files. File-by-file sync cannot take a consistent snapshot of a running database, VM or repository. Close it or sync an application-consistent export. [Document tests](../tests/DADrive.Core.Tests/ProtonDocumentTests.cs) · [Document behavior](../MANUAL.md#proton-docs-and-sheets) |
+| **165–179 · Sharing, keys and encrypted folders** | Moving an item changes who can read it, a key or encrypted header is lost, or an older valid version comes back. | Tested changed and missing headers, invitations, revoked access, recovery with the DA Drive code and changes from another device. Optional change records give enrolled clients a shared account of changes after their trusted starting point. Previously downloaded plaintext can survive access revocation. [Sharing tests](../tests/DADrive.Core.Tests/SharingPeopleTests.cs) · [Header tests](../tests/DADrive.Core.Tests/HeaderBindingTests.cs) · [Change records and limits](change-records.md#known-limits) |
+| **180–199 · Recovery and misleading success** | A green status hides omissions, a restore mixes points in time, or a permanent action removes something the user never saw. | Compared actual file trees, bytes and remote revision IDs with what the UI and journal reported. Also tested interrupted folder downloads and long names in offline recovery. A changed Trash selection and an incorrect historical revision survived the ordinary test suite and were found in follow-up checks. [Folder downloads](../tests/DADrive.Core.Tests/FolderDownloadTests.cs) · [Restore planner](../tests/DADrive.Core.Tests/RestorePlannerTests.cs) · [Drive Trash tests](../tests/DADrive.Core.Tests/DriveTrashTests.cs) |
+
+The **six originally unresolved cases** were premature and stale server listing pages (16, 18), residual bytes after a block retry (98), recovery from inconsistent engine databases (118), durability of the cross-filesystem Trash copy (123), and memory and restart behavior at one million files (126). RC.8 added flush checks and passed a nested-btrfs functional test for 123. A power-cut result for a newly created Trash was still outstanding. The 60,000-file scale run addresses a smaller workload than 126.
+
+## What DA Drive changes compared with Proton Drive
+
+Proton supplies the storage service, end-to-end encryption, digital signatures, the C# SDK, and the Windows engine that DA Drive uses for two-way sync. DA Drive supplies the Linux file layer and additional checks. The code comparisons below refer to **Proton Drive for Windows 3.1.0 and the C# SDK cs/v0.32.1**, the sources pinned for this candidate. Official web and Windows features are identified separately. These comparisons describe how specific operations work on those versions. [Pinned sources](../build/upstream.lock) · [Proton’s security design](https://proton.me/drive/security)
+
+| When it matters | What official Proton Drive does | What DA Drive adds or changes |
+| --- | --- | --- |
+| **Choosing what stays on disk** | The Windows app supports folders synced from the PC and on-demand access to cloud files. Removing a synced PC folder through that app moves it to Drive trash. | DA Drive pairs a local folder with a chosen Drive folder. Ordinary synced files stay on disk. Removing the pair stops sync and keeps the files on both sides. This helps when detaching a disk, at the cost of local space. [Proton’s Windows sync guide](https://proton.me/support/proton-drive-windows-sync-folder) · [DA Drive folder controls](../MANUAL.md#sync-folders) |
+| **Deletion and many simultaneous replacements** | Proton documents desktop Recycle Bin/Trash and cloud Trash for downloaded files. In the pinned Windows engine, a failed move to the Recycle Bin can trigger permanent deletion. | DA Drive disables that engine fallback, attempts to keep replaced files in desktop Trash, and pauses batches of removals or replacements above a configurable limit in either direction. A separate RC.8 Linux rollback failure is described below. [Proton’s deletion guide](https://proton.me/support/proton-drive-delete-restore-synced-files) · [Fallback patch](../build/patches/windows-drive-0003-no-permanent-deletion-fallback.patch) · [Bulk-removal tests](../tests/DADrive.Sync.EngineTests/MassRemovalTests.cs) |
+| **Checking transfers and stored files** | Proton encrypts and signs files. The pinned C# SDK checks a sample of the plaintext after encrypting an upload block. | DA Drive additionally decrypts and compares the entire upload block before sending it. It keeps an encrypted local digest record and periodically rereads synced files, including files whose size and timestamp have stayed the same. The local scan can flag silent damage long after a successful transfer. It does not verify every cloud copy periodically. [Proton’s signature guide](https://proton.me/support/drive-signature-management) · [Upload check](../build/patches/sdk-0002-check-each-upload-block-in-full.patch) · [Integrity tests](../tests/DADrive.Core.Tests/IntegrityTests.cs) |
+| **A change cannot be verified or explained** | Proton’s signatures authenticate the uploader and data. Its web app can flag verification problems. In the pinned Windows sync paths some verification failures are logged and processing continues. | DA Drive holds affected items while other files continue. Users can explicitly accept certain unverified parts. With change records enabled, an otherwise valid web or phone edit can also wait for review because an enrolled DA Drive computer did not record it. This adds prompts and trusts the initial state. Sharing keys are trusted on first use. [Proton’s signature guide](https://proton.me/support/drive-signature-management) · [DA Drive’s rules](../README.md#rules-this-project-holds-itself-to) · [Change records](change-records.md) |
+| **Recovering an earlier state** | Proton’s web app shows earlier versions of a file and can restore one. Availability depends on which versions are retained. | Optional local Drive history records names, parents and revision IDs to preview a whole-folder restore. It can only retrieve content that still exists. Separately, optional DA Drive encrypted folders add a key controlled by the user and an offline reader. The added layer requires keeping the code and folder header, and limits what other clients can do with the encrypted contents. [Proton version history](https://proton.me/support/version-history) · [DA Drive history](../MANUAL.md#the-drive-history) · [Encrypted-folder format and recovery](encrypted-folders-format.md) |
+
+## What the passing suite missed
+
+A second review used disposable data and placed a save or disk failure between two steps of a normal operation. Twelve focused checks exercised the Linux file layer, the service and the Python reader. Three separate service scenarios exercised historical restore. The results below describe **RC.8**. A fix in a later release needs its own repeat test.
+
+| Operation | What happened in RC.8 |
+| --- | --- |
+| **Replacing a local file with a downloaded revision** | An editor saved successfully after the downloaded file became visible. The desktop Trash then filled. Rollback restored the previous local version and cleanup removed the editor’s only saved copy. |
+| **Permanently deleting from Drive trash** | On the stand-in Drive, one client selected a trashed empty folder. A second restored it, added a file and trashed it again. The original selection permanently removed the new file too. Deleting a parent could also permanently remove a configured sync root despite the direct-root protection. |
+| **Copying to Trash on another filesystem** | A same-length edit that restored the old timestamp was removed after the older bytes had been copied. A separate test lost a user extended attribute without any concurrent writer. Source review also identified a missing parent-directory flush when the home Trash is first created. Its power-loss outcome is unmeasured. |
+| **Repairing a damaged file** | Repair could overwrite an edit made after the backup or change a hard-linked backup outside the sync folder. With a 1 MiB input, one simulated unreadable 4 KiB sector and a genuinely full backup filesystem, the salvage routine also blanked **764 KiB of readable input** in the recovery copy. |
+| **Restoring from Drive history** | A preview could trash a file renamed since approval or include a newly arrived child. After a concurrent save, the journal could certify a different revision as restored. Source review also found that restore could overlook a hold created by change records. |
+| **Running offline recovery or Test Drive** | The Python reader could overwrite a file another process created in its new output directory. Separately, opening Test Drive could change the desktop integration used by a real profile. |
+
+The local rollback and repair defects are in DA Drive. For permanent deletion, Proton’s pinned SDK accepts item IDs without an expected trash date or folder membership. DA Drive owns the confirmation and sync-root checks, and the deletion result above was observed on the stand-in. For the history error, Proton already returns the exact uploaded revision ID. DA Drive discarded it and recorded whichever revision was current. [DA Drive’s Trash checks](../src/DADrive.Core/DADriveService.Trash.cs) · [Upload wrapper](../src/DADrive.Core/Backend/ProtonAccount/ProtonDriveBrowser.cs) · [History restore](../src/DADrive.Core/DADriveService.Restore.cs)
+
+## Running the checks yourself
+
+To run the public tests on a prepared checkout, use `tests/run-all.sh here` on ext4 or btrfs. The private keyring checks have their own runner. Some filesystem and large-library tests are opt-in. The repo includes the source and build instructions for the stand-in, so testing daily sync behavior requires no Proton credentials. [Build and test instructions](../README.md#building-and-testing) · [Test runner](../tests/run-all.sh) · [Proton test harness](../tests/DADrive.Core.Tests/ProtonDriveHarness.cs)
+
+## Index of the 199 scenarios
+
+<details>
+<summary>Show each scenario and its assessment on 6 December 2026</summary>
+
+These are the original review decisions. For example, 191 and 192 were outside scope on 6 December because point-in-time restore was still being developed. The later RC.8 restore checks appear above. A safeguard can also have a narrower scope than the scenario title.
+
+### Choosing the folder and account
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 1 | Pairing a populated computer to an empty download mirror | Outside scope |
+| 2 | Treating upload-only sync as a permanent archive | Outside scope |
+| 3 | Matching existing files by pathname alone | Guarded |
+| 4 | Pairing with the wrong same-named workspace | Guarded |
+| 5 | Looking up a renamed root by its previous name | Guarded |
+| 6 | Reading an empty mountpoint after its disk is unplugged | Guarded |
+| 7 | Accepting a different disk at the same path | Change needed |
+| 8 | Starting sync before an encrypted home is unlocked | Guarded |
+| 9 | Overlapping folder pairs with competing rules | Change needed |
+| 10 | Copying a source into its own descendant | Guarded |
+| 11 | Two sync products managing the same folder | Limitation |
+| 12 | Reinstalling and pairing a second similar-looking root | Guarded |
+| 13 | Queued work surviving a change of sync direction | Outside scope |
+| 14 | Cleanup on disconnect erasing pending local edits | Guarded |
+
+### Seeing all changes
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 15 | Treating a failed directory read as empty | Guarded |
+| 16 | Mistaking a short or first page for the end of a listing | Unresolved |
+| 17 | Entries shifting between pages during listing | Change needed |
+| 18 | A stale listing hiding a recent upload | Unresolved |
+| 19 | Advancing past a failed change event | Change needed |
+| 20 | Resuming too far ahead after a cursor expires | Guarded |
+| 21 | A filesystem event queue overflowing during import | Guarded |
+| 22 | New children appearing before a directory is watched | Guarded |
+| 23 | Missing changes between initial scanning and watching | Guarded |
+| 24 | An editor’s save-by-rename splitting file history | Change needed |
+| 25 | Missing a replacement with unchanged size and time | Change needed |
+| 26 | Ignoring a user’s save while suppressing the client’s own writes | Guarded |
+| 27 | A same-size edit occurring within the clock’s resolution | Limitation |
+| 28 | A sampled comparison missing changes in the middle | Guarded |
+| 29 | Reuse of a previously deleted file identity | Change needed |
+| 30 | An exclusion rule hiding ordinary project files | Limitation |
+| 31 | Skipping hidden or extensionless files | Guarded |
+| 32 | Treating unreadable, locked or large files as already handled | Guarded |
+| 33 | Omitting items exposed through a different Drive listing | Outside scope |
+| 34 | A linked or network root failing to deliver filesystem events | Guarded |
+| 35 | Reusing a failed comparison after remote state changes | Guarded |
+
+### Deletion and retention
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 36 | Replicating an accidental deletion before it can be undone | Limitation |
+| 37 | Counting a whole deleted folder as one file | Guarded |
+| 38 | Slow successive deletions slipping under a bulk limit | Limitation |
+| 39 | Applying an old deletion to a newly recreated name | Guarded |
+| 40 | A long-offline device missing an expired deletion record | Guarded |
+| 41 | A deletion taking effect again after a restore | Guarded |
+| 42 | Removing a shortcut and deleting its target | Limitation |
+| 43 | Mistaking revoked access for deletion | Outside scope |
+| 44 | Treating a new exclusion as a remote removal | Outside scope |
+| 45 | Removing a source before a cross-volume copy is complete | Guarded |
+| 46 | Recursive cleanup taking a child created after approval | Change needed |
+| 47 | Treating partial batch failure as complete success | Guarded |
+| 48 | No usable desktop Trash on the relevant filesystem | Guarded |
+| 49 | Same-named items colliding in Trash | Guarded |
+| 50 | Sensitive copies surviving a user’s deletion | Limitation |
+| 51 | Retention policies expiring remote data | Limitation |
+
+### Conflicts and stale decisions
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 52 | Two offline devices editing the same revision | Guarded |
+| 53 | Choosing a winner using a skewed clock | Guarded |
+| 54 | Different files created at the same path | Guarded |
+| 55 | One device deleting while another edits | Limitation |
+| 56 | A rename competing with an edit | Guarded |
+| 57 | Concurrent moves to different parents | Guarded |
+| 58 | Removing a folder while an offline device adds a child | Change needed |
+| 59 | A file becoming a folder while another device edits the file | Guarded |
+| 60 | A planned download becoming stale | Guarded |
+| 61 | Uploads committing in reverse order | Guarded |
+| 62 | Cloned devices sharing an identity and counters | Guarded |
+| 63 | Treating agreement between peers as evidence of freshness | Guarded |
+| 64 | An automatic text merge changing meaning | Outside scope |
+| 65 | A generated conflict name already being taken | Guarded |
+| 66 | Conflict copies generating more conflicts | Guarded |
+| 67 | An offline peer undoing conflict resolution | Guarded |
+| 68 | Treating another editor’s lock as global | Change needed |
+| 69 | Applying a batch approval beyond its intended scope | Guarded |
+
+### Names and folder structure
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 70 | Two names differing only in letter case | Change needed |
+| 71 | Losing a case-only rename | Guarded |
+| 72 | Different Unicode spellings collapsing on another filesystem | Guarded |
+| 73 | Locale-dependent case matching | Guarded |
+| 74 | A Linux filename containing invalid text bytes | Guarded |
+| 75 | Distinct names becoming identical during sanitization | Guarded |
+| 76 | Ambiguous or repeated filename escaping | Guarded |
+| 77 | Reserved names and stripped trailing characters | Guarded |
+| 78 | A generated or encrypted filename exceeding the byte limit | Change needed |
+| 79 | A restore exceeding path or nesting limits | Guarded |
+| 80 | Temporary names colliding during a rename or swap | Guarded |
+| 81 | Same-named siblings on the provider | Guarded |
+| 82 | Losing directory structure during download | Guarded |
+| 83 | Stripping or duplicating the outer directory during import | Guarded |
+| 84 | Treating a shared text prefix as a shared folder | Guarded |
+| 85 | Rejecting a valid name that begins with two dots | Guarded |
+| 86 | Mistaking a received name for local path syntax | Guarded |
+| 87 | Misidentifying a move from equal size or checksum | Guarded |
+| 88 | Parent and child moves arriving out of order | Guarded |
+| 89 | Placing an item in the wrong folder when its parent is missing | Change needed |
+| 90 | Empty directories disappearing | Guarded |
+| 91 | Cycles or missing parents in a folder hierarchy | Guarded |
+| 92 | A rename generating a new identity and breaking history | Guarded |
+| 93 | Merging into an existing folder unexpectedly | Guarded |
+| 94 | Visually confusing names obscuring a conflict | Guarded |
+
+### Getting the right bytes
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 95 | Uploading an in-place edit halfway through | Change needed |
+| 96 | Capturing an empty file between truncation and rewrite | Guarded |
+| 97 | Accepting a short read or write as complete | Guarded |
+| 98 | A shorter replacement inheriting trailing bytes | Unresolved |
+| 99 | Size or offset handling failing only on large files | Guarded |
+| 100 | Missing, duplicated or reordered transfer blocks | Guarded |
+| 101 | Resuming a download against a different revision | Guarded |
+| 102 | Applying a delta to the wrong base | Outside scope |
+| 103 | Reusing the wrong file through deduplication | Guarded |
+| 104 | Reclaiming a block still in use | Limitation |
+| 105 | Verifying delivery without verifying file contents | Guarded |
+| 106 | Receiving a preview instead of the original | Change needed |
+| 107 | Text conversion altering binary contents | Outside scope |
+| 108 | Accepting an incomplete compressed or encrypted stream | Guarded |
+| 109 | Treating a multipart identifier as a content hash | Outside scope |
+| 110 | Reusing cached bytes from a different account or revision | Guarded |
+| 111 | Acknowledging an upload before it can be read back | Limitation |
+| 112 | Duplicating an operation after its commit reply is lost | Limitation |
+| 113 | Exposing an unfinished download at the final name | Guarded |
+| 114 | An application continuing to write through an old open handle | Limitation |
+
+### Crashes, retries, limits and upgrades
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 115 | Losing a rename despite flushing the file data | Change needed |
+| 116 | Recording success before the work is committed | Guarded |
+| 117 | Filesystem state advancing beyond the journal after a crash | Guarded |
+| 118 | Recovering from damaged, stale or mismatched state databases | Unresolved |
+| 119 | A worker continuing after pause, sign-out or unpairing | Change needed |
+| 120 | Two daemons operating the same folder pair | Change needed |
+| 121 | Cancellation removing someone else’s replacement at a staging name | Guarded |
+| 122 | A user file matching the client’s temporary naming pattern | Guarded |
+| 123 | Copying between filesystems and removing the only complete source | Unresolved |
+| 124 | Exhausting blocks, inodes or quota during a write | Guarded |
+| 125 | Missing an error reported only at flush or close | Change needed |
+| 126 | Exhausting memory during a very large listing | Unresolved |
+| 127 | A rate limit or persistent error starving other transfers | Guarded |
+| 128 | Abandoning a whole retry pass after scattered failures | Guarded |
+| 129 | Leaving too little disk space for other work | Change needed |
+| 130 | An upgrade changing name, exclusion or identity rules | Change needed |
+| 131 | An older client misreading newer state | Change needed |
+| 132 | Queued operations and settings migrating inconsistently | Guarded |
+| 133 | A restored VM resuming an old queue and clock | Limitation |
+
+### Linux file types and metadata
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 134 | Following a symbolic link outside the intended tree | Guarded |
+| 135 | A symbolic link changing between inspection and write | Guarded |
+| 136 | Converting links to ordinary files or machine-specific targets | Guarded |
+| 137 | Losing distinct names for a hard-linked file | Limitation |
+| 138 | Changing hard-link relationships on restore | Guarded |
+| 139 | Expanding sparse holes into allocated data | Limitation |
+| 140 | Losing extended attributes, streams or resource forks | Change needed |
+| 141 | Losing ownership, group or access-control lists | Change needed |
+| 142 | Losing or granting execution rights and security flags | Limitation |
+| 143 | Rounding or changing significant file times | Guarded |
+| 144 | Reading a pipe, socket or device as an ordinary file | Guarded |
+| 145 | Treating a junction or provider shortcut as a directory or file | Guarded |
+| 146 | Applying only part of an update to a read-only tree | Limitation |
+| 147 | Expanding compressed, deduplicated or shared storage | Limitation |
+| 148 | Crossing a mount boundary during a recursive operation | Change needed |
+| 149 | Setting directory restrictions before its children are restored | Guarded |
+
+### Application data and online-only files
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 150 | Separating a live SQLite database from its journal | Limitation |
+| 151 | Capturing a VM disk during guest writes | Limitation |
+| 152 | Mixing generations of a media library or project bundle | Limitation |
+| 153 | Publishing a manifest before all its files arrive | Limitation |
+| 154 | Syncing lock or editor recovery files into another session | Limitation |
+| 155 | Receiving Git references and objects out of order | Limitation |
+| 156 | Losing cloud-document features through export | Guarded |
+| 157 | Uploading an online-only placeholder as an empty file | Outside scope |
+| 158 | Evicting a file before its edit is acknowledged | Outside scope |
+| 159 | Confusing local space reclamation with deletion everywhere | Outside scope |
+| 160 | Claiming a pinned folder is available offline too early | Outside scope |
+| 161 | Backing up placeholder stubs as complete files | Outside scope |
+| 162 | Hydrating an entire online-only tree during a scan | Outside scope |
+| 163 | Changing a revision while its placeholder is hydrated | Outside scope |
+| 164 | Deselection hiding pending edits | Outside scope |
+
+### Sharing, keys and encrypted folders
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 165 | A move inheriting wider sharing permissions | Outside scope |
+| 166 | Access surviving a move back to a private folder | Outside scope |
+| 167 | Copying a reference when independent content was expected | Guarded |
+| 168 | Moving content across accounts or encryption boundaries | Guarded |
+| 169 | Treating a missing encryption header as a plain folder | Limitation |
+| 170 | Attaching authenticated content to the wrong parent | Limitation |
+| 171 | Accepting an authentic but stale revision as current | Limitation |
+| 172 | Key rotation leaving devices or folders out of step | Outside scope |
+| 173 | Losing the only recovery key or metadata | Limitation |
+| 174 | Deleting plaintext before encrypted recovery is verified | Guarded |
+| 175 | Leaving plaintext in local working files or diagnostics | Guarded |
+| 176 | Exposing names, sizes or relationships outside encrypted content | Limitation |
+| 177 | A disconnected device retaining access to its local copy | Outside scope |
+| 178 | Refreshing a session under the wrong identity | Guarded |
+| 179 | Uploading silent damage or ransomware changes as ordinary edits | Limitation |
+
+### Recovery and misleading success
+
+| No. | Scenario | Initial assessment |
+| ---: | --- | --- |
+| 180 | Reporting success while unreadable or excluded items are missing | Limitation |
+| 181 | Showing completion before verification or commit | Guarded |
+| 182 | Hiding one paused folder or expired share behind a global status | Guarded |
+| 183 | Counting files while missing folders or contents in a download | Guarded |
+| 184 | A preview becoming stale before confirmation | Change needed |
+| 185 | Displaying too little path information to identify an item | Change needed |
+| 186 | Confusing stop-sync, free-space and delete actions | Guarded |
+| 187 | Starting version coverage too late or covering only one direction | Guarded |
+| 188 | Expiring the last good revision while a device is offline | Limitation |
+| 189 | Syncing the recovery store back into the live tree | Guarded |
+| 190 | Restoring history over a newer unsynced edit | Guarded |
+| 191 | Mixing different moments in a folder restore | Outside scope |
+| 192 | Applying present-day names or locations to old content | Outside scope |
+| 193 | Merging a restore into existing files and leaving unwanted extras | Guarded |
+| 194 | Immediately propagating damage from a peer after restore | Limitation |
+| 195 | Losing access to the service, reader or key needed for recovery | Guarded |
+| 196 | Running out of space while resuming a nearly complete recovery | Limitation |
+| 197 | Recovering bytes without enough history to reconstruct their paths | Guarded |
+| 198 | Logging intended work as completed or losing the relevant log | Limitation |
+| 199 | Treating a mounted backup as part of the live sync tree | Change needed |
+
+</details>
