@@ -3940,6 +3940,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         };
         engine.SkippedChanged += (_, _) => OnChanged();
         engine.ActivityChanged += (_, item) => RecordActivity(folder.Id, item);
+        engine.FileMatched += (path, size, unchanged) => RecordMatched(folder.Id, path, size, unchanged);
         engine.WatchingProblem += (_, problem) =>
         {
             lock (_lock)
@@ -6187,6 +6188,43 @@ public sealed partial class DADriveService : IAsyncDisposable
                 node = next;
             }
         }
+    }
+
+    /// <summary>
+    /// A file found the same as the Drive's, or unchanged though written over: shown as done, with nothing sent, so that
+    /// the work is seen (the owner, 2026-12-07: 304 photos copied in were taken for the Drive's, and the list showed nothing).
+    /// </summary>
+    private void RecordMatched(int folderId, string relativePath, long size, bool unchanged)
+    {
+        var name = Path.GetFileName(relativePath);
+        var folder = Path.GetDirectoryName(relativePath) ?? string.Empty;
+        var info = new ActivityInfo(folderId, name, folder, unchanged ? TransferDirection.Unchanged : TransferDirection.Matched, ActivityStatus.Done, 1, size, null, DateTime.UtcNow);
+        lock (_lock)
+        {
+            // One line per item: a "waiting to download" line of the same file is replaced by this one.
+            for (var node = _activity.First; node is not null;)
+            {
+                var next = node.Next;
+                if (node.Value.FolderId == folderId && node.Value.Name == name && node.Value.Folder == folder && node.Value.Status is not ActivityStatus.Done and not ActivityStatus.Failed)
+                {
+                    _activity.Remove(node);
+                }
+                else if (node.Value.FolderId == folderId && node.Value.Name == name && node.Value.Folder == folder && node.Value.Direction == info.Direction)
+                {
+                    _activity.Remove(node);
+                }
+
+                node = next;
+            }
+
+            _activity.AddFirst(info);
+            while (_activity.Count > MaxActivity)
+            {
+                _activity.RemoveLast();
+            }
+        }
+
+        OnChanged();
     }
 
     /// <summary>

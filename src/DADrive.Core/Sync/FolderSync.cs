@@ -198,6 +198,9 @@ public sealed class FolderSync : IAsyncDisposable
 
     public event EventHandler<SyncActivityItem<long>>? ActivityChanged;
 
+    /// <summary>A file here taken for the Drive's, or found unchanged though written over (see <see cref="LateAdoption.Matched"/>): path, size, unchanged.</summary>
+    public event Action<string, long, bool>? FileMatched;
+
     /// <summary>The engine reported that the sync folder itself is gone (deleted, moved, or replaced).</summary>
     public event EventHandler? RootGone;
 
@@ -448,6 +451,7 @@ public sealed class FolderSync : IAsyncDisposable
                 unrecorded: _backend.UnrecordedUploads,
                 seenBefore: id => records is not null && records.TryGet(id, out _),
                 recordOf: id => records is not null && records.TryGet(id, out var record) ? record : null);
+            late.Matched = (path, size, unchanged) => FileMatched?.Invoke(path, size, unchanged);
             Interlocked.Exchange(ref _lateAdoption, late)?.Dispose();
 
             // A folder removed on the Drive stays here while what is new in it is still on its way to the engine.

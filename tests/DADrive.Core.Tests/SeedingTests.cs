@@ -651,6 +651,12 @@ public sealed class LateSeedingTests : EncryptedFolderSyncBase
         Assert.DoesNotContain(here.Keys, k => k.Contains("Name clash", StringComparison.Ordinal) && here[k]?.Contains("not the same", StringComparison.Ordinal) != true);
         Assert.DoesNotContain(b.GetState().Activity, x => x.Status == ActivityStatus.Failed);
 
+        // What was taken for the Drive's, or found unchanged, is shown, with nothing sent (the owner, 2026-12-07: the list
+        // showed nothing for 304 photos taken for the Drive's).
+        var matched = b.GetState().Activity.Where(x => x.Direction is TransferDirection.Matched or TransferDirection.Unchanged).ToList();
+        Assert.NotEmpty(matched);
+        Assert.All(matched, x => Assert.Equal(ActivityStatus.Done, x.Status));
+
         // Up to date, nothing is shown still on its way: the downloads dropped for files found the same are not "waiting".
         Assert.DoesNotContain(b.GetState().Activity, x => x.Status is ActivityStatus.Waiting or ActivityStatus.InProgress);
         var versioned = new List<string>();

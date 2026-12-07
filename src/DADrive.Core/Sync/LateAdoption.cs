@@ -266,6 +266,12 @@ internal sealed class LateAdoption : IDisposable
     }
 
     /// <summary>
+    /// Told of each file here taken for the Drive's (false) or found unchanged though written over (true), by its place in
+    /// the folder: so that what was done is shown, though nothing was sent. On the thread that found it; must not wait.
+    /// </summary>
+    public Action<string, long, bool>? Matched { get; set; }
+
+    /// <summary>
     /// How long a new file is kept back at most, written on still or not: then passed on as it is. <see cref="HoldAtMost"/>;
     /// a test of the limit sets it shorter for the one it makes.
     /// </summary>
@@ -603,6 +609,7 @@ internal sealed class LateAdoption : IDisposable
 
             _witness?.Saw(id, size, reading.Stat.LastWriteTimeUtc, hashes);
             _logger.LogDebug("A synced file here was written again with what it held: not an edit, nothing sent: \"{Path}\"", relativePath);
+            Matched?.Invoke(relativePath, size, true);
 
             return (Finding.Unchanged, 0);
         }
@@ -666,6 +673,7 @@ internal sealed class LateAdoption : IDisposable
 
                 _witness?.Saw(id, size, reading.Stat.LastWriteTimeUtc, reading.Hashes!);
                 _logger.LogDebug("A file here is the same as the Drive's file of its name in its place: taken for it, not copied either way: \"{Path}\"", relativePath);
+                Matched?.Invoke(relativePath, size, false);
 
                 return (Finding.Same, version);
             }

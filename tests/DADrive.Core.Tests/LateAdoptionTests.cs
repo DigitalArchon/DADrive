@@ -396,6 +396,8 @@ public sealed class LateAdoptionTests : IDisposable
         var witness = new Witness();
         var (late, _, told, _) = SetupWith(watcher, records.ContainsKey, null, null, null, witness);
         using var _late = late;
+        var reported = new System.Collections.Concurrent.ConcurrentBag<(string Path, bool Unchanged)>();
+        late.Matched = (path, _, unchanged) => reported.Add((path, unchanged));
 
         // As cp writes over a file: emptied first (and told of so), then written, then given its time.
         foreach (var (name, content) in new[] { ("same.bin", same), ("edited.bin", RandomNumberGenerator.GetBytes(50_000)) })
@@ -422,6 +424,9 @@ public sealed class LateAdoptionTests : IDisposable
             Assert.False(editedTold.ContentUnchanged);
             Assert.Equal(50_000, editedTold.Size);
         }
+
+        // Shown as done, with nothing sent; the edited one is not.
+        Assert.Equal([("same.bin", true)], reported.ToArray());
 
         // Recorded as it is now: known from here on.
         Assert.True(witness.Knows(Stat("same.bin").Id, same.Length, File.GetLastWriteTimeUtc(_folder.Combine("same.bin"))));

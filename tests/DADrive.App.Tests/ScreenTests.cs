@@ -424,6 +424,12 @@ public sealed class ScreenTests
         Assert.Equal("Drive: Work/2019", Line(TransferDirection.RemoveFromDrive, newVersion: false).Route);
         Assert.Equal("~/Documents/Work/2019", Line(TransferDirection.RemoveHere, newVersion: false).Route);
 
+        // Taken for the Drive's, or unchanged though written over: said so, with nothing sent, between both places.
+        var matched = Line(TransferDirection.Matched, newVersion: false);
+        Assert.Equal("Already on the Drive and the same: nothing sent", matched.What);
+        Assert.Equal("~/Documents/Work/2019 ⇄ Drive: Work/2019", matched.Route);
+        Assert.Equal("Written over with the same content: nothing sent", Line(TransferDirection.Unchanged, newVersion: false).What);
+
         // A folder outside the home folder is shown as it is.
         Assert.Equal("/mnt/data/Work", Desktop.Home("/mnt/data/Work", home));
     }

@@ -51,6 +51,12 @@ public enum TransferDirection
 
     /// <summary>Moved or renamed here, as it was on the Drive.</summary>
     MoveHere,
+
+    /// <summary>A file here found to be the same as the Drive's of its name in its place: taken for it, nothing sent either way.</summary>
+    Matched,
+
+    /// <summary>A synced file written over with what it held already (a copy of the same file): no edit, nothing sent.</summary>
+    Unchanged,
 }
 
 public enum ActivityStatus

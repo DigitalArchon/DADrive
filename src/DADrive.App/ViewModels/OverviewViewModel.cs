@@ -27,6 +27,7 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
         TransferDirection.Download => "DownloadIcon",
         TransferDirection.RemoveFromDrive or TransferDirection.RemoveHere => "TrashIcon",
         TransferDirection.MoveOnDrive or TransferDirection.MoveHere => "FolderIcon",
+        TransferDirection.Matched or TransferDirection.Unchanged => "CheckIcon",
         _ => "SyncIcon",
     };
 
@@ -58,6 +59,7 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
             TransferDirection.Download => $"{drive} → {here}",
             TransferDirection.RemoveFromDrive or TransferDirection.MoveOnDrive => drive,
             TransferDirection.RemoveHere or TransferDirection.MoveHere => here,
+            TransferDirection.Matched or TransferDirection.Unchanged => $"{here} ⇄ {drive}",
             _ => here,
         };
     }
@@ -65,6 +67,8 @@ public sealed partial class ActivityItemViewModel(ActivityInfo info, FolderInfo?
     private static string WhatOf(ActivityInfo info) => (info.Direction, info.Status) switch
     {
         (_, ActivityStatus.Failed) => "Failed: " + (info.Error ?? "unknown error"),
+        (TransferDirection.Matched, _) => "Already on the Drive and the same: nothing sent",
+        (TransferDirection.Unchanged, _) => "Written over with the same content: nothing sent",
         (TransferDirection.Upload, ActivityStatus.Done) when info.IsFolder => "Folder created on the Drive",
         (TransferDirection.Download, ActivityStatus.Done) when info.IsFolder => "Folder created here",
         (_, ActivityStatus.Skipped) => "Skipped",
