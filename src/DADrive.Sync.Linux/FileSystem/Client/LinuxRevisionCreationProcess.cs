@@ -191,7 +191,7 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         var stat = Errors.Mapped(() => LinuxFs.Describe(_file), FileInfo.Id);
         _contentWitness?.Saw(stat.Id, stat.Size, stat.LastWriteTimeUtc, hashes);
 
-        Promote();
+        Promote(hashes, stat);
         _succeeded = true;
 
         SyncParentDirectory();
@@ -246,7 +246,9 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
     private readonly bool _replacesPlaceholder;
 
     /// <summary>Gives the finished temporary file its real name.</summary>
-    private void Promote()
+    /// <param name="written">What the download holds, as written: on a failure after it had the file's name, it is removed only if it still holds just that.</param>
+    /// <param name="download">The download, as it was when it was written.</param>
+    private void Promote(ContentHashes written, NodeStat download)
     {
         if (_initialInfo is null)
         {
@@ -310,16 +312,99 @@ internal sealed class LinuxRevisionCreationProcess : IDestinationRevision<long>
         }
         catch
         {
-            // Put the local file back under its name. The download is still under the temporary name and is removed on
-            // disposal. Should this fail too, both are still there, each under one of the two names.
-            if (Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE) != 0)
-            {
-                _logger.LogError("A replaced file could not be put back under its name: error {ErrorCode}", Marshal.GetLastPInvokeError());
-                _succeeded = true;
-            }
+            RollBack(written, download);
 
             throw;
         }
+    }
+
+    /// <summary>
+    /// After the download had the file's name and the version it replaced could not be kept: the local file goes back
+    /// under its name, and nothing anyone saved meanwhile is lost (public beta review of 7 December, second check). While
+    /// the download had the name, a program may have saved into it (in place), or put a file of its own there (saving by
+    /// renaming over it). The download is removed only if it still holds exactly what was downloaded, which the Drive has;
+    /// anything else is kept beside the file, under a name that says so, and syncs like any file.
+    /// </summary>
+    private void RollBack(ContentHashes written, NodeStat download)
+    {
+        if (!(LinuxFs.TryDescribeAt(_parent.Value, _finalName, out var there) && there.Id == download.Id))
+        {
+            // Not the download under the name any more: what is there now is someone's save, and stays. The version that
+            // was replaced is under the temporary name: kept beside it, rather than put back over that save.
+            KeepVisible("A replaced file could not be put back under its name, as something else has it now");
+
+            return;
+        }
+
+        if (Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, _finalName, Libc.RENAME_EXCHANGE) != 0)
+        {
+            // Both are still there, each under one of the two names.
+            _logger.LogError("A replaced file could not be put back under its name: error {ErrorCode}", Marshal.GetLastPInvokeError());
+            _succeeded = true;
+
+            return;
+        }
+
+        // The download, under the temporary name again: removed on disposal only if nothing was saved into it.
+        if (!HoldsOnly(written, download))
+        {
+            KeepVisible("A downloaded file that was written to while it had the file's name could not be kept under it");
+        }
+    }
+
+    /// <summary>Whether the download still holds exactly what was written to it (read through its own handle).</summary>
+    private bool HoldsOnly(ContentHashes written, NodeStat download)
+    {
+        try
+        {
+            var now = LinuxFs.Describe(_file);
+            if (now.Size != download.Size)
+            {
+                return false;
+            }
+
+            var read = LinuxFileRevision.ComputeHashes(_file, FileInfo.Id, CancellationToken.None);
+
+            return read.Sha256.AsSpan().SequenceEqual(written.Sha256) && LinuxFs.Describe(_file).Size == download.Size;
+        }
+        catch (Exception ex) when (ex is LinuxIoException or IOException or FileSystemClientException<long>)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Gives what is under the temporary name a visible name beside the file ("report (kept by DA Drive).odt"), so that it
+    /// is neither removed on disposal nor hidden: it then syncs as a new file. Left under the temporary name if no name
+    /// can be given (then not removed either).
+    /// </summary>
+    private void KeepVisible(string why)
+    {
+        _succeeded = true;
+        var extension = Path.GetExtension(_finalName);
+        if (extension.Length == 0 || extension.Length == _finalName.Length || extension.Length > 16)
+        {
+            extension = string.Empty;
+        }
+
+        var stem = _finalName[..^extension.Length];
+        for (var n = 1; n <= 100; n++)
+        {
+            var name = NameValidator.ShortenToFit(n == 1 ? $"{stem} (kept by DA Drive){extension}" : $"{stem} (kept by DA Drive {n}){extension}");
+            if (Libc.RenameAt2(_parent.Value, _tempName, _parent.Value, name, Libc.RENAME_NOREPLACE) == 0)
+            {
+                _logger.LogWarning("{Why}: kept beside it, under another name", why);
+
+                return;
+            }
+
+            if (Marshal.GetLastPInvokeError() != Libc.EEXIST)
+            {
+                break;
+            }
+        }
+
+        _logger.LogError("{Why}, nor given a name of its own: it is left under its temporary name", why);
     }
 
     private NodeStat DescribeOriginal(string name)

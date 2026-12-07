@@ -730,6 +730,8 @@ DA Drive's first rule is not to lose your files.
   the old versions of a file replaced there. One of Proton's patches is changed so that a
   failed move to the Trash never falls back to deleting the file for good; if the Trash cannot
   be used, the file stays as it is and the download waits, and the folder's card says so.
+  If something was saved into that file in the moment the new version had its name, what was
+  saved is kept beside it, as "notes (kept by DA Drive).txt", and syncs like any file.
   What sync puts in the Trash stays there until you empty it: a large file changed often on
   another device adds its old version each time. In a btrfs subvolume you made
   inside another (not mounted on its own), file managers show no Trash, so what is removed

@@ -630,6 +630,70 @@ public sealed class LinuxFileSystemClientTests : IDisposable
         Assert.Equal(["notes.txt"], Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// Public beta review of 7 December, second check: the download had the file's name, a program saved into it, and
+    /// then the old version could not go to the Trash (a full disk). Putting the old version back removed the download
+    /// with what was saved into it. Now what was saved is kept beside the file, whichever way it was saved.
+    /// </summary>
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("in place")]
+    [InlineData("by rename")]
+    public async Task A_save_made_while_a_new_version_had_the_files_name_survives_the_old_one_not_going_to_the_Trash(string save)
+    {
+        File.WriteAllText(In("notes.txt"), "old");
+        var before = await _client.GetInfoAsync(FileAt(In("notes.txt")), Ct);
+        var trash = new DesktopTrash(_trash)
+        {
+            BeforeMove = () =>
+            {
+                Assert.Equal("remote", File.ReadAllText(In("notes.txt")));
+                if (save == "in place")
+                {
+                    File.WriteAllText(In("notes.txt"), "typed into the Drive's version");
+                }
+                else if (save == "by rename")
+                {
+                    File.WriteAllText(In("notes.txt.swp"), "saved by the editor");
+                    File.Move(In("notes.txt.swp"), In("notes.txt"), overwrite: true);
+                }
+
+                throw new LinuxIoException(Libc.ENOSPC, "trash");
+            },
+        };
+        var client = new LinuxFileSystemClient(new NoExtras(), new NoExtras(), new NoExtras(), trash, NullLoggerFactory.Instance, syncRootId: TestFolder.IdOf(_root), syncRootPath: _root);
+
+        await using (var revision = await client.CreateRevisionAsync(Known(before, In("notes.txt")), 6, SomeTime, ".~n.tmp", null!, null!, null, Ct))
+        {
+            await revision.WriteContentAsync(new MemoryStream("remote"u8.ToArray()), FileContentChecksum.Empty, Ct);
+            await Assert.ThrowsAsync<FileSystemClientException<long>>(() => revision.FinishAsync(FileContentChecksum.Empty, Ct));
+        }
+
+        var there = Directory.EnumerateFileSystemEntries(_root).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+        switch (save)
+        {
+            case "nothing":
+                // The download held only what the Drive has: it goes, and the file is as it was.
+                Assert.Equal(["notes.txt"], there);
+                Assert.Equal("old", File.ReadAllText(In("notes.txt")));
+                Assert.Equal(before.Id, TestFolder.IdOf(In("notes.txt")));
+                break;
+
+            case "in place":
+                Assert.Equal(["notes (kept by DA Drive).txt", "notes.txt"], there);
+                Assert.Equal("old", File.ReadAllText(In("notes.txt")));
+                Assert.Equal("typed into the Drive's version", File.ReadAllText(In("notes (kept by DA Drive).txt")));
+                break;
+
+            case "by rename":
+                // The save keeps the name; the old version is kept beside it.
+                Assert.Equal(["notes (kept by DA Drive).txt", "notes.txt"], there);
+                Assert.Equal("saved by the editor", File.ReadAllText(In("notes.txt")));
+                Assert.Equal("old", File.ReadAllText(In("notes (kept by DA Drive).txt")));
+                break;
+        }
+    }
+
     [Fact]
     public async Task A_new_version_does_not_replace_a_file_that_was_edited_while_it_downloaded()
     {
