@@ -1503,8 +1503,11 @@ account, from one computer:
   Changes made on the computer and on the Drive page went both ways. The service was killed
   in the middle of an upload, and the folder's key deleted from the computer, and both
   recovered. Change records ran with it.
-- **What it did not.** Nobody looked at the folder in Proton's own apps; no second computer
-  synced it at the same time; nothing was put into it or taken from it on the web (items not
+- **Later, two computers (7 December 2026).** One computer uploaded an encrypted folder; a
+  second computer, set up with the same DA Drive code, added the folder and received every
+  file whole.
+- **What it did not.** Nobody looked at the folder in Proton's own apps; no two computers
+  changed it at the same time; nothing was put into it or taken from it on the web (items not
   made by DA Drive, the header removed, the folder moved); and `dadrive decrypt` was not run
   on a download from the web. Those have run only against the stand-in.
 
