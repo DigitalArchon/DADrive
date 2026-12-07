@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Runtime;
-using System.Runtime.InteropServices;
 using DADrive.Ipc;
 
 namespace DADrive.Core;
 
 /// <summary>Where the service's memory is: the process's private memory, and the .NET heap's parts.</summary>
-public static partial class MemoryUse
+public static class MemoryUse
 {
     /// <summary>
     /// The service's memory now; with <paramref name="compact"/>, after compacting the whole .NET heap, large objects too;
@@ -38,7 +37,7 @@ public static partial class MemoryUse
     {
         try
         {
-            _ = MallocTrim(0);
+            _ = DADrive.Sync.Linux.Interop.Libc.MallocTrim(0);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -86,7 +85,4 @@ public static partial class MemoryUse
 
         return 0;
     }
-
-    [LibraryImport("libc", EntryPoint = "malloc_trim")]
-    private static partial int MallocTrim(nuint pad);
 }
