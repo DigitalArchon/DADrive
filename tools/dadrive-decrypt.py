@@ -23,6 +23,8 @@ DA Drive's own tests run it against what DA Drive encrypts: a user's files must 
 
 import argparse
 import base64
+import ctypes
+import errno
 import getpass
 import os
 import stat
@@ -164,6 +166,40 @@ def undense(text):
         raise NotOpened("not an encrypted name")
     bits = bits[:-1]
     return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_renameat2 = getattr(_libc, "renameat2", None)
+if _renameat2 is not None:
+    _renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    _renameat2.restype = ctypes.c_int
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+TAKEN = "something else made a file of that name in the output folder meanwhile: it was left as it is"
+
+
+def move_into_place(partial, target):
+    """Gives a finished file its name, never in place of anything that has it: a file another program made there
+    meanwhile stays as it is, and this one is not written (as the C# command does)."""
+    if _renameat2 is not None:
+        if _renameat2(AT_FDCWD, os.fsencode(partial), AT_FDCWD, os.fsencode(target), RENAME_NOREPLACE) == 0:
+            return
+        error = ctypes.get_errno()
+        if error == errno.EEXIST:
+            raise NotOpened(TAKEN)
+        if error not in (errno.EINVAL, errno.ENOSYS):
+            raise OSError(error, os.strerror(error), target)
+    # A disk or system that cannot rename without replacing: a second name, which is never given in place of another.
+    try:
+        os.link(partial, target)
+    except FileExistsError:
+        raise NotOpened(TAKEN) from None
+    except OSError as problem:
+        if problem.errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EMLINK):
+            raise NotOpened("the disk it goes to cannot put a file in place without the risk of replacing one of the "
+                            "same name: open the download onto a Linux file system (ext4, btrfs)") from None
+        raise
+    os.remove(partial)
 
 
 def read_fully(stream):
@@ -416,7 +452,7 @@ def main():
                     folder.content(read_fully(stream), out.write)
                     out.flush()
                     os.fsync(out.fileno())
-                os.rename(partial, target)
+                move_into_place(partial, target)
                 made = False
                 opened += 1
                 taken += item.size

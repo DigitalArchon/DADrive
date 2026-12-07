@@ -680,6 +680,45 @@ public sealed class FolderRecoveryTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Second check of the public beta review, 7 December: the script put each opened file in place with a rename that
+    /// replaces, so a file another program saved under that name in the output folder meanwhile was lost. It now never
+    /// replaces: such a file stays, and the item is said as not opened.
+    /// </summary>
+    [Fact]
+    public async Task The_script_never_puts_an_opened_file_in_place_of_one_made_there_meanwhile()
+    {
+        Assert.SkipUnless(ReferenceScriptTests.HasPython, "Needs python3 with the cryptography package");
+        var script = _folder.Combine("dadrive-decrypt.py");
+        await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
+        var partial = _folder.Combine(".dadrive-partial-1");
+        var target = _folder.Combine("report.pdf");
+        await File.WriteAllTextAsync(partial, "opened", Ct);
+        await File.WriteAllTextAsync(target, "saved by another program", Ct);
+
+        // The script's own step, called as the script calls it.
+        const string Call = """
+            import importlib.util, sys
+            spec = importlib.util.spec_from_file_location("decrypt", sys.argv[1])
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            try:
+                module.move_into_place(sys.argv[2], sys.argv[3])
+            except module.NotOpened as problem:
+                sys.exit("refused: " + str(problem))
+            """;
+        Assert.Equal(1, ReferenceScriptTests.Run("python3", ["-I", "-c", Call, script, partial, target], "", out _, out var problems));
+
+        Assert.Contains("refused: something else made a file of that name", problems, StringComparison.Ordinal);
+        Assert.Equal("saved by another program", await File.ReadAllTextAsync(target, Ct));
+
+        // With the name free, it is put in place.
+        File.Delete(target);
+        Assert.Equal(0, ReferenceScriptTests.Run("python3", ["-I", "-c", Call, script, partial, target], "", out _, out _));
+        Assert.Equal("opened", await File.ReadAllTextAsync(target, Ct));
+        Assert.False(File.Exists(partial));
+    }
+
     private static bool Run(string program, params string[] arguments)
     {
         try
