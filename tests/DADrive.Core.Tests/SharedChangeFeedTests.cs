@@ -246,6 +246,19 @@ public sealed class SharedChangeFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task The_last_shared_page_expires_even_if_every_folder_stops_polling()
+    {
+        var proton = new HeldFeed();
+        var feed = new SharedVolumeEventClient(proton, TimeSpan.FromMilliseconds(250));
+        var request = feed.GetEventsAsync("volume", At("before"), TestContext.Current.CancellationToken);
+        proton.Answer("before", "after");
+        var page = await request;
+        await page.DecodeAsync(_ => Task.FromResult<IReadOnlyCollection<EventLogEntry<string>>?>([]), TestContext.Current.CancellationToken);
+        await WaitUntilAsync(() => feed.SharedPageCount == 0);
+        Assert.Single(proton.Asked);
+    }
+
+    [Fact]
     public async Task One_verified_page_is_delivered_to_concurrent_readers_and_a_failed_decode_is_retried()
     {
         var proton = new HeldFeed();

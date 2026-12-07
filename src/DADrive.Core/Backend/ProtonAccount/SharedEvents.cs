@@ -224,6 +224,44 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
     private readonly TimeSpan _shareWindow = shareWindow ?? DefaultShareWindow;
 
     private readonly Dictionary<(string VolumeId, string? AnchorId), (Task<DriveEvents> Answer, long AskedAt)> _answers = [];
+    private Timer? _expiry;
+
+    internal int SharedPageCount
+    {
+        get { lock (_lock) return _answers.Count; }
+    }
+
+    // Drop the raw page and its decoded entries even if all folders pause and nobody asks for another page.
+    // One one-shot timer covers the whole account, and ends when the last shared answer expires.
+    private void ExpireAnswers()
+    {
+        lock (_lock)
+        {
+            var now = Stopwatch.GetTimestamp();
+            RemoveExpired(now);
+            if (_answers.Count == 0)
+            {
+                _expiry?.Dispose();
+                _expiry = null;
+                return;
+            }
+
+            var oldest = _answers.Values.Min(a => a.AskedAt);
+            _expiry!.Change(DelayUntilExpiry(oldest, now), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private TimeSpan DelayUntilExpiry(long since, long now) =>
+        TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling((_shareWindow - Stopwatch.GetElapsedTime(since, now)).TotalMilliseconds)));
+
+    private void RemoveExpired(long now)
+    {
+        foreach (var old in _answers.Where(a => Stopwatch.GetElapsedTime(a.Value.AskedAt, now) >= _shareWindow).Select(a => a.Key).ToList())
+        {
+            _answers.Remove(old);
+        }
+    }
+
     /// <summary>The items to read again, by volume: since when, and how many answers they went into.</summary>
     private readonly Dictionary<string, List<(EventListItem Item, long Since, int Given)>> _rechecks = [];
 
@@ -343,10 +381,7 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
         lock (_lock)
         {
             var now = Stopwatch.GetTimestamp();
-            foreach (var old in _answers.Where(a => Stopwatch.GetElapsedTime(a.Value.AskedAt, now) > _shareWindow).Select(a => a.Key).ToList())
-            {
-                _answers.Remove(old);
-            }
+            RemoveExpired(now);
 
             // A failed request is not handed on: whoever asks next asks Proton again.
             if (!_answers.TryGetValue(key, out var shared) || shared.Answer.IsFaulted || shared.Answer.IsCanceled)
@@ -360,6 +395,7 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
                 _ = request.ContinueWith(_ => limit.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
                 shared = (WithRechecksAsync(volumeId, request), now);
                 _answers[key] = shared;
+                _expiry ??= new Timer(_ => ExpireAnswers(), null, DelayUntilExpiry(now, now), Timeout.InfiniteTimeSpan);
             }
 
             answer = shared.Answer;
