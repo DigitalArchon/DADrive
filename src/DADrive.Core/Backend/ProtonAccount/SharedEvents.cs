@@ -16,9 +16,9 @@ namespace DADrive.Core.Backend.ProtonAccount;
 // event client per volume for all the folders it syncs there.
 //
 // Here each sync folder has an engine of its own, and each engine keeps Proton's own event client, with its own
-// place in the feed (saved only once the engine has taken the changes in). What is shared is the asking: the
+// place in the feed (saved only once the engine has taken the changes in). The engines share a volume page and its verified entries: the
 // clients of a volume are asked to look at the same moment, and SharedVolumeEventClient answers all that ask from
-// the same place in the feed with one request. A folder that is behind (it was paused, or has just been added)
+// the same place in the feed with one request and one decode. A folder that is behind (it was paused, or has just been added)
 // catches up with requests of its own until it is where the others are, and shares from then on.
 
 /// <summary>Makes the engines' event clients for a volume look at the feed together.</summary>
@@ -308,7 +308,31 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             }
         }
 
-        return pending.Count > 0 ? new DriveEvents(events.ResumeToken, [.. events.Events, .. pending]) : events;
+        return new SharedPage(events.ResumeToken, pending.Count == 0 ? events.Events : [.. events.Events, .. pending]);
+    }
+
+    // Only the engines receiving this exact answer in this signed-in account share a decode. A later
+    // poll (including a recheck after a key or permission change) verifies again. A failure or a caller
+    // cancelling partway leaves the page available for another engine to try.
+    private sealed class SharedPage(DriveEventResumeToken resumeToken, IReadOnlyList<EventListItem> events)
+        : DriveEvents(resumeToken, events)
+    {
+        private readonly SemaphoreSlim _decoding = new(1, 1);
+        private IReadOnlyCollection<EventLogEntry<string>>? _entries;
+
+        public override async Task<IReadOnlyCollection<EventLogEntry<string>>?> DecodeAsync(
+            Func<CancellationToken, Task<IReadOnlyCollection<EventLogEntry<string>>?>> decode, CancellationToken cancellationToken)
+        {
+            await _decoding.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return _entries ??= await decode(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _decoding.Release();
+            }
+        }
     }
 
     public Task<DriveEvents> GetEventsAsync(string volumeId, DriveEventResumeToken resumeToken, CancellationToken cancellationToken)

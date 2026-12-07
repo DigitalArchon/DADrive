@@ -1,0 +1,82 @@
+Keep delivery and acknowledgement per event client, and allow a shared volume page to coordinate decoding.
+
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Events/DriveEvents.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Events/DriveEvents.cs
+@@ -1,8 +1,10 @@
+ using Proton.Drive.Sdk.Sync.Client.Contracts;
++
++using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+ 
+ namespace Proton.Drive.Sdk.Sync.Client.Events;
+ 
+-internal sealed class DriveEvents
++internal class DriveEvents
+ {
+     internal DriveEvents(DriveEventResumeToken resumeToken, IReadOnlyList<EventListItem>? events = null)
+     {
+@@ -10,6 +12,12 @@
+         ResumeToken = resumeToken;
+     }
+ 
++    // A volume page shared by several engines can override this to verify and decode its entries once.
++    // The returned entries are immutable. Delivery and the acknowledgement callback belong to each engine.
++    public virtual Task<IReadOnlyCollection<EventLogEntry<string>>?> DecodeAsync(
++        Func<CancellationToken, Task<IReadOnlyCollection<EventLogEntry<string>>?>> decode, CancellationToken cancellationToken)
++        => decode(cancellationToken);
++
+     public DriveEventResumeToken ResumeToken { get; }
+     public IReadOnlyList<EventListItem> Events { get; }
+ }
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteEventLogClient.cs
+@@ -205,6 +205,21 @@
+             return result.ResumeToken.HasMoreData;
+         }
+ 
++        var entries = await result.DecodeAsync(token => DecodeEntriesAsync(result, token), cancellationToken).ConfigureAwait(false);
++        cancellationToken.ThrowIfCancellationRequested();
++        if (entries is null)
++        {
++            return false;
++        }
++
++        // Even an empty page tells this engine that its poll succeeded. Only its own consumer saves its anchor.
++        OnLogEntriesReceived(entries, result.ResumeToken);
++        _resumeToken = result.ResumeToken;
++        return result.ResumeToken.HasMoreData;
++    }
++
++    private async Task<IReadOnlyCollection<EventLogEntry<string>>?> DecodeEntriesAsync(DriveEvents result, CancellationToken cancellationToken)
++    {
+         int numberOfEvents = 0;
+         var entries = new List<EventLogEntry<string>>(result.Events.Count);
+ 
+@@ -274,7 +289,7 @@
+                     ex.ResponseCode,
+                     ex.CombinedMessage());
+ 
+-                return false;
++                return null;
+             }
+             catch (Exception ex) when (ex is CryptographicException or KeyPassphraseUnavailableException)
+             {
+@@ -292,10 +307,6 @@
+             }
+         }
+ 
+-        // Reporting even when there are no events and API resume token (anchor ID) has not changed to indicate successful events retrieval
+-        OnLogEntriesReceived(entries.AsReadOnly(), result.ResumeToken);
+-        _resumeToken = result.ResumeToken;
+-
+         if (numberOfEvents > 0 || result.ResumeToken.HasMoreData)
+         {
+             _logger.LogInformation(
+@@ -305,7 +316,7 @@
+                 _volumeOrShareId);
+         }
+ 
+-        return result.ResumeToken.HasMoreData;
++        return entries.AsReadOnly();
+     }
+ 
+     private void OnLogEntriesReceived(EventLogEntry<string> entry, DriveEventResumeToken resumeToken)

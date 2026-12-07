@@ -76,6 +76,51 @@ public sealed class SharedChangeFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task Three_engines_receive_one_decoded_signed_change_and_choose_when_to_save_their_own_anchor()
+    {
+        _proton.HasVolume = false;
+        var recording = new RecordingLogger();
+        using var logger = recording.Factory();
+        await using var backend = await SignInAsync(logger);
+        var before = $"event-{_proton.FeedHead}";
+        var item = await backend.Browser.CreateFolderAsync(backend.RootFolderId, "Pictures", TestContext.Current.CancellationToken);
+        var after = $"event-{_proton.FeedHead}";
+        var clients = Enumerable.Range(0, 3).Select(_ =>
+        {
+            var anchor = new Place();
+            anchor.Set(before);
+            var client = backend.EventLogClients.CreateClientForVolume("volume-1", anchor, TimeSpan.FromMinutes(1));
+            var ready = new TaskCompletionSource<EventLogEntriesReceivedEventArgs<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.LogEntriesReceived += (_, page) => ready.TrySetResult(page);
+            return (anchor, client, ready);
+        }).ToArray();
+
+        try
+        {
+            foreach (var (_, client, _) in clients) client.Enable();
+            var pages = await Task.WhenAll(clients.Select(c => c.ready.Task)).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            Assert.All(pages, page => Assert.Contains(page.Entries, entry => entry.Id == item && entry.Name == "Pictures"));
+            Assert.Single(recording.Lines, line => line.Contains(" remote event(s) received", StringComparison.Ordinal));
+            Assert.Same(pages[0].Entries, pages[1].Entries);
+            Assert.Same(pages[0].Entries, pages[2].Entries);
+            pages[0].ConsiderEventsProcessed();
+            Assert.Equal(after, clients[0].anchor.Get());
+            Assert.Equal(before, clients[1].anchor.Get());
+            Assert.Equal(before, clients[2].anchor.Get());
+            pages[2].ConsiderEventsProcessed();
+            Assert.Equal(after, clients[2].anchor.Get());
+        }
+        finally
+        {
+            foreach (var (_, client, _) in clients)
+            {
+                client.Disable();
+                ((IDisposable)client).Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_folder_that_is_behind_catches_up_on_its_own_then_shares()
     {
         await using var backend = await SignInAsync();
@@ -200,6 +245,40 @@ public sealed class SharedChangeFeedTests : IDisposable
         Assert.DoesNotContain((await after).Events, e => e.Link?.Id == "b");
     }
 
+    [Fact]
+    public async Task One_verified_page_is_delivered_to_concurrent_readers_and_a_failed_decode_is_retried()
+    {
+        var proton = new HeldFeed();
+        var feed = new SharedVolumeEventClient(proton);
+        var reading = feed.GetEventsAsync("volume", At("before"), CancellationToken.None);
+        proton.Answer("before", "after");
+        var page = await reading;
+        var same = await feed.GetEventsAsync("volume", At("before"), CancellationToken.None);
+        Assert.Same(page, same);
+        Assert.Null(await page.DecodeAsync(_ => Task.FromResult<IReadOnlyCollection<EventLogEntry<string>>?>(null), CancellationToken.None));
+
+        int decodes = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<IReadOnlyCollection<EventLogEntry<string>>?> Decode(CancellationToken token)
+        {
+            Interlocked.Increment(ref decodes);
+            await release.Task.WaitAsync(token);
+            return [new EventLogEntry<string>(EventLogChangeType.Created) { Id = "item" }];
+        }
+
+        var first = page.DecodeAsync(Decode, TestContext.Current.CancellationToken);
+        using var cancel = new CancellationTokenSource();
+        var leaving = same.DecodeAsync(Decode, cancel.Token);
+        var last = same.DecodeAsync(Decode, TestContext.Current.CancellationToken);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leaving);
+        release.SetResult();
+
+        Assert.Equal("item", Assert.Single((await first)!).Id);
+        Assert.Same(await first, await last);
+        Assert.Equal(1, decodes);
+    }
+
     private static DriveEventResumeToken At(string anchor) => new() { AnchorId = anchor };
 
     private static async Task WaitUntilAsync(Func<bool> condition)
@@ -212,15 +291,15 @@ public sealed class SharedChangeFeedTests : IDisposable
         }
     }
 
-    private async Task<IDriveBackend> SignInAsync()
+    private async Task<IDriveBackend> SignInAsync(Microsoft.Extensions.Logging.ILoggerFactory? logger = null)
     {
         var vault = await SecretVault.OpenAsync(new MemoryKeyring(), Path.Combine(_folder.Path, "vault"), NullLogger.Instance, TestContext.Current.CancellationToken);
-        var provider = new ProtonBackendProvider(NullLoggerFactory.Instance, new ProtonApiSettings
+        var provider = new ProtonBackendProvider(logger ?? NullLoggerFactory.Instance, new ProtonApiSettings
         {
             SignInPollInterval = TimeSpan.FromMilliseconds(20), TestNetwork = () => new Forwarder(_proton),
 
             // In proportion: shorter than the time between looks, as 10 seconds is to Proton's 90.
-            EventsShareWindow = TimeSpan.FromMilliseconds(150),
+            EventsShareWindow = logger is null ? TimeSpan.FromMilliseconds(150) : TimeSpan.FromSeconds(10),
 
             // Proton's client waits at least this long between two looks of its own (20 seconds with Proton).
             TestConfiguration = new Dictionary<string, string?> { ["DriveApi:EventsThrottleInterval"] = "00:00:00.1" },
