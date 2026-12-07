@@ -8,6 +8,14 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.6] - 2026-12-07
+
+### Changed
+
+- Recent Activity shows the files DA Drive found already on the Drive and the same ("Already on the Drive and the same:
+  nothing sent"), and synced files written over with what they held ("Written over with the same content: nothing
+  sent"). Before, such files left no trace, so a copy of hundreds of files that were matched looked like nothing happened.
+
 ## [1.0.0-rc.5] - 2026-12-07
 
 ### Added
