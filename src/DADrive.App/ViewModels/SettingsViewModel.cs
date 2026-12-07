@@ -18,6 +18,17 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     public override string Title => "Settings";
 
+    /// <summary>
+    /// The Test Drive (<c>DADRIVE_BACKEND=test</c>, the stand-in Drive for trying the app out) changes nothing of the
+    /// desktop: not the login entry, the file managers' extensions or the file types, which are one set for the user and
+    /// would then lead to the Test Drive's service in place of the real one (public beta review of 7 December, second
+    /// check). From the environment (<see cref="IsTestDrive"/>); a test sets it.
+    /// </summary>
+    internal bool LeavesDesktopAlone { get; set; } = IsTestDrive;
+
+    /// <summary>Whether this app was started for the Test Drive.</summary>
+    internal static bool IsTestDrive => Environment.GetEnvironmentVariable("DADRIVE_BACKEND") == "test";
+
     /// <summary>Where the autostart entry goes; another place in tests.</summary>
     internal static string AutostartEntry { get; set; } = Autostart.EntryPath(Environment.GetEnvironmentVariable);
 
@@ -39,7 +50,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     partial void OnStartAtLoginChanged(bool value)
     {
-        if (_settingAutostart)
+        if (_settingAutostart || LeavesDesktopAlone)
         {
             return;
         }
@@ -90,7 +101,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     partial void OnOpensDocumentsChanged(bool value)
     {
-        if (_settingDocumentTypes)
+        if (_settingDocumentTypes || LeavesDesktopAlone)
         {
             return;
         }
@@ -141,6 +152,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// </summary>
     public Task KeepDocumentTypesCurrentAsync()
     {
+        if (LeavesDesktopAlone)
+        {
+            return Task.CompletedTask;
+        }
+
         var target = DocumentTypes;
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
 
@@ -180,7 +196,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     partial void OnNemoMarksChanged(bool value)
     {
-        if (_settingNemo)
+        if (_settingNemo || LeavesDesktopAlone)
         {
             return;
         }
@@ -220,6 +236,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// </summary>
     public Task KeepNemoCurrentAsync()
     {
+        if (LeavesDesktopAlone)
+        {
+            return Task.CompletedTask;
+        }
+
         var target = Nemo;
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
 
@@ -269,7 +290,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     partial void OnFilesMarksChanged(bool value)
     {
-        if (_settingFiles)
+        if (_settingFiles || LeavesDesktopAlone)
         {
             return;
         }
@@ -302,6 +323,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// <summary>At start, as <see cref="KeepNemoCurrentAsync"/> does for Nemo, for the extension of Files.</summary>
     public Task KeepFilesCurrentAsync()
     {
+        if (LeavesDesktopAlone)
+        {
+            return Task.CompletedTask;
+        }
+
         var target = Files;
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
         NemoSettled = NemoSettled.ContinueWith(
@@ -359,7 +385,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     partial void OnDolphinOnChanged(bool value)
     {
-        if (_settingDolphin)
+        if (_settingDolphin || LeavesDesktopAlone)
         {
             return;
         }
@@ -409,6 +435,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     /// </summary>
     public Task KeepDolphinCurrentAsync()
     {
+        if (LeavesDesktopAlone)
+        {
+            return Task.CompletedTask;
+        }
+
         var dolphin = Dolphin;
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
 
@@ -440,6 +471,9 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     [ObservableProperty]
     public partial bool DesktopSettingsKnown { get; private set; }
 
+    /// <summary>What the switches of this computer say with the Test Drive, which changes none of them.</summary>
+    internal const string TestDriveDesktopNote = "With the Test Drive, DA Drive changes nothing of your desktop: these are left as they are. Turn them on with DA Drive signed in to your Proton account.";
+
     /// <summary>Why the switches of this computer cannot be shown, when they cannot.</summary>
     [ObservableProperty]
     public partial string? DesktopSettingsNote { get; private set; }
@@ -469,6 +503,13 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
         async Task LoadAsync()
         {
+            if (LeavesDesktopAlone)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => DesktopSettingsNote = TestDriveDesktopNote);
+
+                return;
+            }
+
             // The objects as they are now: one a test puts in place meanwhile is not overwritten by what was read of these.
             var types = DocumentTypes;
             var nemo = Nemo;

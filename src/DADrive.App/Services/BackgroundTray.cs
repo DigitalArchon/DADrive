@@ -9,6 +9,11 @@ internal static class BackgroundTray
 {
     internal static void RefreshDesktopIntegrations()
     {
+        if (ViewModels.SettingsViewModel.IsTestDrive)
+        {
+            return;
+        }
+
         var data = DocumentFileTypes.DataHome(Environment.GetEnvironmentVariable);
         var program = Autostart.Program(Environment.GetEnvironmentVariable, AppContext.BaseDirectory, Environment.ProcessPath);
         new DocumentFileTypes(data).KeepCurrent(program);

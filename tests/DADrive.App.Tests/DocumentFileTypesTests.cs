@@ -151,6 +151,35 @@ public sealed class DocumentFileTypesTests : IDisposable
     });
 
     /// <summary>
+    /// Public beta review of 7 December, second check: the Test Drive rewrote Nemo's extension for its own service at start,
+    /// and its login switch wrote the one login entry, which then started the real profile. With the Test Drive, nothing
+    /// of the desktop is read or written: the switches stay unchangeable, and say why.
+    /// </summary>
+    [Fact]
+    public Task With_the_Test_Drive_nothing_of_the_desktop_is_written() => Headless.RunAsync(async () =>
+    {
+        string? said = null;
+        var settings = new ViewModels.SettingsViewModel(new FakeService { State = FakeService.Busy() }, message => said = message) { LeavesDesktopAlone = true };
+        settings.DocumentTypes = new DocumentFileTypes(_dataHome, (_, _) => true);
+        settings.ReadDesktopSettings = () => throw new InvalidOperationException("the desktop was read");
+
+        await settings.KeepDocumentTypesCurrentAsync();
+        await settings.KeepNemoCurrentAsync();
+        await settings.KeepFilesCurrentAsync();
+        await settings.KeepDolphinCurrentAsync();
+        await settings.LoadDesktopSettingsAsync();
+        Headless.Settle();
+        Assert.False(settings.DesktopSettingsKnown);
+        Assert.Equal(ViewModels.SettingsViewModel.TestDriveDesktopNote, settings.DesktopSettingsNote);
+
+        settings.OpensDocuments = true;
+        await settings.DocumentTypesSettled;
+        Assert.False(settings.DocumentTypes.IsOn);
+        Assert.False(Directory.Exists(_dataHome) && Directory.EnumerateFileSystemEntries(_dataHome, "*", SearchOption.AllDirectories).Any());
+        Assert.Null(said);
+    });
+
+    /// <summary>
     /// A switch's change waited on the home folder without a limit: on one that had stopped answering, the switch showed
     /// its new value and nothing was said. Now it is said when it has not finished within the limit.
     /// </summary>
