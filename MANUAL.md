@@ -1503,7 +1503,7 @@ account, from one computer:
   Changes made on the computer and on the Drive page went both ways. The service was killed
   in the middle of an upload, and the folder's key deleted from the computer, and both
   recovered. Change records ran with it.
-- **Later, two computers (7 December 2026).** One computer uploaded an encrypted folder; a
+- **Later, two computers.** One computer uploaded an encrypted folder; a
   second computer, set up with the same DA Drive code, added the folder and received every
   file whole.
 - **What it did not.** Nobody looked at the folder in Proton's own apps; no two computers
