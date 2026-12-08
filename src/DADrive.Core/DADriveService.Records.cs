@@ -588,6 +588,10 @@ public sealed partial class DADriveService
                 {
                     await ReadStartingPointAsync(records, backend, left, turningOn, attempt + 1).ConfigureAwait(false);
                 }
+                else
+                {
+                    ClearStartingProblemIfNoneWaits(records);
+                }
             });
 
             if (read == 0)
@@ -1670,6 +1674,26 @@ public sealed partial class DADriveService
         {
             _recordsProblems[kind] = text;
         }
+    }
+
+    /// <summary>
+    /// Takes away "not all of the sync folders could be read" once no folder on the list waits for its starting point:
+    /// one that failed and was then taken off the list left it said for good (lab run of 8 December).
+    /// </summary>
+    private void ClearStartingProblemIfNoneWaits(ChangeRecords records)
+    {
+        lock (_lock)
+        {
+            if (_records != records || _folders.Folders.Any(f => _recordsLearning.Contains(f.Id) && !records.HasStarted(f.RemoteFolderId)))
+            {
+                return;
+            }
+
+            _recordsProblems.Remove("starting");
+            _recordsProgress = null;
+        }
+
+        OnChanged();
     }
 
     private void ClearRecordsProblem(string kind)

@@ -1535,6 +1535,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 {
                     _recordsLearning.Remove(folderId);
                 }
+
+                ClearStartingProblemIfNoneWaits(records);
             }
         }
     }

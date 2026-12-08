@@ -62,6 +62,36 @@ public sealed class ChangeRecordsWaitTests : ChangeRecordsSyncBase
         Assert.False(File.Exists(Path.Combine(localY, "Second.pdf")));
     }
 
+    /// <summary>
+    /// Lab run of 8 December: a folder whose starting point could not be read was taken off the list, and the records
+    /// went on saying that not all folders could be read, though none waited any more.
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_folder_whose_starting_point_cannot_be_read_taken_off_the_list_leaves_nothing_said()
+    {
+        var a = await A.StartServiceAsync();
+        await using var _ = a;
+        var remoteX = await a.CreateDriveFolderAsync(a.DriveRoot(), "X", Ct);
+        var remoteY = await a.CreateDriveFolderAsync(a.DriveRoot(), "Y", Ct);
+        var localX = Directory.CreateDirectory(A.Folder.Combine("X here")).FullName;
+        var localY = Directory.CreateDirectory(A.Folder.Combine("Y here")).FullName;
+        await a.AddFolderAsync(localX, remoteX, "X", Ct);
+        await a.AddFolderAsync(localY, remoteY, "Y", Ct);
+        Directory.CreateDirectory(Path.Combine(localY, "Sub"));
+        await A.WaitUntilAsync(async () => (await a.ListDriveAsync(remoteY, Ct)).Any(i => i.Name == "Sub"), "Sub uploaded");
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Server.SaidGone.Add((await a.ListDriveAsync(remoteY, Ct)).Single(i => i.Name == "Sub").Id);
+        await a.CreateCodeAsync(Ct);
+        await a.StartRecordsAsync(Ct);
+        await A.WaitUntilAsync(() => a.GetState().Records!.Problem?.Contains("keeps trying", StringComparison.Ordinal) == true, "the failure said");
+
+        await a.RemoveFolderAsync(Folder(a, remoteY).Id, Ct);
+
+        await A.WaitUntilAsync(() => a.GetState().Records is { Problem: null, Waiting: null }, () => "nothing said once Y is off the list; it says: " + a.GetState().Records!.Problem);
+        Assert.True(Directory.Exists(localY));
+    }
+
     [Fact]
     [Trait("Attack", "Records")]
     public async Task Signed_in_again_after_signing_out_with_records_on_the_folder_waits_until_the_code_is_pasted_and_a_web_edit_made_meanwhile_is_held()
