@@ -1,6 +1,6 @@
 # What is still to be built: the plan
 
-8 December 2026, after `1.0.0-rc.9`. Everything DA Drive does not do yet, and how each is to
+8 December 2026, after `1.0.0-rc.9`. Everything DA Drive does not do yet and is still to come, and how each is to
 be done, in the order proposed. Each item ends with how it is tested and what is still to be
 decided. Sizes are rough: **small** is a day or less, **medium** a few days, **large** a week
 or more.
@@ -16,9 +16,9 @@ comes with a test that fails without it, and a full lab run before a release.
 | --- | --- | --- |
 | 1 | Release work for 1.0.0 and the public repository | Needed before anyone else tries it |
 | 2 | Tests that fail only under load | Every later phase relies on the lab run |
-| 3 | Small features: damage-check settings, encrypted-folder gaps, more file managers, thumbnails | Each stands alone, and each is small |
-| 4 | Codes with symbols | Waits on a decision (below) |
-| 5 | Checking the Drive's own copies | Needs care with what Proton allows |
+| 3 | Small features: damage-check settings, encrypted-folder gaps, thumbnails | Each stands alone, and each is small |
+| 4 | Codes of the user's own choosing | Decided; a change of format, so after the small features |
+| 5 | ~~Checking the Drive's own copies~~ | Cancelled |
 | 6 | A drive with files on demand | Large; starts with a trial |
 | 7 | Editing what others share | Agreed to come with the drive |
 
@@ -91,15 +91,12 @@ whole.
   the encrypted content (what Proton stores), never of the plain one. Test: the stand-in
   checks the value on each upload, and refuses a wrong one.
 
-**3.3 Marks and menus in more file managers (medium).** Caja (MATE) runs the same Python
-extensions as Nemo (`python-caja`): the Nemo extension with its few differences. Thunar
-(Xfce) has no Python extensions: its menus are custom actions (`uca.xml`, which DA Drive
-would add to, never replace), and its marks are emblems set through GIO metadata. The same
-switch in Settings, shown only where that file manager is installed. Test: as for Nemo, the
-extension's own tests against a stand-in service; a look on an Xfce and a MATE session in
-the lab (two new VMs, or the desktops installed on an existing one).
+**3.3 Marks and menus in more file managers: not planned.** Decided (owner, 8 December): Nemo,
+Dolphin and GNOME Files are enough. Caja and Thunar are not added, and no MATE or Xfce lab
+machine is needed.
 
-**3.4 Thumbnails (medium).**
+**3.4 Thumbnails (medium). Decided (owner, 8 December): uploaded for plain folders, never for
+encrypted ones.**
 - **On the Drive page:** Proton keeps thumbnails that its apps upload with photos and
   videos. Shown on the Drive page as the folder is listed, read and checked like any item
   (signed, decrypted with the file's keys; one that fails is not shown).
@@ -108,7 +105,8 @@ the lab (two new VMs, or the desktops installed on an existing one).
   crash a decoder). Never for an encrypted folder: a thumbnail is a small copy of the
   picture, readable with Proton's keys, and would undo the second layer. In a plain folder
   it shows Proton nothing new: the thumbnail is encrypted with the file's own key, as its
-  content is, and Proton sees only that there is one and its encrypted size.
+  content is, and Proton sees only that there is one and its encrypted size. On for plain
+  folders; never made for an item inside an encrypted folder, whatever is set.
 - Test: a picture uploaded with a thumbnail shows it on the Drive page here and in the
   stand-in's store; none is made inside an encrypted folder; a thumbnailer that hangs or
   crashes is let go of, and the upload goes on without one.
@@ -123,11 +121,14 @@ minimum strength enforced. Today a self-made code must be 32 letters and digits.
   (Argon2id; its parameters stored beside the folder key, so they can be raised later). Each
   guess then costs an attacker about a second of a computer's time and a few hundred MB of
   memory.
-- **The minimum, proposed:** at least 16 characters, and an estimate of at least 70 bits
-  of guessing work from a strength estimator in the manner of zxcvbn (dictionary words, names,
-  keyboard runs, repeats and dates count for little). Refused below that, with what would
-  make it stronger. The 32-character codes DA Drive makes are unchanged and remain the
+- **The minimum (agreed 8 December):** at least 16 characters, and an estimate of at least 70
+  bits of guessing work from a strength estimator in the manner of zxcvbn (dictionary words,
+  names, keyboard runs, repeats and dates count for little). Refused below that, with what
+  would make it stronger. The 32-character codes DA Drive makes are unchanged and remain the
   default offered.
+- **A strength indicator** as the code is typed, in bits: below 70 not accepted, 70 the
+  minimum accepted, 160 recommended (as strong as the codes DA Drive makes), and more
+  possible. The estimate is worked out on this computer only.
 - **A change of format:** a folder whose key comes from such a code says so in its header;
   an older DA Drive refuses it rather than misreading it; `dadrive decrypt` and the Python
   reader learn it too; the recovery sheet says which kind of code it is.
@@ -136,24 +137,11 @@ minimum strength enforced. Today a self-made code must be 32 letters and digits.
   with both recovery tools, and is refused by a build that predates it; the same passphrase
   typed in another normalisation opens it.
 
-## Phase 5: checking the Drive's own copies (large)
+## Phase 5: checking the Drive's own copies (cancelled)
 
-Not the same as the damage check, which re-reads the local files monthly (or on **Check for
-damage now**) against the checksums recorded when they synced, nor **Check my Drive**, which
-reads every item's keys, names and signatures on the Drive but no file contents. Today the
-contents of a file's copy on the Drive are checked only when it is downloaded: a stored copy
-that went bad, or was replaced, unseen, is found only when it is next needed. A periodic check would
-read each file's blocks, check them against the signed list of their hashes and against the
-local record, and keep nothing. It means downloading everything, which Proton's rules for
-third-party apps discourage when done often. So: very slowly (all of a large Drive over many
-weeks), only while the computer is on mains power and otherwise idle, stopped at the first
-sign of rate-limiting, off unless turned on, and with what it costs said in Settings. A copy
-that fails is reported, with the local file (if it is good) offered as the copy to put back.
-Test: the stand-in serves a block with a changed byte and a block list that does not match;
-both are reported, and nothing local changes.
-
-**To decide:** whether it is worth the traffic, or whether a sample (a few files a day) is
-enough.
+**Cancelled (owner, 8 December):** what matters is that files are checked when they are
+synced or downloaded, which they are; scanning everything stored on the Drive is excessive.
+Not to be built. (The local damage check and **Check my Drive** stay as they are.)
 
 ## Phase 6: a drive with files on demand (large)
 
@@ -190,12 +178,14 @@ viewer's is refused before anything is sent, and a key the sharer changes is hel
 people's changed keys are; then live, between the test account and the owner's account, both
 ways.
 
-## Decisions wanted from the owner
+## Decisions (owner, 8 December)
 
-1. Codes of the user's own choosing (phase 4): **decided**, build them, with a minimum
-   strength; the proposed minimum is still to be agreed.
-2. The Drive-copy check (phase 5): wanted at all, given the local damage check and the check on
-   every download; and if so, all files slowly, or a daily sample.
-3. Thumbnails (3.4): uploading them for plain folders (never for encrypted ones).
-4. More file managers (3.3): a lab VM with the MATE and Xfce desktops (Linux Mint's editions
-   would fit), for Caja and Thunar.
+1. **Codes of the user's own choosing (phase 4):** built, with a minimum of 70 bits by the
+   strength estimate and an indicator in bits (70 the minimum, 160 recommended, more
+   possible).
+2. **The Drive-copy check (phase 5):** cancelled; checking on sync and download is what
+   matters.
+3. **Thumbnails (3.4):** uploaded for plain folders, never for encrypted ones.
+4. **More file managers (3.3):** not added; Nemo, Dolphin and GNOME Files are enough.
+
+Nothing in this plan is being built yet: it waits for the owner's word to start.
