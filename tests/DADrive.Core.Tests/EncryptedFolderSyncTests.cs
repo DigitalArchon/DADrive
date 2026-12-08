@@ -798,6 +798,28 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task One_of_the_users_own_encrypted_folders_found_in_a_plain_folder_is_not_forgotten()
+    {
+        // Found by the review of rc.10: an encrypted folder of the user's own, moved under a plain sync folder, could be
+        // confirmed away as "someone else's", and its encrypted content then synced as plain.
+        await using var a = await A.StartServiceAsync();
+        var code = DADriveCode.Parse(await a.CreateCodeAsync(Ct))!;
+        await using var web = await Web.SignInAsync();
+        var documents = await web.Browser.CreateFolderAsync(web.RootFolderId, "Documents", Ct);
+        var own = await web.Browser.CreateFolderAsync(documents, "Mine", Ct);
+        var header = Web.Folder.Combine(FolderHeader.FileName);
+        await File.WriteAllBytesAsync(header, FolderHeader.Seal(code, FolderKey.New()), Ct);
+        await web.Browser.UploadAsync(header, own, null, Ct);
+
+        var local = Directory.CreateDirectory(A.Folder.Combine("Documents")).FullName;
+        var folder = await a.AddFolderAsync(local, documents, "Documents", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().FoundEncryptedId == own, "encrypted marker found");
+        Assert.Contains("your own encrypted folders", (await Assert.ThrowsAsync<ServiceException>(() => a.ForgetEncryptedInsideAsync(folder.Id, own, Ct))).Message, StringComparison.Ordinal);
+        Assert.Equal(own, a.GetState().Folders.Single().FoundEncryptedId);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task A_folder_of_an_encrypted_folder_moved_into_a_plain_sync_folder_in_the_web_app_is_seen_there()
     {
         var (a, aLocal, folder, _) = await FirstComputerAsync(("kept.txt", Secret + "kept"));

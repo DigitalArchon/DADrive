@@ -588,15 +588,57 @@ public sealed partial class DADriveService
         try
         {
             Sync.FolderSync engine;
+            IDriveBackend? backend;
+            DADriveCode? code;
             lock (_lock)
             {
                 engine = _engines.GetValueOrDefault(folderId) ?? throw new ServiceException("Resume the sync folder first.");
+
+                // One of the user's own encrypted folders, moved under a plain sync folder (by the server, or by
+                // mistake), is moved back, never synced as plain: its content is other computers' too.
+                if (_encrypted.ContainsKey(remoteId) || _folders.Folders.Any(f => f.RemoteFolderId == remoteId))
+                {
+                    throw new ServiceException(OwnEncryptedFolder);
+                }
+
+                backend = _backendReady ? _backend : null;
+                code = _code;
             }
+
+            if (backend is not null && code is not null && await ReadHeaderAsync(RawClient(backend), remoteId, limit.Token).ConfigureAwait(false) is { } found)
+            {
+                try
+                {
+                    _ = FolderHeader.Open(code, found.Content);
+                    throw new ServiceException(OwnEncryptedFolder);
+                }
+                catch (FolderHeaderException problem) when (problem.Problem == FolderHeaderProblem.NewerVersion)
+                {
+                    throw new ServiceException("That folder was made by a newer DA Drive, so DA Drive cannot tell whose it is. Update DA Drive before you decide.");
+                }
+                catch (FolderHeaderException)
+                {
+                    // Not opened with this account's code: someone else's, as the user said.
+                }
+            }
+
             await engine.ForgetEncryptedInsideAsync(remoteId, limit.Token).ConfigureAwait(false);
             engine.SyncNow();
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new ServiceException("The Drive did not list that folder's subfolders in time, so nothing was changed. Try again.");
+        }
+        catch (Exception ex) when (ex is not (ServiceException or OperationCanceledException))
+        {
+            _logger.LogWarning(ex, "Forgetting an encrypted folder failed: {ExceptionType}", ex.GetType().Name);
+            throw new ServiceException("That folder's subfolders could not be read from the Drive, so nothing was changed. Try again.");
+        }
         finally { _changes.Release(); }
     }
+
+    private const string OwnEncryptedFolder =
+        "That is one of your own encrypted folders: it opens with your DA Drive code. It is not synced as a plain folder, because what is in it is encrypted and your other computers rely on it. Move it back to the top of your Drive instead.";
 
     private static byte[] ChooseHeader(byte[]? onDrive, string? recoveryText)
     {

@@ -48,6 +48,42 @@ public sealed class EncryptedFolderGuardTests : IDisposable
 
     [Fact]
     [Trait("Attack", "Encrypted")]
+    public async Task Forgetting_a_folder_releases_only_what_was_in_it_then_and_what_this_computer_makes_there()
+    {
+        // Found by the review of rc.10: everything that came into a forgotten folder later was released with it, an
+        // encrypted folder made or moved there included, and its scrambled content came down while what was put in it
+        // went up unencrypted.
+        var state = _folder.Combine("found.json");
+        using var guard = new EncryptedFolderGuard(state, NullLogger.Instance);
+        var client = guard.Wrap(new Factory(_drive)).CreateClient(default);
+        _drive.Children["private"] = [File("header", "private", FolderHeader.FileName), Folder("sub", "private", "sub")];
+        _drive.Children["sub"] = [File("note", "sub", "note.txt")];
+        await ListAsync(client, "private");
+        await guard.ForgetAsync("private", Ct);
+
+        // What was there, and what this computer makes there, is released; a header goes only into the forgotten folder.
+        await client.CreateDirectoryAsync(Folder("mine", "sub", "mine"), Ct);
+        _drive.Children["mine"] = [Folder("mine-sub", "mine", "kA3x0kA3x0")];
+        Assert.False(Assert.Single(await ListAsync(client, "mine")).IsHeld);
+        var extras = new NoExtras();
+        Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() =>
+            client.CreateFileAsync(File(null, "sub", FolderHeader.FileName).WithSize(3), null, extras, extras, null, Ct))).ErrorCode);
+
+        // An encrypted folder that comes into it later is one, as anywhere else.
+        _drive.Children["private"] = [.. _drive.Children["private"], Folder("late", "private", "Late")];
+        _drive.Children["late"] = [File("late-header", "late", FolderHeader.FileName), File("secret", "late", "kA3x0")];
+        await ListAsync(client, "private");
+        Assert.All(await ListAsync(client, "late"), item => Assert.True(item.IsHeld));
+        Assert.Contains("late", guard.Found);
+
+        // So is a released folder that a header turns up in.
+        _drive.Children["sub"] = [.. _drive.Children["sub"], File("sub-header", "sub", FolderHeader.FileName)];
+        Assert.All(await ListAsync(client, "sub"), item => Assert.True(item.IsHeld));
+        Assert.Contains("sub", guard.Found);
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
     public async Task A_folder_holding_a_header_is_shown_held_with_all_in_it_and_nothing_goes_in_or_out_or_away()
     {
         var guard = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance);

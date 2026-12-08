@@ -71,6 +71,19 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         ForgetQuestion = null;
     }
 
+    /// <summary>The question asked and the folder it is about, to carry over to this folder's card when it is made anew.</summary>
+    internal (string Question, string Id)? PendingForget => ForgetQuestion is { } question && _confirmedRemoteId is { } id ? (question, id) : null;
+
+    /// <summary>Asks again on a new card what the old one asked, while it is about the same folder.</summary>
+    internal void KeepForget((string Question, string Id)? pending)
+    {
+        if (pending is { } asked && Info.FoundEncryptedId == asked.Id)
+        {
+            _confirmedRemoteId = asked.Id;
+            ForgetQuestion = asked.Question;
+        }
+    }
+
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
     /// <summary>What is said beside the Drive folder's name: that it is encrypted.</summary>
@@ -486,11 +499,18 @@ public sealed partial class FoldersViewModel : PageViewModel
         }
 
         var confirming = Folders.Where(f => f.IsConfirmingRemove).Select(f => f.Info.Id).ToHashSet();
+        var forgetting = Folders.Where(f => f.PendingForget is not null).ToDictionary(f => f.Info.Id, f => f.PendingForget);
 
         // A card that has not changed stays: its buttons are not replaced under the pointer. How much a folder has
         // left to sync is not part of that: it is set on the card afterwards.
         IReadOnlyList<FolderInfo> steady = [.. state.Folders.Select(folder => folder with { ItemsLeft = null, ItemsToSync = null })];
-        ListSync.Update(Folders, steady, card => card.Info, folder => new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) });
+        ListSync.Update(Folders, steady, card => card.Info, folder =>
+        {
+            var card = new FolderItemViewModel(folder, this) { IsConfirmingRemove = confirming.Contains(folder.Id) };
+            card.KeepForget(forgetting.GetValueOrDefault(folder.Id));
+
+            return card;
+        });
         for (var i = 0; i < Folders.Count && i < state.Folders.Count; i++)
         {
             Folders[i].SetProgress(state.Folders[i].ItemsLeft, state.Folders[i].ItemsToSync);

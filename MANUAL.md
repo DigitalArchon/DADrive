@@ -1307,9 +1307,15 @@ code, restores the header when you start sync, and refuses a different header al
 - **Found inside a plain sync folder** (as on a computer that syncs the whole Drive), an
   encrypted folder is not synced through it at all: nothing in it is downloaded, nothing goes
   into it, and it is not removed or moved. That folder's card says so. A file called
-  `.dadrive-encrypted` is never uploaded from a plain sync folder.
+  `.dadrive-encrypted` is never uploaded from a plain sync folder (except back into a folder
+  you told DA Drive to forget, below).
   **Forget it…** on the plain folder’s card shows which folder was found and asks for confirmation.
-  Confirming syncs that folder as ordinary Drive files, including future uploads.
+  Confirming syncs that folder as ordinary Drive files, including future uploads. This is for
+  an encrypted folder that is not yours: one that opens with your own DA Drive code is refused
+  (move it back to the top of your Drive instead). What is released is the folder and the
+  folders in it at that moment, and folders this computer makes in them later. A folder that
+  comes into it afterwards from elsewhere is looked at as anywhere else: if it is an encrypted
+  folder, or a header turns up in one of the released folders, it is held again.
   A plain sync folder knows an encrypted folder by its header file. A server that hides the
   header from the first time the folder is seen has it synced as a plain one there: scrambled
   names and content come down as files, and what you put into it goes up unencrypted. Where

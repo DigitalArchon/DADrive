@@ -372,6 +372,36 @@ public sealed class ScreenTests
     }
 
     /// <summary>
+    /// Found by the review of rc.10: the question "Forget that … is encrypted?" went away whenever the card was made
+    /// anew, which a folder that syncs or is checked does all the time. It stays while it is about the same folder.
+    /// </summary>
+    [Fact]
+    public Task A_forget_question_stays_while_its_card_is_made_anew() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var (_, model) = Headless.Open(service);
+        service.Paths["found"] = new DrivePathInfo([new DrivePlaceInfo("root", "My files"), new DrivePlaceInfo("docs", "Documents"), new DrivePlaceInfo("found", "Found")]);
+        var folder = service.State!.Folders[0] with { FoundEncryptedId = "found" };
+        service.Set(service.State! with { Folders = [folder, .. service.State!.Folders.Skip(1)] });
+        model.SelectedPage = model.Folders;
+        Headless.Settle();
+
+        await model.Folders.Folders[0].AskForgetFoundCommand.ExecuteAsync(null);
+        Assert.Contains("Documents/Found", model.Folders.Folders[0].ForgetQuestion, StringComparison.Ordinal);
+        service.Set(service.State! with { Folders = [folder with { Status = FolderStatus.UpToDate }, .. service.State!.Folders.Skip(1)] });
+        Headless.Settle();
+        Assert.Contains("Documents/Found", model.Folders.Folders[0].ForgetQuestion, StringComparison.Ordinal);
+        await model.Folders.Folders[0].ForgetFoundCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.ForgetEncryptedInside, new FoundEncryptedRequest(folder.Id, "found")), (service.Calls[^1].Method, (FoundEncryptedRequest)service.Calls[^1].Parameters!));
+
+        // About another folder now: the question is not carried over.
+        await model.Folders.Folders[0].AskForgetFoundCommand.ExecuteAsync(null);
+        service.Set(service.State! with { Folders = [folder with { FoundEncryptedId = "other" }, .. service.State!.Folders.Skip(1)] });
+        Headless.Settle();
+        Assert.Null(model.Folders.Folders[0].ForgetQuestion);
+    });
+
+    /// <summary>
     /// The owner, 2026-12-07: the monthly check for damage should also be there on demand. Each folder's card says when
     /// it was last checked, has "Check for damage now", and says how far a check under way has got.
     /// </summary>
