@@ -45,5 +45,8 @@ testaccount*
 # Reviews and responses to them are for internal use only.
 docs/review-*.md
 
+# Kept for the maintainers, never published: reviews, logs, old builds, live-trial data.
+/archive/
+
 # Python byte code, from running the Nemo extension's tests against its source
 __pycache__/
