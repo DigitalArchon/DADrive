@@ -99,7 +99,9 @@ run_suite() {
         threads=$(nproc)
         (( threads > 12 )) && threads=12
     fi
-    timeout 1500 "./$suite" --max-threads "$threads" --no-progress --no-ansi \
+    # A complete Core run can exceed 25 minutes on a busy four-CPU VM. Keep a last-resort
+    # limit for the whole suite in addition to the tests' own bounded waits.
+    timeout 2400 "./$suite" --max-threads "$threads" --no-progress --no-ansi \
         --report-xunit --report-xunit-filename "$suite.xml" --results-directory "$results" > "$results/$suite.log" 2>&1
     echo $? > "$results/$suite.status"
     echo $(( $(date +%s) - at )) > "$results/$suite.seconds"
