@@ -10,6 +10,10 @@ then is listed under it.
 
 ### Fixed
 
+- The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
+  collectors, the desktop portal refuses it, the toolkit's own question for the look included; it
+  is now asked once at the start, before anything private is in the window. A change of look while
+  the window is open shows when it is opened next.
 - A failed or cancelled transfer now releases the SDK’s upload verification stream, queued download
   blocks and failed storage HTTP responses. The crypto wrapper also accounts for native allocations
   when the .NET runtime decides when to collect garbage.

@@ -11,6 +11,13 @@ if (args is [BrowserPortal.Command])
     return BrowserPortal.RunAsync().GetAwaiter().GetResult();
 }
 
+// The window's look, asked of the desktop portal while the portal can still look this process up: once it is protected
+// below, the portal refuses it. Nothing private is in the process yet. Only for the window; the commands have no look.
+if (args is not [DecryptCommand.Name or OpenCommand.Name or StateCommand.Name, ..] && !ControlCommand.Handles(args))
+{
+    App.DesktopTheme = DesktopTheme.Read();
+}
+
 if (!ProcessProtection.DisableCoreDumps())
 {
     Console.Error.WriteLine("DA Drive could not disable crash dumps. Stopping before opening your data.");

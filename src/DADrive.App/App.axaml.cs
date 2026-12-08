@@ -22,8 +22,16 @@ public sealed class App : Application
         AvaloniaXamlLoader.Load(this);
     }
 
+    /// <summary>Dark or light as the desktop asked for it at the start (<see cref="Services.DesktopTheme"/>); null to leave it to the toolkit.</summary>
+    internal static Avalonia.Styling.ThemeVariant? DesktopTheme { get; set; }
+
     public override void OnFrameworkInitializationCompleted()
     {
+        if (DesktopTheme is { } theme)
+        {
+            RequestedThemeVariant = theme;
+        }
+
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             Start(desktop);
