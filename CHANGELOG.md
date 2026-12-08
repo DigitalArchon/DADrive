@@ -15,7 +15,10 @@ then is listed under it.
 - Browser sign-in keeps the private link out of command-line arguments if the desktop portal
   is unavailable. Use **Show the link** to open it yourself in that case.
 - Updated Proton’s cryptography source, including its SRP dependency, and upgraded
-  `serde_json` to 1.0.157. SRP now uses `crypto-bigint` 0.7.12.
+  `serde_json` to 1.0.157. SRP now uses `crypto-bigint` 0.7.12. OpenPGP still requires
+  versions of `ml-dsa`, `rsa`, `crypto-bigint` and `curve25519-dalek` with open advisory matches.
+  The affected `curve25519-dalek` backend is excluded by this build’s stable compiler.
+  [Upstream dependency migration](https://github.com/rpgp/rpgp/pull/573)
 
 ## [1.0.0-rc.12] - 2026-12-08
 

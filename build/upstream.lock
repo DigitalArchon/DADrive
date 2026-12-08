@@ -5,7 +5,7 @@
 # windows-drive  Proton Drive for Windows 3.1.0: the sync engine and app logic (GPL-3.0).
 # sdk            Proton Drive SDK, tag cs/v0.32.1: the version windows-drive 3.1.0 references (MIT).
 # dotnet-crypto  Proton.Cryptography: Rust FFI library plus .NET wrapper (MIT). Upstream has no
-#                tags; pinned to its 2026-12 crypto dependency update. The SDK asks for package
+#                tags; pinned to the crypto dependency update of 2026-11-24. The SDK asks for package
 #                version 0.40.1, so that is the version it is packed as locally.
 #
 # The Rust crates behind dotnet-crypto (proton-rpgp, proton-srp) come from Proton's own
