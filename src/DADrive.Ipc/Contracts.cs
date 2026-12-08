@@ -696,6 +696,7 @@ public static class Methods
     public const string WipeDamageRecords = "wipeDamageRecords";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
+    public const string DriveThumbnail = "driveThumbnail";
     public const string DriveRoot = "driveRoot";
     public const string CreateDriveFolder = "createDriveFolder";
     public const string RenameDriveItem = "renameDriveItem";

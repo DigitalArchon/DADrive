@@ -390,7 +390,7 @@ public sealed class FolderSync : IAsyncDisposable
         _skipped.Changed += (_, _) => SkippedChanged?.Invoke(this, EventArgs.Empty);
 
         ILocalFileSystemClientFactory localFiles = new GuardedLocalFileSystemClientFactory(
-            new LinuxFileSystemClientFactory(nothing, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId),
+            new LinuxFileSystemClientFactory(_folder.Encrypted ? nothing : DesktopThumbnailer.Instance, nothing, nothing, _options.Trash ?? new DesktopTrash(), _loggerFactory, _contentWitness, _folder.LocalFolderId, furtherNames, _skipped, _folder.LocalPath, watching, _folder.LocalFileSystemId),
             _gate,
             _folder.Id,
             LocalTreeCounter.Count,

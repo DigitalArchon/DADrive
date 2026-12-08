@@ -424,6 +424,7 @@
                   <Panel HorizontalAlignment="Left">
                     <PathIcon Data="{StaticResource FolderIcon}" Foreground="{DynamicResource SystemAccentColor}" IsVisible="{Binding ShowsFolderIcon}" />
                     <PathIcon Data="{StaticResource FileIcon}" Foreground="{DynamicResource MutedBrush}" IsVisible="{Binding ShowsFileIcon}" />
+                    <controls:DriveThumbnail Width="26" Height="26" IsVisible="{Binding MayHaveThumbnail}" />
                     <PathIcon Data="{StaticResource WarningIcon}" IsVisible="{Binding IsMarked}" Foreground="{DynamicResource WarnBrush}" />
                   </Panel>
                   <DockPanel Grid.Column="1" VerticalAlignment="Center">

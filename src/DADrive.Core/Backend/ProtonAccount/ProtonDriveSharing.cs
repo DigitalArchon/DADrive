@@ -1031,6 +1031,14 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         return await Client().GetNodeSharingSecretsAsync(uid, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<byte[]?> ThumbnailAsync(string id, CancellationToken cancellationToken)
+    {
+        var foreign = ProtonDriveBrowser.IsSharedWithMe(id);
+        using var shared = foreign ? TrustedAddressKeys.ForSharedContent() : null;
+        var uid = foreign ? SharedUid(id) : NodeUid.Parse($"{volumeId}~{id}");
+        return await Client().GetVerifiedThumbnailAsync(uid, cancellationToken).ConfigureAwait(false);
+    }
+
     private ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
 
     private static string KeyPackets(PgpSessionKey sessionKey, PgpPublicKey key)

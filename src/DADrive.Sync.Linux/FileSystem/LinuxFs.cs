@@ -150,6 +150,15 @@ internal static unsafe class LinuxFs
     }
 
     /// <summary>Reads type, size, times and file ID of the object an open descriptor refers to.</summary>
+    internal static string? ThumbnailIdentity(int fd)
+    {
+        Libc.StatxBuffer stat;
+        byte empty = 0;
+        if (Libc.Statx(fd, &empty, Libc.AT_EMPTY_PATH, Libc.STATX_BASIC_STATS, &stat) != 0 ||
+            (stat.Mode & 0xF000) != 0x8000) return null;
+        return FormattableString.Invariant($"{stat.DeviceMajor}:{stat.DeviceMinor}:{stat.Inode}");
+    }
+
     public static NodeStat Describe(SafeFd fd)
     {
         return Describe(fd.Value);

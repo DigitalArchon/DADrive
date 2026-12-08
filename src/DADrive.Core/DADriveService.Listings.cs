@@ -89,6 +89,9 @@ public sealed partial class DADriveService
     /// page does, and whole): the mark for a Proton Doc or Sheet was made in the one the Drive page does not use, so
     /// the page never offered to open one.
     /// </summary>
+    public Task<byte[]?> GetThumbnailAsync(string id, CancellationToken cancellationToken) =>
+        Browse(browser => browser.ThumbnailAsync(id, cancellationToken), cancellationToken);
+
     private DriveItemInfo InfoOf(DriveItem item, bool inTrash = false) => new(
         item.Id,
         item.ParentId,

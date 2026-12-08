@@ -21,6 +21,53 @@ public sealed class SignedContentTests : IDisposable
     public void Dispose() => _drive.Dispose();
 
     [Fact]
+    public async Task A_plain_picture_upload_keeps_a_verified_preview()
+    {
+        Assert.SkipUnless(File.Exists("/usr/bin/gdk-pixbuf-thumbnailer") && File.Exists("/usr/bin/bwrap"), "Needs the desktop image thumbnailer and bubblewrap");
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOYYuQKRAwQCgAefgQtzq+MZgAAAABJRU5ErkJggg==");
+        var path = _drive.Folder.Combine("sample.png");
+        await File.WriteAllBytesAsync(path, png, Ct);
+        var generated = await DADrive.Sync.Linux.FileSystem.Client.DesktopThumbnailer.Instance.TryGenerateThumbnailAsync(path, 512, 16_384, Ct);
+        Assert.True(generated is { Length: > 0 }, "The desktop did not produce the small thumbnail.");
+        await using var backend = await _drive.SignInAsync();
+        var folder = await backend.Browser.CreateFolderAsync(backend.RootFolderId, "Pictures", Ct);
+        await backend.Browser.UploadAsync(path, folder, null, Ct);
+        var item = Assert.Single(await backend.Browser.ListAsync(folder, Ct));
+        Assert.NotEmpty(_drive.Proton.Drive.Find(item.Id)!.Active!.Thumbnails);
+        var preview = await backend.Browser.ThumbnailAsync(item.Id, Ct);
+        Assert.NotNull(preview);
+        Assert.Equal(png[..8], preview[..8]);
+        Assert.DoesNotContain("Thumb::URI", System.Text.Encoding.Latin1.GetString(preview), StringComparison.Ordinal);
+
+        var stored = _drive.Proton.Drive.Find(item.Id)!.Active!;
+        var manifest = stored.ManifestSignature;
+        stored.ManifestSignature = null;
+        Assert.Null(await backend.Browser.ThumbnailAsync(item.Id, Ct));
+        stored.ManifestSignature = manifest;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_unavailable_or_stalled_decoder_leaves_an_upload_without_a_thumbnail(bool stalled)
+    {
+        var path = _drive.Folder.Combine("sample.png");
+        await File.WriteAllBytesAsync(path, [1, 2, 3], Ct);
+        var thumbnailer = new DADrive.Sync.Linux.FileSystem.Client.DesktopThumbnailer
+        {
+            Limit = TimeSpan.FromMilliseconds(350),
+            Start = run =>
+            {
+                run.FileName = stalled ? "/usr/bin/sleep" : "/usr/bin/false";
+                run.ArgumentList.Clear();
+                if (stalled) run.ArgumentList.Add("60");
+                return System.Diagnostics.Process.Start(run);
+            },
+        };
+        Assert.Null(await thumbnailer.TryGenerateThumbnailAsync(path, 512, 16_384, Ct).WaitAsync(TimeSpan.FromSeconds(8), Ct));
+    }
+
+    [Fact]
     public async Task A_thumbnail_listed_as_the_files_first_block_is_never_taken_into_it()
     {
         await using var backend = await _drive.SignInAsync();
@@ -29,7 +76,8 @@ public sealed class SignedContentTests : IDisposable
 
         // Uploaded with a thumbnail, as Proton's own apps upload pictures: through Proton's SDK.
         var content = RandomNumberGenerator.GetBytes((5 * 1024 * 1024) + 7);
-        var extras = new Extras(RandomNumberGenerator.GetBytes(3000));
+        var expected = RandomNumberGenerator.GetBytes(3000);
+        var extras = new Extras(expected);
         var client = backend.FileSystemClients.CreateClient(new FileSystemClientParameters(backend.VolumeId, backend.ShareId));
         var info = NodeInfo<string>.File().WithParentId(folder).WithName("photo.jpg").WithSize(content.Length).WithLastWriteTimeUtc(extras.LastWriteTimeUtc);
         await using (var upload = await client.CreateFileAsync(info, null, extras, extras, null, Ct))
@@ -41,12 +89,14 @@ public sealed class SignedContentTests : IDisposable
         var item = Assert.Single(await browser.ListAsync(folder, Ct));
         var stored = _drive.Proton.Drive.Find(item.Id)!.Active!;
         Assert.NotEmpty(stored.Thumbnails);
+        Assert.Equal(expected, await browser.ThumbnailAsync(item.Id, Ct));
         var copy = _drive.Folder.Combine("copy.jpg");
         await browser.DownloadAsync(item.Id, copy, null, Ct);
         Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
 
         // The thumbnail passed off as the first block: the manifest checks out as before, the content is not as signed.
         _drive.Proton.Drive.ThumbnailsAsBlocks = true;
+        Assert.Null(await browser.ThumbnailAsync(item.Id, Ct));
         var tampered = _drive.Folder.Combine("tampered.jpg");
         var refused = await Assert.ThrowsAnyAsync<Exception>(() => browser.DownloadAsync(item.Id, tampered, null, Ct));
         Assert.False(File.Exists(tampered), "a download refused leaves nothing: " + refused);

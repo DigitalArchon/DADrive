@@ -393,6 +393,11 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
   is). A file whose size is not known to DA Drive (one with no signed details) can otherwise
   be as large as the server likes.
 
+Photos and videos can show a thumbnail beside their name. DA Drive checks the uploader's
+signature before showing one. Plain uploads use the desktop image or video thumbnailer
+through bubblewrap when those tools are available. An encrypted folder always keeps its
+pictures and videos inside its second layer of encryption. A missing preview leaves the file icon.
+
 **Sharing.** With one item of your own selected, **Share…** opens its share box. Items in an
 [encrypted folder](#encrypted-folders) are not shared: whoever you share them with would get
 names and content they cannot read, as Proton has them (share a copy from outside it).

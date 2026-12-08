@@ -318,6 +318,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.WipeJournalAsync(ct);
                 return null;
 
+            case Methods.DriveThumbnail:
+                return await service.GetThumbnailAsync(Params<RemoteIdRequest>().Id, ct) is { } thumb
+                    ? JsonValue.Create(Convert.ToBase64String(thumb)) : null;
+
             case Methods.DriveRoot:
                 return JsonValue.Create(service.DriveRoot());
 

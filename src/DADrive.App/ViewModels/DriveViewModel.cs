@@ -15,6 +15,13 @@ public sealed partial class DriveItemViewModel(DriveItemInfo info, bool inTrash 
 
     public bool InTrash { get; } = inTrash;
 
+    public bool MayHaveThumbnail => !InTrash && !IsFolder && !IsHeld && !IsEncrypted && !IsNotOurs &&
+        System.IO.Path.GetExtension(Name).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp" or ".tiff" or ".tif" or ".avif" or ".heic"
+            or ".mp4" or ".m4v" or ".mov" or ".mkv" or ".avi" or ".webm" or ".mpeg" or ".mpg" or ".ogv";
+
+    internal bool MissingThumbnail { get; set; }
+    internal WeakReference<byte[]>? CachedThumbnail { get; set; }
+
     /// <summary>The user shares it (a link, or people): marked so in the list.</summary>
     [ObservableProperty]
     public partial bool IsShared { get; set; }
@@ -296,6 +303,24 @@ public sealed partial class DriveViewModel : PageViewModel
     /// while is never reported as failed and then done.
     /// </summary>
     internal static readonly TimeSpan ChangeLimit = TimeSpan.FromSeconds(75);
+
+    private readonly SemaphoreSlim _thumbnailSlots = new(3);
+
+    internal async Task<byte[]?> ReadThumbnailAsync(DriveItemViewModel item, CancellationToken cancellationToken)
+    {
+        if (!item.MayHaveThumbnail || item.MissingThumbnail) return null;
+        if (item.CachedThumbnail?.TryGetTarget(out var kept) == true) return kept;
+        await _thumbnailSlots.WaitAsync(cancellationToken);
+        try
+        {
+            var content = await Service.CallAsync<byte[]>(Methods.DriveThumbnail, new RemoteIdRequest(item.Info.Id), TimeSpan.FromSeconds(10), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (content is { Length: > 0 and <= 1048576 }) item.CachedThumbnail = new(content);
+            else item.MissingThumbnail = true;
+            return item.MissingThumbnail ? null : content;
+        }
+        finally { _thumbnailSlots.Release(); }
+    }
 
     public DriveViewModel(IServiceClient service, Action<string> report)
         : base(service, report)

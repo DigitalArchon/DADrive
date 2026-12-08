@@ -332,7 +332,8 @@ internal sealed class ProtonDriveBrowser(
         var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
         var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };
-        var plain = new PlainFile(file);
+        await using var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var plain = new PlainFile(file, content);
 
         // Against the file as it was just looked at: Proton's client refuses if it changed in between.
         await using var revision = await client.CreateRevisionAsync(
@@ -345,15 +346,18 @@ internal sealed class ProtonDriveBrowser(
             p => progress?.Report(p.Maximum > 0 ? Math.Clamp(p.Ratio, 0, 1) : 0),
             cancellationToken).ConfigureAwait(false);
 
-        await using (var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
-        {
-            await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
-        }
+        await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
 
         var made = await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
         progress?.Report(1);
 
         return made.RevisionId is { Length: > 0 } id ? id : null;
+    }
+
+    public async Task<byte[]?> ThumbnailAsync(string id, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+        return sharing is null ? null : await sharing.ThumbnailAsync(id, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task ReadyAsync(CancellationToken cancellationToken) => await clientAsync(cancellationToken).ConfigureAwait(false);
@@ -525,7 +529,8 @@ internal sealed class ProtonDriveBrowser(
             .WithSize(file.Length)
             .WithLastWriteTimeUtc(file.LastWriteTimeUtc);
 
-        var plain = new PlainFile(file);
+        await using var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var plain = new PlainFile(file, content);
 
         await using var revision = await client.CreateFileAsync(
             info,
@@ -535,10 +540,7 @@ internal sealed class ProtonDriveBrowser(
             p => progress?.Report(p.Maximum > 0 ? Math.Clamp(p.Ratio, 0, 1) : 0),
             cancellationToken).ConfigureAwait(false);
 
-        await using (var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
-        {
-            await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
-        }
+        await revision.WriteContentAsync(content, checksum, cancellationToken).ConfigureAwait(false);
 
         await revision.FinishAsync(checksum, cancellationToken).ConfigureAwait(false);
         progress?.Report(1);
@@ -681,14 +683,14 @@ internal sealed class ProtonDriveBrowser(
     }
 
     /// <summary>A local file as the upload sees it: its times, and nothing extra (no thumbnail, no photo metadata).</summary>
-    private sealed class PlainFile(FileInfo file) : IThumbnailProvider, IFileMetadataProvider
+    private sealed class PlainFile(FileInfo file, FileStream content) : IThumbnailProvider, IFileMetadataProvider
     {
         public DateTime CreationTimeUtc => file.CreationTimeUtc;
 
         public DateTime LastWriteTimeUtc => file.LastWriteTimeUtc;
 
         public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken) =>
-            Task.FromResult<ReadOnlyMemory<byte>?>(null);
+            DADrive.Sync.Linux.FileSystem.Client.DesktopThumbnailer.Instance.FromHandleAsync(content.SafeFileHandle, file.FullName, numberOfPixelsOnLargestSide, maxNumberOfBytes, cancellationToken);
 
         public Task<FileMetadata?> GetMetadataAsync() => Task.FromResult<FileMetadata?>(null);
 

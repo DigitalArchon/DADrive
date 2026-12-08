@@ -226,6 +226,8 @@ internal sealed class LinuxFileRevision : ISourceRevision
 
     public Task<ReadOnlyMemory<byte>?> TryGetThumbnailAsync(int numberOfPixelsOnLargestSide, int maxNumberOfBytes, CancellationToken cancellationToken)
     {
+        if (_thumbnailGenerator is DesktopThumbnailer desktop)
+            return desktop.FromHandleAsync(_file, _path, numberOfPixelsOnLargestSide, maxNumberOfBytes, cancellationToken);
         return _thumbnailGenerator.TryGenerateThumbnailAsync(_path, numberOfPixelsOnLargestSide, maxNumberOfBytes, cancellationToken);
     }
 

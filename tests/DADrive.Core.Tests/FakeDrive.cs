@@ -209,6 +209,7 @@ internal sealed partial class FakeDrive
             ("POST", ["drive", "volumes"]) => CreateVolume(json!),
 
             // The Windows client's own API.
+            ("POST", ["drive", "volumes", VolumeId, "thumbnails"]) => ThumbnailTargets(json!),
             ("GET", ["drive", "shares", ShareId]) => Ok(ShareAnswer(ShareId, Share ?? throw new InvalidOperationException("No volume yet"))),
             ("GET", ["drive", "shares", var other]) when OtherShares.TryGetValue(other, out var share) => Ok(ShareAnswer(other, share)),
             ("GET", ["drive", "shares", ShareId, "links", var id]) => Get(id, n => Ok(new JsonObject { ["Link"] = LegacyLink(n) })),
@@ -1029,6 +1030,20 @@ internal sealed partial class FakeDrive
             ["SignatureEmail"] = r.SignatureEmail,
         })]),
     }));
+
+    private HttpResponseMessage ThumbnailTargets(JsonObject body)
+    {
+        var ids = body["ThumbnailIDs"]!.AsArray().Select(id => id!.GetValue<string>()).ToHashSet();
+        var thumbnails = All.SelectMany(node => node.Revisions).SelectMany(revision => revision.Thumbnails.Values).Where(t => ids.Contains(t.Id));
+        return Ok(new JsonObject
+        {
+            ["Thumbnails"] = new JsonArray([.. thumbnails.Select(t => (JsonNode)new JsonObject
+            {
+                ["ThumbnailID"] = t.Id, ["BareURL"] = $"https://{StorageHost}/storage/blobs/{t.BlobId}", ["Token"] = $"download-{t.BlobId}",
+            })]),
+            ["Errors"] = new JsonArray(),
+        });
+    }
 
     private HttpResponseMessage RevisionAnswer(string id, string revisionId, Dictionary<string, string> query) => Get(id, file =>
     {

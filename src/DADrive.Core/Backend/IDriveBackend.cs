@@ -142,6 +142,9 @@ public interface IDriveBrowser
     Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This Drive keeps no versions");
 
+    /// <summary>The authenticated preview of a file, when its uploader supplied one.</summary>
+    Task<byte[]?> ThumbnailAsync(string id, CancellationToken cancellationToken) => Task.FromResult<byte[]?>(null);
+
     /// <summary>Completes once the browser has what it works with (it is made when first asked for).</summary>
     Task ReadyAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
