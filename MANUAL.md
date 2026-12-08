@@ -1574,10 +1574,11 @@ accounts DA Drive was tested on, once DA Drive accepted folders signed the way P
 older apps signed them.
 
 Other things not built yet: a drive with files on demand, editing what others share with
-you (it is read only here), thumbnails, marks and menus in file managers other than Nemo,
-Dolphin and Files, the periodic check of the Drive's own copies, and the settings and
-progress display of the damage check. What is planned for each is in
-[docs/roadmap.md](docs/roadmap.md).
+you (it is read only here), thumbnails (for plain folders only), codes of your own choosing,
+and the settings and progress display of the damage check. What is planned for each is in
+[docs/roadmap.md](docs/roadmap.md). Not planned: marks and menus in file managers other than
+Nemo, Dolphin and Files, and a periodic check of every copy on the Drive (each file is checked
+when it is synced or downloaded).
 
 **A snapshot restored into a sync folder** in place (`rsync`, snapper undochange) cannot be
 told from your own edits: the older versions go up as new ones, and files made since go to
