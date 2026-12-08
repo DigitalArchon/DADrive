@@ -12,6 +12,20 @@ then is listed under it.
 
 The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
 
+### Security
+
+- A download from the Drive page works under a hidden file of its own, and DA Drive never
+  deletes a file by its name. A file of yours, or another computer's download on a shared disk,
+  with the name a download used to work under, could be deleted when a download started.
+- The AppImage checks its copied-out programs against its own list of files at every start, and
+  makes the copy again if anything in it changed. Only DA Drive's own copies are ever removed
+  from beside it.
+- Passphrases show as dots while they are typed, unless you choose to see them.
+- The recovery tools refuse a zip whose list of entries is too large before reading it, and never
+  wait on a named pipe in an unpacked download.
+- A passphrase longer than 1,024 bytes, entered as one chosen before, opens what it locks but
+  makes no new encrypted folder or change records.
+
 ### Fixed
 
 - The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
