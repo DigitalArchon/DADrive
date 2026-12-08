@@ -44,10 +44,32 @@ public sealed class DADriveCodeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_passphrase_waiting_for_its_turn_to_be_stretched_can_be_cancelled()
+    {
+        // Found by the review of rc.12: one stretching runs at a time (each takes 256 MiB), and one waiting its turn
+        // waited behind the others with no way out. It now gives up when asked; the one under way runs to its end.
+        var first = Task.Run(() => Passphrase.Derive(Phrase, new byte[16]));
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (!Passphrase.Busy && !first.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            await Task.Delay(1, Ct);
+        }
+
+        Assert.SkipWhen(first.IsCompleted, "The first stretching ended before the second could wait for it");
+        using var cancelled = new CancellationTokenSource();
+        var second = Task.Run(() => Passphrase.Derive(Phrase, new byte[16], cancelled.Token));
+        await cancelled.CancelAsync();
+        var asked = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+        Assert.False(first.IsCompleted && asked.Elapsed > TimeSpan.FromSeconds(1), "the second waited for the first to end");
+        Assert.Equal(32, (await first).Length);
+    }
+
+    [Fact]
     public void A_passphrase_gives_fixed_keys_for_a_folder_and_for_its_account()
     {
         // The same values as tools/dadrive-decrypt.py gives (ReferenceScriptTests): neither may change on its own.
-        Assert.Equal(ReferenceScriptTests.FolderVector, Convert.ToHexStringLower(Passphrase.Derive(Phrase, Enumerable.Range(0, 16).Select(i => (byte)i).ToArray())));
+        Assert.Equal(ReferenceScriptTests.FolderVector, Convert.ToHexStringLower(Passphrase.Derive(Phrase, Enumerable.Range(0, 16).Select(i => (byte)i).ToArray(), TestContext.Current.CancellationToken)));
         Assert.Equal(ReferenceScriptTests.RecordsVector, Convert.ToHexStringLower(DADriveCode.FromPassphrase(Phrase, "user-1").Secret));
     }
 
@@ -68,7 +90,7 @@ public sealed class DADriveCodeTests : IDisposable
         // Without the account, folders open (each is salted by its own ID), and nothing of the account is worked out.
         var tools = DADriveCode.FromPassphrase(Phrase, account: null);
         var key = FolderKey.New();
-        Assert.True(FolderHeader.Open(tools, FolderHeader.Seal(one, key)).Matches(key));
+        Assert.True(FolderHeader.Open(tools, FolderHeader.Seal(one, key), TestContext.Current.CancellationToken).Matches(key));
         Assert.Throws<InvalidOperationException>(() => tools.Check);
     }
 
@@ -89,7 +111,7 @@ public sealed class DADriveCodeTests : IDisposable
         Assert.Equal("\u00e9", "e\u0301".Normalize());
         var key = FolderKey.New();
         var header = FolderHeader.Seal(DADriveCode.FromPassphrase(Decomposed, "user-1"), key);
-        Assert.True(FolderHeader.Open(DADriveCode.FromPassphrase(Phrase, account: null), header).Matches(key));
+        Assert.True(FolderHeader.Open(DADriveCode.FromPassphrase(Phrase, account: null), header, TestContext.Current.CancellationToken).Matches(key));
     }
 
     [Fact]
@@ -98,7 +120,7 @@ public sealed class DADriveCodeTests : IDisposable
         // rc.11 stretched the passphrase as typed: such a header opens when it is typed the same way again.
         var key = FolderKey.New();
         var header = FolderHeader.Seal(DADriveCode.FromPassphrase(Phrase, account: null), key);
-        var asTyped = Passphrase.Derive(Decomposed, header.AsSpan(6, FolderKey.IdSize));
+        var asTyped = Passphrase.Derive(Decomposed, header.AsSpan(6, FolderKey.IdSize), TestContext.Current.CancellationToken);
         var rc11 = (byte[])header.Clone();
         using (var aes = new System.Security.Cryptography.AesGcm(asTyped, 16))
         {
@@ -106,8 +128,8 @@ public sealed class DADriveCodeTests : IDisposable
             aes.Encrypt(rc11.AsSpan(bound, 12), key.Secret, rc11.AsSpan(bound + 12, FolderKey.SecretSize), rc11.AsSpan(rc11.Length - 16), rc11.AsSpan(0, bound));
         }
 
-        Assert.True(FolderHeader.Open(DADriveCode.FromPassphrase(Decomposed, account: null), rc11).Matches(key));
-        Assert.Equal(FolderHeaderProblem.NotOpened, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(Phrase, account: null), rc11)).Problem);
+        Assert.True(FolderHeader.Open(DADriveCode.FromPassphrase(Decomposed, account: null), rc11, TestContext.Current.CancellationToken).Matches(key));
+        Assert.Equal(FolderHeaderProblem.NotOpened, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(Phrase, account: null), rc11, TestContext.Current.CancellationToken)).Problem);
     }
 
     [Fact]

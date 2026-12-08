@@ -20,7 +20,7 @@ public sealed class EncryptedNamesGiveItAwayTests : EncryptedFolderSyncBase
         await using var _a = a;
         var web = await Web.SignInAsync();
         await using var _web = web;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!, TestContext.Current.CancellationToken));
 
         // A plain sync folder on the same computer, in sync.
         var documents = await a.CreateDriveFolderAsync(a.DriveRoot()!, "Documents", Ct);

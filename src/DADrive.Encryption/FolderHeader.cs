@@ -83,7 +83,8 @@ public static class FolderHeader
         }
     }
 
-    public static FolderKey Open(DADriveCode code, ReadOnlySpan<byte> header)
+    /// <param name="cancellationToken">Ends a wait for a passphrase's turn to be stretched (one stretching runs at a time).</param>
+    public static FolderKey Open(DADriveCode code, ReadOnlySpan<byte> header, CancellationToken cancellationToken = default)
     {
         // A version this DA Drive does not know, or a passphrase header stretched with settings it does not know (a later
         // DA Drive's stronger ones): newer, not "no header", so that it is never written over with an older copy.
@@ -104,8 +105,8 @@ public static class FolderHeader
         var folderId = header.Slice(MagicSize + 1, FolderKey.IdSize);
         try
         {
-            if (Unlocks(code.WrappingKey(folderId), header, bound, secret) ||
-                (UsesPassphrase(header) && code.AlternativeWrappingKey(folderId) is { } asTyped && Unlocks(asTyped, header, bound, secret)))
+            if (Unlocks(code.WrappingKey(folderId, cancellationToken), header, bound, secret) ||
+                (UsesPassphrase(header) && code.AlternativeWrappingKey(folderId, cancellationToken) is { } asTyped && Unlocks(asTyped, header, bound, secret)))
             {
                 return FolderKey.From(secret, folderId);
             }

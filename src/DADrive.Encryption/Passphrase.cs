@@ -79,12 +79,17 @@ public static class Passphrase
         }
     }
 
-    // Work on separate requests is serialized so multiple folders cannot exhaust memory.
-    private static readonly object Deriving = new();
+    // Work on separate requests is serialized so multiple folders cannot exhaust memory. A request waiting its turn can
+    // be cancelled (review of rc.12: it waited behind the others with no way out); one under way runs to its end.
+    private static readonly SemaphoreSlim Deriving = new(1, 1);
 
-    internal static byte[] Derive(string text, ReadOnlySpan<byte> salt)
+    /// <summary>Whether a passphrase is being stretched now (another one waits its turn).</summary>
+    internal static bool Busy => Deriving.CurrentCount == 0;
+
+    internal static byte[] Derive(string text, ReadOnlySpan<byte> salt, CancellationToken cancellationToken = default)
     {
-        lock (Deriving)
+        Deriving.Wait(cancellationToken);
+        try
         {
             var bytes = Encoding.UTF8.GetBytes(text);
             try
@@ -96,6 +101,10 @@ public static class Passphrase
             {
                 CryptographicOperations.ZeroMemory(bytes);
             }
+        }
+        finally
+        {
+            Deriving.Release();
         }
     }
 }

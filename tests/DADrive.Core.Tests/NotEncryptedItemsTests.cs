@@ -272,7 +272,7 @@ public sealed class NotEncryptedItemsTests : EncryptedFolderSyncBase
         var before = Snapshot(aLocal);
         var web = await Web.SignInAsync();
         await using var _web = web;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(a.ShowCode())!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(a.ShowCode())!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!, TestContext.Current.CancellationToken));
 
         // As a server would do it, having the account's keys: an item under the encrypted name of one of the user's
         // own files (which it has seen), holding what it likes. No encrypted file is that small.

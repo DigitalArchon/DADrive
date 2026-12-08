@@ -197,7 +197,7 @@ public sealed class EncryptedFolderSyncTests : EncryptedFolderSyncBase
         await A.WaitUntilAsync(
             async () => (onDrive = await AsProtonSeesItOnceSettledAsync(web, folder.RemoteFolderId, Web.Folder.Combine("downloads")) ?? []).Count == 10,
             "all ten items as Proton sees them");
-        var key = FolderHeader.Open(DADriveCode.Parse(code)!, onDrive[FolderHeader.FileName]!);
+        var key = FolderHeader.Open(DADriveCode.Parse(code)!, onDrive[FolderHeader.FileName]!, TestContext.Current.CancellationToken);
         using var names = new NameCipher(key);
         string[] plainNames = ["notes", "empty", "Papers", "will", "Фото", "отпуск", "large", "Empty folder", "长长长", ".txt"];
         foreach (var (path, content) in onDrive.Where(item => item.Key != FolderHeader.FileName))
@@ -263,7 +263,7 @@ public sealed class EncryptedFolderSyncTests : EncryptedFolderSyncBase
         Assert.Equal(code, sheet.Code);
         var onSheet = Assert.Single(sheet.Folders);
         Assert.Equal("Private", onSheet.Name);
-        Assert.True(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(onSheet.Header)!).Matches(key));
+        Assert.True(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(onSheet.Header)!, TestContext.Current.CancellationToken).Matches(key));
         Assert.DoesNotContain(code, sheet.ToString(), StringComparison.Ordinal);
         Assert.Equal(sheet.Folders, b.ShowRecoverySheet().Folders);
     }
@@ -479,7 +479,7 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
         Assert.False(FolderHeader.IsHeader(header));
 
         // Other settings are a later DA Drive's, not "no header": never written over with an older copy.
-        Assert.Equal(FolderHeaderProblem.NewerVersion, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(text, account: null), header)).Problem);
+        Assert.Equal(FolderHeaderProblem.NewerVersion, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(text, account: null), header, TestContext.Current.CancellationToken)).Problem);
 
         await using var b = await B.StartServiceAsync();
         // Typed the other way on B (Normalize works here: the service runs with ICU, and the next line says so).
@@ -582,7 +582,7 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         await File.WriteAllTextAsync(plain, "in the clear", Ct);
         await web.Browser.UploadAsync(plain, folder.RemoteFolderId, null, Ct);
         await web.Browser.CreateFolderAsync(folder.RemoteFolderId, "New folder", Ct);
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(a.ShowCode())!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(a.ShowCode())!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!, TestContext.Current.CancellationToken));
         var will = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == names.Encrypt("will.txt"));
         await web.Browser.RenameAsync(will.Id, "renamed on the web.txt", Ct);
 
@@ -644,7 +644,7 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
         var web = await Web.SignInAsync();
         await using var _web = web;
         var kept = FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, kept));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, kept, TestContext.Current.CancellationToken));
 
         // Removed on the web (or by the server): without it the code alone could never open the folder again.
         var header = (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Single(item => item.Name == FolderHeader.FileName);
@@ -910,7 +910,7 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
         var web = await Web.SignInAsync();
         await using var _web = web;
         var sheetBefore = a.ShowRecoverySheet().Folders.Single().Header;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(sheetBefore)!));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(sheetBefore)!, TestContext.Current.CancellationToken));
         await a.DisposeAsync();
 
         // A restart: the key comes from the vault, and what was made meanwhile goes up encrypted. A key left over in
@@ -993,7 +993,7 @@ public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
 
         a = await A.StartServiceAsync(signIn: false);
         await using var _a = a;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, header));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, header, TestContext.Current.CancellationToken));
         await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(folder.RemoteFolderId, Ct)).Any(i => i.Name == names.Encrypt("made without the code.txt")), "the file up, encrypted as before");
         Assert.DoesNotContain(await web.Browser.ListAsync(folder.RemoteFolderId, Ct), i => i.Name.Contains("made", StringComparison.Ordinal));
         Assert.False(a.GetState().Code!.Held);
@@ -1439,7 +1439,7 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
         // records do: no DA Drive of the user's made these changes.
         var web = await Web.SignInAsync();
         await using var _web = web;
-        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!));
+        using var names = new NameCipher(FolderHeader.Open(DADriveCode.Parse(code)!, FolderHeader.FromText(a.ShowRecoverySheet().Folders.Single().Header)!, TestContext.Current.CancellationToken));
         var listed = await web.Browser.ListAsync(folder.RemoteFolderId, Ct);
         var one = listed.Single(i => i.Name == names.Encrypt("one.txt"));
         var two = listed.Single(i => i.Name == names.Encrypt("two.txt"));

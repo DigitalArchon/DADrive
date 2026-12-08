@@ -94,7 +94,7 @@ public sealed class DADriveCode
     private readonly Dictionary<string, byte[]> _wrappingKeys = new(StringComparer.Ordinal);
     private const int WrappingKeysKept = 256;
 
-    internal byte[] WrappingKey(ReadOnlySpan<byte> folderId)
+    internal byte[] WrappingKey(ReadOnlySpan<byte> folderId, CancellationToken cancellationToken = default)
     {
         if (_passphrase is null) return FolderKeysKey;
         var id = Convert.ToHexString(folderId);
@@ -103,7 +103,7 @@ public sealed class DADriveCode
             if (_wrappingKeys.TryGetValue(id, out var kept)) return kept;
         }
 
-        var derived = Passphrase.Derive(_passphrase, folderId);
+        var derived = Passphrase.Derive(_passphrase, folderId, cancellationToken);
         lock (_wrapping)
         {
             if (_wrappingKeys.Count >= WrappingKeysKept) _wrappingKeys.Clear();
@@ -118,8 +118,8 @@ public sealed class DADriveCode
     /// 1.0.0-rc.11's service could not normalize (it ran without ICU) and stretched the passphrase as typed: a header it
     /// wrote from a passphrase typed in decomposed form opens with this one. Never used to write.
     /// </summary>
-    internal byte[]? AlternativeWrappingKey(ReadOnlySpan<byte> folderId) =>
-        _asTyped is null ? null : Passphrase.Derive(_asTyped, folderId);
+    internal byte[]? AlternativeWrappingKey(ReadOnlySpan<byte> folderId, CancellationToken cancellationToken = default) =>
+        _asTyped is null ? null : Passphrase.Derive(_asTyped, folderId, cancellationToken);
 
     public byte[] ForVault() => _passphrase is null ? _secret.Value.ToArray() : [.. VaultPrefix, .. Encoding.UTF8.GetBytes(_passphrase)];
 

@@ -146,26 +146,26 @@ public sealed class EncryptionFormatTests
         // Made outside DA Drive (plain AES-256-GCM under the key the code gives): it opens to the folder's key.
         Assert.Equal(FolderHeader.Size, header.Length);
         Assert.True(FolderHeader.IsHeader(header));
-        var key = FolderHeader.Open(code, header);
+        var key = FolderHeader.Open(code, header, TestContext.Current.CancellationToken);
         Assert.True(key.Matches(Folder));
         Assert.Equal(EncryptionVectors.Hex(EncryptionVectors.Tink, "contentKey"), key.ContentKey);
         Assert.Equal(EncryptionVectors.Hex(EncryptionVectors.Tink, "namesKey"), key.NamesKey);
 
         // Another code opens nothing.
-        Assert.Equal(FolderHeaderProblem.NotOpened, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.New(), header)).Problem);
+        Assert.Equal(FolderHeaderProblem.NotOpened, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.New(), header, TestContext.Current.CancellationToken)).Problem);
 
         // No byte can be changed: not the folder's ID, not the version, not the key.
         for (var i = 0; i < header.Length; i++)
         {
             var changed = (byte[])header.Clone();
             changed[i] ^= 0x01;
-            var problem = Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, changed)).Problem;
+            var problem = Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, changed, TestContext.Current.CancellationToken)).Problem;
             Assert.Equal(i < 5 ? FolderHeaderProblem.NotAHeader : i == 5 ? FolderHeaderProblem.NewerVersion : FolderHeaderProblem.NotOpened, problem);
         }
 
-        Assert.Equal(FolderHeaderProblem.NotAHeader, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, header.AsSpan(0, 81))).Problem);
-        Assert.Equal(FolderHeaderProblem.NotAHeader, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, [.. header, 0])).Problem);
-        Assert.Equal(FolderHeaderProblem.NotAHeader, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, [])).Problem);
+        Assert.Equal(FolderHeaderProblem.NotAHeader, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, header.AsSpan(0, 81), TestContext.Current.CancellationToken)).Problem);
+        Assert.Equal(FolderHeaderProblem.NotAHeader, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, [.. header, 0], TestContext.Current.CancellationToken)).Problem);
+        Assert.Equal(FolderHeaderProblem.NotAHeader, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(code, [], TestContext.Current.CancellationToken)).Problem);
 
         // A new folder: its header differs each time it is locked, and opens to the same key each time.
         var made = FolderKey.New();
@@ -173,8 +173,8 @@ public sealed class EncryptionFormatTests
         var first = FolderHeader.Seal(code, made);
         var second = FolderHeader.Seal(code, made);
         Assert.NotEqual(first, second);
-        Assert.True(FolderHeader.Open(code, first).Matches(made));
-        Assert.True(FolderHeader.Open(code, second).Matches(made));
+        Assert.True(FolderHeader.Open(code, first, TestContext.Current.CancellationToken).Matches(made));
+        Assert.True(FolderHeader.Open(code, second, TestContext.Current.CancellationToken).Matches(made));
         Assert.DoesNotContain(Convert.ToHexString(made.Secret), Convert.ToHexString(first), StringComparison.Ordinal);
 
         // As text for a recovery sheet, and back; line breaks and spaces a sheet may add are no matter.

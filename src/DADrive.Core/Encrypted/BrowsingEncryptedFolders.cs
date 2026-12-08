@@ -556,7 +556,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
             {
                 try
                 {
-                    key = FolderHeader.Open(code, header);
+                    key = FolderHeader.Open(code, header, cancellationToken);
 
                     // The code opens it. If the folder holds items and the key opens the name of none of them, it is
                     // not this folder's header (another of the user's folders', served here): locked, as with no key.

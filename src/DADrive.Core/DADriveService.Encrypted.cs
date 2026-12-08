@@ -276,7 +276,7 @@ public sealed partial class DADriveService
 
                 var found = await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false);
                 header = ChooseHeader(found?.Content, recoveryHeader);
-                key = FolderHeader.Open(code, header);
+                key = FolderHeader.Open(code, header, budget.Token);
                 if (OtherFolderWithThisHeader(key, remoteFolderId) is { } other)
                 {
                     throw new ServiceException(HeaderOfAnother(other) + " It was not added.");
@@ -529,7 +529,7 @@ public sealed partial class DADriveService
                 return (null, notHere + "Its header file is not on the Drive either, so the key cannot be had again from your code. If another of your computers syncs this folder, it puts the header back; restart DA Drive here after that.");
             }
 
-            var key = FolderHeader.Open(code, found.Content);
+            var key = FolderHeader.Open(code, found.Content, limit.Token);
 
             // A header says nothing of which Drive folder it belongs in, and the Drive could serve another of the
             // user's folders' headers here (the code opens them all). This computer wrote down which folder this one
@@ -610,7 +610,7 @@ public sealed partial class DADriveService
             {
                 try
                 {
-                    _ = FolderHeader.Open(code, found.Content);
+                    _ = FolderHeader.Open(code, found.Content, limit.Token);
                     throw new ServiceException(OwnEncryptedFolder);
                 }
                 catch (FolderHeaderException problem) when (problem.Problem == FolderHeaderProblem.NewerVersion)
@@ -704,7 +704,7 @@ public sealed partial class DADriveService
             }
 
             var found = await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false);
-            var key = FolderHeader.Open(code, ChooseHeader(found?.Content, recoveryHeader));
+            var key = FolderHeader.Open(code, ChooseHeader(found?.Content, recoveryHeader), budget.Token);
             if (OtherFolderWithThisHeader(key, remoteFolderId) is { } other)
             {
                 return new EncryptedFolderPreview(null, HeaderOfAnother(other));
@@ -1608,7 +1608,7 @@ public sealed partial class DADriveService
                 try
                 {
                     // Another of the user's computers may have put its copy back first: other bytes, the same key.
-                    if (code is not null && FolderHeader.Open(code, onDrive.Content).Matches(kept.Folder.Key))
+                    if (code is not null && FolderHeader.Open(code, onDrive.Content, limit.Token).Matches(kept.Folder.Key))
                     {
                         return Settled();
                     }

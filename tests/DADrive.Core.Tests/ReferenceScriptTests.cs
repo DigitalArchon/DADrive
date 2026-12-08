@@ -100,7 +100,7 @@ public sealed class ReferenceScriptTests : IDisposable
         var key = FolderKey.New();
         var header = FolderHeader.Seal(DADriveCode.FromPassphrase(decomposed, account: null), key);
         var bound = header.Length - 12 - FolderKey.SecretSize - 16;
-        using (var aes = new System.Security.Cryptography.AesGcm(Passphrase.Derive(decomposed, header.AsSpan(6, FolderKey.IdSize)), 16))
+        using (var aes = new System.Security.Cryptography.AesGcm(Passphrase.Derive(decomposed, header.AsSpan(6, FolderKey.IdSize), TestContext.Current.CancellationToken), 16))
         {
             aes.Encrypt(header.AsSpan(bound, 12), key.Secret, header.AsSpan(bound + 12, FolderKey.SecretSize), header.AsSpan(header.Length - 16), header.AsSpan(0, bound));
         }
