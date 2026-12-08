@@ -28,8 +28,9 @@ public sealed record ContentRecord(long Size, DateTime LastWriteTimeUtc, byte[] 
 /// </remarks>
 public sealed class ContentRecords : IContentWitness, IAsyncDisposable
 {
-    private const byte FormatVersion = 2;
-    private const int HeaderSize = 1 + 8 + 8 + 4;
+    private const byte FormatVersion = 3;
+    private const int OldHeaderSize = 1 + 8 + 8 + 4;
+    private const int HeaderSize = OldHeaderSize + 8 + 4;
     private const int EntrySize = (8 * 5) + 32 + 20;
     private static readonly TimeSpan SaveLimit = TimeSpan.FromSeconds(10);
 
@@ -44,6 +45,13 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     private bool _saveScheduled;
     private DateTime? _passStartedUtc;
     private DateTime? _lastPassFinishedUtc;
+    private DateTime? _lastWholeUtc;
+    private int _lastWholeFiles;
+
+    public (DateTime? FinishedUtc, int Files) LastWhole
+    {
+        get { lock (_lock) { return (_lastWholeUtc, _lastWholeFiles); } }
+    }
 
     private ContentRecords(Dictionary<long, ContentRecord> records, SecretVault? vault, string itemName, ILogger logger)
     {
@@ -101,12 +109,14 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         var records = new Dictionary<long, ContentRecord>();
         DateTime? passStarted = null;
         DateTime? lastPassFinished = null;
+        DateTime? lastWhole = null;
+        int filesChecked = 0;
 
         try
         {
             if (vault?.Read(name) is { } bytes)
             {
-                (records, passStarted, lastPassFinished) = Parse(bytes);
+                (records, passStarted, lastPassFinished, lastWhole, filesChecked) = Parse(bytes);
             }
         }
         catch (Exception ex) when (ex is VaultItemUnreadableException or IOException or FormatException)
@@ -115,7 +125,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
             logger.LogWarning("The content record of sync folder {FolderId} could not be read ({ExceptionType}); starting a new one", folderId, ex.GetType().Name);
         }
 
-        return new ContentRecords(records, vault, name, logger) { _passStartedUtc = passStarted, _lastPassFinishedUtc = lastPassFinished, SaveDelay = saveDelay ?? TimeSpan.FromSeconds(30) };
+        return new ContentRecords(records, vault, name, logger) { _passStartedUtc = passStarted, _lastPassFinishedUtc = lastPassFinished, _lastWholeUtc = lastWhole, _lastWholeFiles = filesChecked, SaveDelay = saveDelay ?? TimeSpan.FromSeconds(30) };
     }
 
     /// <summary>Deletes a folder's saved record (the folder is no longer synced).</summary>
@@ -176,7 +186,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
     /// Ends a check pass. With <paramref name="prune"/> (a pass that looked at every file), records of files no longer
     /// there are dropped.
     /// </summary>
-    public void EndPass(IReadOnlySet<long> seen, bool prune = true)
+    public void EndPass(IReadOnlySet<long> seen, bool prune = true, int? checkedFiles = null)
     {
         lock (_lock)
         {
@@ -187,6 +197,11 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
 
             _passStartedUtc = null;
             _lastPassFinishedUtc = DateTime.UtcNow;
+            if (prune)
+            {
+                _lastWholeUtc = _lastPassFinishedUtc;
+                _lastWholeFiles = checkedFiles ?? seen.Count;
+            }
             Changed();
         }
     }
@@ -222,7 +237,7 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
                     return;
                 }
 
-                bytes = Serialize(_records, _passStartedUtc, _lastPassFinishedUtc);
+                bytes = Serialize(_records, _passStartedUtc, _lastPassFinishedUtc, _lastWholeUtc, _lastWholeFiles);
                 _dirty = false;
             }
 
@@ -262,9 +277,9 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
 
     // Layout: version, pass started (ticks, 0 for none), last pass finished (ticks, 0 for none), count; then per
     // file: ID, size, time, recorded, checked (each 8 bytes), SHA-256 (32), SHA-1 (20). All little-endian.
-    private static (Dictionary<long, ContentRecord>, DateTime?, DateTime?) Parse(byte[] bytes)
+    private static (Dictionary<long, ContentRecord>, DateTime?, DateTime?, DateTime?, int) Parse(byte[] bytes)
     {
-        if (bytes.Length < HeaderSize || bytes[0] != FormatVersion)
+        if (bytes.Length < OldHeaderSize || bytes[0] is not (2 or FormatVersion))
         {
             throw new FormatException("Unknown content record format");
         }
@@ -272,13 +287,14 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         var passStarted = Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(1)));
         var lastPassFinished = Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(9)));
         var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(17));
-        if (count < 0 || bytes.Length != HeaderSize + ((long)count * EntrySize))
+        var headerSize = bytes[0] == 2 ? OldHeaderSize : HeaderSize;
+        if (count < 0 || bytes.Length != headerSize + ((long)count * EntrySize))
         {
             throw new FormatException("Content record cut short");
         }
 
         var records = new Dictionary<long, ContentRecord>(count);
-        for (var offset = HeaderSize; offset < bytes.Length; offset += EntrySize)
+        for (var offset = headerSize; offset < bytes.Length; offset += EntrySize)
         {
             var entry = bytes.AsSpan(offset, EntrySize);
             records[BinaryPrimitives.ReadInt64LittleEndian(entry)] = new ContentRecord(
@@ -290,12 +306,16 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[32..]), DateTimeKind.Utc));
         }
 
-        return (records, passStarted, lastPassFinished);
+        // Old records keep every checksum and their schedule. Only the new format distinguishes
+        // a complete pass from an interrupted or incomplete one for display.
+        var lastWhole = headerSize == HeaderSize ? Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(21))) : null;
+        var lastCount = headerSize == HeaderSize ? BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(29)) : 0;
+        return (records, passStarted, lastPassFinished, lastWhole, lastCount);
 
         static DateTime? Time(long ticks) => ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
     }
 
-    private static byte[] Serialize(Dictionary<long, ContentRecord> records, DateTime? passStarted, DateTime? lastPassFinished)
+    private static byte[] Serialize(Dictionary<long, ContentRecord> records, DateTime? passStarted, DateTime? lastPassFinished, DateTime? lastWhole, int checkedFiles)
     {
         var bytes = new byte[HeaderSize + (records.Count * EntrySize)];
         bytes[0] = FormatVersion;
@@ -303,6 +323,8 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
         BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(9), lastPassFinished?.Ticks ?? 0);
         BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(17), records.Count);
 
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(21), lastWhole?.Ticks ?? 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(29), checkedFiles);
         var offset = HeaderSize;
         foreach (var (fileId, record) in records)
         {

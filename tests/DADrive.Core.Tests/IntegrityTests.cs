@@ -69,6 +69,29 @@ public sealed class IntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task The_check_settings_survive_a_restart_and_wiping_starts_a_fresh_baseline()
+    {
+        var (service, _, _) = await SyncedFolderAsync(("recorded.txt", 4000));
+        var id = service.GetState().Folders.Single().Id;
+        await using (service)
+        {
+            await service.UpdateSettingsAsync(service.GetState().Settings with { DamageCheckDays = 7, FasterDamageCheck = true }, Ct);
+            service.CheckForDamageNow(id);
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Single() is { CheckingForDamage: false, DamageCheckRead: 1, DamageCheckTotal: 1, DamageCheckedUtc: not null }, "whole pass on the card");
+        }
+        await using var reopened = await _drive.StartServiceAsync(signIn: false);
+        Assert.True(reopened.GetState().Settings.FasterDamageCheck);
+        Assert.Equal(7, reopened.GetState().Settings.DamageCheckDays);
+        await _drive.WaitUntilAsync(() => reopened.GetState().Folders.Single().DamageCheckRead == 1, "saved pass count");
+        await reopened.WipeDamageRecordsAsync(Ct);
+        var vault = await SecretVault.OpenAsync(_drive.Keyring, _drive.Paths.VaultDirectory, NullLogger.Instance, Ct);
+        Assert.Null(vault.Read(ContentRecords.ItemName(id)));
+        Assert.Null(reopened.GetState().Folders.Single().DamageCheckedUtc);
+        reopened.CheckForDamageNow(id);
+        await _drive.WaitUntilAsync(() => reopened.GetState().Folders.Single().DamageCheckRead == 1, "fresh checksum recorded");
+    }
+
+    [Fact]
     public async Task A_file_that_changed_on_disk_without_being_edited_is_reported_and_not_uploaded()
     {
         _drive.Integrity = Quick();

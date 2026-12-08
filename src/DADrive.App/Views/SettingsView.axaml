@@ -100,6 +100,21 @@
           </StackPanel>
         </Border>
 
+        <TextBlock Classes="section" Text="LOCAL DAMAGE CHECK" />
+        <Border Classes="card">
+          <StackPanel Spacing="8">
+            <TextBlock Classes="wrap" Text="Days between full checks" />
+            <NumericUpDown Value="{Binding DamageCheckDays}" Minimum="1" Maximum="365" Increment="1" FormatString="0" Width="130" HorizontalAlignment="Left" />
+            <CheckBox Content="Read faster on mains power (40 MiB/s)" IsChecked="{Binding FasterDamageCheck}" />
+            <TextBlock Classes="desc" Text="The usual limit is 10 MiB/s across all folders. Automatic checks wait on battery power. Changes take effect on the next pass." />
+            <Button Content="Delete checksum records…" Command="{Binding AskDamageWipeCommand}" IsVisible="{Binding !ConfirmingDamageWipe}" />
+            <StackPanel Spacing="6" IsVisible="{Binding ConfirmingDamageWipe}">
+              <TextBlock Classes="wrap" Text="Delete the checksums kept on this computer? The next check records a fresh baseline for the files here." />
+              <WrapPanel><Button Content="Cancel" Command="{Binding CancelDamageWipeCommand}" /><Button Content="Delete checksums" Command="{Binding WipeDamageCommand}" /></WrapPanel>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
         <TextBlock Classes="section" Text="HISTORY" />
         <Border Classes="card">
           <StackPanel Spacing="12">

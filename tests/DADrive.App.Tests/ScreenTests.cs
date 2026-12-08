@@ -391,10 +391,10 @@ public sealed class ScreenTests
         await card.CheckForDamageNowCommand.ExecuteAsync(null);
         Assert.Equal((Methods.CheckForDamageNow, new FolderIdRequest(folder.Id)), (service.Calls[^1].Method, (FolderIdRequest)service.Calls[^1].Parameters!));
 
-        service.Set(service.State! with { Folders = [folder with { CheckingForDamage = true, DamageCheckRead = 1234 }, .. service.State!.Folders.Skip(1)] });
+        service.Set(service.State! with { Folders = [folder with { CheckingForDamage = true, DamageCheckRead = 1234, DamageCheckTotal = 4500 }, .. service.State!.Folders.Skip(1)] });
         Headless.Settle();
         card = model.Folders.Folders[0];
-        Assert.Equal("Checking every file for damage: 1,234 read so far.", card.DamageCheckText);
+        Assert.Contains("Checked 1,234 of 4,500 files in the current pass.", card.DamageCheckText, StringComparison.Ordinal);
         Assert.False(card.CanCheckForDamage);
         Headless.Screenshot(window, "08c-folders-checking-for-damage");
 

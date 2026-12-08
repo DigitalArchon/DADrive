@@ -80,13 +80,22 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     /// The check for damage, said as it stands: "Checking every file for damage: 1,234 read so far", or when the last
     /// whole check ended, or that none has yet.
     /// </summary>
-    public string DamageCheckText => Info switch
+    public string DamageCheckText
     {
-        { CheckingForDamage: true } => $"Checking every file for damage: {Info.DamageCheckRead:N0} read so far.",
-        { Paused: true, DamageCheckedUtc: null } => "Checked for damage while it syncs: not while it is paused.",
-        { DamageCheckedUtc: { } checkedUtc } => $"Last checked for damage: {checkedUtc.ToLocalTime().ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture)}. Checked again by itself every month.",
-        _ => "Not checked for damage yet: it is done by itself a few minutes after syncing starts, then every month.",
-    };
+        get
+        {
+            var last = Info.DamageCheckedUtc is { } time
+                ? $"Last checked for damage: {time.ToLocalTime():d MMM yyyy, HH:mm}."
+                : "No full damage check has finished yet.";
+            if (Info.Paused)
+            {
+                return $"{last} Checks resume with sync.";
+            }
+
+            var checkedCount = Info.DamageCheckRead;
+            return $"{last} Checked {checkedCount:N0} of {Math.Max(checkedCount, Info.DamageCheckTotal):N0} files in the {(Info.CheckingForDamage ? "current" : "last")} pass.";
+        }
+    }
 
     /// <summary>Whether "Check for damage now" can be pressed: the folder syncs, and no check is under way.</summary>
     public bool CanCheckForDamage => !Info.Paused && !Info.CheckingForDamage && Info.Status is FolderStatus.UpToDate or FolderStatus.Syncing or FolderStatus.Incomplete;

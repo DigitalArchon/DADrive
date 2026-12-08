@@ -125,7 +125,8 @@ public sealed record FolderInfo(
     EarlierCopyInfo? EarlierCopy = null,
     DateTime? DamageCheckedUtc = null,
     bool CheckingForDamage = false,
-    int DamageCheckRead = 0)
+    int DamageCheckRead = 0,
+    int DamageCheckTotal = 0)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -205,7 +206,9 @@ public sealed record SettingsInfo(
     int MassRemovalThreshold,
     int MassRemovalWindowMinutes,
     bool DetailedLog = false,
-    string? DetailedLogPath = null);
+    string? DetailedLogPath = null,
+    int DamageCheckDays = 30,
+    bool FasterDamageCheck = false);
 
 /// <summary>A synced file found damaged on disk: its content changed without it being edited, or the disk cannot read it.</summary>
 /// <param name="Path">Where it is, in full.</param>
@@ -688,6 +691,7 @@ public static class Methods
     /// <summary>Leaves an item another shares with the user (<see cref="RemoteIdRequest"/>).</summary>
     public const string LeaveShared = "leaveShared";
     public const string UpdateSettings = "updateSettings";
+    public const string WipeDamageRecords = "wipeDamageRecords";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
     public const string DriveRoot = "driveRoot";

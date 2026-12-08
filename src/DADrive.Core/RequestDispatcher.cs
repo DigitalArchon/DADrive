@@ -304,6 +304,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.UpdateSettingsAsync(Params<SettingsInfo>(), ct);
                 return null;
 
+            case Methods.WipeDamageRecords:
+                await service.WipeDamageRecordsAsync(ct);
+                return null;
+
             case Methods.WipeJournal:
                 await service.WipeJournalAsync(ct);
                 return null;

@@ -86,6 +86,10 @@ internal sealed class IntegrityCheck(
     /// <summary>The last pass found most files gone, and kept their records; if the next one finds the same, it is real.</summary>
     private bool _lossWithheld;
 
+    internal Func<TimeSpan>? Interval { get; init; }
+    internal Func<ReadRate>? ScheduledRate { get; init; }
+    private ReadRate? _passRate;
+
     private readonly CancellationTokenSource _stopping = new();
     private Task _running = Task.CompletedTask;
 
@@ -278,12 +282,13 @@ internal sealed class IntegrityCheck(
                 var due = _asked
                     || records.PassStartedUtc is not null
                     || records.LastPassFinishedUtc is not { } last
-                    || DateTime.UtcNow - last >= options.Interval;
+                    || DateTime.UtcNow - last >= (Interval?.Invoke() ?? options.Interval);
 
                 if (due)
                 {
                     try
                     {
+                        _passRate = ScheduledRate?.Invoke() ?? _rate;
                         _inPass = true;
                         Volatile.Write(ref _readThisPass, 0);
                         SayProgress(now: true);
@@ -335,6 +340,8 @@ internal sealed class IntegrityCheck(
             seen.Add(stat.Id);
             if (records.TryGet(stat.Id, out var known) && known.CheckedUtc >= passStarted && Same(known, stat))
             {
+                Interlocked.Increment(ref _readThisPass);
+                SayProgress();
                 // Checked already in this pass (it was stopped and resumed).
                 continue;
             }
@@ -377,7 +384,7 @@ internal sealed class IntegrityCheck(
 
         // A file still held as damaged keeps its record though it is gone from its place (saved over): Restore needs it.
         var keep = passEnded?.Invoke(seen);
-        records.EndPass(keep is { Count: > 0 } ? [.. seen, .. keep] : seen);
+        records.EndPass(keep is { Count: > 0 } ? [.. seen, .. keep] : seen, checkedFiles: seen.Count);
     }
 
     /// <summary>The device the sync folder is on, if the folder in its place is the one synced; null if not.</summary>
@@ -460,7 +467,7 @@ internal sealed class IntegrityCheck(
         try
         {
             // Asked for by the user: as fast as the disk reads. Otherwise at the gentle rate, which keeps it unnoticed.
-            reading = ContentReader.Read(path, _asked ? ReadRate.Unlimited : _rate, cancellationToken);
+            reading = ContentReader.Read(path, _asked ? ReadRate.Unlimited : (_passRate ?? _rate), cancellationToken);
         }
         catch (IOException ex)
         {

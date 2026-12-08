@@ -179,6 +179,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     /// <summary>The one limit on how fast every sync folder's check reads, together.</summary>
     private ReadRate? _checkRate;
+    private readonly ReadRate _fasterCheckRate = new(40L * 1024 * 1024);
 
     /// <summary>Damaged files whose Drive copy is being put back, by folder and file ID.</summary>
     private readonly HashSet<(int FolderId, long FileId)> _restoring = [];
@@ -833,9 +834,10 @@ public sealed partial class DADriveService : IAsyncDisposable
                     ItemsLeftIn(f)?.Left,
                     ItemsLeftIn(f)?.Most,
                     EarlierCopy: EarlierCopyOf(f),
-                    DamageCheckedUtc: _checks.GetValueOrDefault(f.Id)?.LastFinishedUtc,
+                    DamageCheckedUtc: _content.GetValueOrDefault(f.Id)?.LastWhole.FinishedUtc,
                     CheckingForDamage: _checks.GetValueOrDefault(f.Id)?.Checking == true,
-                    DamageCheckRead: _checks.GetValueOrDefault(f.Id)?.ReadThisPass ?? 0))
+                    DamageCheckRead: _checks.GetValueOrDefault(f.Id) is { Checking: true } check ? check.ReadThisPass : _content.GetValueOrDefault(f.Id)?.LastWhole.Files ?? 0,
+                    DamageCheckTotal: _content.GetValueOrDefault(f.Id)?.Count ?? 0))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,
@@ -898,7 +900,9 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _settings.MassRemovalThreshold,
                     _settings.MassRemovalWindowMinutes,
                     _settings.DetailedLog,
-                    _detailedLog?.Location),
+                    _detailedLog?.Location,
+                    _settings.DamageCheckDays,
+                    _settings.FasterDamageCheck),
                 problem,
                 damaged,
                 heldItems,
@@ -1767,6 +1771,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 MassRemovalThreshold = requested.MassRemovalThreshold,
                 MassRemovalWindowMinutes = requested.MassRemovalWindowMinutes,
                 DetailedLog = requested.DetailedLog,
+                DamageCheckDays = requested.DamageCheckDays,
+                FasterDamageCheck = requested.FasterDamageCheck,
             }.Validated();
 
             JsonFile.Write(_paths.SettingsFile, settings);
@@ -1796,6 +1802,54 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         OnChanged();
+    }
+
+    public async Task WipeDamageRecordsAsync(CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfOtherAccount();
+            if (_backend is null || (_vault is null && _backend.Kind != "test"))
+            {
+                throw new ServiceException("Sign in and unlock the keyring to delete the damage check records.");
+            }
+
+            foreach (var folder in _folders.Folders)
+            {
+                bool running;
+                lock (_lock)
+                {
+                    if (_damaged.Count != 0 || _restoring.Count != 0)
+                    {
+                        throw new ServiceException("Resolve the damaged files first. Their checksums are needed for recovery.");
+                    }
+                    running = _engines.ContainsKey(folder.Id);
+                }
+
+                if (running && !await StopEngineAsync(folder.Id).ConfigureAwait(false))
+                {
+                    throw new ServiceException("A sync folder is still stopping. Try again when it has finished.");
+                }
+
+                try
+                {
+                    ContentRecords.Delete(_vault, folder.Id);
+                }
+                finally
+                {
+                    if (running)
+                    {
+                        await StartEngineAsync(folder, _stopping.Token).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _changes.Release();
+            OnChanged();
+        }
     }
 
     /// <summary>Deletes the change journal's history and its key. Recording continues afresh if the journal is on.</summary>
@@ -4120,6 +4174,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _checkRate)
                 {
                     Progressed = OnChanged,
+                    Interval = () => _settings.DamageCheckDays == 30 ? integrity.Interval : TimeSpan.FromDays(_settings.DamageCheckDays),
+                    ScheduledRate = () => _settings.FasterDamageCheck ? _fasterCheckRate : _checkRate,
                 };
                 _checks[folder.Id] = check;
                 check.Start();

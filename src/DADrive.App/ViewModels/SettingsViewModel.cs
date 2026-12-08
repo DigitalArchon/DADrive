@@ -627,6 +627,33 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial decimal DamageCheckDays { get; set; } = 30;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial bool FasterDamageCheck { get; set; }
+
+    [ObservableProperty]
+    public partial bool ConfirmingDamageWipe { get; set; }
+
+    [RelayCommand]
+    private void AskDamageWipe() => ConfirmingDamageWipe = true;
+
+    [RelayCommand]
+    private void CancelDamageWipe() => ConfirmingDamageWipe = false;
+
+    [RelayCommand]
+    private async Task WipeDamageAsync()
+    {
+        if (await TryAsync(() => Service.CallAsync(Methods.WipeDamageRecords, null, TimeSpan.FromMinutes(2))))
+        {
+            ConfirmingDamageWipe = false;
+            Report("The damage check will start a fresh record on this computer.");
+        }
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
     public partial bool DetailedLog { get; set; }
 
     /// <summary>Where the detailed log is written while it is on, as the service says.</summary>
@@ -653,6 +680,8 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             Threshold = state.Settings.MassRemovalThreshold;
             WindowMinutes = state.Settings.MassRemovalWindowMinutes;
             DetailedLog = state.Settings.DetailedLog;
+            DamageCheckDays = state.Settings.DamageCheckDays;
+            FasterDamageCheck = state.Settings.FasterDamageCheck;
         }
 
         OnPropertyChanged(nameof(IsChanged));
@@ -671,6 +700,8 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             Threshold = saved.MassRemovalThreshold;
             WindowMinutes = saved.MassRemovalWindowMinutes;
             DetailedLog = saved.DetailedLog;
+            DamageCheckDays = saved.DamageCheckDays;
+            FasterDamageCheck = saved.FasterDamageCheck;
         }
     }
 
@@ -696,5 +727,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         (int)Threshold,
         (int)WindowMinutes,
         DetailedLog,
-        _saved?.DetailedLogPath);
+        _saved?.DetailedLogPath,
+        (int)DamageCheckDays,
+        FasterDamageCheck);
 }
