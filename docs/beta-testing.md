@@ -2,7 +2,7 @@
 
 DA Drive is an independent Linux client for Proton Drive. An important question for a sync client is *which copy survives when something goes wrong*. We tested that by comparing file contents, revision IDs and Trash entries after interrupted transfers, conflicting edits, disk failures and recoveries. We also checked whether the app told the user what actually happened.
 
-**Evidence through 8 December 2026, `1.0.0-beta.1`.** The whole test suite, 1,190 tests, ran on six Linux machines: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. On a real Proton account, a build of the same code took over from RC.9 on a computer that was syncing an encrypted folder, and kept every file. The work between RC.9 and this beta, and how it was checked, is under [Since RC.9](#since-rc9); the sections after it describe the RC.9 runs and reviews, which this beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
+**Evidence through 8 December 2026, `1.0.0-beta.1`.** The whole test suite, 1,199 tests, ran on six Linux machines: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. On a real Proton account, a build of the same code took over from RC.9 on a computer that was syncing an encrypted folder, and kept every file. The work between RC.9 and this beta, and how it was checked, is under [Since RC.9](#since-rc9); the sections after it describe the RC.9 runs and reviews, which this beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
 
 [Since RC.9](#since-rc9) · [Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
 
@@ -26,26 +26,26 @@ DA Drive is an independent Linux client for Proton Drive. An important question 
 
 ## What ran, and where
 
-Every machine ran the same five suites, 1,190 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side; the build machine and the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own. The counts are of the last run before the release, on 8 December.
+Every machine ran the same five suites, 1,199 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side; the build machine and the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own. The counts are of the last run before the release, on 8 December.
 
 | Machine | Desktop | File system | Passed | Skipped | Failed under load, then passed alone |
 | --- | --- | --- | ---: | ---: | ---: |
-| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,167 | 23 | 0 |
-| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,167 | 23 | 0 |
-| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,165 | 25 | 0 |
-| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,175 | 15 | 0 |
-| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,171 | 19 | 0 |
-| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,174 | 15 | 1 |
+| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,176 | 23 | 0 |
+| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,176 | 23 | 0 |
+| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,174 | 25 | 0 |
+| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,184 | 15 | 0 |
+| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,180 | 19 | 0 |
+| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,184 | 15 | 0 |
 
-The one failure under load was a test of a restore waiting on a slow download: its timing left too little room for a busy machine, and it now leaves more. Two others failed once each in earlier runs that day, also only under the full load, and passed alone (one of them 108 times beside the whole suite); they now keep what is needed to find their cause if they fail again. They are listed under [Not yet known](#not-yet-known).
+No test failed in the last run. In earlier runs that day, three tests failed once each, only under the full load, and passed alone: a test of a restore waiting on a slow download, whose timing left too little room for a busy machine and now leaves more; and two that now keep what is needed to find their cause if they fail again (one of them passed 108 times beside the whole suite). They are listed under [Not yet known](#not-yet-known).
 
 | Suite | Tests | What it exercises |
 | --- | ---: | --- |
 | [Linux file layer](../tests/DADrive.Sync.Linux.Tests) | 140 | Real files, directory events, names and permissions, replacing files, and desktop Trash. |
 | [Sync engine](../tests/DADrive.Sync.EngineTests) | 129 | Proton’s sync engine with DA Drive’s Linux file layer. Local and remote edits, renames, conflicts, holds and restarts. |
 | [Secrets](../tests/DADrive.Secrets.Tests) | 30 | Storing and reopening accounts and keys, handling damaged vault data, and dealing with a locked or unavailable keyring. |
-| [Core service](../tests/DADrive.Core.Tests) | 681 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
-| [Desktop app](../tests/DADrive.App.Tests) | 210 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
+| [Core service](../tests/DADrive.Core.Tests) | 686 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
+| [Desktop app](../tests/DADrive.App.Tests) | 214 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
 
 **Failures under load.** No test failed on either Mint machine. On the four virtual machines, a few tests failed when all five suites ran at once while the two Mint-hosted VMs also shared their host with that host’s own run: a wait ran out, or the service answered late. Every test that failed passed when its class ran again alone on the same machine. A first run on all six at once had more such failures (up to 26 on Ubuntu). Three of them were faults in the tests themselves, and were fixed before the run above: one gave a sync of 120 files a fixed 90 seconds although it was still progressing steadily, one compared a time stamped when its helper was loaded, and one wrote to a program that read nothing. A few tests fail this way on more than one machine and are being made to wait for what they need rather than for a time. [Test runner](../tests/run-all.sh)
 
