@@ -58,7 +58,7 @@ public sealed class SharedWithMeTests : IDisposable
 
         // The share: its key locked with a passphrase, the passphrase encrypted under a session key the invitation gives
         // the user's key, and signed by the friend.
-        using var shareKey = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        using var shareKey = ServerCrypto.NewDriveKey();
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         using var sessionKey = PgpSessionKey.Generate();
         var passphraseMessage = PgpEncrypter.Encrypt(Encoding.ASCII.GetBytes(passphrase), new EncryptionSecrets(new PgpKeyRing(signer.ToPublic()), sessionKey), PgpEncoding.None).ToArray();
@@ -80,7 +80,7 @@ public sealed class SharedWithMeTests : IDisposable
         });
 
         var folderPassphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        var folderKey = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        var folderKey = ServerCrypto.NewDriveKey();
         _ownerFolder = folderKey;
         _oldKeys.Add(folderKey);
         var hashKey = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
@@ -152,7 +152,7 @@ public sealed class SharedWithMeTests : IDisposable
     {
         var drive = _drive.Proton.Drive;
         using var addressKey = _drive.Proton.UnlockedAddressKey();
-        using var shareKey = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        using var shareKey = ServerCrypto.NewDriveKey();
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         using var sessionKey = PgpSessionKey.Generate();
         var passphraseMessage = PgpEncrypter.Encrypt(Encoding.ASCII.GetBytes(passphrase), new EncryptionSecrets(new PgpKeyRing(_friendKey.ToPublic()), sessionKey), PgpEncoding.None).ToArray();
@@ -243,7 +243,7 @@ public sealed class SharedWithMeTests : IDisposable
     {
         var drive = _drive.Proton.Drive;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        var key = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        var key = ServerCrypto.NewDriveKey();
         _oldKeys.Add(key);
         var parent = drive.Find(parentId)!;
 

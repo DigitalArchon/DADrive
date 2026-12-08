@@ -17,6 +17,10 @@ internal static class ServerCrypto
     public static PgpPrivateKey NewKey(string email) =>
         PgpPrivateKey.Generate("server", email, KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
 
+    // The SDK supplies the name and the email as separate OpenPGP user ID fields.
+    public static PgpPrivateKey NewDriveKey() =>
+        PgpPrivateKey.Generate("Drive key", "no-reply@proton.me", KeyGenerationAlgorithm.Default, timeProviderOverride: TimeProvider.System);
+
     public static PgpPublicKey PublicKey(string armored) => PgpPublicKey.Import(Encoding.ASCII.GetBytes(armored), PgpEncoding.AsciiArmor);
 
     public static string ArmoredPublicKey(PgpPrivateKey key) => Encoding.ASCII.GetString(key.ToPublic().ToBytes(PgpEncoding.AsciiArmor));
@@ -69,7 +73,7 @@ internal static class ServerCrypto
     {
         var parent = drive.Find(parentId)!;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        folderKey = NewKey("Drive key <no-reply@proton.me>");
+        folderKey = NewDriveKey();
         var hashKey = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
 
         return drive.Plant(new FakeDrive.Node
@@ -116,7 +120,7 @@ internal static class ServerCrypto
     {
         var parent = drive.Find(parentId)!;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        using var fileKey = NewKey("Drive key <no-reply@proton.me>");
+        using var fileKey = NewDriveKey();
         var file = new FakeDrive.Node
         {
             Id = id ?? drive.NewLinkId(),
@@ -165,7 +169,7 @@ internal static class ServerCrypto
     {
         var parent = drive.Find(folder.ParentId!)!;
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        var folderKey = NewKey("Drive key <no-reply@proton.me>");
+        var folderKey = NewDriveKey();
         var hashKey = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
 
         folder.NodeKey = Locked(folderKey, passphrase);
@@ -201,7 +205,7 @@ internal static class ServerCrypto
     public static FakeDrive.ShareRecord MakeShare(FakeDrive drive, string addressPublicKey, PgpPrivateKey signer, string creatorEmail, out PgpPrivateKey shareKey)
     {
         var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        shareKey = NewKey("Drive key <no-reply@proton.me>");
+        shareKey = NewDriveKey();
         var own = drive.Share!;
 
         return new FakeDrive.ShareRecord
@@ -223,7 +227,7 @@ internal static class ServerCrypto
     public static PgpPrivateKey ReKeyAnonymously(FakeDrive.Node node, PgpPrivateKey parentKey, string name)
     {
         var passphrase = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
-        var key = NewKey("Drive key <no-reply@proton.me>");
+        var key = NewDriveKey();
 
         node.NodeKey = Locked(key, Encoding.ASCII.GetString(passphrase));
         node.NodePassphrase = EncryptTo(parentKey.ToPublic(), passphrase);
