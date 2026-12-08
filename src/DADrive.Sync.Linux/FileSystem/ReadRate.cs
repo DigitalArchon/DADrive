@@ -13,6 +13,8 @@ internal sealed class ReadRate(long bytesPerSecond)
     private readonly Lock _lock = new();
     private long _nextFree = Stopwatch.GetTimestamp();
 
+    public long BytesPerSecond => bytesPerSecond;
+
     /// <summary>No limit.</summary>
     public static ReadRate Unlimited { get; } = new(0);
 

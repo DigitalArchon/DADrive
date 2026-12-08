@@ -69,6 +69,18 @@ public sealed class IntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task The_next_scheduled_pass_uses_the_mains_rate_chosen_in_settings()
+    {
+        _drive.Integrity = Quick() with { BytesPerSecond = 10 * 1024 * 1024 };
+        var (service, _, _) = await SyncedFolderAsync(("recorded.txt", 4000));
+        await using var lifetime = service;
+        bool Observed(long rate) => _drive.Log.Lines.Any(line => line.Contains($"Scheduled damage check reading at {rate} bytes per second", StringComparison.Ordinal));
+        await _drive.WaitUntilAsync(() => Observed(10 * 1024 * 1024), "the scheduled pass used the standard rate");
+        await service.UpdateSettingsAsync(service.GetState().Settings with { FasterDamageCheck = true }, Ct);
+        await _drive.WaitUntilAsync(() => Observed(40 * 1024 * 1024), "the next scheduled pass used the faster rate");
+    }
+
+    [Fact]
     public async Task The_check_settings_survive_a_restart_and_wiping_starts_a_fresh_baseline()
     {
         var (service, _, _) = await SyncedFolderAsync(("recorded.txt", 4000));

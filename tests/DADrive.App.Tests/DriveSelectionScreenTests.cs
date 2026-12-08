@@ -12,6 +12,29 @@ public sealed class DriveSelectionScreenTests
 {
     private static List<object?> Sent(FakeService service, string method) => [.. service.Calls.Where(c => c.Method == method).Select(c => c.Parameters)];
 
+    [Fact]
+    public Task The_Drive_row_displays_a_verified_preview_and_leaves_encrypted_items_alone() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.Drive["root"] = [
+            new("plain", "root", "photo.png", false, 120, FakeService.Now),
+            new("sealed", "root", "private.png", false, 120, FakeService.Now, Encrypted: true),
+        ];
+        service.Thumbnails["plain"] = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOYYuQKRAwQCgAefgQtzq+MZgAAAABJRU5ErkJggg==");
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Drive;
+        await model.Drive.ShownAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (true)
+        {
+            Headless.Settle();
+            if (window.GetVisualDescendants().OfType<DADrive.App.Controls.DriveThumbnail>().Any(row =>
+                row.DataContext is DriveItemViewModel { Info.Id: "plain" } && row.Source is not null)) break;
+            await Task.Delay(20, limit.Token);
+        }
+        Assert.DoesNotContain(new RemoteIdRequest("sealed"), Sent(service, Methods.DriveThumbnail));
+    });
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

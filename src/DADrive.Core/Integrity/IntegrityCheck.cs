@@ -289,6 +289,8 @@ internal sealed class IntegrityCheck(
                     try
                     {
                         _passRate = ScheduledRate?.Invoke() ?? _rate;
+                        if (!_asked)
+                            logger.LogDebug("Scheduled damage check reading at {BytesPerSecond} bytes per second", _passRate.BytesPerSecond);
                         _inPass = true;
                         Volatile.Write(ref _readThisPass, 0);
                         SayProgress(now: true);

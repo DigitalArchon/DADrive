@@ -12,6 +12,8 @@ internal sealed class FakeService : IServiceClient
 
     public List<(string Method, object? Parameters)> Calls { get; } = [];
 
+    public Dictionary<string, byte[]> Thumbnails { get; } = [];
+
     public Dictionary<string, List<DriveItemInfo>> Drive { get; } = new()
     {
         ["root"] =
@@ -122,6 +124,7 @@ internal sealed class FakeService : IServiceClient
         object? result = method switch
         {
             Methods.DriveRoot => "root",
+            Methods.DriveThumbnail => Thumbnails.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
             Methods.ListDrive => Drive.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
             Methods.StartListing => StartListing(((RemoteIdRequest)parameters!).Id),
             Methods.StartTrashListing => StartTrashListing(),
