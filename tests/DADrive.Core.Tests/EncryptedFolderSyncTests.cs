@@ -1316,21 +1316,11 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
         // The records are of plain names and plain content, read through the encryption: a change one computer makes
         // is taken by the other without asking. (The starting point never saw the header or an encrypted name.)
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "three.txt"), Secret + "the third");
-        // Should it not come, where it stopped is said: this wait timed out once on a busy lab machine, in a test that
-        // takes sixteen seconds by itself, with nothing to say which of the two computers had not done its part.
-        await B.WaitUntilAsync(
+        await B.WaitWhileProgressingAsync(
             () => File.Exists(Path.Combine(bLocal, "three.txt")),
-            () =>
-            {
-                var (onA, onB) = (a.GetState(), b.GetState());
-                var uploaded = A.Proton.Drive.ChildrenOf(folder.RemoteFolderId).Count();
-
-                return $"A's new file on B, unasked (items in the Drive folder: {uploaded}, 4 with A's file and the header; "
-                    + $"A: {onA.Status}, holds {onA.Records?.HeldChangeCount}, records busy {onA.Records?.Busy}, not synced: {onA.Folders.FirstOrDefault()?.NotSynced ?? "nothing"}, last: {Last(onA)}; "
-                    + $"B: {onB.Status}, holds {onB.Records?.HeldChangeCount}, records busy {onB.Records?.Busy}, problem: {onB.Records?.Problem ?? "none"}, not synced: {onB.Folders.FirstOrDefault()?.NotSynced ?? "nothing"}, last: {Last(onB)})";
-
-                static string Last(ServiceState state) => string.Join(" | ", state.Activity.Take(3).Select(item => $"{item.Direction} {item.Status} {item.Error}"));
-            });
+            () => (A.Proton.Drive.ChildrenOf(folder.RemoteFolderId).Count(), a.GetState().Records?.Busy,
+                   b.GetState().Records?.HeldChangeCount, b.GetState().Folders.First().Status),
+            "A's new file uploaded, recorded and downloaded to B");
         Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
         Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
 
@@ -1349,7 +1339,6 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
 
         await B.WaitUntilAsync(() => b.GetState().Records!.HeldChangeCount == 2, "both held on B");
         await A.WaitUntilAsync(() => a.GetState().Records!.HeldChangeCount == 2, "both held on A");
-        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
         foreach (var local in new[] { aLocal, bLocal })
         {
             Assert.Equal(Secret + "the first", await File.ReadAllTextAsync(Path.Combine(local, "one.txt"), Ct));

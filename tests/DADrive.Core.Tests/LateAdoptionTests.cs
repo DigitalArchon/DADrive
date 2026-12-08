@@ -40,25 +40,17 @@ public sealed class LateAdoptionTests : IDisposable
         var content = RandomNumberGenerator.GetBytes(40_000);
         var path = _folder.Combine("a.txt");
         await File.WriteAllBytesAsync(path, content.AsMemory(0, 20_000), Ct);
-        var (late, listing, _) = Setup(("a.txt", content, "r1", "rev1"));
+        var (late, listing, _, drive) = SetupWith(new Watcher(), null, null, null, ("a.txt", content, "r1", "rev1"));
         using var _late = late;
-
-        // The copy goes on while the folder is read, and gives the file its time once its content is written. Each step
-        // well within the time a file has to be left alone (two seconds): with a second between them, a busy lab
-        // machine let more than two pass, and the file was judged, rightly, before the copy gave it its time.
-        var copying = Task.Run(
-            async () =>
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(300), Ct);
-                await File.WriteAllBytesAsync(path, content, Ct);
-                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
-            },
-            Ct);
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var entry = Assert.Single(await ListAsync(listing));
-        await copying;
-
-        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(started) >= LateAdoption.SettleFor, "listed before the file was left alone");
+        // The local listing captured the partial file. Finish the copy when it asks for the
+        // counterpart: a listing that keeps its stale size or time now fails deterministically.
+        drive.OnListing = () =>
+        {
+            File.WriteAllBytes(path, content);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
+        };
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+        var entry = Assert.Single(await ListAsync(listing).WaitAsync(TimeSpan.FromSeconds(30), Ct));
         Assert.Equal(("a.txt", Adoption.VersionOf("r1", "rev1"), (long)content.Length), (entry.Name, entry.ContentVersionHint, entry.Size));
         Assert.Equal(File.GetLastWriteTimeUtc(path), entry.LastWriteTimeUtc);
     }
@@ -647,11 +639,14 @@ public sealed class LateAdoptionTests : IDisposable
         public List<NodeInfo<TId>> Children { get; init; } = [];
 
         /// <summary>Set: a listing answers only once it completes (a slow connection).</summary>
+        public Action? OnListing { get; set; }
+
         public TaskCompletionSource? Gate { get; set; }
 
         public override async IAsyncEnumerable<NodeInfo<TId>> EnumerateAsync(NodeInfo<TId> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await Task.Yield();
+            OnListing?.Invoke();
             if (Gate is { } gate)
             {
                 await gate.Task.WaitAsync(cancellationToken);

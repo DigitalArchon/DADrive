@@ -547,7 +547,9 @@ public sealed class HostileServerKeyTests : HostileServerTestsBase
         try
         {
             await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "letter.txt"), "for my eyes only");
-            await Task.Delay(TimeSpan.FromSeconds(10), Ct);
+            await Drive.WaitUntilAsync(
+                () => Drive.Log.Lines.Any(line => line.Contains("The share share-2 could not be verified", StringComparison.Ordinal)),
+                "the upload checked and refused the replacement share");
 
             Assert.DoesNotContain(Server.Nodes.Where(n => n.ParentId == docsId), n => ServerCrypto.CanDecrypt(docsKey, n.NodePassphrase));
             Assert.True(File.Exists(Path.Combine(local, "Docs", "letter.txt")));

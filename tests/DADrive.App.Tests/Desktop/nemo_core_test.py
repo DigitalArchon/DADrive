@@ -7,6 +7,7 @@
 import importlib.util
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -146,13 +147,12 @@ class MarksTests(unittest.TestCase):
         self.service.reading = False
         link = self.link(path_of=lambda: self.service.path)
         self.assertTrue(link.connect())
-        # More than a socket holds unread: it cannot all go at once. Made before the clock starts, and the bound is
-        # what waiting would take (the answer limit), not the time to encode 16 MB, which a busy machine stretched past
-        # half a second (0.53 s on the four-CPU lab machine with every suite at once).
-        path = "x" * (16 * 1024 * 1024)
-        started = time.monotonic()
+        # Set the back-pressure explicitly. Checking the nonblocking socket and the disconnection
+        # tests what Nemo relies on even when the test process is descheduled during the call.
+        self.assertFalse(link._sock.getblocking())
+        link._sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        path = "x" * (2 * link._sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF))
         self.assertFalse(link.request("itemStates", {"path": path}, lambda _: None))
-        self.assertLess(time.monotonic() - started, ext.ANSWER_LIMIT / 2)
         self.assertFalse(link.connected)
         self.assertGreater(link.retry_in(), 0)
 
