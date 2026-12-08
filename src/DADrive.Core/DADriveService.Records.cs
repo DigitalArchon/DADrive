@@ -999,13 +999,19 @@ public sealed partial class DADriveService
     }
 
     /// <summary>The engine's view of the Drive for a sync folder, with change records (when on) in between.</summary>
-    private (Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory> Files, Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory> Events) RecordsLayers(SyncFolder folder)
+    /// <remarks>
+    /// The third is not in between: it looks at the Drive's change feed whole, below an encrypted folder's own layer,
+    /// for record files another computer wrote (see <see cref="RecordFilesWatch"/>).
+    /// </remarks>
+    private (Func<IRemoteFileSystemClientFactory, IRemoteFileSystemClientFactory> Files, Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory> Events, Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory> Watch) RecordsLayers(SyncFolder folder)
     {
         var gate = new RecordsGate(() => GateRecords(folder.Id), folder.Id, folder.RemoteFolderId, ScheduleRecordsRead, _backend?.RootFolderId, SaveRecords, _logger);
+        var watch = new RecordFilesWatch(() => _records?.RecordsFolderId, ScheduleRecordsRead);
 
         return (
             files => gate.Wrap(new RecordingFileSystemClientFactory(files, () => _records)),
-            events => gate.Wrap(events));
+            events => gate.Wrap(events),
+            watch.Wrap);
     }
 
     /// <summary>The records a sync folder's engine is held to now; a learning gate takes what it sees as found.</summary>

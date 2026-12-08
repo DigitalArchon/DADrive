@@ -55,7 +55,7 @@ internal sealed class ProtonDriveHarness : IDisposable
     public Func<FolderSyncOptions, FolderSyncOptions>? Options { get; set; }
 
     /// <summary>The change records' timings; the service's own by default.</summary>
-    public Sync.RecordsTimings? Records { get; init; }
+    public Sync.RecordsTimings? Records { get; set; }
 
     public string TrashPath => Folder.Combine("Trash");
 

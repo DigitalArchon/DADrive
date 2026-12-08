@@ -25,21 +25,6 @@ The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
   wait on a named pipe in an unpacked download.
 - A passphrase longer than 1,024 bytes, entered as one chosen before, opens what it locks but
   makes no new encrypted folder or change records.
-
-### Fixed
-
-- The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
-  collectors, the desktop portal refuses it, the toolkit's own question for the look included; it
-  is now asked once at the start, before anything private is in the window. A change of look while
-  the window is open shows when it is opened next.
-- A failed or cancelled transfer now releases the SDK’s upload verification stream, queued download
-  blocks and failed storage HTTP responses. The crypto wrapper also accounts for native allocations
-  when the .NET runtime decides when to collect garbage.
-- Drive timestamps stored as Unix seconds now round-trip correctly outside UTC. SDK errors during
-  node lookup and upload draft cleanup retain the original stack trace.
-
-### Security
-
 - The window, sync service and both recovery readers now disable Linux crash dumps before
   opening private data, including on systems that pipe crashes to a collector.
 - Browser sign-in keeps the private link out of command-line arguments if the desktop portal
@@ -49,6 +34,22 @@ The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
   versions of `ml-dsa`, `rsa`, `crypto-bigint` and `curve25519-dalek` with open advisory matches.
   The affected `curve25519-dalek` backend is excluded by this build’s stable compiler.
   [Upstream dependency migration](https://github.com/rpgp/rpgp/pull/573)
+
+### Fixed
+
+- A computer whose sync folders are all encrypted now notices at once when another of your
+  computers writes its change records. It read them once, shortly after holding a change, and then
+  only every five minutes: a change whose record arrived a moment late stayed held, and could be
+  shown as held, until then.
+- The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
+  collectors, the desktop portal refuses it, the toolkit's own question for the look included; it
+  is now asked once at the start, before anything private is in the window. A change of look while
+  the window is open shows when it is opened next.
+- A failed or cancelled transfer now releases the SDK’s upload verification stream, queued download
+  blocks and failed storage HTTP responses. The crypto wrapper also accounts for native allocations
+  when the .NET runtime decides when to collect garbage.
+- Drive timestamps stored as Unix seconds now round-trip correctly outside UTC. SDK errors during
+  node lookup and upload draft cleanup retain the original stack trace.
 
 ## [1.0.0-rc.12] - 2026-12-08
 

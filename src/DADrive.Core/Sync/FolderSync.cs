@@ -254,6 +254,12 @@ public sealed class FolderSync : IAsyncDisposable
     /// <summary>Told what the encryption layer finds in the folder that DA Drive did not make.</summary>
     internal IEncryptionWitness? EncryptionWitness { get; init; }
 
+    /// <summary>
+    /// Looks at the Drive's change feed as Proton gives it, before anything of DA Drive's leaves a change out: an
+    /// encrypted sync folder's own layer passes on only what is that folder's. It may look, and must pass on all of it.
+    /// </summary>
+    internal Func<IRemoteEventLogClientFactory, IRemoteEventLogClientFactory>? DriveEventsWatch { get; init; }
+
     /// <summary>The Drive IDs of the encrypted folders found inside this plain sync folder, which are not synced through it.</summary>
     public Task ForgetEncryptedInsideAsync(string id, CancellationToken ct) =>
         _encryptedInside?.ForgetAsync(id, ct) ?? throw new InvalidOperationException("The folder is not running");
@@ -341,11 +347,13 @@ public sealed class FolderSync : IAsyncDisposable
         // The journal reads what the Drive says as it says it; the change records' layer (when given) sits above it, so
         // the engine sees only what a DA Drive recorded, and what the engine changes is recorded.
         //
+        // (What must see the Drive's change feed whole looks at it first, below the encryption: see DriveEventsWatch.)
+        //
         // Right on the Drive's own clients, below all of that: for an encrypted sync folder, the second layer of
         // encryption, so that everything above works with plain names and content; for any other, the guard that keeps
         // it out of an encrypted folder found inside it.
         var driveFiles = _backend.FileSystemClients;
-        var driveEvents = _backend.EventLogClients;
+        var driveEvents = DriveEventsWatch?.Invoke(_backend.EventLogClients) ?? _backend.EventLogClients;
         if (_folder.Encrypted != (Encrypted is not null) || (Encrypted is not null && Encrypted.RootId != _folder.RemoteFolderId) || Encrypted is { Locked: true })
         {
             // Never the one for the other: a folder set up as encrypted is not synced as a plain one, whoever asks.

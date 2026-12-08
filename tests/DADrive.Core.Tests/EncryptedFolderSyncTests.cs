@@ -1404,19 +1404,7 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
 
         var (b, bLocal) = await SecondComputerAsync(code, folder.RemoteFolderId);
         await using var _b = b;
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                await b.JoinRecordsAsync(Ct);
-                break;
-            }
-            catch (ServiceException ex) when (attempt < 5 && ex.Message.Contains("Try again", StringComparison.Ordinal))
-            {
-                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
-            }
-        }
-
+        await JoinAsync(b);
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "two.txt")) && b.GetState().Records is { On: true, Busy: false }, "B set up");
         await B.WaitUntilAsync(async () => await RecordFilesAsync(b) == 4, "B's record files on the Drive");
 
@@ -1457,6 +1445,61 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
 
         // Nothing in the record files is in plain either: they are locked with the same code.
         Assert.All(a.GetState().Records!.HeldChanges, held => Assert.Contains(held.Name, new[] { "one.txt", "two.txt", "aside.txt" }));
+    }
+
+    /// <summary>
+    /// A computer with none but encrypted sync folders learns from the change feed that another computer wrote its
+    /// records. The folder's own encryption passes on only what has a name of that folder's, and a record file has not:
+    /// such a computer read the records once, a moment after it held a change, and then not until the next regular
+    /// reading, five minutes on. A change whose record came after that one reading stayed held, and was shown as held,
+    /// until then. (Found as the swap test below failing on a busy lab machine: there A wrote its record a moment
+    /// later than B read.)
+    /// </summary>
+    [Fact]
+    [Trait("Attack", "Records")]
+    public async Task A_record_written_after_the_one_reading_that_follows_a_hold_is_read_when_the_change_feed_shows_it()
+    {
+        // A writes its records two seconds after a change; B reads them half a second after it holds one. The regular
+        // reading while something is held is left at its five minutes, as in the app: only the feed can tell B in time.
+        A.Records = A.Records! with { WriteDelay = TimeSpan.FromSeconds(2) };
+        var (a, aLocal, folder, code) = await FirstComputerAsync(("one.txt", Secret + "the first"));
+        await using var _a = a;
+        await a.StartRecordsAsync(Ct);
+        await A.WaitUntilAsync(() => a.GetState().Records is { On: true, Busy: false }, "A's starting point read");
+        await A.WaitUntilAsync(async () => await RecordFilesAsync(a) == 2, "A's record files on the Drive");
+
+        var (b, bLocal) = await SecondComputerAsync(code, folder.RemoteFolderId);
+        await using var _b = b;
+        await JoinAsync(b);
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "one.txt")) && b.GetState().Records is { On: true, Busy: false }, "B set up");
+        await B.WaitUntilAsync(async () => await RecordFilesAsync(b) == 4, "B's record files on the Drive");
+
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "two.txt"), Secret + "the second");
+        await B.WaitWhileProgressingAsync(
+            () => File.Exists(Path.Combine(bLocal, "two.txt")),
+            () => (A.Proton.Drive.ChildrenOf(folder.RemoteFolderId).Count(), A.Proton.Requests.Count(r => r.Method != HttpMethod.Get),
+                   b.GetState().Records?.HeldChangeCount),
+            "A's new file uploaded, recorded late and downloaded to B");
+        Assert.Equal(Secret + "the second", await File.ReadAllTextAsync(Path.Combine(bLocal, "two.txt"), Ct));
+        Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
+    }
+
+    /// <summary>Joins the change records another computer started; again if that computer's files are not all there yet.</summary>
+    private static async Task JoinAsync(DADriveService service)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await service.JoinRecordsAsync(Ct);
+
+                return;
+            }
+            catch (ServiceException ex) when (attempt < 5 && ex.Message.Contains("Try again", StringComparison.Ordinal))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+            }
+        }
     }
 
     private static async Task<int> RecordFilesAsync(DADriveService service) =>

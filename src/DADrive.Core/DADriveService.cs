@@ -4023,6 +4023,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             Encrypted = encrypted,
             EncryptionWitness = encrypted is null ? null : new FolderWitness(this, folder.Id),
+            DriveEventsWatch = recordsLayers.Watch,
             IsNameOfAnEncryptedFolder = encrypted is null ? OpensWithAKeyHere : null,
             IsOtherSyncFolder = id => Volatile.Read(ref _folders).Folders.Any(f => f.Id != folder.Id && f.RemoteFolderId == id),
         };
