@@ -23,10 +23,10 @@ index 2e4415e..83dee30 100644
 +    public DateTimeOffset CreationTime { get; }
  }
 diff --git a/src/dotnet/Pgp/PgpVerificationResult.cs b/src/dotnet/Pgp/PgpVerificationResult.cs
-index dfd6be5..456309b 100644
+index 98ebb25..208a290 100644
 --- a/src/dotnet/Pgp/PgpVerificationResult.cs
 +++ b/src/dotnet/Pgp/PgpVerificationResult.cs
-@@ -29,9 +29,35 @@ public readonly partial struct PgpVerificationResult : IDisposable
+@@ -28,9 +28,35 @@ public readonly partial struct PgpVerificationResult : IDisposable
  
      private ForeignVerificationResultSafeHandle ForeignHandle => field ?? throw new InvalidOperationException("Invalid handle");
  
@@ -64,7 +64,7 @@ index dfd6be5..456309b 100644
      }
  
      public string[] GetAllSignatures()
-@@ -55,6 +81,25 @@ public readonly partial struct PgpVerificationResult : IDisposable
+@@ -54,6 +80,25 @@ public readonly partial struct PgpVerificationResult : IDisposable
          [LibraryImport(Constants.ForeignLibraryName, EntryPoint = "pgp_verification_result_destroy")]
          [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
          public static partial void ReleaseHandle(nint handle);
@@ -89,4 +89,4 @@ index dfd6be5..456309b 100644
 +        public nuint SelectedSignatureLength;
      }
  
-     private sealed class ForeignVerificationResultSafeHandle : SafeHandleZeroOrMinusOneIsInvalid
+     private sealed class ForeignVerificationResultSafeHandle : SafeHandleZeroIsInvalid

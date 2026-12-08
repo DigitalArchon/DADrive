@@ -523,6 +523,30 @@ public sealed class SharedWithMeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_failed_shared_file_download_releases_the_storage_response_and_can_be_retried()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var invitation = FriendSharesFolder("Shared folder", [("notes.txt", "from the friend")]);
+        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
+        await service.AcceptInvitationAsync(invitation, listed.Token, Ct);
+        var shared = Assert.Single(await service.ListSharedWithMeAsync(Ct));
+        var file = Assert.Single(await service.ListDriveAsync(shared.Id, Ct));
+        var into = Directory.CreateDirectory(_drive.Folder.Combine("downloads")).FullName;
+
+        using var body = new MemoryStream();
+        _drive.Proton.AnswerWith = request => request.RequestUri!.Host == FakeDrive.StorageHost
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest) { Content = new StreamContent(body) }
+            : null;
+        Assert.NotEqual("done", await DownloadedAsync(service, service.StartDownload(file.Id, file.Name, into)));
+        Assert.False(body.CanRead, "The SDK retained the failed storage response.");
+        Assert.False(File.Exists(Path.Combine(into, file.Name)));
+
+        _drive.Proton.AnswerWith = null;
+        Assert.Equal("done", await DownloadedAsync(service, service.StartDownload(file.Id, file.Name, into)));
+        Assert.Equal("from the friend", await File.ReadAllTextAsync(Path.Combine(into, file.Name), Ct));
+    }
+
+    [Fact]
     public async Task A_folder_another_account_shares_is_accepted_listed_opened_and_downloaded()
     {
         // Found by the review of 6 December (finding 3): an item signed by its owner, someone else, could not be checked

@@ -1,0 +1,55 @@
+# Proton SDK 4b7aa108e78eae5768d2c94b293d1c08448dc83b, applied to the 0.32.1 implementations.
+
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/NodeOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/NodeOperations.cs
+@@ -1,6 +1,7 @@
+ using System.Collections.Concurrent;
+ using System.Diagnostics.CodeAnalysis;
+ using System.Runtime.CompilerServices;
++using System.Runtime.ExceptionServices;
+ using System.Security.Cryptography;
+ using System.Text;
+ using Proton.Cryptography.Pgp;
+@@ -71,7 +72,7 @@
+                 {
+                     if (exception is not NodeNotFoundException)
+                     {
+-                        throw exception;
++                        ExceptionDispatchInfo.Throw(exception);
+                     }
+ 
+                     return null;
+@@ -109,7 +110,7 @@
+                     continue;
+                 }
+ 
+-                throw error;
++                ExceptionDispatchInfo.Throw(error);
+             }
+ 
+             yield return nodeMetadata;
+@@ -132,7 +133,7 @@
+                     continue;
+                 }
+ 
+-                throw error;
++                ExceptionDispatchInfo.Throw(error);
+             }
+ 
+             yield return operationData;
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/NewFileDraftProvider.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/NewFileDraftProvider.cs
+@@ -1,3 +1,4 @@
++using System.Runtime.ExceptionServices;
+ using Proton.Cryptography.Pgp;
+ using Proton.Drive.Sdk.Api;
+ using Proton.Drive.Sdk.Api.Files;
+@@ -184,7 +185,7 @@
+                 if (deletionResult.TryGetError(out var deletionException)
+                     && deletionException is not ProtonApiException { Code: DriveApiResponseCodes.DoesNotExist })
+                 {
+-                    throw deletionException;
++                    ExceptionDispatchInfo.Throw(deletionException);
+                 }
+             }
+             catch (ProtonApiException<DetailedApiResponse> e) when (e.Code is DriveApiResponseCodes.AlreadyExists)

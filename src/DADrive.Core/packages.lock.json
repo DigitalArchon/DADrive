@@ -268,7 +268,7 @@
       "Proton.Cryptography": {
         "type": "Transitive",
         "resolved": "0.40.1",
-        "contentHash": "z2QVgBKW267V6+/i39lsUBA5ilz14Ly2dpb12l3GkpKeHKC7+MLTmZBMUPwqzTSHpBDrim6gGIZXmCfaZlsPNQ==",
+        "contentHash": "QiIDV7LaWHHRSpF6hZqnEKDGoyH9IT2n47lAL8/cHMrZ74DDFUoAPyeHHwepmJlpH27RyVFjf32TAdHxqHr8aQ==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2"
         }
@@ -276,7 +276,7 @@
       "Proton.Drive.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "XY71g51w7kcIfwz2ub6GvVQO/ashzQXlIO1uJsysRWZxT401OPie2zIPjVEHBt1l0monKOFuTHWOTfEZCKkXtg==",
+        "contentHash": "bkaQ92Q7ANn3xDrKOxYoYKijzwuAboPTJnpLbhqmCLnMlV0ET5DnTahHwSQSNOJeyGMkAtvf2cbxvpqOLNufEw==",
         "dependencies": {
           "Microsoft.Extensions.Http": "10.0.13",
           "Microsoft.IO.RecyclableMemoryStream": "3.0.1",
@@ -288,7 +288,7 @@
       "Proton.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "xO1BWBMjXqcSQlqeqwxuEJUnwV+/SNCZzfxDJv71Vp7++urGn0x4AjjSKuazK+3v3lAwR11uzDZC8y8pUM9N8A==",
+        "contentHash": "wXy6BCr6sIBF4mzbXiASumX9c6eJxTQHAzfDbf7jSwE09dxcFCMouakxsXIJ/CdT6iPB1uGN4FewG+/Bu6NFog==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2",
           "Microsoft.Data.Sqlite.Core": "10.0.13",
@@ -510,7 +510,7 @@
       "Proton.Cryptography": {
         "type": "Transitive",
         "resolved": "0.40.1",
-        "contentHash": "z2QVgBKW267V6+/i39lsUBA5ilz14Ly2dpb12l3GkpKeHKC7+MLTmZBMUPwqzTSHpBDrim6gGIZXmCfaZlsPNQ==",
+        "contentHash": "QiIDV7LaWHHRSpF6hZqnEKDGoyH9IT2n47lAL8/cHMrZ74DDFUoAPyeHHwepmJlpH27RyVFjf32TAdHxqHr8aQ==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2"
         }

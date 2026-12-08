@@ -1,0 +1,115 @@
+# Proton SDK backports for resources still owned by an interrupted transfer.
+# 66bc1f99131ca7d99b8bfaa29fa9dba4cc0b1b21 (the final empty upload read is already in patch 0006).
+# 366cccbbdb1c935b6565f5d4049a93f5a4335f45 (the C# storage HTTP response change only).
+# 2771aa450ff2a0828247ac279827b5a45f3d4c8c (failed and queued download blocks).
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
+index c4ae9bf9..e0daac46 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/ContentEncryptionOperations.cs
+@@ -86,6 +86,11 @@ internal static class ContentEncryptionOperations
+                 await onVerificationError(false).ConfigureAwait(false);
+                 throw;
+             }
++            catch
++            {
++                await encryptionResult.EncryptedContentStream.DisposeAsync().ConfigureAwait(false);
++                throw;
++            }
+         }
+     }
+ 
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Storage/StorageApiClient.cs b/client/cs/src/Proton.Drive.Sdk/Api/Storage/StorageApiClient.cs
+index a1161e6e..96ec2d42 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Storage/StorageApiClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Storage/StorageApiClient.cs
+@@ -48,9 +48,18 @@ internal sealed class StorageApiClient(HttpClient defaultHttpClient, HttpClient
+             var blobResponse = await _defaultHttpClient.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                 .ConfigureAwait(false);
+ 
+-            await blobResponse.EnsureApiSuccessAsync<ApiResponse>(DriveApiSerializerContext.Default.ApiResponse, cancellationToken).ConfigureAwait(false);
++            try
++            {
++                await blobResponse.EnsureApiSuccessAsync<ApiResponse>(DriveApiSerializerContext.Default.ApiResponse, cancellationToken).ConfigureAwait(false);
+ 
+-            return await blobResponse.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
++                return await blobResponse.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
++            }
++            catch
++            {
++                // Only a successful response hands its stream to the caller; any other must release its connection here.
++                blobResponse.Dispose();
++                throw;
++            }
+         }
+         catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+         {
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+index f0871829..2bfd29f6 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+@@ -147,7 +147,26 @@ internal sealed partial class RevisionReader
+             }
+             finally
+             {
+-                _client.DownloadQueue.DequeueBlocks(downloadTasks.Count);
++                try
++                {
++                    foreach (var downloadTask in downloadTasks.Where(task => task.IsCompletedSuccessfully))
++                    {
++                        var (stream, _) = await downloadTask.ConfigureAwait(false);
++
++                        try
++                        {
++                            await stream.DisposeAsync().ConfigureAwait(false);
++                        }
++                        catch
++                        {
++                            // Ignore so that the remaining buffers are disposed and the original exception is re-thrown
++                        }
++                    }
++                }
++                finally
++                {
++                    _client.DownloadQueue.DequeueBlocks(downloadTasks.Count);
++                }
+             }
+ 
+             throw;
+@@ -238,17 +257,25 @@ internal sealed partial class RevisionReader
+     {
+         var blockOutputStream = TransferBufferStreamProvider.GetBufferStream();
+ 
+-        var hashDigest = await _client.BlockDownloader.DownloadAsync(
+-            _state.Uid,
+-            block.Index,
+-            block.BareUrl,
+-            block.Token,
+-            _state.ContentKey,
+-            blockOutputStream,
+-            ct => GetBlockTransferTargetAsync(block.Index, ct),
+-            cancellationToken).ConfigureAwait(false);
+-
+-        return new BlockDownloadResult(blockOutputStream, hashDigest);
++        try
++        {
++            var hashDigest = await _client.BlockDownloader.DownloadAsync(
++                _state.Uid,
++                block.Index,
++                block.BareUrl,
++                block.Token,
++                _state.ContentKey,
++                blockOutputStream,
++                ct => GetBlockTransferTargetAsync(block.Index, ct),
++                cancellationToken).ConfigureAwait(false);
++
++            return new BlockDownloadResult(blockOutputStream, hashDigest);
++        }
++        catch
++        {
++            await blockOutputStream.DisposeAsync().ConfigureAwait(false);
++            throw;
++        }
+     }
+ 
+     private async ValueTask<(string BareUrl, string Token)?> GetBlockTransferTargetAsync(int index, CancellationToken cancellationToken)

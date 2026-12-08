@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Text.Json;
 using DADrive.Ipc;
+using Proton.Sdk.Serialization;
 
 namespace DADrive.Core.Tests;
 
@@ -20,6 +22,27 @@ public sealed class ClockTests : IDisposable
         FakeProton.DateOffset = TimeSpan.Zero;
         DADriveService.ClockProbeInterval = TimeSpan.FromMinutes(1);
         _drive.Dispose();
+    }
+
+    [Fact]
+    public void The_sdk_round_trips_epoch_seconds_in_a_non_utc_time_zone()
+    {
+        var zone = Environment.GetEnvironmentVariable("TZ");
+        try
+        {
+            SetTimeZone("America/Los_Angeles");
+            var options = new JsonSerializerOptions { Converters = { new EpochSecondsJsonConverter() } };
+            var read = JsonSerializer.Deserialize<DateTime>("0", options);
+            Assert.Equal(DateTime.UnixEpoch, read);
+            Assert.Equal(DateTimeKind.Utc, read.Kind);
+            Assert.Equal("0", JsonSerializer.Serialize(read, options));
+            Assert.Equal("0", JsonSerializer.Serialize(read.ToLocalTime(), options));
+            Assert.Equal("0", JsonSerializer.Serialize(DateTime.SpecifyKind(read, DateTimeKind.Unspecified), options));
+        }
+        finally
+        {
+            SetTimeZone(zone);
+        }
     }
 
     [Fact]

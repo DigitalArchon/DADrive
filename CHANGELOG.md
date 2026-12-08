@@ -8,6 +8,14 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Fixed
+
+- A failed or cancelled transfer now releases the SDK’s upload verification stream, queued download
+  blocks and failed storage HTTP responses. The crypto wrapper also accounts for native allocations
+  when the .NET runtime decides when to collect garbage.
+- Drive timestamps stored as Unix seconds now round-trip correctly outside UTC. SDK errors during
+  node lookup and upload draft cleanup retain the original stack trace.
+
 ### Security
 
 - The window, sync service and both recovery readers now disable Linux crash dumps before
