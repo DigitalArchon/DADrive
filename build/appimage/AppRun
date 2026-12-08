@@ -90,6 +90,23 @@ if ! flock -w "$wait" 9; then
     from_mount "$@"
 fi
 
+# A copy made before is checked against this AppImage's own list of its files, every start: what a later change or
+# damage did to it is not run (review of rc.12: the list was checked only when the copy was made). The list is the
+# mounted AppImage's, not the copy's. Nothing may be there besides what it lists.
+verified() {
+    (cd "$1" && sha256sum --quiet --strict -c "$lib/.files.sha256") >/dev/null 2>&1 || return 1
+    [ "$(cd "$1" && find . ! -type d ! -name .files.sha256 ! -name .install-id | wc -l)" -eq "$(wc -l <"$lib/.files.sha256")" ]
+}
+if [ -d "$target" ] && ! verified "$target"; then
+    if in_use "$target"; then
+        say "the copy in $target does not match the AppImage, and something runs from it; running from the AppImage's mount"
+        exec 9>&-
+        from_mount "$@"
+    fi
+    rm -rf "$target" 2>/dev/null
+    say "the copy in $target did not match the AppImage (changed or damaged): it was removed, and is made again"
+fi
+
 if [ ! -d "$target" ]; then
     if [ "$role" = command ]; then
         # A short command does not make the copy: it runs from the mount, for as long as it takes.
@@ -114,9 +131,16 @@ if [ ! -d "$target" ]; then
     fi
 fi
 
-# Other versions' copies go once nothing runs from them. The one being started is never among them.
+# Other versions' copies go once nothing runs from them. The one being started is never among them, and nothing that
+# is not one of DA Drive's copies is either (review of rc.12: every idle folder here was removed): a copy is named
+# <version>-<16 hex digits>, and holds the id and the list of files each AppImage puts in it.
 for old in "$base"/*; do
     [ -d "$old" ] && [ "$old" != "$target" ] || continue
+    case "${old##*/}" in
+        *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+        *) continue ;;
+    esac
+    [ -f "$old/.install-id" ] && [ -f "$old/.files.sha256" ] && [ "$(cat "$old/.install-id" 2>/dev/null)" = "${old##*/}" ] || continue
     if ! in_use "$old"; then
         rm -rf "$old" && say "removed $old, which nothing ran from any more"
     fi

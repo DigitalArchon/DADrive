@@ -73,12 +73,12 @@ public sealed class AppRunTests : IDisposable
         Assert.DoesNotContain(Mount, started["fds"], StringComparison.Ordinal);
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Installs));
 
-        // Started again: the copy is the one made before, not made anew.
-        var mark = Path.Combine(Copy, "made-before");
-        await File.WriteAllTextAsync(mark, string.Empty, Ct);
+        // Started again: the copy is the one made before, not made anew (a copy made anew has new times).
+        var data = Path.Combine(Copy, "app", "data.bin");
+        File.SetLastWriteTimeUtc(data, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         Assert.Equal(0, await RunAsync(["--tray"]));
         Assert.Equal("--tray", (await StartedAsync("dadrive", 2))["args"]);
-        Assert.True(File.Exists(mark));
+        Assert.Equal(new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(data));
     }
 
     [Fact]
@@ -222,6 +222,48 @@ public sealed class AppRunTests : IDisposable
         await StartedAsync("dadrive", 2);
         Assert.False(Directory.Exists(older));
         Assert.True(Directory.Exists(Copy));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_copy_changed_since_it_was_made_is_made_again_from_the_AppImage(bool added)
+    {
+        // Found by the review of rc.12: the copy was checked against the AppImage's list of files only when it was made,
+        // and run as it was from then on, whatever happened to it.
+        Assert.Equal(0, await RunAsync([]));
+        await StartedAsync("dadrive");
+        if (added)
+        {
+            await File.WriteAllTextAsync(Path.Combine(Copy, "app", "libextra.so"), "not the AppImage's", Ct);
+        }
+        else
+        {
+            await File.AppendAllTextAsync(Path.Combine(Copy, "app", "data.bin"), "changed", Ct);
+        }
+
+        Assert.Equal(0, await RunAsync([]));
+        Assert.Equal(Path.Combine(Copy, "app", "dadrive"), (await StartedAsync("dadrive", 2))["path"]);
+        Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(Mount, "usr", "lib", "dadrive", "app", "data.bin"), Ct), await File.ReadAllBytesAsync(Path.Combine(Copy, "app", "data.bin"), Ct));
+        Assert.False(File.Exists(Path.Combine(Copy, "app", "libextra.so")));
+        Assert.Contains("did not match the AppImage", await File.ReadAllTextAsync(Path.Combine(Home, ".local", "state", "dadrive", "appimage.log"), Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Only_DA_Drives_own_copies_are_ever_removed_from_beside_it()
+    {
+        // Found by the review of rc.12: every folder beside the copy that nothing ran from was removed.
+        Directory.CreateDirectory(Installs);
+        var unrelated = Directory.CreateDirectory(Path.Combine(Installs, "photos")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(unrelated, "keep.jpg"), "someone's", Ct);
+        var lookalike = Directory.CreateDirectory(Path.Combine(Installs, "0.9.0-0000000000000000")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(lookalike, "keep.txt"), "no id, no list: not a copy of DA Drive's", Ct);
+
+        Assert.Equal(0, await RunAsync([]));
+        await StartedAsync("dadrive");
+
+        Assert.True(File.Exists(Path.Combine(unrelated, "keep.jpg")));
+        Assert.True(File.Exists(Path.Combine(lookalike, "keep.txt")));
     }
 
     /// <summary>The image as the build makes it: the programs, and the list of their files and the copy's name.</summary>

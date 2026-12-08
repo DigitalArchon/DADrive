@@ -84,8 +84,10 @@ helper keeps it mounted, and that helper holds what it has read in its own memor
 DA Drive, it copies its programs (about 240 MB) to
 `~/.local/share/dadrive/install/<version>-<id>`, checks the copy against the list of files
 made when the AppImage was built, and from then on runs the window and the service from
-there, without a mount. A new AppImage makes a copy of its own; a copy of another version is
-removed at a later start, once nothing runs from it. If the copy cannot be made (a full or
+there, without a mount. Each start checks the copy against that list again (in half a second
+or so), and makes it anew if anything in it was changed, removed or added. A new AppImage
+makes a copy of its own; a copy of another version is removed at a later start, once nothing
+runs from it. Nothing else in that folder is ever removed. If the copy cannot be made (a full or
 read-only disk, a home mounted so that programs cannot run from it), DA Drive runs from the
 AppImage as before, and says why in `~/.local/state/dadrive/appimage.log`. To always run
 from the AppImage, start it with `DADRIVE_NO_UNPACK=1`. The desktop still starts the
