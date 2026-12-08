@@ -66,6 +66,7 @@
           <Button Content="Show the link" Command="{Binding ToggleLinkCommand}" IsVisible="{Binding SignInUrl, Converter={x:Static ObjectConverters.IsNotNull}}" />
           <Button Content="Cancel" Command="{Binding CancelCommand}" />
         </StackPanel>
+        <TextBlock Classes="wrap small muted" Text="If your browser did not open, choose Show the link and copy it to your browser." />
         <StackPanel Spacing="6" IsVisible="{Binding ShowLink}">
           <TextBox IsReadOnly="True" Text="{Binding SignInUrl}" TextWrapping="Wrap" />
           <TextBlock Classes="wrap small muted"

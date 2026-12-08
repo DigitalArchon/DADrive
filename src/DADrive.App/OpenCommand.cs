@@ -19,7 +19,7 @@ internal static class OpenCommand
     private static readonly TimeSpan AnswerLimit = TimeSpan.FromSeconds(75);
 
     public static int Run(string[] arguments) =>
-        RunAsync(arguments, App.SocketPath(), Desktop.OpenPrivatelyAsync, message => SessionDesktop.NotifyAsync("DA Drive", message), Console.Error).GetAwaiter().GetResult();
+        RunAsync(arguments, App.SocketPath(), Desktop.OpenDocumentAsync, message => SessionDesktop.NotifyAsync("DA Drive", message), Console.Error).GetAwaiter().GetResult();
 
     /// <param name="open">Opens an address in the browser.</param>
     /// <param name="say">Tells the user why nothing was opened: a double-click has no terminal to read it in.</param>

@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Diagnostics;
+
 namespace DADrive.App.Tests;
 
-/// <summary>What the app does to its own process at start.</summary>
 public sealed class ProcessTests
 {
     [Fact]
-    public void The_app_takes_itself_out_of_core_dumps_for_good()
+    public async Task Crash_protection_is_applied_before_a_reader_gets_its_input()
     {
-        // The window holds the DA Drive code when it is shown or pasted: a crash must not write it to a core file. Done
-        // here to the test process, which is as good a process as any (and wants no core file either).
-        Assert.True(Program.KeepOutOfCoreDumps());
-
-        // Soft and hard limit both nothing: the hard one cannot be raised again by the process itself.
-        var limit = File.ReadLines("/proc/self/limits").Single(line => line.StartsWith("Max core file size", StringComparison.Ordinal));
-        Assert.Equal(["0", "0"], limit["Max core file size".Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2));
+        var app = Environment.GetEnvironmentVariable("DADRIVE_APP") ?? Path.Combine(AppContext.BaseDirectory, "dadrive");
+        Assert.SkipUnless(File.Exists(app), "Needs the built application");
+        using var child = Process.Start(new ProcessStartInfo("python3",
+            [Path.Combine(AppContext.BaseDirectory, "Desktop", "crash_protection.py"), app])
+        {
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            var errors = child.StandardError.ReadToEndAsync(deadline.Token);
+            await child.WaitForExitAsync(deadline.Token);
+            Assert.True(child.ExitCode == 0, await errors);
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+        }
     }
 }

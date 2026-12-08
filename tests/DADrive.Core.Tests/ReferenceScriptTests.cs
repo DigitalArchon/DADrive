@@ -50,6 +50,32 @@ public sealed class ReferenceScriptTests : IDisposable
     public void Dispose() => _folder.Dispose();
 
     [Fact]
+    public void The_reader_disables_kernel_dumps_before_parsing_arguments_and_stops_if_refused()
+    {
+        Assert.SkipUnless(HasPython, "Needs python3 with the cryptography package");
+        var check = """
+            import ctypes, importlib.util, sys
+            from unittest.mock import patch
+            spec = importlib.util.spec_from_file_location("reader", sys.argv[1])
+            reader = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(reader)
+            with patch.object(reader.argparse.ArgumentParser, "parse_args", side_effect=KeyboardInterrupt):
+                try:
+                    reader.main()
+                except KeyboardInterrupt:
+                    assert ctypes.CDLL(None).prctl(3, 0, 0, 0, 0) == 0  # PR_GET_DUMPABLE
+            with patch.object(reader, "_libc", object()):
+                try:
+                    reader.main()
+                except SystemExit as error:
+                    assert "Could not disable crash dumps" in str(error)
+                else:
+                    raise AssertionError("Reader continued after the kernel guard failed")
+            """;
+        Assert.Equal((0, string.Empty), (Run("python3", ["-I", "-c", check, _script], null, out _, out var errors), errors));
+    }
+
+    [Fact]
     public void The_script_stretches_a_passphrase_to_the_fixed_vectors()
     {
         Assert.SkipUnless(Argon2There.Value, "Needs python3 with Argon2id (the cryptography package, or libargon2)");

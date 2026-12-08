@@ -98,7 +98,7 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
         if (SignInUrl is { } url && url != _openedUrl)
         {
             _openedUrl = url;
-            Desktop.OpenPrivately(url);
+            _ = BrowserPortal.TryOpenAsync(url);
         }
         else if (SignInUrl is null)
         {
@@ -183,7 +183,7 @@ public sealed partial class WelcomeViewModel(IServiceClient service, Action<stri
     {
         if (SignInUrl is { } url)
         {
-            Desktop.OpenPrivately(url);
+            _ = BrowserPortal.TryOpenAsync(url);
         }
     }
 

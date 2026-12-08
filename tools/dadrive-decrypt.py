@@ -330,7 +330,19 @@ def read_header_text(text):
     return base64.urlsafe_b64decode(compact + "==")
 
 
+def disable_core_dumps():
+    """Exclude recovery keys and plaintext from Linux core files and piped crash collectors."""
+    prctl = getattr(_libc, "prctl", None)
+    if prctl is not None:
+        prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+        prctl.restype = ctypes.c_int
+        if prctl(4, 0, 0, 0, 0) == 0:  # PR_SET_DUMPABLE
+            return
+    sys.exit("Could not disable crash dumps. Stopping before opening your data.")
+
+
 def main():
+    disable_core_dumps()
     parser = argparse.ArgumentParser(description="Opens a DA Drive encrypted folder downloaded from Proton Drive.")
     parser.add_argument("download", help="the zip file, or a folder, holding the encrypted folder")
     parser.add_argument("output", help="a folder that does not exist yet, in one that does")

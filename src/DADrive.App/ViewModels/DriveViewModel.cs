@@ -1046,7 +1046,7 @@ public sealed partial class DriveViewModel : PageViewModel
     }
 
     /// <summary>How an address is opened in the browser; a test sees what would be opened instead.</summary>
-    internal Action<string> OpenAddress { get; set; } = Desktop.OpenPrivately;
+    internal Action<string> OpenAddress { get; set; } = Desktop.OpenDocument;
 
     /// <summary>The selected item is in an encrypted folder and was not made by DA Drive for it.</summary>
     public bool SelectedIsNotEncrypted => Selected is { IsNotEncrypted: true };

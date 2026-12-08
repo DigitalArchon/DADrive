@@ -1755,11 +1755,9 @@ Only the requests the work needs, to Proton, over HTTPS:
   into your desktop's folders (the login entry, the file types, the extension, the plugin and
   its login script, the service menu). Left behind, they point at a program that is gone.
   Then quit DA Drive and delete `~/.local/share/dadrive/install`.
-- All of these folders can be opened only by your user account. The sync service's memory is
-  closed to other programs you run, and is never written to a crash dump. The app's window,
-  which shows your DA Drive code when you ask for it, is kept out of crash dumps too; its
-  memory is not closed to other programs you run (the desktop's file dialogs need to look the
-  app up).
+- Only your user account can open these folders. The window, the sync service and both
+  recovery tools tell Linux to keep their memory out of core files and system crash
+  collectors. If Linux refuses, they stop before reading your private data.
 - **Keys in memory are not wiped.** Your DA Drive code and the keys of encrypted folders are
   held in the sync service's memory while it runs. At sign-out they are dropped, not
   overwritten: the runtime DA Drive is written in moves memory about and can leave copies that
