@@ -26,6 +26,8 @@ then is listed under it.
 ### Fixed
 
 - A rename keeps the account’s signing key available for subsequent transfers.
+- The Drive page checks a previously plain folder again when its cached result expires, even
+  when the earlier lookup completed immediately.
 - The release build writes a matching SHA-256 file beside the AppImage.
 
 ## [1.0.0-rc.9] - 2026-12-07

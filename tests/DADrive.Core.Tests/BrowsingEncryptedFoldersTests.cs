@@ -264,7 +264,20 @@ public sealed class BrowsingEncryptedFoldersTests
     public async Task A_plain_folder_is_looked_at_again_after_a_while_and_one_at_the_top_soon_before_a_change()
     {
         using var browsing = New();
-        Assert.Null(await browsing.OfChildrenAsync("sub", toChange: false, Ct));
+        // A lookup can complete before its caller yields. Run posted work immediately on this first
+        // read to exercise that ordering without depending on which scheduler wins on this machine.
+        var context = SynchronizationContext.Current;
+        ValueTask<EncryptedFolder?> firstRead;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new ImmediateContext());
+            firstRead = browsing.OfChildrenAsync("sub", toChange: false, Ct);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+        Assert.Null(await firstRead);
         var first = _lying.Listed.Count;
 
         // Shown again within the time: nothing is asked. Changed: where it is is asked, and what was looked at is not listed again.
@@ -326,6 +339,11 @@ public sealed class BrowsingEncryptedFoldersTests
         var refused = await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfChildrenAsync("private", toChange: true, Ct));
         Assert.Equal(FileSystemErrorCode.Offline, refused.ErrorCode);
         await Assert.ThrowsAsync<FileSystemClientException<string>>(async () => await browsing.OfItemAsync("inner", null, toChange: false, Ct));
+    }
+
+    private sealed class ImmediateContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state) => callback(state);
     }
 
     private BrowsingEncryptedFolders New() =>

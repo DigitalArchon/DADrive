@@ -76,7 +76,7 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
     private readonly ConcurrentDictionary<string, (EncryptedFolder? Folder, long At)> _looked = new(StringComparer.Ordinal);
 
     /// <summary>The looks at folders going on now: asked for by several at once, one look is taken.</summary>
-    private readonly ConcurrentDictionary<string, Task<EncryptedFolder?>> _looking = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<EncryptedFolder?>>> _looking = new(StringComparer.Ordinal);
 
     /// <summary>How long one look at a folder (a listing, and a header read) is given.</summary>
     private static readonly TimeSpan LookLimit = TimeSpan.FromSeconds(60);
@@ -463,14 +463,16 @@ internal sealed class BrowsingEncryptedFolders : IEncryptedFolders, IEncryptionW
 
         // One look at a time for a folder, whoever asks: transfers started together share it. It is not one caller's to
         // cancel, and has a limit of its own.
-        var look = _looking.GetOrAdd(folderId, id => LookOnceAsync(id, seen ? before.Folder : null));
+        // Publish the lookup before starting it. A fast completion can otherwise remove the entry
+        // before GetOrAdd inserts it, leaving the old answer in use after the cache expires.
+        var look = _looking.GetOrAdd(folderId, id => new(() => LookOnceAsync(id, seen ? before.Folder : null)));
 
-        return await look.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return await look.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<EncryptedFolder?> LookOnceAsync(string folderId, EncryptedFolder? foundBefore)
     {
-        // Not before the look is where the next caller finds it.
+        // Release callers of Lazy.Value before reading the Drive.
         await Task.Yield();
         var look = LookAsync(folderId, foundBefore);
         try
