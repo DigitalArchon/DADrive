@@ -92,7 +92,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 if $clean; then
-    for project in "$root"/src/*/; do
+    # DA Drive's projects, and the third-party sources built with them (the passphrase estimator and Argon2id).
+    for project in "$root"/src/*/ "$root"/third-party/; do
         rm -rf "${project}bin" "${project}obj"
     done
 fi

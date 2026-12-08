@@ -93,15 +93,14 @@ run_suite() {
     cd "$bin/$suite" || return 1
     chmod +x "$suite"
     local threads=unlimited
-    # Core classes each run several sync engines and real cryptography. On a shared VM host,
-    # hundreds of these at once starve even the daemon answering a local IPC request.
+    # Core classes each run several sync engines and real cryptography: all of them at once (hundreds) starved even
+    # the daemon answering a local IPC request on a four-CPU VM. They still mostly wait, so twice as many as there
+    # are CPUs run at once (a cap of one per CPU made a run take over 25 minutes).
     if [[ $suite == DADrive.Core.Tests ]]; then
-        threads=$(nproc)
-        (( threads > 12 )) && threads=12
+        threads=$(( $(nproc) * 2 ))
     fi
-    # A complete Core run can exceed 25 minutes on a busy four-CPU VM. Keep a last-resort
-    # limit for the whole suite in addition to the tests' own bounded waits.
-    timeout 2400 "./$suite" --max-threads "$threads" --no-progress --no-ansi \
+    # A last-resort limit for the whole suite, beside the tests' own bounded waits.
+    timeout 1500 "./$suite" --max-threads "$threads" --no-progress --no-ansi \
         --report-xunit --report-xunit-filename "$suite.xml" --results-directory "$results" > "$results/$suite.log" 2>&1
     echo $? > "$results/$suite.status"
     echo $(( $(date +%s) - at )) > "$results/$suite.seconds"
