@@ -62,16 +62,21 @@ public sealed class NameCipher : IDisposable
         return plain.Length <= LongestInBase64Url ? Base64Url.EncodeToString(sealed_) : DenseText.Encode(sealed_);
     }
 
-    /// <summary>Decrypts a name; false if the text is not a name encrypted for this folder by DA Drive.</summary>
-    public bool TryDecrypt(string? encrypted, [NotNullWhen(true)] out string? name)
+    /// <summary>
+    /// Whether text has exactly the form of a name DA Drive encrypted, in either form and of a length that form is for:
+    /// the folder it belongs to cannot be told without that folder's key. Text a person typed rarely has it (no dot, no
+    /// space, a length the form allows, no stray bits), but can.
+    /// </summary>
+    public static bool HasEncryptedForm(string? text) => TryParse(text, out _);
+
+    private static bool TryParse(string? encrypted, [NotNullWhen(true)] out byte[]? sealed_)
     {
-        name = null;
+        sealed_ = null;
         if (string.IsNullOrEmpty(encrypted))
         {
             return false;
         }
 
-        byte[]? sealed_;
         var dense = DenseText.IsDense(encrypted[0]);
         if (dense)
         {
@@ -98,7 +103,15 @@ public sealed class NameCipher : IDisposable
 
         // Each length has its one form.
         var length = sealed_.Length - AesSiv.IvSize;
-        if (length < 1 || length > LongestName || dense != length > LongestInBase64Url)
+
+        return length >= 1 && length <= LongestName && dense == length > LongestInBase64Url;
+    }
+
+    /// <summary>Decrypts a name; false if the text is not a name encrypted for this folder by DA Drive.</summary>
+    public bool TryDecrypt(string? encrypted, [NotNullWhen(true)] out string? name)
+    {
+        name = null;
+        if (!TryParse(encrypted, out var sealed_))
         {
             return false;
         }

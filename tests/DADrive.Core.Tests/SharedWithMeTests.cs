@@ -156,25 +156,182 @@ public sealed class SharedWithMeTests : IDisposable
         return service.GetState().Transfers.Single(t => t.Id == transfer) is { Status: ActivityStatus.Done } ? "done" : service.GetState().Transfers.Single(t => t.Id == transfer).Error ?? "failed";
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_shared_picture_has_a_preview_only_in_a_plain_folder(bool marked)
+    /// <summary>What was sent since <paramref name="before"/> requests that could change something on the Drive.</summary>
+    /// Reading items by ID (a POST of their IDs to "links") and looking for a name (checkAvailableHashes) change nothing.
+    private List<FakeProton.Request> WritesSince(int before) =>
+        [.. _drive.Proton.Requests.Skip(before).Where(r => r.Method != HttpMethod.Get
+            && !r.Uri.AbsolutePath.EndsWith("/checkAvailableHashes", StringComparison.Ordinal)
+            && !(r.Uri.AbsolutePath.EndsWith("/links", StringComparison.Ordinal) && r.Body?.StartsWith("{\"LinkIDs\":", StringComparison.Ordinal) == true))];
+
+    private async Task<DriveItemInfo> AcceptedAsync(DADriveService service, string invitation)
+    {
+        var listed = (await service.ListInvitationsAsync(Ct)).Single(i => i.Id == invitation);
+        await service.AcceptInvitationAsync(invitation, listed.Token, Ct);
+
+        // One share at a time in the tests that use this.
+        return Assert.Single(await service.ListSharedWithMeAsync(Ct));
+    }
+
+    /// <summary>A folder in the friend's share, made by <paramref name="signer"/> in <paramref name="email"/>'s name.</summary>
+    private FakeDrive.Node AddSharedFolder(string parentId, PgpPrivateKey parentKey, string name, PgpPrivateKey signer, string email)
+    {
+        var drive = _drive.Proton.Drive;
+        var passphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var key = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        _oldKeys.Add(key);
+        var parent = drive.Find(parentId)!;
+
+        return drive.AddFriendNode(new FakeDrive.Node
+        {
+            Id = drive.NewLinkId(),
+            ParentId = parentId,
+            Type = FakeDrive.LinkType.Folder,
+            State = FakeDrive.LinkState.Active,
+            Name = ServerCrypto.EncryptToLocked(parent.NodeKey, Encoding.UTF8.GetBytes(name), signer),
+            Hash = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+            NodeKey = ServerCrypto.Locked(key, passphrase),
+            NodePassphrase = ServerCrypto.EncryptToLocked(parent.NodeKey, Encoding.ASCII.GetBytes(passphrase)),
+            NodePassphraseSignature = ServerCrypto.SignDetached(signer, Encoding.ASCII.GetBytes(passphrase)),
+            SignatureEmail = email,
+            NameSignatureEmail = email,
+            NodeHashKey = ServerCrypto.EncryptAndSign(key.ToPublic(), Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))), key),
+        });
+    }
+
+    [Fact]
+    public async Task A_picture_uploaded_into_a_plain_shared_folder_has_a_preview()
     {
         Assert.SkipUnless(File.Exists("/usr/bin/gdk-pixbuf-thumbnailer") && File.Exists("/usr/bin/bwrap"), "Needs the desktop image thumbnailer and bubblewrap");
         await using var service = await _drive.StartServiceAsync();
-        var invitation = FriendSharesFolder("Photos", marked ? [(DADrive.Encryption.FolderHeader.FileName, "header")] : [], editor: true);
-        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
-        await service.AcceptInvitationAsync(invitation, listed.Token, Ct);
-        var root = Assert.Single(await service.ListSharedWithMeAsync(Ct));
+        var root = await AcceptedAsync(service, FriendSharesFolder("Photos", [], editor: true));
         var inside = await service.CreateDriveFolderAsync(root.Id, "Album", Ct);
         var local = _drive.Folder.Combine("sample.png");
         await File.WriteAllBytesAsync(local, SignedContentTests.Picture(), Ct);
         Assert.Equal("done", await DownloadedAsync(service, service.StartUpload(local, inside)));
         var file = Assert.Single(await service.ListDriveAsync(inside, Ct));
         var stored = _drive.Proton.Drive.Find(file.Id.Split('~')[1])!;
-        Assert.Equal(!marked, stored.Active!.Thumbnails.Count > 0);
-        Assert.Equal(!marked, await service.GetThumbnailAsync(file.Id, Ct) is { Length: > 0 });
+        Assert.NotEmpty(stored.Active!.Thumbnails);
+        Assert.True(await service.GetThumbnailAsync(file.Id, Ct) is { Length: > 0 });
+    }
+
+    [Fact]
+    public async Task Nothing_is_written_into_an_encrypted_folder_shared_from_outside_DA_Drive()
+    {
+        // Found by the review of rc.10: the header was looked for only to leave the preview out, and a plain file, a plain
+        // name or a plain new version went into the encrypted folder, where the owner's computers could not open them.
+        await using var service = await _drive.StartServiceAsync();
+        var root = await AcceptedAsync(service, FriendSharesFolder("Encrypted", [(DADrive.Encryption.FolderHeader.FileName, "header"), ("note.txt", "inside")], editor: true));
+        var inside = await service.ListDriveAsync(root.Id, Ct);
+        Assert.All(inside, i => Assert.False(i.SharedEditor));
+        var note = inside.Single(i => i.Name == "note.txt");
+        var local = _drive.Folder.Combine("plain.txt");
+        await File.WriteAllTextAsync(local, "not encrypted", Ct);
+
+        var before = _drive.Proton.Requests.Count;
+        Assert.Contains("encrypted folder", (await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(root.Id, "plain", Ct))).Message);
+        await Assert.ThrowsAsync<ServiceException>(() => service.RenameDriveItemAsync(note.Id, "renamed.txt", Ct));
+        Assert.Contains("encrypted folder", await DownloadedAsync(service, service.StartUpload(local, root.Id)));
+        Assert.NotEqual("done", await DownloadedAsync(service, service.StartUploadSharedVersion(local, note.Id)));
+        Assert.Empty(WritesSince(before));
+    }
+
+    [Fact]
+    public async Task A_shared_folder_inside_an_encrypted_folder_is_told_by_its_name_and_not_written_into()
+    {
+        // Shared from inside an encrypted folder (outside DA Drive), it shows no header; its own name is encrypted.
+        await using var service = await _drive.StartServiceAsync();
+        var encrypted = System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(24));
+        Assert.True(DADrive.Encryption.NameCipher.HasEncryptedForm(encrypted));
+        var root = await AcceptedAsync(service, FriendSharesFolder(encrypted, [], editor: true));
+
+        var before = _drive.Proton.Requests.Count;
+        Assert.Contains("encrypted folder", (await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(root.Id, "plain", Ct))).Message);
+        Assert.Empty(WritesSince(before));
+    }
+
+    [Fact]
+    public async Task A_folder_in_a_share_made_by_an_address_never_met_is_not_written_into()
+    {
+        // Found by the review of rc.10: keys first seen in a share were trusted for what the editor wrote. A server can
+        // make a folder of keys of its own in a made-up address's name, and read what went into it.
+        const string Stranger = "stranger@proton.me";
+        using var stranger = PgpPrivateKey.Generate("stranger", Stranger, KeyGenerationAlgorithm.Default);
+        _drive.Proton.KeysDirectory = email =>
+            string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) ? Encoding.ASCII.GetString(_friendKey.ToPublic().ToBytes(PgpEncoding.AsciiArmor))
+            : string.Equals(email, Stranger, StringComparison.OrdinalIgnoreCase) ? Encoding.ASCII.GetString(stranger.ToPublic().ToBytes(PgpEncoding.AsciiArmor))
+            : null;
+        await using var service = await _drive.StartServiceAsync();
+        var invitation = FriendSharesFolder("Team", [], editor: true);
+        var rootId = _drive.Proton.Drive.FriendShares.Values.Single().RootLinkId;
+        var planted = AddSharedFolder(rootId, _ownerFolder!.Value, "Planted", stranger, Stranger);
+        var root = await AcceptedAsync(service, invitation);
+        var folder = Assert.Single(await service.ListDriveAsync(root.Id, Ct));
+        Assert.Equal("Planted", folder.Name);
+        var local = _drive.Folder.Combine("secret.txt");
+        await File.WriteAllTextAsync(local, "for the team only", Ct);
+
+        var before = _drive.Proton.Requests.Count;
+        Assert.Contains(Stranger, (await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(folder.Id, "inside", Ct))).Message);
+        Assert.Contains(Stranger, await DownloadedAsync(service, service.StartUpload(local, folder.Id)));
+        Assert.Empty(WritesSince(before));
+
+        // Where the person who shared it made the folder, writing goes on.
+        Assert.Equal("done", await DownloadedAsync(service, service.StartUpload(local, root.Id)));
+        Assert.Empty(await service.ListDriveAsync(folder.Id, Ct));
+        Assert.Equal(planted.Id, folder.Id.Split('~')[1]);
+    }
+
+    [Fact]
+    public async Task An_editor_share_opens_read_only_while_the_sharers_keys_cannot_be_checked()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = await AcceptedAsync(service, FriendSharesFolder("Team", [], editor: true));
+        await service.CreateDriveFolderAsync(root.Id, "Mine", Ct);
+        Assert.True(Assert.Single(await service.ListDriveAsync(root.Id, Ct)).SharedEditor);
+
+        // The key directory does not answer for the friend: the folder still opens, and nothing is written.
+        _drive.Proton.KeysDirectory = _ => null;
+        Assert.False(Assert.Single(await service.ListDriveAsync(root.Id, Ct)).SharedEditor);
+        Assert.Equal(0, _drive.Log.Lines.Count(l => l.Contains("A Drive browser request failed", StringComparison.Ordinal)));
+        var before = _drive.Proton.Requests.Count;
+        Assert.Contains("nothing is written", (await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(root.Id, "later", Ct))).Message);
+        Assert.Empty(WritesSince(before));
+    }
+
+    [Fact]
+    public async Task A_key_the_sharer_adds_stops_editing_until_the_user_says_it_is_theirs()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = await AcceptedAsync(service, FriendSharesFolder("Team", [], editor: true));
+        await service.CreateDriveFolderAsync(root.Id, "Before", Ct);
+
+        // The old key is still listed, with a new one beside it: only the change of keys tells.
+        using var added = PgpPrivateKey.Generate("friend, added", Friend, KeyGenerationAlgorithm.Default);
+        _drive.Proton.KeysDirectory = email => string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase)
+            ? Encoding.ASCII.GetString(_friendKey.ToPublic().ToBytes(PgpEncoding.AsciiArmor)) + Encoding.ASCII.GetString(added.ToPublic().ToBytes(PgpEncoding.AsciiArmor))
+            : null;
+        var before = _drive.Proton.Requests.Count;
+        await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(root.Id, "Held", Ct));
+        Assert.Empty(WritesSince(before));
+        Assert.Equal([Friend], service.GetState().ChangedKeys);
+
+        await service.TrustChangedKeysAsync(Friend, Ct);
+        await service.CreateDriveFolderAsync(root.Id, "After", Ct);
+    }
+
+    [Fact]
+    public async Task A_shared_Proton_document_is_not_replaced_by_a_file()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var root = await AcceptedAsync(service, FriendSharesFolder("Team", [("plan.protondoc", "")], editor: true));
+        var document = Assert.Single(await service.ListDriveAsync(root.Id, Ct));
+        _drive.Proton.Drive.Find(document.Id.Split('~')[1])!.MediaType = "application/vnd.proton.doc";
+        var local = _drive.Folder.Combine("plan.txt");
+        await File.WriteAllTextAsync(local, "a file", Ct);
+
+        var before = _drive.Proton.Requests.Count;
+        Assert.Contains("Proton document", await DownloadedAsync(service, service.StartUploadSharedVersion(local, document.Id)));
+        Assert.Empty(WritesSince(before));
     }
 
     [Theory]
@@ -233,7 +390,9 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.NotEqual(PgpVerificationStatus.Ok, PgpVerifier.Verify(manifest, signature, new PgpKeyRing(_friendKey.ToPublic())).Status);
         _oldKeys.Add(_friendKey);
         _friendKey = PgpPrivateKey.Generate("friend", Friend, KeyGenerationAlgorithm.Default);
+        var held = _drive.Proton.Requests.Count;
         await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(folder, "held", Ct));
+        Assert.Empty(WritesSince(held));
     }
 
     [Fact]

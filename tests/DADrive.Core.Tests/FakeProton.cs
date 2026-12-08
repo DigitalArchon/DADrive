@@ -510,7 +510,20 @@ internal sealed partial class FakeProton : HttpMessageHandler
             Header(request, "pm-storage-token"));
     }
 
-    /// <summary>Public keys for an address: the account's own, or "no such address" (Proton's 33102).</summary>
+    /// <summary>The armored keys in a text that may hold several, one after another.</summary>
+    private static IEnumerable<string> ArmoredKeys(string text)
+    {
+        const string End = "-----END PGP PUBLIC KEY BLOCK-----";
+        foreach (var part in text.Split(End, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            yield return part + "\n" + End + "\n";
+        }
+    }
+
+    /// <summary>
+    /// Public keys for an address: the account's own, or "no such address" (Proton's 33102). <see cref="KeysDirectory"/>
+    /// may give several armored keys in one text: each is listed.
+    /// </summary>
     private HttpResponseMessage PublicKeys(HttpRequestMessage request)
     {
         var email = request.RequestUri!.Query.TrimStart('?').Split('&')
@@ -524,7 +537,7 @@ internal sealed partial class FakeProton : HttpMessageHandler
         return Json(new JsonObject
         {
             ["Code"] = 1000,
-            ["Address"] = new JsonObject { ["Keys"] = new JsonArray(new JsonObject { ["Flags"] = 3, ["PublicKey"] = key ?? AddressPublicKey }) },
+            ["Address"] = new JsonObject { ["Keys"] = new JsonArray([.. ArmoredKeys(key ?? AddressPublicKey).Select(k => (JsonNode)new JsonObject { ["Flags"] = 3, ["PublicKey"] = k })]) },
             ["Unverified"] = null,
             ["CatchAll"] = null,
             ["Warnings"] = new JsonArray(),

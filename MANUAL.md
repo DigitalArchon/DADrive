@@ -445,6 +445,14 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   items inside a shared folder and upload a new version of a shared file. DA Drive signs edits
   with the editor’s address key and rechecks the share before writing. Viewers can browse and
   download. **Remove from Shared with me…** names the item it will take away from your list.
+  What you write is encrypted to the keys of the folders above it, so DA Drive writes only where
+  it can trace each of those keys to you, to the person who shared the folder, or to someone you
+  have exchanged an invitation with (whose keys have not changed since). A folder someone else
+  made in the share opens and downloads as usual, but is not written into: a server could make
+  such a folder with keys of its own and read what went in. Nothing is written into a DA Drive
+  encrypted folder shared from Proton's other apps either, found by its header or, for a folder
+  shared from inside one, by its encrypted name; nor is a Proton document or spreadsheet replaced
+  by a file. If the sharer's keys cannot be checked, the folder opens read-only.
 - <a id="others-keys"></a>**Others' keys.** The keys of someone else's Proton address are
   taken from Proton when DA Drive first meets the address (an invitation from them, or one
   you send them), and kept. Keys Proton lists for that address later that were not there are

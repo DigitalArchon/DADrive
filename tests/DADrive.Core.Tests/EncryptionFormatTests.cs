@@ -190,6 +190,27 @@ public sealed class EncryptionFormatTests
     }
 
     [Fact]
+    public void Every_encrypted_name_has_the_encrypted_form_and_ordinary_names_do_not()
+    {
+        using var names = new NameCipher(Folder);
+        foreach (var vector in EncryptionVectors.Tink.GetProperty("names").EnumerateArray())
+        {
+            Assert.True(NameCipher.HasEncryptedForm(vector.GetProperty("encrypted").GetString()));
+        }
+
+        Assert.True(NameCipher.HasEncryptedForm(names.Encrypt(new string('n', 255))));
+
+        // A dot, a space, a length base64 never has, stray bits, padding, or too short to hold the IV and a byte.
+        var seventeen = Base64Url.EncodeToString(new byte[17]);
+        foreach (var name in new[] { "Holiday photos", "notes.txt", "Projects", seventeen[..^1], seventeen + "=", Base64Url.EncodeToString(new byte[16]), string.Empty, null })
+        {
+            Assert.False(NameCipher.HasEncryptedForm(name), name);
+        }
+
+        Assert.True(NameCipher.HasEncryptedForm(seventeen));
+    }
+
+    [Fact]
     public void Names_encrypt_to_what_Tink_gives_in_the_one_form_their_length_has()
     {
         using var names = new NameCipher(Folder);

@@ -1058,7 +1058,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool SelectedCanRename => TopQuestion is null && (InOwnFolder && SelectedIsOwn ||
         InShared && !InSharedTop && Selected is { Info.SharedEditor: true, IsHeld: false });
 
-    public bool CanUploadSharedVersion => InShared && Selected is { Info.SharedEditor: true, IsFolder: false, IsHeld: false } && !HasSeveralSelected;
+    public bool CanUploadSharedVersion => InShared && Selected is { Info.SharedEditor: true, IsFolder: false, IsHeld: false, IsDocument: false } && !HasSeveralSelected;
 
     /// <summary>
     /// The question about the folder at the top of the Drive that the page is in, when this computer cannot tell whether

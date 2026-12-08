@@ -254,6 +254,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
                 ["EmailDetails"] = new JsonObject(),
             };
             using var answer = await SendAsync(HttpMethod.Post, $"v2/shares/{Escape(shareId)}/invitations", body, cancellationToken).ConfigureAwait(false);
+            api.Pins.MarkMet(email);
 
             return answer.RootElement.TryGetProperty("Invitation", out var made) && Person(made, pending: true) is { } person
                 ? person
@@ -409,6 +410,10 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         using var context = PgpSigningContext.Create(MemberContext, isCritical: true);
         var signature = PgpSigner.Sign(sessionKey.Export(), new PgpPrivateKeyRing([mine.Keys[mine.PrimaryKeyIndex].PrivateKey]), PgpEncoding.None, SigningOutputType.SignatureOnly, signingContext: context);
         using var _ = await SendAsync(HttpMethod.Post, $"v2/shares/invitations/{Escape(invitationId)}/accept", new JsonObject { ["SessionKeySignature"] = Convert.ToBase64String(signature) }, cancellationToken).ConfigureAwait(false);
+        if (read.Invitation.Verified)
+        {
+            api.Pins.MarkMet(read.Invitation.From);
+        }
     }
 
     public async Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken)

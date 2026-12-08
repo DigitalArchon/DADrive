@@ -25,50 +25,132 @@ internal sealed partial class ProtonDriveSharing
         (node.DirectRole == MemberRole.Inherited ? inherited :
             node.Membership is { Role: MemberRole.Editor or MemberRole.Admin, SharedBy.IsSuccess: true });
 
-    private async Task<(Node Node, bool Editor)> AccessAsync(string id, CancellationToken ct, List<NodeUid>? folders = null)
+    private const string InEncryptedFolder =
+        "This shared folder is, or is inside, a DA Drive encrypted folder. DA Drive does not write into it from the Drive page: what it wrote would not be encrypted with the folder's key.";
+
+    /// <summary>
+    /// What the user may do with an item shared with them: the item, whether they may edit it, and if not as an editor,
+    /// why not; with the folders on the way from the item up to the share, item included.
+    /// </summary>
+    private sealed record Access(Node? Node, bool Editor, string? Refusal, IReadOnlyList<NodeUid> Folders);
+
+    /// <summary>
+    /// Walks from the item up to the share that gives the user access to it. Whatever on the way cannot be verified, and
+    /// any reason not to write (<see cref="EditRefusalAsync"/>), only takes the editing away: the folder still opens, and
+    /// what in it cannot be checked is shown as such.
+    /// </summary>
+    private async Task<Access> AccessAsync(string id, CancellationToken ct)
     {
         var client = Client();
         var uid = SharedUid(id);
         var volume = id[..id.IndexOf('~')];
         var seen = new HashSet<NodeUid>();
+        var folders = new List<NodeUid>();
+        var keyAuthors = new List<string?>();
+        var encryptedName = false;
         Node? target = null;
         while (seen.Count < 256 && seen.Add(uid))
         {
-            var node = await client.GetNodeAsync(uid, ct).ConfigureAwait(false);
-            if (node is null || node.Uid != uid || !node.Name.IsSuccess || !node.NameAuthor.IsSuccess ||
-                !node.KeyAuthor.IsSuccess || node.TrashTime is not null)
-                throw new ServiceException("The shared item's name or keys could not be verified.");
+            Node? node;
+            try
+            {
+                node = await client.GetNodeAsync(uid, ct).ConfigureAwait(false);
+            }
+            catch (UnverifiedNodeException)
+            {
+                node = null;
+            }
+
+            if (node is null || node.Uid != uid || !node.Name.TryGetValue(out var name) || !node.NameAuthor.IsSuccess ||
+                !node.KeyAuthor.TryGetValue(out var keyAuthor) || node.TrashTime is not null)
+                return new(target, false, "The shared item's name or keys could not be verified, so nothing is written there.", folders);
             target ??= node;
-            if (node is FolderNode) folders?.Add(node.Uid);
+            keyAuthors.Add(keyAuthor.TryGetIdentity(out var email) ? email : null);
+            if (node is FolderNode)
+            {
+                folders.Add(node.Uid);
+
+                // Every name inside an encrypted folder is encrypted: a share of a folder inside one (made outside
+                // DA Drive) shows no header, but its folders' names give it away.
+                encryptedName |= NameCipher.HasEncryptedForm(name);
+            }
+
             if (node.DirectRole != MemberRole.Inherited)
             {
-                if (MayEdit(node, false) && node.Membership!.SharedBy.TryGetValue(out var author) && author.TryGetIdentity(out var email))
-                {
-                    // A key change since this item was listed or cached must hold the write too.
-                    if ((await Keys().OthersKeysAsync(email, ct).ConfigureAwait(false)).Count == 0 ||
-                        api.Pins.WithChangedKeys.Contains(email, StringComparer.OrdinalIgnoreCase))
-                        throw new ServiceException("The sharer's key needs to be checked before editing.");
-                    return (target, true);
-                }
-                return (target, false);
+                if (!MayEdit(node, false) || !node.Membership!.SharedBy.TryGetValue(out var sharedBy) || !sharedBy.TryGetIdentity(out var sharer))
+                    return new(target, false, ReadOnlyShare, folders);
+                var refusal = await EditRefusalAsync(sharer, keyAuthors, folders, encryptedName, ct).ConfigureAwait(false);
+                return new(target, refusal is null, refusal, folders);
             }
+
             if (node.ParentUid is not { } parent || !parent.ToString().StartsWith(volume + "~", StringComparison.Ordinal)) break;
             uid = parent;
         }
-        throw new ServiceException("The membership of this shared item could not be verified.");
+        return new(target, false, "The membership of this shared item could not be verified, so nothing is written there.", folders);
     }
 
-    private async Task<Node> EditorAsync(string id, CancellationToken ct, List<NodeUid>? folders = null)
+    /// <summary>
+    /// Why the user may not write where their role would let them; null if they may. What is written is encrypted to the
+    /// keys of the folders above it, so every key on the way must be traceable to someone the user knows: their own
+    /// addresses, the person who shared it, or people the user exchanged an invitation with, none of whose keys changed.
+    /// A server could otherwise put in a folder of keys it made, in the name of an address it made up, and read what
+    /// went into it. Nothing is written into a DA Drive encrypted folder either.
+    /// </summary>
+    private async Task<string?> EditRefusalAsync(string sharer, List<string?> keyAuthors, List<NodeUid> folders, bool encryptedName, CancellationToken ct)
+    {
+        if (encryptedName)
+        {
+            return InEncryptedFolder;
+        }
+
+        var keys = Keys();
+        if ((await keys.OthersKeysAsync(sharer, ct).ConfigureAwait(false)).Count == 0 || keys.ChangedFor(sharer))
+        {
+            return $"The keys of {sharer}, who shared this, could not be checked or have changed. Nothing is written here until they are checked.";
+        }
+
+        foreach (var author in keyAuthors.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (author is null)
+            {
+                return "A folder on the way to this item has keys without an address to check them by. DA Drive writes only into folders whose keys it can trace to you or to someone you share with.";
+            }
+
+            if (string.Equals(author, sharer, StringComparison.OrdinalIgnoreCase) || await keys.OwnAddressAsync(author, ct).ConfigureAwait(false) is not null)
+            {
+                continue;
+            }
+
+            if (!api.Pins.IsMet(author) || keys.ChangedFor(author) || (await keys.OthersKeysAsync(author, ct).ConfigureAwait(false)).Count == 0)
+            {
+                return $"A folder on the way to this item was made by {author}, whom you have not exchanged an invitation with. DA Drive writes only into folders made by you, by {sharer}, or by people you have shared with.";
+            }
+        }
+
+        // The header is looked for only now that the user is an editor: a viewer's listing sends nothing more.
+        var client = Client();
+        foreach (var folder in folders)
+        {
+            if (await client.GetAvailableNameAsync(folder, FolderHeader.FileName, AvailableNameTarget.File, ct).ConfigureAwait(false) != FolderHeader.FileName)
+            {
+                return InEncryptedFolder;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<Access> EditorAsync(string id, CancellationToken ct)
     {
         if (_listedViewers.ContainsKey(id)) throw new ServiceException(ReadOnlyShare);
-        var access = await AccessAsync(id, ct, folders).ConfigureAwait(false);
-        return access.Editor ? access.Node : throw new ServiceException(ReadOnlyShare);
+        var access = await AccessAsync(id, ct).ConfigureAwait(false);
+        return access is { Refusal: null, Node: not null } ? access : throw new ServiceException(access.Refusal ?? ReadOnlyShare);
     }
 
     public async Task<string> MakeSharedFolderAsync(string parent, string name, CancellationToken ct)
     {
         using var shared = TrustedAddressKeys.ForSharedContent();
-        if (await EditorAsync(parent, ct).ConfigureAwait(false) is not FolderNode folder)
+        if ((await EditorAsync(parent, ct).ConfigureAwait(false)).Node is not FolderNode folder)
             throw new ServiceException("Choose a shared folder.");
         return (await Client().CreateFolderAsync(folder.Uid, name, null, ct).ConfigureAwait(false)).Uid.ToString();
     }
@@ -76,7 +158,7 @@ internal sealed partial class ProtonDriveSharing
     public async Task RenameSharedAsync(string id, string name, CancellationToken ct)
     {
         using var shared = TrustedAddressKeys.ForSharedContent();
-        var item = await EditorAsync(id, ct).ConfigureAwait(false);
+        var item = (await EditorAsync(id, ct).ConfigureAwait(false)).Node!;
         if (item.ParentUid is not { } parent || !item.Name.TryGetValue(out var current))
             throw new ServiceException("Only an item inside a shared folder can be renamed.");
         await EditorAsync(parent.ToString(), ct).ConfigureAwait(false);
@@ -93,10 +175,12 @@ internal sealed partial class ProtonDriveSharing
     public async Task<string> UploadSharedAsync(string destination, string path, string name, bool replace, IProgress<double>? progress, CancellationToken ct)
     {
         using var shared = TrustedAddressKeys.ForSharedContent();
-        var folders = DesktopThumbnailer.Supports(path) ? new List<NodeUid>() : null;
-        var node = await EditorAsync(destination, ct, folders).ConfigureAwait(false);
+        var access = await EditorAsync(destination, ct).ConfigureAwait(false);
+        var node = access.Node!;
         if (replace ? node is not FileNode : node is not FolderNode)
             throw new ServiceException("Choose a shared file for a new version, or a folder for a new file.");
+        if (node is FileNode sharedFile && ProtonDocuments.KindOf(sharedFile.MediaType) is not null)
+            throw new ServiceException("A Proton document or spreadsheet is edited in Proton's Docs, not replaced by a file.");
         if (!DADriveService.IsRegularFile(path)) throw new ServiceException("Only a regular file can be uploaded.");
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
         var sha1 = await SHA1.HashDataAsync(stream, ct).ConfigureAwait(false);
@@ -104,21 +188,12 @@ internal sealed partial class ProtonDriveSharing
         var metadata = new FileUploadMetadata { LastModificationTime = File.GetLastWriteTimeUtc(path) };
         var client = Client();
         var type = api.Services.GetRequiredService<IFileContentTypeProvider>().GetContentType(name);
-        IReadOnlyCollection<Thumbnail> thumbnails = [];
-        if (folders is { Count: > 0 })
-        {
-            // A share may have been made outside DA Drive. Check every accessible ancestor for the
-            // encrypted-folder marker before giving an image to a decoder. A directly shared file has no folder here.
-            var plain = true;
-            foreach (var folder in folders)
-            {
-                if (await client.GetAvailableNameAsync(folder, FolderHeader.FileName, AvailableNameTarget.File, ct).ConfigureAwait(false) == FolderHeader.FileName)
-                    continue;
-                plain = false;
-                break;
-            }
-            if (plain) thumbnails = await new ProtonDriveBrowser.PlainFile(new FileInfo(path), stream).GetThumbnailsAsync(ct).ConfigureAwait(false);
-        }
+
+        // No folder is in an encrypted one (the access says so). A file shared on its own has no folder to look in,
+        // and gets no preview.
+        IReadOnlyCollection<Thumbnail> thumbnails = access.Folders.Count > 0 && DesktopThumbnailer.Supports(path)
+            ? await new ProtonDriveBrowser.PlainFile(new FileInfo(path), stream).GetThumbnailsAsync(ct).ConfigureAwait(false)
+            : [];
         using var uploader = node is FileNode file
             ? await client.GetFileRevisionUploaderAsync(file.ActiveRevision.Uid, stream.Length, metadata, ct).ConfigureAwait(false)
             : await client.GetFileUploaderAsync(node.Uid, name, type, stream.Length, metadata, false, ct).ConfigureAwait(false);

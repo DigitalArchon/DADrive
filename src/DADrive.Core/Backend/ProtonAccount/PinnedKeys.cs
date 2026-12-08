@@ -39,6 +39,12 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
 
         /// <summary>Keys listed for the address since that it did not have when it was first seen: not trusted until the user says so.</summary>
         public List<string> Changed { get; init; } = [];
+
+        /// <summary>
+        /// The user exchanged an invitation with the address: sent it one, or accepted one from it whose signature
+        /// checked out. Only then are its keys trusted for what the user writes into folders it made.
+        /// </summary>
+        public bool Met { get; set; }
     }
 
     private sealed class Stored
@@ -109,6 +115,29 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         }
 
         return trusted;
+    }
+
+    /// <summary>Whether the user exchanged an invitation with the address (<see cref="Entry.Met"/>).</summary>
+    public bool IsMet(string email)
+    {
+        lock (_lock)
+        {
+            return Loaded().TryGetValue(Normalized(email), out var entry) && entry.Met;
+        }
+    }
+
+    /// <summary>Notes that the user exchanged an invitation with an address whose keys are pinned already.</summary>
+    public void MarkMet(string email)
+    {
+        lock (_lock)
+        {
+            var known = Loaded();
+            if (known.TryGetValue(Normalized(email), out var entry) && !entry.Met)
+            {
+                entry.Met = true;
+                Save(known);
+            }
+        }
     }
 
     /// <summary>The user's word that an address's changed keys are the person's: they are pinned, and trusted from now on.</summary>
