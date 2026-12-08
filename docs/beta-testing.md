@@ -2,30 +2,50 @@
 
 DA Drive is an independent Linux client for Proton Drive. An important question for a sync client is *which copy survives when something goes wrong*. We tested that by comparing file contents, revision IDs and Trash entries after interrupted transfers, conflicting edits, disk failures and recoveries. We also checked whether the app told the user what actually happened.
 
-**Evidence through 7 December 2026, candidate `1.0.0-rc.9`.** The whole test suite ran on six Linux machines: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. The packaged AppImage was started on five of them. Checks after RC.8 had found ways that candidate could lose a successful save or permanently delete newer work; RC.9 fixes each of them, with a regression test that fails on the old code. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
+**Evidence through 8 December 2026, `1.0.0-beta.1`.** The whole test suite, 1,190 tests, ran on six Linux machines: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. On a real Proton account, a build of the same code took over from RC.9 on a computer that was syncing an encrypted folder, and kept every file. The work between RC.9 and this beta, and how it was checked, is under [Since RC.9](#since-rc9); the sections after it describe the RC.9 runs and reviews, which this beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
 
-[Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
+[Since RC.9](#since-rc9) · [Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
+
+## Since RC.9
+
+**What was added.** Passphrases of your own choosing for encrypted folders (Argon2id, at least 70 estimated bits); editing in folders others share with you; previews on the Drive page, checked against what the uploader signed; restoring an encrypted folder's header from the recovery sheet; settings and progress for the local damage check; and an updated Proton crypto library. [Release history](../CHANGELOG.md)
+
+**Two reviews, and what they found.** The new work was reviewed twice, each time by readers who read the code only, and each finding was fixed with a test that fails on the code before it. The first review found ways a write could miss DA Drive's encryption or reach keys the server made: an editor's upload into an encrypted folder shared from Proton's other apps; "Forget it" releasing encrypted folders that arrived later; an editor's upload into a folder made with keys first met in the share; and a passphrase's account key salted the same for every user. The second found that the service had stopped normalizing passphrases (a passphrase typed with combining marks gave other keys than the recovery tools), that a file shared on its own could be given a plain version, and three smaller gaps. The final checks before the release found that a build from a fresh clone did not match the lock files (Proton's SDK had been built against a cached copy of the old crypto library), and that the window no longer followed the desktop's dark or light look once it kept itself out of crash collectors. Both are fixed: the beta builds byte for byte the same from a fresh clone, Proton's sources fetched and built from nothing.
+
+**On real accounts and desktops.**
+
+- *Taking over from RC.9.* On Fedora with GNOME, signed in to a test account and syncing an encrypted folder of 1,302 files, a build of this code was opened while RC.9 ran, as a user updating would. RC.9 made way; the new version resumed the session, unlocked the account's keys with the new crypto library, and settled with no warnings. Every file was unchanged, by SHA-256. A new 3 MB file and a note saved twice then went up, and came back from the Drive, downloaded and checked, byte for byte (the note in its second version).
+- *Signing in.* The step that opens the browser was run against each desktop's own portal: on KDE Plasma, Hyprland and GNOME (Fedora and Ubuntu) it opened the browser. On each, the portal refuses a program that has kept itself out of crash dumps, which is why the window asks for the dark or light look before it does.
+- *Version.* Requests carry `external-drive-dadrive@1.0.0-beta+1`, in the form Proton's SDK asks third-party apps to use.
+
+### Not yet known
+
+- **Editing in a share on real accounts.** Invitations between two real accounts were tried both ways with RC.9, which could not write into a share. That an edit DA Drive makes in someone else's share shows as it should in Proton's own apps, a rename included, is tested only against the stand-in.
+- **Two tests that failed once under load.** A test of change records between two computers kept a change held for its whole 90 s wait (in use, the records are read again within five minutes, which would release it); and a test of the folder watcher saw one event more than it expected at its start. Both passed alone, and both now keep what is needed to tell the cause if they fail again.
+- **Older notes below.** The rest of this page describes the RC.9 runs and reviews. Their tests all ran again for this beta and passed; where this beta changed what those reviews looked at (the guard for encrypted folders, the damage check, sharing), the change was reviewed as described above, not by the RC.9 reviews.
 
 ## What ran, and where
 
-Every machine ran the same five suites, 1,108 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side, every machine at the same time.
+Every machine ran the same five suites, 1,190 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side; the build machine and the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own. The counts are of the last run before the release, on 8 December.
 
 | Machine | Desktop | File system | Passed | Skipped | Failed under load, then passed alone |
 | --- | --- | --- | ---: | ---: | ---: |
-| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,085 | 23 | 0 |
-| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,085 | 23 | 0 |
-| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,084 | 23 | 1 |
-| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,085 | 19 | 4 |
-| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,086 | 19 | 3 |
-| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,087 | 19 | 2 |
+| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,167 | 23 | 0 |
+| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,167 | 23 | 0 |
+| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,165 | 25 | 0 |
+| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,175 | 15 | 0 |
+| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,171 | 19 | 0 |
+| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,174 | 15 | 1 |
+
+The one failure under load was a test of a restore waiting on a slow download: its timing left too little room for a busy machine, and it now leaves more. Two others failed once each in earlier runs that day, also only under the full load, and passed alone (one of them 108 times beside the whole suite); they now keep what is needed to find their cause if they fail again. They are listed under [Not yet known](#not-yet-known).
 
 | Suite | Tests | What it exercises |
 | --- | ---: | --- |
 | [Linux file layer](../tests/DADrive.Sync.Linux.Tests) | 140 | Real files, directory events, names and permissions, replacing files, and desktop Trash. |
-| [Sync engine](../tests/DADrive.Sync.EngineTests) | 128 | Proton’s sync engine with DA Drive’s Linux file layer. Local and remote edits, renames, conflicts, holds and restarts. |
+| [Sync engine](../tests/DADrive.Sync.EngineTests) | 129 | Proton’s sync engine with DA Drive’s Linux file layer. Local and remote edits, renames, conflicts, holds and restarts. |
 | [Secrets](../tests/DADrive.Secrets.Tests) | 30 | Storing and reopening accounts and keys, handling damaged vault data, and dealing with a locked or unavailable keyring. |
-| [Core service](../tests/DADrive.Core.Tests) | 618 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
-| [Desktop app](../tests/DADrive.App.Tests) | 192 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
+| [Core service](../tests/DADrive.Core.Tests) | 681 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
+| [Desktop app](../tests/DADrive.App.Tests) | 210 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
 
 **Failures under load.** No test failed on either Mint machine. On the four virtual machines, a few tests failed when all five suites ran at once while the two Mint-hosted VMs also shared their host with that host’s own run: a wait ran out, or the service answered late. Every test that failed passed when its class ran again alone on the same machine. A first run on all six at once had more such failures (up to 26 on Ubuntu). Three of them were faults in the tests themselves, and were fixed before the run above: one gave a sync of 120 files a fixed 90 seconds although it was still progressing steadily, one compared a time stamped when its helper was loaded, and one wrote to a program that read nothing. A few tests fail this way on more than one machine and are being made to wait for what they need rather than for a time. [Test runner](../tests/run-all.sh)
 

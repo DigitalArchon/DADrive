@@ -6,15 +6,14 @@
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
 
-> **Status: early development.** It runs, and has synced a real Proton account, but it has
-> no track record yet. Do not point it at an account that holds data you care about.
+> **Status: public beta (1.0.0-beta.1).** It runs, and has synced real Proton accounts on
+> six Linux machines, but it has no track record yet. Use it with files you also keep
+> elsewhere, and not yet with an account that holds data you cannot afford to lose.
 
-## Try the prerelease
+## Try the beta
 
-Testers who received an x86-64 AppImage can check it against the matching SHA-256 supplied
-with that build. In the folder containing the AppImage and its `.sha256` file, set
-`image` to the exact filename you received and run the following in a terminal.
-Proceed only if the checksum command prints `OK`.
+DA Drive comes as one x86-64 AppImage, with a `.sha256` file beside it. In the folder holding
+both, run the following in a terminal. Proceed only if the checksum command prints `OK`.
 
 ```sh
 image=DADrive-1.0.0-beta.1-x86_64.AppImage
@@ -27,7 +26,8 @@ Sign in on the welcome screen to try the sample Test Drive on this computer. Whe
 are ready, quit DA Drive and run `"./$image"` to sign in to Proton with a spare account.
 Use files you also keep elsewhere. For a bug report, start with **About → Copy details
 for a report**. Review any detailed logs before sharing them because they can contain
-file names and addresses. A public download will be linked here when available.
+file names and addresses. [How it was tested](docs/beta-testing.md) says what this beta
+was checked against, and what was not tried.
 
 ## Two goals
 
