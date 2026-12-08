@@ -382,40 +382,32 @@ public sealed class ServiceConnectionTests : IAsyncDisposable
     [Fact]
     public async Task A_service_of_another_build_is_asked_to_quit_and_one_of_the_apps_build_takes_its_place()
     {
-        try
+        var quit = 0;
+        Serve(async (method, _) =>
         {
-            var quit = 0;
-            Serve((method, ct) => Task.FromResult(method switch
-            {
-                Methods.GetState => Protocol.ToNode(FakeService.Busy() with { ServiceVersion = "0.0.1+an-older-build" }),
-                Methods.Quit => Quitting(),
-                _ => null,
-            }));
-
-            var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline) { RetryAfter = null, ReplaceWait = TimeSpan.FromMilliseconds(200) };
-            await connection.ConnectAsync();
-
-            Assert.Equal(1, quit);
-            Assert.Equal(ConnectionStatus.Connected, connection.Status);
-            Assert.Equal(BuildInfo.Version, connection.State!.ServiceVersion);
-            Assert.Null(connection.Problem);
-
-            JsonNode? Quitting()
+            if (method == Methods.GetState)
+                return Protocol.ToNode(FakeService.Busy() with { ServiceVersion = "0.0.1+an-older-build" });
+            if (method == Methods.Quit)
             {
                 Interlocked.Increment(ref quit);
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(100, Ct);
-                    await _server!.DisposeAsync();
-                    Serve((method, _) => Task.FromResult(method == Methods.GetState ? Protocol.ToNode(FakeService.Busy()) : null));
-                }, Ct);
-
-                return null;
+                // Close the old listener on the actual quit request. Once the client can reconnect,
+                // it either reaches the new listener or briefly finds no service and retries.
+                await _server!.DisposeAsync();
+                Serve((next, _) => Task.FromResult(next == Methods.GetState ? Protocol.ToNode(FakeService.Busy()) : null));
             }
-        }
-        finally
+            return null;
+        });
+
+        var connection = new ServiceConnection(SocketPath, daemon: new DaemonCommand("true", []), onUiThread: Inline)
         {
-        }
+            RetryAfter = null,
+            ReplaceWait = TimeSpan.Zero,
+        };
+        await connection.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(1, quit);
+        Assert.Equal(ConnectionStatus.Connected, connection.Status);
+        Assert.Equal(BuildInfo.Version, connection.State!.ServiceVersion);
+        Assert.Null(connection.Problem);
     }
 
     [Fact]
