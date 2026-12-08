@@ -223,6 +223,14 @@ public sealed partial class DADriveService
     /// </summary>
     private static void ThrowIfTooWeakForNewData(DADriveCode code)
     {
+        // Longer than a passphrase can be chosen: what it opens stays open, but nothing new is locked with it. The
+        // recovery tools read at most 16,384 bytes of it from a pipe, and one longer than that made a folder they could
+        // not open (review of rc.12).
+        if (code.IsPassphrase && System.Text.Encoding.UTF8.GetByteCount(code.ToString()) > Passphrase.MostBytesChosen)
+        {
+            throw new ServiceException($"This passphrase opens what is locked with it already, but is longer than a passphrase can be chosen ({Passphrase.MostBytesChosen:N0} bytes). To make a new encrypted folder or start change records, forget it on this computer and choose a shorter one.");
+        }
+
         if (code.IsPassphrase && !Passphrase.Estimate(code.ToString()).Accepted)
         {
             throw new ServiceException("This passphrase opens what is locked with it already, but is below the minimum for anything new (at least 16 characters and 70 estimated bits). To make a new encrypted folder or start change records, forget it on this computer and choose a stronger one.");

@@ -32,6 +32,11 @@ public sealed class DecryptCommandTests : IDisposable
         // Up to 16,384 UTF-8 bytes, as the Python tool reads: counted in bytes, not in characters.
         Assert.Equal(16_384, (await DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_384)), TestContext.Current.CancellationToken)).Length);
         await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_385)), TestContext.Current.CancellationToken));
+
+        // The line's end is not counted, LF or CRLF, as the Python tool does not count it (review of rc.12).
+        Assert.Equal(16_384, (await DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_384) + "\n"), TestContext.Current.CancellationToken)).Length);
+        Assert.Equal(16_384, (await DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_384) + "\r\n"), TestContext.Current.CancellationToken)).Length);
+        await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_385) + "\r\n"), TestContext.Current.CancellationToken));
         Assert.Equal(5_461, (await DecryptCommand.FirstLineAsync(new StringReader(new string('é', 5_461)), TestContext.Current.CancellationToken)).Length);
         await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('é', 8_193)), TestContext.Current.CancellationToken));
     }

@@ -83,7 +83,11 @@ internal static class DecryptCommand
         var line = new StringBuilder();
         var bytes = 0;
         var one = new char[1];
-        while (bytes <= Passphrase.MostBytesRead && await input.ReadAsync(one, cancellationToken).ConfigureAwait(false) == 1 && one[0] != '\n')
+
+        // One byte more than the limit is read, for a line that ends in a carriage return before its line feed: the line
+        // end is not counted, as the Python tool does not count it (review of rc.12: at exactly the limit, a CRLF line
+        // was refused here and taken there).
+        while (bytes <= Passphrase.MostBytesRead + 1 && await input.ReadAsync(one, cancellationToken).ConfigureAwait(false) == 1 && one[0] != '\n')
         {
             line.Append(one[0]);
 
@@ -91,8 +95,14 @@ internal static class DecryptCommand
             bytes += one[0] < 0x80 ? 1 : one[0] < 0x800 || char.IsSurrogate(one[0]) ? 2 : 3;
         }
 
+        if (line.Length > 0 && line[^1] == '\r')
+        {
+            line.Length--;
+            bytes--;
+        }
+
         if (bytes > Passphrase.MostBytesRead) throw new InvalidDataException("The first line of standard input is longer than any code or passphrase.");
-        return line.Length > 0 && line[^1] == '\r' ? line.ToString(0, line.Length - 1) : line.ToString();
+        return line.ToString();
     }
 
     /// <param name="askCode">Asks for the code on a terminal without showing it; null when standard input is not one (the code is then its first line).</param>

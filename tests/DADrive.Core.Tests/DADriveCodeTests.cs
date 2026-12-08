@@ -128,6 +128,20 @@ public sealed class DADriveCodeTests : IDisposable
         Assert.Contains("below the minimum", (await Assert.ThrowsAsync<ServiceException>(() => service.StartRecordsAsync(Ct))).Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_passphrase_longer_than_can_be_chosen_opens_what_it_locks_but_locks_nothing_new()
+    {
+        // Found by the review of rc.12: a strong passphrase of 16,534 bytes, entered as chosen before, made a new
+        // encrypted folder that neither recovery tool could then open (they read at most 16,384 bytes from a pipe).
+        await using var service = await _harness.StartServiceAsync();
+        var long_ = string.Join(" ", Enumerable.Range(0, 2_100).Select(i => Convert.ToHexStringLower(BitConverter.GetBytes(i * 2_654_435_761u))));
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(long_) > Passphrase.MostBytesChosen);
+        await service.EnterCodeAsync(long_, Ct, passphrase: true);
+        var local = Directory.CreateDirectory(_harness.Folder.Combine("New")).FullName;
+        Assert.Contains("longer than a passphrase can be chosen", (await Assert.ThrowsAsync<ServiceException>(() => service.AddNewEncryptedFolderAsync(local, "New", Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("longer than a passphrase can be chosen", (await Assert.ThrowsAsync<ServiceException>(() => service.StartRecordsAsync(Ct))).Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("passwordpasswordpassword", false)]
     [InlineData("alexanderalexander", false)]
