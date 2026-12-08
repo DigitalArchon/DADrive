@@ -156,13 +156,17 @@ internal sealed class EncryptedFolderGuard : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         lock (_saving)
         {
+            Kept next;
             lock (_lock)
             {
                 if (!_encrypted.Contains(id)) throw new ServiceException("This folder is no longer held.");
-                var next = new Kept([.. _encrypted.Where(root => root != id)], [.. _inside.Where(child => !parents.ContainsKey(child))],
+                next = new Kept([.. _encrypted.Where(root => root != id)], [.. _inside.Where(child => !parents.ContainsKey(child))],
                     [.. _forgotten, id], new Dictionary<string, string>(_plainParents));
                 foreach (var pair in parents) next.PlainParents![pair.Key] = pair.Value;
-                if (_stateFile is not null) JsonFile.Write(_stateFile, next);
+            }
+            if (_stateFile is not null) JsonFile.Write(_stateFile, next);
+            lock (_lock)
+            {
                 _encrypted.Remove(id);
                 _inside.ExceptWith(parents.Keys);
                 _forgotten.Add(id);

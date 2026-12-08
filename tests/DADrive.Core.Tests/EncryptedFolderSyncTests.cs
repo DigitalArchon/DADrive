@@ -771,6 +771,32 @@ public sealed class EncryptedFolderUpkeepTests : EncryptedFolderSyncBase
 public sealed class EncryptedFolderBoundaryTests : EncryptedFolderSyncBase
 {
     [Fact]
+    public async Task A_plain_folder_syncs_the_found_folder_as_plain_after_confirmation()
+    {
+        await using var a = await A.StartServiceAsync();
+        await using var web = await Web.SignInAsync();
+        var documents = await web.Browser.CreateFolderAsync(web.RootFolderId, "Documents", Ct);
+        var child = await web.Browser.CreateFolderAsync(documents, "Found", Ct);
+        var header = Web.Folder.Combine(FolderHeader.FileName);
+        await File.WriteAllBytesAsync(header, FolderHeader.Seal(DADriveCode.New(), FolderKey.New()), Ct);
+        await web.Browser.UploadAsync(header, child, null, Ct);
+        var note = Web.Folder.Combine("note.txt");
+        await File.WriteAllTextAsync(note, "ordinary bytes", Ct);
+        await web.Browser.UploadAsync(note, child, null, Ct);
+
+        var local = Directory.CreateDirectory(A.Folder.Combine("Documents")).FullName;
+        var folder = await a.AddFolderAsync(local, documents, "Documents", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Folders.Single().FoundEncryptedId == child, "encrypted marker found");
+        var copy = Path.Combine(local, "Found", "note.txt");
+        Assert.False(File.Exists(copy));
+        await a.ForgetEncryptedInsideAsync(folder.Id, child, Ct);
+        await A.WaitUntilAsync(() => File.Exists(copy), "plain content downloaded after confirmation");
+        Assert.Equal("ordinary bytes", await File.ReadAllTextAsync(copy, Ct));
+        await File.WriteAllTextAsync(Path.Combine(local, "Found", "new.txt"), "also plain", Ct);
+        await A.WaitUntilAsync(async () => (await web.Browser.ListAsync(child, Ct)).Any(i => i.Name == "new.txt"), "a plain name uploaded");
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task A_folder_of_an_encrypted_folder_moved_into_a_plain_sync_folder_in_the_web_app_is_seen_there()
     {

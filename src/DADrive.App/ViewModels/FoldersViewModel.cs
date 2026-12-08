@@ -43,6 +43,8 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     /// <summary>What there is to say of the folder's encryption (items DA Drive did not make, a header put back, an encrypted folder inside a plain one); null if nothing.</summary>
     public string? EncryptionNote => Info.EncryptionNote;
 
+    private string? _confirmedRemoteId;
+
     public bool CanForgetFound => Info.FoundEncryptedId is not null;
     [ObservableProperty]
     public partial string? ForgetQuestion { get; set; }
@@ -50,14 +52,21 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     private async Task AskForgetFoundAsync()
     {
         if (Info.FoundEncryptedId is { } id && await owner.FoundPathAsync(id) is { } path)
+        {
+            _confirmedRemoteId = id;
             ForgetQuestion = $"Forget that {path} is encrypted? This computer will sync its contents as ordinary files. Files you add there will go to Proton without DA Drive’s extra encryption.";
+        }
     }
     [RelayCommand]
-    private void CancelForgetFound() => ForgetQuestion = null;
+    private void CancelForgetFound()
+    {
+        ForgetQuestion = null;
+        _confirmedRemoteId = null;
+    }
     [RelayCommand]
     private async Task ForgetFoundAsync()
     {
-        if (ForgetQuestion is not null && Info.FoundEncryptedId is { } id)
+        if (ForgetQuestion is not null && _confirmedRemoteId is { } id)
             await owner.ForgetFoundAsync(Info.Id, id);
         ForgetQuestion = null;
     }
