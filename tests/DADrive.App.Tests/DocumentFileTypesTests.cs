@@ -124,24 +124,36 @@ public sealed class DocumentFileTypesTests : IDisposable
     {
         string? said = null;
         var settings = new ViewModels.SettingsViewModel(new FakeService { State = FakeService.Busy() }, message => said = message) { DiskLimit = TimeSpan.FromMilliseconds(200) };
-        using var answer = new ManualResetEventSlim();
+        var readingOnUiThread = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         settings.ReadDesktopSettings = () =>
         {
-            answer.Wait(TimeSpan.FromSeconds(30));
+            readingOnUiThread.TrySetResult(Avalonia.Threading.Dispatcher.UIThread.CheckAccess());
+            if (!answer.Task.Wait(TimeSpan.FromSeconds(45)))
+            {
+                throw new InvalidOperationException("The test did not release the folder read.");
+            }
 
             return new(StartAtLogin: true, OpensDocuments: true, NemoAvailable: true, NemoOn: false, DolphinAvailable: false, DolphinOn: false);
         };
 
-        var reading = System.Diagnostics.Stopwatch.StartNew();
-        await settings.LoadDesktopSettingsAsync();
-        Assert.True(reading.Elapsed < TimeSpan.FromSeconds(5), $"waited {reading.Elapsed}");
-        Headless.Settle();
-        Assert.False(settings.DesktopSettingsKnown);
-        Assert.Contains("has not answered", settings.DesktopSettingsNote, StringComparison.Ordinal);
-        Assert.False(settings.StartAtLogin);
+        try
+        {
+            var loading = settings.LoadDesktopSettingsAsync();
+            Assert.False(await readingOnUiThread.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+            await loading.WaitAsync(TimeSpan.FromSeconds(20));
+            Headless.Settle();
+            Assert.False(settings.DesktopSettingsKnown);
+            Assert.Contains("has not answered", settings.DesktopSettingsNote, StringComparison.Ordinal);
+            Assert.False(settings.StartAtLogin);
+        }
+        finally
+        {
+            answer.TrySetResult();
+        }
 
         // It answers again: read when the page is next shown.
-        answer.Set();
+        settings.DiskLimit = TimeSpan.FromSeconds(10);
         await settings.ShownAsync();
         Headless.Settle();
         Assert.True(settings.DesktopSettingsKnown);
