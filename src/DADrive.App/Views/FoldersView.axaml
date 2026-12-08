@@ -82,6 +82,10 @@
             <TextBlock Text="{Binding ChosenLabel, Converter={x:Static services:DisplayText.NameConverter}}" FontWeight="SemiBold" />
           </StackPanel>
           <TextBlock Classes="small muted wrap" Text="{Binding PickHint}" />
+          <StackPanel Spacing="4" IsVisible="{Binding IsExistingEncrypted}">
+            <TextBlock Classes="wrap" Text="If the header is missing, paste this folder’s header from your recovery sheet. Starting sync will put it back on the Drive." />
+            <TextBox Text="{Binding RecoveryHeader}" Watermark="Recovery sheet header (optional)" TextWrapping="Wrap" />
+          </StackPanel>
           <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsPlain}">
             <TextBox Text="{Binding Picker.NewFolderName}" Watermark="New folder here…" />
             <Button Grid.Column="1" Margin="8,0,0,0" Content="Create" Command="{Binding Picker.CreateFolderCommand}" />

@@ -190,7 +190,7 @@ public sealed class EncryptionLayerTests : IDisposable
         Assert.Null(sent.Thumbnail);
         Assert.Null(sent.Metadata);
         Assert.Empty(sent.Tags);
-        Assert.Null(sent.Checksum.Sha1);
+        Assert.Equal(System.Security.Cryptography.SHA1.HashData(sent.Content), sent.Checksum.Sha1!.Value.ToArray());
         Assert.Equal(modified, sent.LastWriteTimeUtc);
         Assert.Equal(0, extras.Asked);
 
@@ -780,6 +780,10 @@ public sealed class EncryptionLayerTests : IDisposable
                 }
 
                 upload.Content = all.ToArray();
+                if (expectedChecksum.Sha1 is { } sha1 && !sha1.Span.SequenceEqual(System.Security.Cryptography.SHA1.HashData(upload.Content)))
+                {
+                    throw new InvalidDataException("The uploaded bytes differ from the expected SHA-1");
+                }
                 FileInfo = FileInfo.Copy().WithRevisionId("rev-1");
             }
 

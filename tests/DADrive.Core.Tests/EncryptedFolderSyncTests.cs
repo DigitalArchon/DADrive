@@ -458,6 +458,29 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task A_new_computer_can_restore_a_missing_header_from_its_sheet()
+    {
+        var (a, _, folder, code) = await FirstComputerAsync(("letter.txt", Secret));
+        var sheet = a.ShowRecoverySheet().Folders.Single().Header;
+        await a.DisposeAsync();
+        await using var web = await Web.SignInAsync();
+        await using var b = await B.StartServiceAsync();
+        await b.EnterCodeAsync(code, Ct);
+        var local = Directory.CreateDirectory(B.Folder.Combine("Restored")).FullName;
+        var id = folder.RemoteFolderId;
+        var different = FolderHeader.ToText(FolderHeader.Seal(DADriveCode.Parse(code)!, FolderKey.New()));
+        await Assert.ThrowsAsync<ServiceException>(() => b.AddExistingEncryptedFolderAsync(local, id, "Private", Ct, different));
+        var header = (await web.Browser.ListAsync(id, Ct)).Single(item => item.Name == FolderHeader.FileName);
+        await web.Browser.TrashAsync(header.Id, Ct);
+        Assert.Null((await b.PreviewEncryptedFolderAsync(id, local, Ct, sheet)).Problem);
+        Assert.DoesNotContain(await web.Browser.ListAsync(id, Ct), item => item.Name == FolderHeader.FileName);
+        Assert.True((await b.AddExistingEncryptedFolderAsync(local, id, "Private", Ct, sheet)).Encrypted);
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(local, "letter.txt")), "file decrypted on B");
+        Assert.Equal(Secret, await File.ReadAllTextAsync(Path.Combine(local, "letter.txt"), Ct));
+        Assert.Equal(FolderHeader.FromText(sheet), (await AsProtonSeesItAsync(web, id, Web.Folder.Combine("restored")))[FolderHeader.FileName]);
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task Another_folders_header_served_in_a_folder_is_refused_when_the_folder_is_added()
     {

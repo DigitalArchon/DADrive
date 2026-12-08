@@ -796,7 +796,7 @@ public sealed record MemoryReport(
     int Collections2,
     MemoryReport? BeforeCompacting = null);
 
-public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName);
+public sealed record FolderRequest(string LocalPath, string RemoteFolderId, string RemoteFolderName, string? RecoveryHeader = null);
 
 public sealed record FolderIdRequest(int FolderId);
 

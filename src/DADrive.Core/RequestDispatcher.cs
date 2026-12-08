@@ -150,7 +150,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
             case Methods.AddEncryptedFolder:
                 var existing = Params<FolderRequest>();
-                return Protocol.ToNode(await service.AddExistingEncryptedFolderAsync(existing.LocalPath, existing.RemoteFolderId, existing.RemoteFolderName, ct));
+                return Protocol.ToNode(await service.AddExistingEncryptedFolderAsync(existing.LocalPath, existing.RemoteFolderId, existing.RemoteFolderName, ct, existing.RecoveryHeader));
 
             case Methods.ShowRecoverySheet:
                 return Protocol.ToNode(service.ShowRecoverySheet());
@@ -377,7 +377,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 {
                     var request = Params<FolderRequest>();
 
-                    return Protocol.ToNode(await service.PreviewEncryptedFolderAsync(request.RemoteFolderId, request.LocalPath, ct));
+                    return Protocol.ToNode(await service.PreviewEncryptedFolderAsync(request.RemoteFolderId, request.LocalPath, ct, request.RecoveryHeader));
                 }
 
             case Methods.DrivePath:

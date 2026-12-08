@@ -512,6 +512,9 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
     /// <param name="checkMade">Given the ID the Drive answers with for what was uploaded; throws if it is not one a new item can have.</param>
     private sealed class EncryptingRevision(IDestinationRevision<string> upload, EncryptedFolder folder, string plainName, long plainSize, Action<string?> checkMade) : IDestinationRevision<string>
     {
+        private readonly byte[] _encryptedSha1 = new byte[System.Security.Cryptography.SHA1.HashSizeInBytes];
+        private FileContentChecksum EncryptedChecksum => new() { Sha1 = _encryptedSha1 };
+
         public NodeInfo<string> FileInfo => InPlain(upload.FileInfo);
 
         public NodeInfo<string> BackupInfo
@@ -535,7 +538,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             // read is held against it. Proton's client compares an upload with it, but here it is given the encrypted
             // content, which has no such SHA-1 to compare: only the size was left, and a rewrite of the same size during
             // the read went up as a file that never existed (sync-failure review of 6 December, item 95).
-            var hashing = expectedChecksum.Sha1 is null ? null : new HashingReadStream(source);
+            using var hashing = expectedChecksum.Sha1 is null ? null : new HashingReadStream(source);
 
             // The source is the engine's to close.
             var encrypting = new EncryptingReadStream(hashing ?? source, folder.Key, plainSize, leaveOpen: true);
@@ -543,7 +546,10 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
             {
                 try
                 {
-                    await upload.WriteContentAsync(encrypting, FileContentChecksum.Empty, cancellationToken).ConfigureAwait(false);
+                    // Proton asks for the digest after the last block. Hash the bytes passing
+                    // into its uploader, including the header and tags, once across any retries.
+                    using var encrypted = new HashingReadStream(encrypting, _encryptedSha1);
+                    await upload.WriteContentAsync(encrypted, EncryptedChecksum, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (encrypting.HasFailed && ex is not OperationCanceledException)
                 {
@@ -565,7 +571,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 
         public async Task<NodeInfo<string>> FinishAsync(FileContentChecksum expectedChecksum, CancellationToken cancellationToken)
         {
-            var finished = await upload.FinishAsync(FileContentChecksum.Empty, cancellationToken).ConfigureAwait(false);
+            var finished = await upload.FinishAsync(EncryptedChecksum, cancellationToken).ConfigureAwait(false);
             checkMade(finished.Id);
 
             return InPlain(finished);
@@ -655,7 +661,7 @@ internal sealed class EncryptedFileSystemClient(IFileSystemClient<string> inner,
 /// Passes a stream's content on as it is read, and works out its SHA-1 on the way: each byte once, the first time it is
 /// read, from the start on (a reader may go back to the start and read again; what it reads then is not counted twice).
 /// </summary>
-internal sealed class HashingReadStream(Stream inner) : Stream
+internal sealed class HashingReadStream(Stream inner, byte[]? completedSha1 = null) : Stream
 {
     private readonly System.Security.Cryptography.IncrementalHash _sha1 = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA1);
 
@@ -743,6 +749,10 @@ internal sealed class HashingReadStream(Stream inner) : Stream
         {
             _sha1.AppendData(read[(int)(_hashed - start)..]);
             _hashed = _position;
+            if (completedSha1 is not null && !_gap && _hashed == inner.Length)
+            {
+                _sha1.GetCurrentHash(completedSha1);
+            }
         }
     }
 }

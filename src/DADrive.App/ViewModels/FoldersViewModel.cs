@@ -391,6 +391,9 @@ public sealed partial class FoldersViewModel : PageViewModel
     [NotifyCanExecuteChangedFor(nameof(NextCommand))]
     public partial string NewFolderName { get; set; } = string.Empty;
 
+    [ObservableProperty]
+    public partial string? RecoveryHeader { get; set; }
+
     public bool PicksDriveFolder => Kind != FolderKind.NewEncrypted;
 
     public bool NamesNewFolder => Kind == FolderKind.NewEncrypted;
@@ -434,6 +437,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             PreviewText = null;
             PreviewProblem = null;
             CanAdd = false;
+            RecoveryHeader = null;
             NewFolderName = string.Empty;
             Kind = FolderKind.Plain;
         }
@@ -552,6 +556,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         CanAdd = false;
         AsksKeptCode = false;
         KeptCode = false;
+        RecoveryHeader = null;
         NewFolderName = string.Empty;
         Kind = FolderKind.Plain;
         Step = 1;
@@ -644,7 +649,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             Func<Task> add = Kind switch
             {
                 FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
-                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), TimeSpan.FromSeconds(120), adding.Token),
+                FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader), TimeSpan.FromSeconds(120), adding.Token),
                 _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), Methods.AddFolderLimit, adding.Token),
             };
             if (await TryAsync(add) && !adding.IsCancellationRequested)
@@ -680,7 +685,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         var (id, name) = (Picker.ChosenId, Picker.ChosenName);
         try
         {
-            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, new FolderRequest(LocalPath.Trim(), id, name), TimeSpan.FromSeconds(90));
+            var preview = await Service.CallAsync<EncryptedFolderPreview>(Methods.PreviewEncryptedFolder, new FolderRequest(LocalPath.Trim(), id, name, RecoveryHeader), TimeSpan.FromSeconds(90));
             if (Step != 3 || Picker.ChosenId != id)
             {
                 return;

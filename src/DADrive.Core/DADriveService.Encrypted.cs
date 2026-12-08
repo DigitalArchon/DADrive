@@ -248,7 +248,7 @@ public sealed partial class DADriveService
     /// does not work that out from what the Drive shows. Without a header that this computer's code opens, the folder is
     /// not added at all: never as a plain folder instead, into which every new file would go unencrypted.
     /// </summary>
-    public async Task<FolderInfo> AddExistingEncryptedFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken)
+    public async Task<FolderInfo> AddExistingEncryptedFolderAsync(string localPath, string remoteFolderId, string remoteFolderName, CancellationToken cancellationToken, string? recoveryHeader = null)
     {
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -273,12 +273,8 @@ public sealed partial class DADriveService
                     throw new ServiceException(notIt + " Nothing was added.");
                 }
 
-                if (await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false) is not { } found)
-                {
-                    throw new ServiceException("That folder has no header file, so it cannot be opened as an encrypted folder: it is not one, or its header was removed. It is not added as a plain folder instead. If it is one of yours, put its header back from another computer that syncs it.");
-                }
-
-                header = found.Content;
+                var found = await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false);
+                header = ChooseHeader(found?.Content, recoveryHeader);
                 key = FolderHeader.Open(code, header);
                 if (OtherFolderWithThisHeader(key, remoteFolderId) is { } other)
                 {
@@ -295,6 +291,17 @@ public sealed partial class DADriveService
                 if (await BothSidesHoldFilesAsync(drive, remoteFolderId, localPath, budget.Token).ConfigureAwait(false) is { } both)
                 {
                     throw new ServiceException(both + " Nothing was added.");
+                }
+
+                if (found is null)
+                {
+                    // Create only. A header created concurrently belongs to the folder and must survive.
+                    await UploadAsync(drive, remoteFolderId, null, FolderHeader.FileName, header, budget.Token).ConfigureAwait(false);
+                    var uploaded = await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false);
+                    if (uploaded is null || !uploaded.Value.Content.AsSpan().SequenceEqual(header))
+                    {
+                        throw new ServiceException("The restored header could not be verified. The folder was not added.");
+                    }
                 }
             }
             catch (FolderHeaderException ex)
@@ -572,6 +579,22 @@ public sealed partial class DADriveService
         }
     }
 
+    private static byte[] ChooseHeader(byte[]? onDrive, string? recoveryText)
+    {
+        if (string.IsNullOrWhiteSpace(recoveryText))
+        {
+            return onDrive ?? throw new ServiceException("That folder has no header file. Paste its header from your recovery sheet to open it.");
+        }
+
+        var sheet = FolderHeader.FromText(recoveryText) ?? throw new ServiceException("The recovery sheet header could not be read. Copy the complete header for this folder.");
+        if (onDrive is not null && !onDrive.AsSpan().SequenceEqual(sheet))
+        {
+            throw new ServiceException("The header on the Drive differs from the recovery sheet. Check which folder you chose.");
+        }
+
+        return sheet;
+    }
+
     private static string HeaderOfAnother(string otherName) =>
         $"That folder's header file is the header of \"{otherName}\", another of your encrypted folders synced on this computer: each folder has a header of its own, so the Drive is not showing this folder as it was made.";
 
@@ -605,7 +628,7 @@ public sealed partial class DADriveService
     /// its card on every computer that syncs it), or why it cannot be opened on this computer.
     /// </summary>
     /// <param name="localPath">The local folder it is to be synced with; null if not chosen yet.</param>
-    public async Task<EncryptedFolderPreview> PreviewEncryptedFolderAsync(string remoteFolderId, string? localPath, CancellationToken cancellationToken)
+    public async Task<EncryptedFolderPreview> PreviewEncryptedFolderAsync(string remoteFolderId, string? localPath, CancellationToken cancellationToken, string? recoveryHeader = null)
     {
         try
         {
@@ -618,12 +641,8 @@ public sealed partial class DADriveService
                 return new EncryptedFolderPreview(null, notIt);
             }
 
-            if (await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false) is not { } found)
-            {
-                return new EncryptedFolderPreview(null, "That folder has no header file, so it cannot be opened as an encrypted folder: it is not one, or its header was removed.");
-            }
-
-            var key = FolderHeader.Open(code, found.Content);
+            var found = await ReadHeaderAsync(drive, remoteFolderId, budget.Token).ConfigureAwait(false);
+            var key = FolderHeader.Open(code, ChooseHeader(found?.Content, recoveryHeader));
             if (OtherFolderWithThisHeader(key, remoteFolderId) is { } other)
             {
                 return new EncryptedFolderPreview(null, HeaderOfAnother(other));
