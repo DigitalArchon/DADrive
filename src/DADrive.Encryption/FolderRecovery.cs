@@ -383,6 +383,129 @@ public static partial class FolderRecovery
     [LibraryImport("libc", EntryPoint = "mkdir", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int MakeDirectory(string path, uint mode);
 
+    private const int O_NONBLOCK = 0x800;
+    private const int O_NOFOLLOW = 0x20000;
+    private const int O_CLOEXEC = 0x80000;
+    private const int F_GETFL = 3;
+    private const int F_SETFL = 4;
+    private const uint S_IFMT = 0xF000;
+    private const uint S_IFREG = 0x8000;
+
+    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int OpenFile(string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static partial int Fcntl(int fd, int command, int argument);
+
+    [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
+    private static partial int Fstat(int fd, [Out] byte[] stat);
+
+    [LibraryImport("libc", EntryPoint = "__fxstat", SetLastError = true)]
+    private static partial int FstatBefore233(int version, int fd, [Out] byte[] stat);
+
+    [LibraryImport("libc", EntryPoint = "close")]
+    private static partial int Close(int fd);
+
+    /// <summary>
+    /// Opens a file of an unpacked download for reading, if it is a plain file: not a link, not a pipe or a device. It
+    /// is opened without waiting (opening a named pipe for reading otherwise waits for a writer, for ever: review of
+    /// rc.12), its type taken from what was opened, and only then is it read as usual.
+    /// </summary>
+    /// <exception cref="IOException">It is not a plain file, or could not be opened.</exception>
+    internal static FileStream OpenRegularFile(string path)
+    {
+        var fd = OpenFile(path, O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0)
+        {
+            throw new IOException($"It could not be opened (error {Marshal.GetLastPInvokeError()}).");
+        }
+
+        try
+        {
+            // struct stat on x86-64 Linux: st_mode is the 32 bits at byte 24. fstat is in glibc from 2.33; __fxstat before.
+            var stat = new byte[256];
+            int answered;
+            try
+            {
+                answered = Fstat(fd, stat);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                answered = FstatBefore233(1, fd, stat);
+            }
+
+            if (answered != 0 || (BitConverter.ToUInt32(stat, 24) & S_IFMT) != S_IFREG)
+            {
+                throw new IOException("It is not a plain file: an encrypted folder holds nothing else.");
+            }
+
+            var flags = Fcntl(fd, F_GETFL, 0);
+            if (flags < 0 || Fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0)
+            {
+                throw new IOException("It could not be made ready to read.");
+            }
+
+            var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle(fd, ownsHandle: true);
+            fd = -1;
+
+            return new FileStream(handle, FileAccess.Read);
+        }
+        finally
+        {
+            if (fd >= 0)
+            {
+                Close(fd);
+            }
+        }
+    }
+
+    /// <summary>The most a zip's list of entries may take, unless the user says there is no limit.</summary>
+    private const long MostDirectoryBytes = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// How many entries a zip says it holds, and how large its list of them is, read from its end before the list is:
+    /// ZipArchive reads the whole list at once, and one made to hold millions of entries used up the memory before the
+    /// limit on them was asked (review of rc.12). ZIP64's larger fields are read where the zip has them.
+    /// </summary>
+    internal static (ulong Entries, ulong Size) ZipDirectorySize(FileStream file)
+    {
+        var tailLength = (int)Math.Min(file.Length, 65557);
+        var tail = new byte[tailLength];
+        file.Seek(-tailLength, SeekOrigin.End);
+        file.ReadExactly(tail);
+        var at = tail.AsSpan().LastIndexOf("PK\u0005\u0006"u8);
+        if (at < 0 || tailLength - at < 22)
+        {
+            throw new InvalidDataException("This is not a zip file: it has no end of its list of entries.");
+        }
+
+        ulong entries = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(tail.AsSpan(at + 10));
+        ulong size = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(at + 12));
+        if (entries == 0xFFFF || size == 0xFFFFFFFF)
+        {
+            var locator = tail.AsSpan(0, at).LastIndexOf("PK\u0006\u0007"u8);
+            if (locator < 0)
+            {
+                throw new InvalidDataException("This zip says it is a ZIP64 one, and is not.");
+            }
+
+            var record = new byte[56];
+            file.Seek((long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(tail.AsSpan(locator + 8)), SeekOrigin.Begin);
+            file.ReadExactly(record);
+            if (!record.AsSpan(0, 4).SequenceEqual("PK\u0006\u0006"u8))
+            {
+                throw new InvalidDataException("This zip says it is a ZIP64 one, and is not.");
+            }
+
+            entries = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(record.AsSpan(32));
+            size = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(record.AsSpan(40));
+        }
+
+        file.Seek(0, SeekOrigin.Begin);
+
+        return (entries, size);
+    }
+
     private static async Task<byte[]> ReadHeaderAsync(Source source, Entry entry, CancellationToken cancellationToken)
     {
         var header = new byte[FolderHeader.MaxSize + 1];
@@ -563,6 +686,20 @@ public static partial class FolderRecovery
             // Names without the zip's own "this is UTF-8" mark are read as UTF-8 all the same: that is what they are.
             var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             Size = file.Length;
+            try
+            {
+                var (entries, size) = ZipDirectorySize(file);
+                if (mostItems < int.MaxValue && (entries > (ulong)mostItems || size > MostDirectoryBytes))
+                {
+                    throw new FolderRecoveryException($"The download lists more than {mostItems:N0} files and folders, which no folder DA Drive syncs comes near. Nothing was opened. If the download really is yours, run this again with --no-limits.");
+                }
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+
             _zip = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: false, Encoding.UTF8);
             try
             {
@@ -626,7 +763,6 @@ public static partial class FolderRecovery
             }
         }
 
-        public override Stream Open(Entry entry) =>
-            new FileStream(((FileInfo)entry.Handle!).FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+        public override Stream Open(Entry entry) => OpenRegularFile(((FileInfo)entry.Handle!).FullName);
     }
 }

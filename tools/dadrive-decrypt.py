@@ -274,8 +274,43 @@ class Item:
         self.parts, self.is_folder, self.opener, self.problem, self.size = parts, is_folder, opener, problem, size
 
 
-def zip_items(path):
+MOST_DIRECTORY_BYTES = 256 * 1024 * 1024
+
+
+def zip_directory_size(path):
+    """How many entries a zip says it holds, and how large its list of them is, read from its end before the list is.
+
+    zipfile reads the whole list into memory when it opens a zip: one made to hold millions of entries used up the
+    memory before the limit on them was asked (review of rc.12). ZIP64's larger fields are read where the zip has them.
+    """
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        end = f.tell()
+        f.seek(max(0, end - 65557))
+        tail = f.read()
+        at = tail.rfind(b"PK\x05\x06")
+        if at < 0 or len(tail) - at < 22:
+            raise zipfile.BadZipFile("no end of central directory")
+        entries, size = struct.unpack("<HI", tail[at + 10:at + 16])
+        if entries == 0xFFFF or size == 0xFFFFFFFF:
+            locator = tail.rfind(b"PK\x06\x07", 0, at)
+            if locator < 0:
+                raise zipfile.BadZipFile("no ZIP64 end of central directory locator")
+            (record,) = struct.unpack("<Q", tail[locator + 8:locator + 16])
+            f.seek(record)
+            head = f.read(56)
+            if len(head) < 56 or head[:4] != b"PK\x06\x06":
+                raise zipfile.BadZipFile("no ZIP64 end of central directory")
+            entries, size = struct.unpack("<QQ", head[32:48])
+        return entries, size
+
+
+def zip_items(path, most_items=None):
     """The zip as Proton's web app gives it. Read as it is: an encrypted name can be longer than a file system holds."""
+    if most_items is not None:
+        entries, size = zip_directory_size(path)
+        if entries > most_items or size > MOST_DIRECTORY_BYTES:
+            raise TooMany()
     archive = zipfile.ZipFile(path)
     items = []
     for info in archive.infolist():
@@ -292,8 +327,14 @@ def zip_items(path):
     return items
 
 
-def folder_items(path):
-    """The zip unpacked. Links are not followed, and only plain files are read: an encrypted folder holds nothing else."""
+class TooMany(Exception):
+    """The download lists more than the limit allows."""
+
+
+def folder_items(path, most_items=None):
+    """The zip unpacked. Links are not followed, and only plain files are read: an encrypted folder holds nothing else.
+
+    The limit is held to as the folder is read, not after (review of rc.12: the whole listing was made first)."""
     items = []
 
     def unreadable(error):
@@ -303,6 +344,8 @@ def folder_items(path):
     for where, folders, names in os.walk(path, onerror=unreadable):
         relative = os.path.relpath(where, path)
         parts = [] if relative == "." else relative.split(os.sep)
+        if most_items is not None and len(items) + len(folders) + len(names) > most_items:
+            raise TooMany()
         for name in folders + names:
             full = os.path.join(where, name)
             mode = os.lstat(full).st_mode
@@ -356,14 +399,19 @@ def main():
         sys.exit(f"{arguments.output} is already there: give a folder that does not exist yet.")
 
     try:
-        try:
-            listed = folder_items(arguments.download) if os.path.isdir(arguments.download) else zip_items(arguments.download)
-        except (OSError, zipfile.BadZipFile) as problem:
-            raise NotOpened(f"{arguments.download} could not be read: {problem}")
-
         # A download is what whoever made it says it is. One that lists millions of entries, or says of its files that
         # they add up to more than the download itself takes (what DA Drive encrypted does not shrink), was made to.
-        if not arguments.no_limits and len(listed) > MOST_ITEMS:
+        most_items = None if arguments.no_limits else MOST_ITEMS
+        too_many = False
+        try:
+            listed = (folder_items(arguments.download, most_items) if os.path.isdir(arguments.download)
+                      else zip_items(arguments.download, most_items))
+        except TooMany:
+            too_many, listed = True, []
+        except (OSError, zipfile.BadZipFile, struct.error) as problem:
+            raise NotOpened(f"{arguments.download} could not be read: {problem}")
+
+        if too_many or (most_items is not None and len(listed) > MOST_ITEMS):
             raise NotOpened(f"The download lists more than {MOST_ITEMS:,} files and folders, which no folder DA Drive syncs "
                             "comes near. Nothing was opened. If the download really is yours, run this again with --no-limits.")
         most_bytes = (float("inf") if arguments.no_limits

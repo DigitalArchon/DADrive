@@ -719,6 +719,66 @@ public sealed class FolderRecoveryTests : IDisposable
         Assert.False(File.Exists(partial));
     }
 
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task A_zip_whose_list_of_entries_is_too_large_is_refused_before_the_list_is_read()
+    {
+        // Found by the review of rc.12: both readers read a zip's whole list of entries into memory, and only then
+        // counted them; one made to list millions used up the memory first. The size the zip gives its list at its end
+        // is held to first. Here the list itself is damaged, as only a reader that reads it would find.
+        var tree = Tree();
+        var zip = _folder.Combine("listed.zip");
+        await tree.WriteZipAsync(zip);
+        var bytes = await File.ReadAllBytesAsync(zip, Ct);
+        var end = bytes.AsSpan().LastIndexOf("PK\u0005\u0006"u8);
+        var listAt = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(end + 16));
+        bytes.AsSpan(listAt, 4).Fill(0xEE);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(end + 12), 300u * 1024 * 1024);
+        await File.WriteAllBytesAsync(zip, bytes, Ct);
+
+        var refused = await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(zip, _folder.Combine("no"), _code, null, Ct));
+        Assert.Contains("lists more than", refused.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_folder.Combine("no")));
+
+        if (ReferenceScriptTests.HasPython)
+        {
+            var script = _folder.Combine("dadrive-decrypt.py");
+            await File.WriteAllTextAsync(script, EncryptionVectors.Text("tools/dadrive-decrypt.py"), Ct);
+            Assert.NotEqual(0, ReferenceScriptTests.Run("python3", ["-I", script, zip, _folder.Combine("no by the script")], _code.ToString(), out _, out var said));
+            Assert.Contains("lists more than", said, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(_folder.Combine("no by the script")));
+        }
+    }
+
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task A_named_pipe_in_an_unpacked_download_is_said_and_never_waited_on()
+    {
+        // Found by the review of rc.12: the command took anything not a folder or a link for a file, and opening a
+        // named pipe for reading waits for a writer, for ever. The header and one of the files are pipes here.
+        Assert.SkipUnless(File.Exists("/usr/bin/mkfifo"), "Needs mkfifo");
+        var tree = new EncryptedTree(_code);
+        tree.Items["kept.txt"] = "kept"u8.ToArray();
+        tree.Items["piped.txt"] = "replaced by a pipe"u8.ToArray();
+        var download = _folder.Combine("Private");
+        await tree.WriteFolderAsync(download);
+        foreach (var name in new[] { FolderHeader.FileName, tree.Encrypt("piped.txt") })
+        {
+            File.Delete(Path.Combine(download, name));
+            Assert.True(Run("/usr/bin/mkfifo", Path.Combine(download, name)));
+        }
+
+        // No header to be had but the pipe: said, at once.
+        var noHeader = await Assert.ThrowsAsync<FolderRecoveryException>(() => FolderRecovery.OpenAsync(download, _folder.Combine("no"), _code, null, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Contains(FolderHeader.FileName, noHeader.Message, StringComparison.Ordinal);
+
+        // With the header from the recovery sheet: the pipe is one item not opened, and the file beside it is.
+        var result = await FolderRecovery.OpenAsync(download, _folder.Combine("opened"), _code, tree.Header, Ct).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(1, result.Files);
+        Assert.Equal("kept", await File.ReadAllTextAsync(_folder.Combine("opened", "kept.txt"), Ct));
+        Assert.Equal("piped.txt", Assert.Single(result.NotOpened).Name);
+    }
+
     private static bool Run(string program, params string[] arguments)
     {
         try
