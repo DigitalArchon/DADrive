@@ -61,23 +61,45 @@ public sealed class SyncProgressTests : IDisposable
             await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, $"box {i % 4}", $"paper {i}.txt"), $"paper {i}");
         }
 
-        await service.AddFolderAsync(local, remote, "Sync", Ct);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var middle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var uploads = 0;
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (request.Method != HttpMethod.Post || !request.RequestUri!.AbsolutePath.EndsWith("/files", StringComparison.Ordinal)) return null;
+            var index = Interlocked.Increment(ref uploads);
+            return index <= Files / 3 ? start.Task : index <= Files * 3 / 4 ? middle.Task : end.Task;
+        };
         var said = new List<(int Left, int Of)>();
-        // As long as it takes while what is left keeps falling: 120 files on a busy machine take more than 90 seconds.
-        await _drive.WaitWhileProgressingAsync(
-            () =>
-            {
-                var state = service.GetState();
-                var folder = state.Folders.Single();
-                if (folder is { ItemsLeft: { } left, ItemsToSync: { } of } && (said.Count == 0 || said[^1] != (left, of)))
+        try
+        {
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+            await _drive.WaitWhileProgressingAsync(
+                () =>
                 {
-                    said.Add((left, of));
-                }
-
-                return state.Status == OverallStatus.UpToDate && folder.ItemsLeft is null;
-            },
-            () => (service.GetState().Folders.Single().ItemsLeft, service.GetState().Folders.Single().Status),
-            "up to date with nothing left");
+                    var state = service.GetState();
+                    var folder = state.Folders.Single();
+                    if (folder is { ItemsLeft: { } left, ItemsToSync: { } of })
+                    {
+                        if (said.Count == 0 || said[^1] != (left, of)) said.Add((left, of));
+                        // Let the service show the initial queue and two later counts even on a fast test machine.
+                        if (left >= Files) start.TrySetResult();
+                        if (start.Task.IsCompleted && left <= Files * 4 / 5) middle.TrySetResult();
+                        if (middle.Task.IsCompleted && left < Files / 2) end.TrySetResult();
+                    }
+                    return end.Task.IsCompleted && state.Status == OverallStatus.UpToDate && folder.ItemsLeft is null;
+                },
+                () => (Volatile.Read(ref uploads), service.GetState().Folders.Single().ItemsLeft, service.GetState().Folders.Single().Status),
+                "up to date with nothing left");
+        }
+        finally
+        {
+            start.TrySetResult();
+            middle.TrySetResult();
+            end.TrySetResult();
+            _drive.Proton.HoldAnswer = null;
+        }
 
         // It was said while it synced, and from one saying to the next what is left only fell: from about everything
         // (the files, and the folders they are in) to a few. The whole it is a part of never shrank under it.
