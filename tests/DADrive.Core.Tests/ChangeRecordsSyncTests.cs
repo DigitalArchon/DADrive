@@ -590,15 +590,21 @@ public sealed class ChangeRecordsAcrossFoldersSyncTests : ChangeRecordsSyncBase
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(aOther, "sub", "deep", "a.txt"), "deep in the other folder");
         await A.WaitUntilAsync(() => File.Exists(Path.Combine(bOther, "sub", "deep", "a.txt")), "the tree on B");
         await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate && b.GetState().Status == OverallStatus.UpToDate, "both up to date");
+        var sourceOnDrive = Server.All.Single(n => n.ParentId == otherRemote && n.Type == FakeDrive.LinkType.Folder);
 
         // B moves it into a new folder of the first sync folder: an upload there, a removal from the other.
         Directory.CreateDirectory(Path.Combine(bLocal, "two"));
         Directory.Move(Path.Combine(bOther, "sub"), Path.Combine(bLocal, "two", "sub"));
 
-        await A.WaitUntilAsync(
-            () => File.Exists(Path.Combine(aLocal, "two", "sub", "deep", "a.txt")) && !Directory.Exists(Path.Combine(aOther, "sub")),
-            () => $"the move on A; held there: {string.Join(", ", a.GetState().Records!.HeldChanges.Select(h => $"{h.Name} ({h.Change})"))}");
-        Assert.Equal("deep in the other folder", await File.ReadAllTextAsync(Path.Combine(aLocal, "two", "sub", "deep", "a.txt"), Ct));
+        // The destination can arrive well before the source reaches the Drive's Trash. Allow a full
+        // observation period from either milestone for A to receive and apply the remaining change.
+        var destination = Path.Combine(aLocal, "two", "sub", "deep", "a.txt");
+        var source = Path.Combine(aOther, "sub");
+        await A.WaitWhileProgressingAsync(
+            () => File.Exists(destination) && !Directory.Exists(source),
+            () => (File.Exists(destination), sourceOnDrive.State, Directory.Exists(source)),
+            "the destination file to arrive and the source directory to disappear on A");
+        Assert.Equal("deep in the other folder", await File.ReadAllTextAsync(destination, Ct));
         await A.WaitUntilAsync(
             () => a.GetState().Records!.HeldChangeCount == 0 && b.GetState().Records!.HeldChangeCount == 0,
             () => $"nothing held; held on A: {Held(a)}; on B: {Held(b)}\nA's log:\n{Records(A)}\nB's log:\n{Records(B)}");
