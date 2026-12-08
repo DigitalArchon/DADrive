@@ -20,6 +20,7 @@ public sealed class SharedWithMeTests : IDisposable
 
     private readonly ProtonDriveHarness _drive = new();
     private PgpPrivateKey _friendKey = PgpPrivateKey.Generate("friend", Friend, KeyGenerationAlgorithm.Default);
+    private PgpPrivateKey? _ownerFolder;
     private readonly List<PgpPrivateKey> _oldKeys = [];
 
     public SharedWithMeTests()
@@ -48,7 +49,7 @@ public sealed class SharedWithMeTests : IDisposable
     /// friend's key, unless a test wants another's).
     /// </summary>
     /// <param name="to">The key of the user's address it is to, and that address (the account's first, if none).</param>
-    private string FriendSharesFolder(string folderName, (string Name, string Content)[] files, PgpPrivateKey? by = null, (PgpPrivateKey Key, string Email)? to = null)
+    private string FriendSharesFolder(string folderName, (string Name, string Content)[] files, PgpPrivateKey? by = null, (PgpPrivateKey Key, string Email)? to = null, bool editor = false)
     {
         var signer = by ?? _friendKey;
         var drive = _drive.Proton.Drive;
@@ -79,7 +80,10 @@ public sealed class SharedWithMeTests : IDisposable
         });
 
         var folderPassphrase = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        using var folderKey = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        var folderKey = ServerCrypto.NewKey("Drive key <no-reply@proton.me>");
+        _ownerFolder = folderKey;
+        _oldKeys.Add(folderKey);
+        var hashKey = Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
         var folder = drive.AddFriendNode(new FakeDrive.Node
         {
             Id = drive.NewLinkId(),
@@ -93,12 +97,14 @@ public sealed class SharedWithMeTests : IDisposable
             NodePassphraseSignature = ServerCrypto.SignDetached(signer, Encoding.ASCII.GetBytes(folderPassphrase)),
             SignatureEmail = Friend,
             NameSignatureEmail = Friend,
-            NodeHashKey = ServerCrypto.EncryptAndSign(folderKey.ToPublic(), Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))), folderKey),
+            NodeHashKey = ServerCrypto.EncryptAndSign(folderKey.ToPublic(), hashKey, folderKey),
         });
 
         foreach (var (name, content) in files)
         {
-            drive.AddFriendNode(ServerCrypto.MakeFile(drive, folder.Id, name, Encoding.UTF8.GetBytes(content), signer, Friend));
+            var file = ServerCrypto.MakeFile(drive, folder.Id, name, Encoding.UTF8.GetBytes(content), signer, Friend);
+            file.Hash = Convert.ToHexStringLower(HMACSHA256.HashData(hashKey, Encoding.UTF8.GetBytes(name)));
+            drive.AddFriendNode(file);
         }
 
         var shareId = "friends-share-" + drive.NewLinkId();
@@ -121,7 +127,7 @@ public sealed class SharedWithMeTests : IDisposable
                 ["InvitationID"] = invitationId,
                 ["InviterEmail"] = Friend,
                 ["InviteeEmail"] = to?.Email ?? FakeProton.Email,
-                ["Permissions"] = 4,
+                ["Permissions"] = editor ? 6 : 4,
                 ["KeyPacket"] = Convert.ToBase64String(keyPacket),
                 ["KeyPacketSignature"] = Convert.ToBase64String(keyPacketSignature),
                 ["CreateTime"] = 1_796_000_000,
@@ -148,6 +154,86 @@ public sealed class SharedWithMeTests : IDisposable
             "the download ended");
 
         return service.GetState().Transfers.Single(t => t.Id == transfer) is { Status: ActivityStatus.Done } ? "done" : service.GetState().Transfers.Single(t => t.Id == transfer).Error ?? "failed";
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_shared_picture_has_a_preview_only_in_a_plain_folder(bool marked)
+    {
+        Assert.SkipUnless(File.Exists("/usr/bin/gdk-pixbuf-thumbnailer") && File.Exists("/usr/bin/bwrap"), "Needs the desktop image thumbnailer and bubblewrap");
+        await using var service = await _drive.StartServiceAsync();
+        var invitation = FriendSharesFolder("Photos", marked ? [(DADrive.Encryption.FolderHeader.FileName, "header")] : [], editor: true);
+        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
+        await service.AcceptInvitationAsync(invitation, listed.Token, Ct);
+        var root = Assert.Single(await service.ListSharedWithMeAsync(Ct));
+        var inside = await service.CreateDriveFolderAsync(root.Id, "Album", Ct);
+        var local = _drive.Folder.Combine("sample.png");
+        await File.WriteAllBytesAsync(local, SignedContentTests.Picture(), Ct);
+        Assert.Equal("done", await DownloadedAsync(service, service.StartUpload(local, inside)));
+        var file = Assert.Single(await service.ListDriveAsync(inside, Ct));
+        var stored = _drive.Proton.Drive.Find(file.Id.Split('~')[1])!;
+        Assert.Equal(!marked, stored.Active!.Thumbnails.Count > 0);
+        Assert.Equal(!marked, await service.GetThumbnailAsync(file.Id, Ct) is { Length: > 0 });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Shared_edits_require_the_editor_role_and_the_editors_signature(bool editor)
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var invitation = FriendSharesFolder("Shared folder", [], editor: editor);
+        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
+        await service.AcceptInvitationAsync(invitation, listed.Token, Ct);
+        var root = Assert.Single(await service.ListSharedWithMeAsync(Ct));
+        Assert.Equal(editor, root.SharedEditor);
+        if (!editor)
+        {
+            var before = _drive.Proton.Requests.Count;
+            await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(root.Id, "denied", Ct));
+            Assert.Equal(before, _drive.Proton.Requests.Count);
+            return;
+        }
+
+        var folder = await service.CreateDriveFolderAsync(root.Id, "From the editor", Ct);
+        var created = _drive.Proton.Drive.Find(folder.Split('~')[1])!;
+        var password = ServerCrypto.Decrypt(_ownerFolder!.Value, created.NodePassphrase);
+        using var editorKey = _drive.Proton.UnlockedAddressKey();
+        var pwSignature = PgpVerifier.Verify(password, OpenPgpPackets.Dearmor(created.NodePassphraseSignature!), new PgpKeyRing(editorKey.ToPublic()));
+        Assert.True(pwSignature.Status == PgpVerificationStatus.Ok, $"folder passphrase signature: {pwSignature.Status}");
+        using var createdKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(created.NodeKey), password, PgpEncoding.AsciiArmor);
+        static void CheckHashKey(FakeDrive.Node folder, PgpPrivateKey key, PgpPrivateKey editor)
+        {
+            var cipher = OpenPgpPackets.Dearmor(folder.NodeHashKey!);
+            using var session = key.DecryptSessionKey(cipher);
+            _ = session.DecryptAndVerify(cipher, new PgpKeyRing([key, editor.ToPublic()]), out var verified);
+            Assert.True(verified.Status == PgpVerificationStatus.Ok, $"folder hash signature: {verified.Status}");
+        }
+        CheckHashKey(created, createdKey, editorKey);
+        var destination = Assert.Single(await service.ListDriveAsync(root.Id, Ct));
+        Assert.Equal((folder, "From the editor", true), (destination.Id, destination.Name, destination.SharedEditor));
+        var local = _drive.Folder.Combine("note.txt");
+        await File.WriteAllTextAsync(local, "first version", Ct);
+        Assert.Equal("done", await DownloadedAsync(service, service.StartUpload(local, folder)));
+        var file = Assert.Single(await service.ListDriveAsync(folder, Ct));
+        await service.RenameDriveItemAsync(file.Id, "edited.txt", Ct);
+        Assert.Equal("edited.txt", Assert.Single(await service.ListDriveAsync(folder, Ct)).Name);
+        await File.WriteAllTextAsync(local, "second version", Ct);
+        Assert.Equal("done", await DownloadedAsync(service, service.StartUploadSharedVersion(local, file.Id)));
+        var stored = _drive.Proton.Drive.Find(file.Id.Split('~')[1])!;
+        Assert.Equal(FakeProton.Email, stored.NameSignatureEmail);
+        var active = stored.Active!;
+        Assert.Equal(FakeProton.Email, active.SignatureEmail);
+        var manifest = active.Thumbnails.Values.Select(t => t.BlobId!).Concat(active.Blocks.Values.OrderBy(b => b.Index).Select(b => b.BlobId!))
+            .SelectMany(id => SHA256.HashData(_drive.Proton.Drive.Blob(id))).ToArray();
+        using var signer = _drive.Proton.UnlockedAddressKey();
+        var signature = OpenPgpPackets.Dearmor(active.ManifestSignature!);
+        Assert.Equal(PgpVerificationStatus.Ok, PgpVerifier.Verify(manifest, signature, new PgpKeyRing(signer.ToPublic())).Status);
+        Assert.NotEqual(PgpVerificationStatus.Ok, PgpVerifier.Verify(manifest, signature, new PgpKeyRing(_friendKey.ToPublic())).Status);
+        _oldKeys.Add(_friendKey);
+        _friendKey = PgpPrivateKey.Generate("friend", Friend, KeyGenerationAlgorithm.Default);
+        await Assert.ThrowsAsync<ServiceException>(() => service.CreateDriveFolderAsync(folder, "held", Ct));
     }
 
     [Fact]

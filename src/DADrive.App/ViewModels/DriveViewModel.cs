@@ -330,7 +330,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere)])
+            foreach (var name in (string[])[nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion)])
             {
                 OnPropertyChanged(name);
             }
@@ -660,7 +660,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -691,7 +691,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanShare), nameof(CanLeaveShared)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion)])
         {
             OnPropertyChanged(name);
         }
@@ -1055,7 +1055,10 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool SelectedIsOwn => Selected is { IsNotOurs: false };
 
     /// <summary>Renamed here: not while the folder at the top it is under waits for the user's word (<see cref="TopQuestion"/>).</summary>
-    public bool SelectedCanRename => SelectedIsOwn && TopQuestion is null;
+    public bool SelectedCanRename => TopQuestion is null && (InOwnFolder && SelectedIsOwn ||
+        InShared && !InSharedTop && Selected is { Info.SharedEditor: true, IsHeld: false });
+
+    public bool CanUploadSharedVersion => InShared && Selected is { Info.SharedEditor: true, IsFolder: false, IsHeld: false } && !HasSeveralSelected;
 
     /// <summary>
     /// The question about the folder at the top of the Drive that the page is in, when this computer cannot tell whether
@@ -1067,7 +1070,8 @@ public sealed partial class DriveViewModel : PageViewModel
     public partial TopFolderQuestionInfo? TopQuestion { get; set; }
 
     /// <summary>Something can be put into the folder shown, or made there: one of the user's own, placed.</summary>
-    public bool CanWriteHere => InOwnFolder && TopQuestion is null;
+    public bool ShowsWriteActions => InOwnFolder || InShared && Path.Count > 1 && Path[^1].SharedEditor;
+    public bool CanWriteHere => ShowsWriteActions && TopQuestion is null;
 
     public string TopQuestionText => TopQuestion is { } question
         ? $"Is \"{DisplayText.Safe(question.Name)}\" a plain folder, or one of your encrypted folders? DA Drive cannot tell from this computer (the folder is not set up here, and the Drive shows no header in it), and asks once before anything is put into it or changed there from this page: an encrypted folder whose header the Drive left out would otherwise take files without DA Drive's encryption."
@@ -1514,6 +1518,9 @@ public sealed partial class DriveViewModel : PageViewModel
     private Task ClearTransfersAsync() => TryAsync(() => Service.CallAsync(Methods.ClearTransfers));
 
     /// <summary>Uploads a file chosen in the file dialog into the folder that was shown when the dialog opened.</summary>
+    public Task UploadSharedVersionAsync(string localPath, string id) =>
+        TryAsync(() => Service.CallAsync(Methods.UploadSharedVersion, new UploadSharedVersionRequest(localPath, id)));
+
     public Task UploadAsync(string localPath, string folderId) =>
         TryAsync(() => Service.CallAsync(Methods.Upload, new UploadRequest(localPath, folderId)));
 
@@ -1669,7 +1676,7 @@ public sealed partial class DriveViewModel : PageViewModel
         // A folder in the trash is not opened: it is put back, or deleted, as a whole.
         if (item is { IsFolder: true } && !InTrash)
         {
-            var crumb = new Crumb(item.Info.Id, item.Name);
+            var crumb = new Crumb(item.Info.Id, item.Name, item.Info.SharedEditor);
             Path.Add(crumb);
 
             // A folder that cannot be read is not left shown, empty: an upload or a move would go into it.
@@ -1699,7 +1706,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartNewFolder()
     {
-        if (InTrash)
+        if (!CanWriteHere)
         {
             return;
         }
@@ -1712,7 +1719,7 @@ public sealed partial class DriveViewModel : PageViewModel
     [RelayCommand]
     private void StartRename()
     {
-        if (Selected is { IsNotOurs: false } item && !InTrash)
+        if (SelectedCanRename && Selected is { } item)
         {
             Target = item;
             NameInput = item.Name;

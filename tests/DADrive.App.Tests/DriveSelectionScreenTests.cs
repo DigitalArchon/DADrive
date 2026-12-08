@@ -12,6 +12,33 @@ public sealed class DriveSelectionScreenTests
 {
     private static List<object?> Sent(FakeService service, string method) => [.. service.Calls.Where(c => c.Method == method).Select(c => c.Parameters)];
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task Shared_folder_controls_follow_the_verified_role(bool editor) => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var folder = new DriveItemInfo("volume~folder", "", "Work", true, null, FakeService.Now, SharedEditor: editor);
+        service.SharedWithMe.Add(folder);
+        service.Drive[folder.Id] = [new("volume~file", folder.Id, "report.odt", false, 120, FakeService.Now, SharedEditor: editor)];
+        var (_, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        await drive.ShowSharedCommand.ExecuteAsync(null);
+        Assert.False(drive.CanWriteHere);
+        await drive.OpenCommand.ExecuteAsync(Assert.Single(drive.Items));
+        drive.Selected = Assert.Single(drive.Items);
+        Assert.Equal(editor, drive.CanWriteHere);
+        Assert.Equal(editor, drive.CanUploadSharedVersion);
+        Assert.Equal(editor, drive.SelectedCanRename);
+        drive.StartRenameCommand.Execute(null);
+        Assert.Equal(editor, drive.IsNaming);
+        drive.CancelModeCommand.Execute(null);
+        drive.StartNewFolderCommand.Execute(null);
+        Assert.Equal(editor, drive.IsNaming);
+    });
+
     /// <summary>
     /// The transfers under the list: a line stays where it is and stays the same line while its transfer goes on, ends,
     /// or another starts (lines changed places at every change of state, and each change of progress made a line, and

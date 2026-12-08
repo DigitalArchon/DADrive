@@ -37,7 +37,7 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// keys to someone else. A link is never logged.
 /// </para>
 /// </remarks>
-internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
+internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
 {
     /// <summary>The length of the password Proton's apps make for a link (letters and digits).</summary>
     internal const int GeneratedPasswordLength = 12;
@@ -476,6 +476,8 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     public async Task<IReadOnlyList<DriveItem>> SharedFolderItemsAsync(string uid, CancellationToken cancellationToken)
     {
         var client = Client();
+        using var trust = TrustedAddressKeys.ForSharedContent();
+        var access = await AccessAsync(uid, cancellationToken).ConfigureAwait(false);
         var folder = SharedUid(uid);
         var uids = new List<NodeUid>();
         var children = client.EnumerateFolderChildrenNodeUidsAsync(folder, cancellationToken).GetAsyncEnumerator(cancellationToken);
@@ -507,7 +509,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
             await children.DisposeAsync().ConfigureAwait(false);
         }
 
-        return await ItemsOfAsync(client, uids, cancellationToken).ConfigureAwait(false);
+        return await ItemsOfAsync(client, uids, cancellationToken, access.Editor).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -598,7 +600,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// Items of others' Drives as the Drive page shows items: one that cannot be read or checked is shown held, and does
     /// not take the others with it (Proton's client fails a whole batch for one item).
     /// </summary>
-    private static async Task<IReadOnlyList<DriveItem>> ItemsOfAsync(ProtonDriveClient client, List<NodeUid> uids, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<DriveItem>> ItemsOfAsync(ProtonDriveClient client, List<NodeUid> uids, CancellationToken cancellationToken, bool inheritedEditor = false)
     {
         using var shared = TrustedAddressKeys.ForSharedContent();
         var items = new List<DriveItem>();
@@ -606,7 +608,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         {
             try
             {
-                items.AddRange(await BatchOfAsync(client, batch, cancellationToken).ConfigureAwait(false));
+                items.AddRange(await BatchOfAsync(client, batch, cancellationToken, inheritedEditor).ConfigureAwait(false));
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -614,7 +616,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
                 {
                     try
                     {
-                        items.AddRange(await BatchOfAsync(client, [uid], cancellationToken).ConfigureAwait(false));
+                        items.AddRange(await BatchOfAsync(client, [uid], cancellationToken, inheritedEditor).ConfigureAwait(false));
                     }
                     catch (Exception one) when (one is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
@@ -627,7 +629,7 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
         return items;
     }
 
-    private static async Task<List<DriveItem>> BatchOfAsync(ProtonDriveClient client, NodeUid[] uids, CancellationToken cancellationToken)
+    private async Task<List<DriveItem>> BatchOfAsync(ProtonDriveClient client, NodeUid[] uids, CancellationToken cancellationToken, bool inheritedEditor)
     {
         var items = new List<DriveItem>();
         await foreach (var node in client.EnumerateNodesAsync(uids.ToAsyncEnumerable(), cancellationToken).ConfigureAwait(false))
@@ -647,9 +649,12 @@ internal sealed class ProtonDriveSharing(ProtonApi api, string volumeId)
                 continue;
             }
 
+            var editor = MayEdit(node, inheritedEditor);
+            if (editor) _listedViewers.TryRemove(id, out _);
+            else if (_listedViewers.Count < 10000) _listedViewers[id] = 0;
             items.Add(node is FileNode file
-                ? new DriveItem(id, parent, name, false, file.ActiveRevision.ClaimedSize ?? file.ActiveRevision.StorageSize, file.ActiveRevision.ClaimedModificationTime, RevisionId: file.ActiveRevision.Uid.ToString())
-                : new DriveItem(id, parent, name, true, null, null));
+                ? new DriveItem(id, parent, name, false, file.ActiveRevision.ClaimedSize ?? file.ActiveRevision.StorageSize, file.ActiveRevision.ClaimedModificationTime, RevisionId: file.ActiveRevision.Uid.ToString(), SharedEditor: editor)
+                : new DriveItem(id, parent, name, true, null, null, SharedEditor: editor));
         }
 
         return items;

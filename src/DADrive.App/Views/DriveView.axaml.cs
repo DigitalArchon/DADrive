@@ -100,6 +100,15 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    private async void UploadSharedVersion(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { CanUploadSharedVersion: true, Selected: { } file } model ||
+            TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return;
+        var picked = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = $"Choose a new version of {file.Name}" });
+        if (picked.FirstOrDefault()?.TryGetLocalPath() is { } path)
+            await model.UploadSharedVersionAsync(path, file.Info.Id);
+    }
+
     private async void Upload(object? sender, RoutedEventArgs e)
     {
         if (Model is not { } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)

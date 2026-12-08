@@ -361,6 +361,10 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.DeleteFromTrash:
                 return Protocol.ToNode(await service.DeleteFromTrashAsync(Params<RemoteIdsRequest>().Ids, ct));
 
+            case Methods.UploadSharedVersion:
+                var replacement = Params<UploadSharedVersionRequest>();
+                return JsonValue.Create(service.StartUploadSharedVersion(replacement.LocalPath, replacement.FileId));
+
             case Methods.Upload:
             {
                 var request = Params<UploadRequest>();

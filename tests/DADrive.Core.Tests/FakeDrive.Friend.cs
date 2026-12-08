@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Text.Json.Nodes;
+using DADrive.Core.Backend.ProtonAccount;
 
 namespace DADrive.Core.Tests;
 
@@ -94,6 +95,16 @@ internal sealed partial class FakeDrive
                 ["More"] = false,
             }),
             ("GET", ["drive", "v2", "volumes", FriendVolumeId, "files", var id, "revisions", var rev]) when _friendNodes.Contains(id) && IsSeenByMember(id) => RevisionAnswer(id, rev, query),
+            ("POST", ["drive", "v2", "volumes", FriendVolumeId, "links", var id, "checkAvailableHashes"]) when IsSeenByMember(id) => AvailableHashes(id, json!),
+            ("GET", ["drive", "volumes", FriendVolumeId, "links", var id, "context"]) when MembershipFor(id) is { } share =>
+                Ok(new JsonObject { ["ContextShareID"] = share.Id }),
+            ("POST", ["drive", "v2", "volumes", FriendVolumeId, "folders"]) when CanEdit(Text(json!, "ParentLinkID")) => CreateFolder(json!),
+            ("POST", ["drive", "v2", "volumes", FriendVolumeId, "files"]) when CanEdit(Text(json!, "ParentLinkID")) => CreateFile(json!),
+            ("POST", ["drive", "v2", "volumes", FriendVolumeId, "files", var id, "revisions"]) when CanEdit(id) => CreateRevision(id, json!),
+            ("GET", ["drive", "v2", "volumes", FriendVolumeId, "links", var id, "revisions", var rev, "verification"]) when CanEdit(id) => Verification(id, rev),
+            ("PUT", ["drive", "v2", "volumes", FriendVolumeId, "files", var id, "revisions", var rev]) when CanEdit(id) => Commit(id, rev, json!),
+            ("PUT", ["drive", "volumes", FriendVolumeId, "links", "move-multiple"]) when CanEdit(Text(json!, "ParentLinkID")) => RenameFriendChildren(json!),
+            ("POST", ["drive", "volumes", FriendVolumeId, "thumbnails"]) => ThumbnailTargets(json!),
             ("GET", ["drive", "shares", var id]) when FriendShares.TryGetValue(id, out var share) => share.MemberId is null ? Refuse(2501, "Share not found") : Ok(MemberShareAnswer(share)),
             ("DELETE", ["drive", "v2", "shares", var id, "members", var member]) when FriendShares.TryGetValue(id, out var share) && share.MemberId == member => Leave(share),
             _ => null,
@@ -101,17 +112,37 @@ internal sealed partial class FakeDrive
     }
 
     /// <summary>Whether the user, as a member, sees an item of the friend's: one in a share they are in, or below one.</summary>
-    private bool IsSeenByMember(string id)
+    private bool IsSeenByMember(string id) => MembershipFor(id) is not null;
+
+    private bool CanEdit(string? id) => id is not null && MembershipFor(id) is { } member && (member.Permissions & 2) != 0;
+
+    private FriendShare? MembershipFor(string id)
     {
         for (var at = _nodes.GetValueOrDefault(id); at is not null; at = at.ParentId is { } parent ? _nodes.GetValueOrDefault(parent) : null)
-        {
-            if (FriendShareOf(at.Id) is { MemberId: not null })
-            {
-                return true;
-            }
-        }
+            if (FriendShareOf(at.Id) is { MemberId: not null } member) return member;
+        return null;
+    }
 
-        return false;
+    private HttpResponseMessage RenameFriendChildren(JsonObject request)
+    {
+        var results = new JsonArray();
+        foreach (var link in request["Links"]!.AsArray().OfType<JsonObject>())
+        {
+            var id = Text(link, "LinkID")!;
+            if (!CanEdit(id) || _nodes[id].ParentId != Text(request, "ParentLinkID")) return Refuse(2501, "No access");
+            var item = link.DeepClone().AsObject();
+            item["ParentLinkID"] = request["ParentLinkID"]?.DeepClone();
+            item["NameSignatureEmail"] = request["NameSignatureEmail"]?.DeepClone();
+            if (request["SignatureEmail"] is { } email) item["SignatureEmail"] = email.DeepClone();
+            // The SDK move endpoint replaces the recipient key packets, preserving the encrypted passphrase data.
+            var old = OpenPgpPackets.Dearmor(_nodes[id].NodePassphrase);
+            var packets = OpenPgpPackets.Dearmor(Text(item, "NodePassphrase")!);
+            item["NodePassphrase"] = Armor([.. packets, .. old[OpenPgpPackets.KeyPacketsLength(old)..]]);
+            using var response = Move(id, item);
+            var result = JsonNode.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult())!;
+            results.Add(new JsonObject { ["LinkID"] = id, ["Response"] = result });
+        }
+        return Ok(new JsonObject { ["Code"] = 1001, ["Responses"] = results });
     }
 
     private JsonObject FriendLink(Node node)

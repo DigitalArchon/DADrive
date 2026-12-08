@@ -9,7 +9,7 @@ using DADrive.Ipc;
 namespace DADrive.App.ViewModels;
 
 /// <summary>A place in the Drive, for the path shown above a folder's contents.</summary>
-public sealed record Crumb(string Id, string Name);
+public sealed record Crumb(string Id, string Name, bool SharedEditor = false);
 
 /// <summary>Chooses a folder in the Drive: for a new sync folder, or as where to move something.</summary>
 public sealed partial class RemoteFolderPickerViewModel(IServiceClient service, Action<string> report) : ViewModelBase

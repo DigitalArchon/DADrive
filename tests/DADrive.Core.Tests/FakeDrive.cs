@@ -175,6 +175,7 @@ internal sealed partial class FakeDrive
     /// <summary>Records a change to an item, as the server does when anything about it changes.</summary>
     public void Changed(Node node, int type)
     {
+        if (_friendNodes.Contains(node.Id)) return;
         var place = FeedHead() + 1;
         SetFeedHead(place);
         Events.Add((place, type, node.Id));
@@ -304,6 +305,7 @@ internal sealed partial class FakeDrive
 
     private Node Add(Node node)
     {
+        if (node.ParentId is { } parent && _friendNodes.Contains(parent)) _friendNodes.Add(node.Id);
         _nodes[node.Id] = node;
         _order.Add(node);
 
@@ -514,7 +516,7 @@ internal sealed partial class FakeDrive
             return Refuse(2500, "A file or folder with that name already exists");
         }
 
-        var email = Text(json, "SignatureAddress");
+        var email = Text(json, "SignatureAddress") ?? Text(json, "SignatureEmail");
         var folder = Add(new Node
         {
             Id = NewId("link"),

@@ -328,6 +328,7 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
+        if (IsSharedWithMe(fileId)) return await Sharing().UploadSharedAsync(fileId, localFilePath, Path.GetFileName(localFilePath), true, progress, cancellationToken).ConfigureAwait(false);
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
@@ -466,6 +467,7 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task<string> CreateFolderAsync(string parentId, string name, CancellationToken cancellationToken)
     {
+        if (IsSharedWithMe(parentId)) return await Sharing().MakeSharedFolderAsync(parentId, name, cancellationToken).ConfigureAwait(false);
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var created = await client.CreateDirectoryAsync(NodeInfo<string>.Directory().WithParentId(parentId).WithName(name), cancellationToken).ConfigureAwait(false);
 
@@ -474,6 +476,7 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task RenameAsync(string id, string newName, CancellationToken cancellationToken)
     {
+        if (IsSharedWithMe(id)) { await Sharing().RenameSharedAsync(id, newName, cancellationToken).ConfigureAwait(false); return; }
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false);
 
@@ -509,6 +512,7 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task UploadAsAsync(string localFilePath, string name, string parentId, IProgress<double>? progress, CancellationToken cancellationToken)
     {
+        if (IsSharedWithMe(parentId)) { await Sharing().UploadSharedAsync(parentId, localFilePath, name, false, progress, cancellationToken).ConfigureAwait(false); return; }
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var file = new FileInfo(localFilePath);
 
@@ -682,8 +686,8 @@ internal sealed class ProtonDriveBrowser(
         }
     }
 
-    /// <summary>A local file as the upload sees it: its times, and nothing extra (no thumbnail, no photo metadata).</summary>
-    private sealed class PlainFile(FileInfo file, FileStream content) : IThumbnailProvider, IFileMetadataProvider
+    /// <summary>A local file as the upload sees it: its times and optional desktop thumbnail.</summary>
+    internal sealed class PlainFile(FileInfo file, FileStream content) : IThumbnailProvider, IFileMetadataProvider
     {
         public DateTime CreationTimeUtc => file.CreationTimeUtc;
 

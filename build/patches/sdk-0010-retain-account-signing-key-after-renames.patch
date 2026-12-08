@@ -1,0 +1,14 @@
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Move/NodeMoveOperation.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Move/NodeMoveOperation.cs
+index a7a70427..d57e4715 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/Move/NodeMoveOperation.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Move/NodeMoveOperation.cs
+@@ -23,7 +23,8 @@ internal static class NodeMoveOperation
+     {
+         var membershipAddress = await NodeOperations.GetMembershipAddressAsync(client, targetParentUid, cancellationToken).ConfigureAwait(false);
+ 
+-        using var signingKey = await client.Account.GetAddressPrimaryPrivateKeyAsync(membershipAddress.Id, cancellationToken).ConfigureAwait(false);
++        // The account client owns this key and uses it to verify and sign later operations.
++        var signingKey = await client.Account.GetAddressPrimaryPrivateKeyAsync(membershipAddress.Id, cancellationToken).ConfigureAwait(false);
+ 
+         var volumeId = targetParentUid.VolumeId;
+ 

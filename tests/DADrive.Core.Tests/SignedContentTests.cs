@@ -18,13 +18,15 @@ public sealed class SignedContentTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    internal static byte[] Picture() => Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOYYuQKRAwQCgAefgQtzq+MZgAAAABJRU5ErkJggg==");
+
     public void Dispose() => _drive.Dispose();
 
     [Fact]
     public async Task A_plain_picture_upload_keeps_a_verified_preview()
     {
         Assert.SkipUnless(File.Exists("/usr/bin/gdk-pixbuf-thumbnailer") && File.Exists("/usr/bin/bwrap"), "Needs the desktop image thumbnailer and bubblewrap");
-        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOYYuQKRAwQCgAefgQtzq+MZgAAAABJRU5ErkJggg==");
+        var png = Picture();
         var path = _drive.Folder.Combine("sample.png");
         await File.WriteAllBytesAsync(path, png, Ct);
         var generated = await DADrive.Sync.Linux.FileSystem.Client.DesktopThumbnailer.Instance.TryGenerateThumbnailAsync(path, 512, 16_384, Ct);

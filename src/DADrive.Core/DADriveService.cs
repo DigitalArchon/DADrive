@@ -2043,7 +2043,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     internal Func<string, bool> UploadsOnlyFiles { get; set; } = IsRegularFile;
 
     /// <summary>Whether a path names a regular file (through a link to one, too). Looked at without opening it for reading.</summary>
-    private static bool IsRegularFile(string path)
+    internal static bool IsRegularFile(string path)
     {
         try
         {
@@ -2059,6 +2059,15 @@ public sealed partial class DADriveService : IAsyncDisposable
     }
 
     /// <summary>Starts an upload; its progress shows in the state's transfers.</summary>
+    public int StartUploadSharedVersion(string path, string id)
+    {
+        ThrowIfClockHeld();
+        if (!ProtonDriveBrowser.IsSharedWithMe(id)) throw new ServiceException("Choose a file shared with you.");
+        var browser = Browser();
+        return StartTransfer(Path.GetFileName(path), TransferDirection.Upload,
+            (progress, ct) => browser.UploadNewVersionAsync(id, path, progress, ct));
+    }
+
     public int StartUpload(string localPath, string parentId)
     {
         ThrowIfClockHeld();
@@ -2068,6 +2077,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         // waiting for this call to return. A file that is not there shows as a transfer that failed.
         return StartTransfer(Path.GetFileName(localPath), TransferDirection.Upload, (progress, ct) =>
         {
+            if (ProtonDriveBrowser.IsSharedWithMe(parentId))
+            {
+                ThrowIfHeaderName(Path.GetFileName(localPath));
+                return browser.UploadAsync(localPath, parentId, progress, ct);
+            }
             if (!File.Exists(localPath))
             {
                 throw new ServiceException("The file to upload is not there");

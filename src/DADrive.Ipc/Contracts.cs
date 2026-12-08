@@ -397,7 +397,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as Proton says.</param>
 /// <param name="Location">For an item in the Drive's trash, where the listing knows it: the folder it was in and goes back to, as a path from "My files". Null where it is to be asked for with <see cref="Methods.DrivePath"/> of <paramref name="ParentId"/> (which is refused if that folder is gone, or in the trash itself).</param>
 /// <param name="Document">"doc" or "sheet" for what looks like a Proton Doc or Sheet (an empty file with the ending Proton's engine gives one): shown as one, and offered to be opened in the browser. Whether it is one is asked of the Drive when it is opened.</param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null);
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -714,6 +714,7 @@ public static class Methods
     /// It cannot be undone, and is only ever asked for by the user. Only items a listing of the trash showed are taken.
     /// </summary>
     public const string DeleteFromTrash = "deleteFromTrash";
+    public const string UploadSharedVersion = "uploadSharedVersion";
     public const string Upload = "upload";
     public const string Download = "download";
 
@@ -889,6 +890,8 @@ public sealed record RenameRequest(string Id, string NewName);
 /// asked about before it goes below another (null: not said, and asked about as one).
 /// </param>
 public sealed record MoveRequest(string Id, string NewParentId, bool? IsFolder = null);
+
+public sealed record UploadSharedVersionRequest(string LocalPath, string FileId);
 
 public sealed record UploadRequest(string LocalPath, string ParentId);
 

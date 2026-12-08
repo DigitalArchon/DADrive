@@ -105,7 +105,7 @@ public sealed partial class DADriveService
         item.ContentNotOurs,
         item.TrashedUtc,
         item.Location,
-        item.Held ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder));
+        item.Held ? null : ProtonDocuments.LooksLike(item.Name, item.Size, item.IsFolder), item.SharedEditor);
 
     public ListingPage ListingPage(int listingId, int from)
     {

@@ -49,10 +49,10 @@
       </Grid>
 
       <WrapPanel Orientation="Horizontal" IsVisible="{Binding InFolder}">
-        <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}" IsVisible="{Binding InOwnFolder}" IsEnabled="{Binding CanWriteHere}">
+        <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource PlusIcon}" Width="13" Height="13" /><TextBlock Text="New folder" /></StackPanel>
         </Button>
-        <Button Margin="0,0,8,6" Click="Upload" IsVisible="{Binding InOwnFolder}" IsEnabled="{Binding CanWriteHere}">
+        <Button Margin="0,0,8,6" Click="Upload" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}">
           <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource UploadIcon}" Width="13" Height="13" /><TextBlock Text="Upload…" /></StackPanel>
         </Button>
         <Button Margin="0,0,8,6" Click="Download" IsEnabled="{Binding CanDownload}">
@@ -61,7 +61,8 @@
         <Button Margin="0,0,8,6" Content="Open in browser" Command="{Binding OpenDocumentCommand}" IsVisible="{Binding SelectedIsDocument}" />
         <Button Margin="0,0,8,6" Content="Versions…" Command="{Binding StartVersionsCommand}" IsEnabled="{Binding SelectedIsOwnFile}" IsVisible="{Binding InOwnFolder}" />
         <Button Margin="0,0,8,6" Content="Share…" Command="{Binding StartShareCommand}" IsEnabled="{Binding SelectedCanShare}" IsVisible="{Binding CanShareHere}" />
-        <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedCanRename}" IsVisible="{Binding InOwnFolder}" />
+        <Button Margin="0,0,8,6" Content="Upload a new version…" Click="UploadSharedVersion" IsVisible="{Binding CanUploadSharedVersion}" />
+        <Button Margin="0,0,8,6" Content="Rename" Command="{Binding StartRenameCommand}" IsEnabled="{Binding SelectedCanRename}" IsVisible="{Binding ShowsWriteActions}" />
         <Button Margin="0,0,8,6" Content="Move…" Command="{Binding StartMoveCommand}" IsEnabled="{Binding SelectedCanMove}" IsVisible="{Binding InOwnFolder}" />
         <Button Margin="0,0,8,6" Content="Remove from Shared with me…" Command="{Binding AskToLeaveCommand}" IsEnabled="{Binding CanLeaveShared}" IsVisible="{Binding InSharedTop}" />
         <Button Margin="0,0,8,6" Command="{Binding StartTrashCommand}" IsEnabled="{Binding HasSelection}" IsVisible="{Binding InOwnFolder}">

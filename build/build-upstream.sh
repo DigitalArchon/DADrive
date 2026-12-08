@@ -80,6 +80,11 @@ packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
 rm -rf -- "$packages/proton.cryptography/0.40.1" "$packages/proton.sdk/0.32.1-rust" \
     "$packages/proton.drive.sdk/0.32.1-rust" "$packages/proton.drive.sdk.account/0.32.1-rust"
 
+# The normalized package files have fixed timestamps. MSBuild's copy-if-newer would otherwise leave
+# assemblies from a previous patch in the application or test output, even after a successful restore.
+find "$root/src" "$root/tests" -type f -path '*/bin/*' \
+    \( -name Proton.Cryptography.dll -o -name Proton.Sdk.dll -o -name Proton.Drive.Sdk.dll -o -name Proton.Drive.Sdk.Account.dll \) -delete
+
 # The compiler server keeps what it read of an assembly by its path, so it would go on compiling against the old one.
 # Only the pinned SDK's own servers are stopped (their names come from its path): other .NET installations' are not.
 "$dotnet" build-server shutdown >/dev/null

@@ -31,7 +31,7 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static bool Supports(string name)
+    internal static bool Supports(string name)
     {
         var ext = Path.GetExtension(name).ToLowerInvariant();
         return IsImage(ext) || IsVideo(ext);

@@ -263,7 +263,7 @@ public sealed partial class DADriveService
     {
         var items = await Browse(b => b.SharedWithMeAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
 
-        return [.. items.Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held))];
+        return [.. items.Select(i => new DriveItemInfo(i.Id, i.ParentId, i.Name, i.IsFolder, i.Size, i.ModifiedUtc, i.Held, SharedEditor: i.SharedEditor))];
     }
 
     /// <summary>Leaves an item another shares with the user.</summary>
