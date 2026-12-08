@@ -1141,7 +1141,7 @@ sent anywhere.
   score more bits than it is worth, so do not use one. Change records are locked with a key
   stretched from the passphrase and your Proton account together, so the same passphrase on
   another account gives another key. The recovery sheet records which type of code you used.
-  Computers opening a passphrase folder need DA Drive 1.0.0-rc.12 or later.
+  Computers opening a passphrase folder need DA Drive 1.0.0-beta.1 or later.
 - **Forget it on this computer** removes the code from that computer only, and is refused
   while change records are on there. Signing out forgets it too.
 - A code that was made by turning change records on, in a version of DA Drive before the
@@ -1704,8 +1704,8 @@ Only the requests the work needs, to Proton, over HTTPS:
 - The browser's sign-in page is opened through the desktop portal where
   there is one, so that its address, which carries a key, is not on a command line other
   users of the computer can read.
-- Requests carry `x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>`
-  (rc.12 sends `external-drive-dadrive@1.0.0-beta+rc.12`, and stable releases use `-stable`), as Proton asks of
+- Requests carry `x-pm-appversion: external-drive-dadrive@<version>-<channel>+<build>`
+  (1.0.0-beta.1 sends `external-drive-dadrive@1.0.0-beta+1`, and stable releases use `-stable`), as Proton asks of
   third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the one request that is always made is the Drive's change feed:

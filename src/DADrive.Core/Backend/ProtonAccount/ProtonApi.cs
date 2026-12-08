@@ -74,11 +74,23 @@ internal sealed class ProtonApi : IAsyncDisposable
     public static readonly string AppVersion = ClientVersion(Version);
     public static readonly string UserAgent = $"DADrive/{Version} (Linux)";
 
+    /// <summary>
+    /// The x-pm-appversion Proton asks of third-party apps: external-drive-{name}@{major.minor.patch}-{channel}, with
+    /// optional build metadata after a +, the channel one of stable, beta and alpha. A release is stable; "1.0.0-beta.1"
+    /// is 1.0.0-beta+1 and "1.0.0-alpha.2" 1.0.0-alpha+2; a release candidate is a beta, "1.0.0-rc.12" 1.0.0-beta+rc.12.
+    /// </summary>
     internal static string ClientVersion(string version)
     {
         var parts = version.Split('-', 2);
-        var channel = parts.Length == 1 ? "stable" : $"beta+{parts[1]}";
-        return $"external-drive-dadrive@{parts[0]}-{channel}";
+        if (parts.Length == 1)
+        {
+            return $"external-drive-dadrive@{parts[0]}-stable";
+        }
+
+        var prerelease = parts[1].Split('.', 2);
+        return prerelease[0] is "alpha" or "beta"
+            ? $"external-drive-dadrive@{parts[0]}-{prerelease[0]}" + (prerelease.Length == 2 ? $"+{prerelease[1]}" : string.Empty)
+            : $"external-drive-dadrive@{parts[0]}-beta+{parts[1]}";
     }
 
     /// <summary>

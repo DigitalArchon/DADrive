@@ -91,8 +91,16 @@ public sealed class ProtonAccountTests : IDisposable
     [Theory]
     [InlineData("1.0.0", "external-drive-dadrive@1.0.0-stable")]
     [InlineData("1.0.0-rc.12", "external-drive-dadrive@1.0.0-beta+rc.12")]
-    public void The_build_version_selects_the_request_header(string version, string header) =>
+    [InlineData("1.0.0-beta.1", "external-drive-dadrive@1.0.0-beta+1")]
+    [InlineData("1.0.0-beta", "external-drive-dadrive@1.0.0-beta")]
+    [InlineData("1.2.0-alpha.3", "external-drive-dadrive@1.2.0-alpha+3")]
+    public void The_build_version_selects_the_request_header(string version, string header)
+    {
         Assert.Equal(header, ProtonApi.ClientVersion(version));
+
+        // Every one of them in Proton's form (the README of Proton's SDK, "Identify your application").
+        Assert.Matches(@"^external-drive-dadrive@\d+\.\d+\.\d+-(stable|beta|alpha)(\+[0-9A-Za-z.-]+)?$", header);
+    }
 
     [Fact]
     public async Task Proton_is_told_honestly_what_the_app_is_and_only_over_HTTPS()

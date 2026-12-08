@@ -8,6 +8,10 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-beta.1] - 2026-12-08
+
+The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
+
 ### Fixed
 
 - The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
