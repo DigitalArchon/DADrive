@@ -25,6 +25,7 @@ then is listed under it.
 
 ### Fixed
 
+- **Show in DA Drive** waits for the saved sync-folder list when started from a file manager.
 - A rename keeps the account’s signing key available for subsequent transfers.
 - The Drive page checks a previously plain folder again when its cached result expires, even
   when the earlier lookup completed immediately.

@@ -303,10 +303,13 @@ public sealed class ItemStatesTests : IDisposable
 
         // Asked the moment DA Drive is there (a file manager's "Show in DA Drive" starts it): its engine is waited for,
         // not "not syncing just now".
-        var asked = Task.CompletedTask;
-        DriveItemOfPathInfo? atStart = null;
-        await using var service = await _drive.StartServiceAsync(signIn: false, before: started => asked = Task.Run(async () => atStart = await started.DriveItemOfPathAsync(Path.Combine(local, "notes.txt"), Ct)));
-        await asked.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        Task<DriveItemOfPathInfo>? asked = null;
+        await using var service = await _drive.StartServiceAsync(signIn: false, before: started =>
+        {
+            asked = started.DriveItemOfPathAsync(Path.Combine(local, "notes.txt"), Ct);
+            Assert.False(asked.IsCompleted);
+        });
+        var atStart = await asked!.WaitAsync(TimeSpan.FromSeconds(60), Ct);
         var remote = service.GetState().Folders.Single().RemoteFolderId;
         var papers = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "Papers");
         var tax = (await service.ListDriveAsync(papers.Id, Ct)).Single(i => i.Name == "tax.txt");

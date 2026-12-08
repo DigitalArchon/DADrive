@@ -228,6 +228,8 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     private AppSettings _settings = new();
     private SyncFolderList _folders = SyncFolderList.Empty;
+    // The IPC listener is available before startup reads the persisted folder list.
+    private readonly TaskCompletionSource<bool> _initialFoldersRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SecretVault? _vault;
     private string? _problem;
     private IDriveBackend? _backend;
@@ -368,6 +370,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
         finally
         {
+            _initialFoldersRead.TrySetResult(false);
             _startEnded = true;
             OnChanged();
         }
@@ -557,6 +560,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             _folders = SyncFolderList.Empty with { NextId = FirstUnusedFolderId(1) };
             _foldersNotice = $"The list of sync folders was damaged, so nothing is synced. It is kept as {Path.GetFileName(foldersAside)}. Nothing in your folders is lost. Adding a folder again over its files compares the two sides first, so that nothing is doubled; an encrypted folder is added again only into an empty folder, and its files come down from your Drive.";
         }
+
+        _initialFoldersRead.TrySetResult(true);
 
         if (settingsAside is not null)
         {

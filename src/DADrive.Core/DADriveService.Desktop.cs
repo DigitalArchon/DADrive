@@ -214,6 +214,16 @@ public sealed partial class DADriveService
             throw new ServiceException("That is not a path DA Drive can use.");
         }
 
+        try
+        {
+            if (!await _initialFoldersRead.Task.WaitAsync(EngineStartWait, cancellationToken).ConfigureAwait(false))
+                throw new ServiceException("DA Drive could not start and read the list of sync folders.");
+        }
+        catch (TimeoutException)
+        {
+            throw new ServiceException("DA Drive is still reading the list of sync folders. Try again in a moment.");
+        }
+
         List<SyncFolder> folders;
         lock (_lock)
         {
