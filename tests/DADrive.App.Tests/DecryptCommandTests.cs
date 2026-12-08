@@ -22,10 +22,21 @@ public sealed class DecryptCommandTests : IDisposable
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
     [Fact]
+    public async Task The_code_is_the_first_line_of_standard_input_and_nothing_after_it_is_read()
+    {
+        Assert.Equal("code", await DecryptCommand.FirstLineAsync(new StringReader("code\r\nmore lines\n"), TestContext.Current.CancellationToken));
+        Assert.Equal("a passphrase", await DecryptCommand.FirstLineAsync(new StringReader("a passphrase"), TestContext.Current.CancellationToken));
+        var reader = new StringReader("first\nsecond");
+        await DecryptCommand.FirstLineAsync(reader, TestContext.Current.CancellationToken);
+        Assert.Equal("second", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('x', 5000)), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task The_decrypt_command_reads_the_passphrase_kind_from_the_header()
     {
         const string text = "Café 苔虹 random 2G9SpT8Q 🌿";
-        var tree = new EncryptedTree(DADriveCode.FromPassphrase(text));
+        var tree = new EncryptedTree(DADriveCode.FromPassphrase(text, account: null));
         tree.Items["note.txt"] = "page"u8.ToArray();
         var zip = Path.Combine(_folder, "Private.zip");
         await tree.WriteZipAsync(zip);

@@ -70,7 +70,10 @@ public static class FolderHeader
     /// <exception cref="FolderHeaderException">It is not a header, or this code does not open it (another code, or the header was changed).</exception>
     public static FolderKey Open(DADriveCode code, ReadOnlySpan<byte> header)
     {
-        if (header.Length >= MagicSize + 1 && header[..MagicSize].SequenceEqual(Magic) && header[MagicSize] is not (1 or 2))
+        // A version this DA Drive does not know, or a passphrase header stretched with settings it does not know (a later
+        // DA Drive's stronger ones): newer, not "no header", so that it is never written over with an older copy.
+        if (header.Length >= MagicSize + 1 && header[..MagicSize].SequenceEqual(Magic) &&
+            (header[MagicSize] is not (1 or 2) || (UsesPassphrase(header) && !SupportedProfile(header[BoundSize..]))))
         {
             throw new FolderHeaderException(FolderHeaderProblem.NewerVersion);
         }

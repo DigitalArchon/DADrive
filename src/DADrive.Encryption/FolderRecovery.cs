@@ -84,14 +84,19 @@ public static partial class FolderRecovery
     public static Task<RecoveredFolder> OpenAsync(string download, string output, DADriveCode code, byte[]? header, CancellationToken cancellationToken, RecoveryLimits? limits = null) =>
         OpenFolderAsync(download, output, bytes => FolderHeader.Open(code, bytes), header, cancellationToken, limits);
 
+    /// <summary>The most passphrase headers of a download stretched with Argon2id (each takes a second or more).</summary>
+    internal const int PassphraseHeadersTried = 8;
+
     public static Task<RecoveredFolder> OpenTypedAsync(string download, string output, string typed, byte[]? header, CancellationToken cancellationToken, RecoveryLimits? limits = null)
     {
         DADriveCode? passphrase = null;
+        var stretched = 0;
         var generated = DADriveCode.Parse(typed);
         return OpenFolderAsync(download, output, bytes =>
         {
-            var code = FolderHeader.IsHeader(bytes) && FolderHeader.UsesPassphrase(bytes) && typed.Length != 0
-                ? passphrase ??= DADriveCode.FromPassphrase(typed) : generated;
+            var usesPassphrase = FolderHeader.IsHeader(bytes) && FolderHeader.UsesPassphrase(bytes) && typed.Length != 0;
+            if (usesPassphrase && ++stretched > PassphraseHeadersTried) throw new FolderHeaderException(FolderHeaderProblem.NotOpened);
+            var code = usesPassphrase ? passphrase ??= DADriveCode.FromPassphrase(typed, account: null) : generated;
             if (code is null) throw new FolderHeaderException(FolderHeaderProblem.BadCode);
             return FolderHeader.Open(code, bytes);
         }, header, cancellationToken, limits);

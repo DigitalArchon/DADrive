@@ -19,6 +19,18 @@ public static class Passphrase
     internal const int Passes = 3;
     internal const int Lanes = 1;
 
+    /// <summary>
+    /// Why text cannot be a passphrase; null if it can. Nothing that cannot be typed the same way everywhere: no line
+    /// breaks, tabs or other control characters, no space at either end (the recovery tools read a line as typed).
+    /// </summary>
+    public static string? Problem(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "Enter a passphrase.";
+        if (text.Any(char.IsControl)) return "A passphrase is one line: no line breaks, tabs or other control characters.";
+        if (char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1])) return "A passphrase does not start or end with a space.";
+        return null;
+    }
+
     public static PassphraseStrength Estimate(string text)
     {
         var normalized = text.Normalize();

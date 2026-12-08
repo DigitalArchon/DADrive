@@ -18,6 +18,22 @@ public sealed class ReferenceScriptTests : IDisposable
     private static readonly Lazy<bool> PythonThere = new(() =>
         Run("python3", ["-I", "-c", "from cryptography.hazmat.primitives.ciphers.aead import AESSIV, AESGCM"], null, out _, out _) == 0);
 
+    /// <summary>Whether the script can stretch a passphrase here: Argon2id from the cryptography package, or the system's libargon2.</summary>
+    private static readonly Lazy<bool> Argon2There = new(() => PythonThere.Value && Run("python3", ["-I", "-c", """
+        import ctypes.util, sys
+        try:
+            from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+            Argon2id(salt=bytes(16), length=32, iterations=1, lanes=1, memory_cost=8).derive(b"x")
+        except Exception:
+            sys.exit(0 if ctypes.util.find_library("argon2") else 1)
+        """], null, out _, out _) == 0);
+
+    /// <summary>Argon2id of "correct horse battery staple ünïcödé" with the salt 00 01 … 0f, as a folder's ID salts it.</summary>
+    internal const string FolderVector = "79bd4a60c60f2352d1201298f16922917d635286b8fd60bec1c20f6f47f938c5";
+
+    /// <summary>The same passphrase stretched for the account "user-1" (DADriveCode.RecordsSalt).</summary>
+    internal const string RecordsVector = "ccbfa6f020d0a38a3e89ce7ae903697747b33c25fc3ff7734c36f23e1b7e9ee7";
+
     /// <summary>Whether this machine has Python 3 with the cryptography package, which the script needs.</summary>
     internal static bool HasPython => PythonThere.Value;
 
@@ -34,11 +50,26 @@ public sealed class ReferenceScriptTests : IDisposable
     public void Dispose() => _folder.Dispose();
 
     [Fact]
+    public void The_script_stretches_a_passphrase_to_the_fixed_vectors()
+    {
+        Assert.SkipUnless(Argon2There.Value, "Needs python3 with Argon2id (the cryptography package, or libargon2)");
+        var program = """
+            import importlib.util, sys
+            spec = importlib.util.spec_from_file_location("tool", sys.argv[1])
+            tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+            print(tool.passphrase_key(sys.argv[2], bytes(range(16))).hex())
+            print(tool.passphrase_key(sys.argv[2], b"DA Drive passphrase records v3\0user-1").hex())
+            """;
+        Assert.True(Run("python3", ["-I", "-c", program, _script, "correct horse battery staple ünïcödé"], null, out var output, out var error) == 0, error);
+        Assert.Equal([FolderVector, RecordsVector], output.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [Fact]
     public async Task The_independent_reader_opens_a_version_two_header_with_Argon2id()
     {
-        Assert.SkipUnless(PythonThere.Value, "Needs python3 with the cryptography package");
+        Assert.SkipUnless(Argon2There.Value, "Needs python3 with Argon2id (the cryptography package, or libargon2)");
         const string text = "Café 苔虹 random 2G9SpT8Q 🌿";
-        var tree = new EncryptedTree(DADriveCode.FromPassphrase(text));
+        var tree = new EncryptedTree(DADriveCode.FromPassphrase(text, account: null));
         tree.Items["letter.txt"] = "paper"u8.ToArray();
         var zip = _folder.Combine("Private.zip");
         await tree.WriteZipAsync(zip);

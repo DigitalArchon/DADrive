@@ -51,14 +51,19 @@
         <StackPanel Spacing="8" HorizontalAlignment="Left" IsVisible="{Binding CanSetUpCode}">
           <Button Content="Create a code" Command="{Binding CreateCodeCommand}" IsEnabled="{Binding CodeAvailable}" />
           <Button Content="Enter a generated code…" Command="{Binding StartEnteringCodeCommand}" IsEnabled="{Binding CodeAvailable}" />
-          <Button Content="Choose or enter a passphrase…" Command="{Binding StartEnteringPassphraseCommand}" IsEnabled="{Binding CodeAvailable}" />
+          <Button Content="Choose a passphrase…" Command="{Binding StartChoosingPassphraseCommand}" IsEnabled="{Binding CodeAvailable}" />
+          <Button Content="Enter your passphrase…" Command="{Binding StartEnteringPassphraseCommand}" IsEnabled="{Binding CodeAvailable}" />
         </StackPanel>
         <Border Classes="notice" IsVisible="{Binding IsEnteringCode}">
           <StackPanel Spacing="8">
             <TextBlock Classes="wrap" IsVisible="{Binding !IsPassphrase}" Text="Paste or type the code your other computer shows (Account, DA Drive code, Show the code), or the copy in your password manager." />
-            <TextBlock Classes="wrap small" Text="{Binding OwnCodeWarning}" IsVisible="{Binding IsPassphrase}" />
-            <TextBlock Classes="wrap" Text="{Binding StrengthText}" IsVisible="{Binding IsPassphrase}" />
-            <TextBox Text="{Binding TypedCode}" AcceptsReturn="{Binding IsPassphrase}" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" />
+            <TextBlock Classes="wrap small" Text="{Binding OwnCodeWarning}" IsVisible="{Binding IsChoosingPassphrase}" />
+            <TextBlock Classes="wrap" IsVisible="{Binding IsPassphrase}"
+                       Text="Type the passphrase exactly as you chose it, on one line." />
+            <TextBlock Classes="wrap" Text="{Binding StrengthText}" IsVisible="{Binding IsChoosingPassphrase}" />
+            <TextBox Text="{Binding TypedCode}" AcceptsReturn="False" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" />
+            <TextBlock Classes="wrap small" Text="Type it again:" IsVisible="{Binding IsChoosingPassphrase}" />
+            <TextBox Text="{Binding TypedAgain}" AcceptsReturn="False" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" IsVisible="{Binding IsChoosingPassphrase}" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelEnteringCodeCommand}" />
               <Button Classes="accent" Content="Use this code" Command="{Binding EnterCodeCommand}" />

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Text;
 using DADrive.Encryption;
 
 namespace DADrive.App;
@@ -73,6 +74,24 @@ internal static class DecryptCommand
         }
     }
 
+    /// <summary>
+    /// The code from standard input: its first line, without the line's end (\n or \r\n), and no more than a code or
+    /// passphrase can be. What follows is not read: a pipe that stays open does not keep the command waiting.
+    /// </summary>
+    internal static async Task<string> FirstLineAsync(TextReader input, CancellationToken cancellationToken)
+    {
+        const int Longest = 4096;
+        var line = new StringBuilder();
+        var one = new char[1];
+        while (line.Length <= Longest && await input.ReadAsync(one, cancellationToken).ConfigureAwait(false) == 1 && one[0] != '\n')
+        {
+            line.Append(one[0]);
+        }
+
+        if (line.Length > Longest) throw new InvalidDataException("The first line of standard input is longer than any code or passphrase.");
+        return line.Length > 0 && line[^1] == '\r' ? line.ToString(0, line.Length - 1) : line.ToString();
+    }
+
     /// <param name="askCode">Asks for the code on a terminal without showing it; null when standard input is not one (the code is then its first line).</param>
     /// <returns>0 when everything opened; 2 when some items were left out; 1 when nothing could be done.</returns>
     internal static async Task<int> RunAsync(string[] arguments, TextReader input, TextWriter output, TextWriter errors, Func<string?>? askCode, CancellationToken cancellationToken)
@@ -133,8 +152,7 @@ internal static class DecryptCommand
             }
             else
             {
-                typed = await input.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-                if (typed.EndsWith('\n')) typed = typed[..^1];
+                typed = await FirstLineAsync(input, cancellationToken).ConfigureAwait(false);
             }
 
             var result = await FolderRecovery.OpenTypedAsync(places[0], places[1], typed ?? string.Empty, header, cancellationToken, limits).ConfigureAwait(false);
@@ -221,7 +239,8 @@ internal static class DecryptCommand
                 case ConsoleKey.Backspace:
                     if (typed.Length > 0)
                     {
-                        typed.Length--;
+                        // A whole character: one beyond the first 65,536 is two UTF-16 units.
+                        typed.Length -= typed.Length > 1 && char.IsLowSurrogate(typed[^1]) && char.IsHighSurrogate(typed[^2]) ? 2 : 1;
                     }
 
                     break;

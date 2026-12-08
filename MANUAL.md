@@ -1128,12 +1128,17 @@ sent anywhere.
 - The card shows a **check** of four letters and digits. It is the same on every computer
   that has the same code, and says nothing of the code itself: if two computers show
   different checks, one of them has a mistyped code.
-- **A passphrase of your own.** Choose **Choose or enter a passphrase** on each computer.
-  Use at least 16 characters, in any script. The local strength indicator estimates the
-  guessing work in bits. DA Drive requires 70 bits and recommends 160. Add unrelated words
-  or use a password manager to generate random characters. Spaces and case matter. The
-  recovery sheet records which type of code you used. Computers opening a passphrase folder
-  need DA Drive 1.0.0-rc.10 or later.
+- **A passphrase of your own.** On the first computer choose **Choose a passphrase** and type
+  it twice; on the others choose **Enter your passphrase**. Use at least 16 characters, in any
+  script, on one line (no line breaks or tabs, and no space at either end). The local strength
+  indicator estimates the guessing work in bits. DA Drive requires 70 bits when you choose
+  it, and recommends 160; a passphrase chosen before is taken as it is on the other computers.
+  Add unrelated words or use a password manager to generate random characters. Spaces and case
+  matter. The estimate knows English words best: a well-known phrase in another language can
+  score more bits than it is worth, so do not use one. Change records are locked with a key
+  stretched from the passphrase and your Proton account together, so the same passphrase on
+  another account gives another key. The recovery sheet records which type of code you used.
+  Computers opening a passphrase folder need DA Drive 1.0.0-rc.11 or later.
 - **Forget it on this computer** removes the code from that computer only, and is refused
   while change records are on there. Signing out forgets it too.
 - A code that was made by turning change records on, in a version of DA Drive before the

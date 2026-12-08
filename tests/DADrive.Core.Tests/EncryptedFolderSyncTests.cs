@@ -462,8 +462,8 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
     {
         const string text = "Café 月桂 48jG tP69 Vx7s 雲舟 203";
         await using var a = await A.StartServiceAsync();
-        await Assert.ThrowsAsync<ServiceException>(() => a.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true));
-        await a.EnterCodeAsync(text, Ct, passphrase: true);
+        await Assert.ThrowsAsync<ServiceException>(() => a.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true, choosing: true));
+        await a.EnterCodeAsync(text, Ct, passphrase: true, choosing: true);
         var local = Directory.CreateDirectory(A.Folder.Combine("Chosen")).FullName;
         await File.WriteAllTextAsync(Path.Combine(local, "letter.txt"), Secret, Ct);
         var folder = await a.AddNewEncryptedFolderAsync(local, "Chosen", Ct);
@@ -475,6 +475,9 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
         Assert.Equal(FolderHeader.MaxSize, header.Length);
         header[22] ^= 1;
         Assert.False(FolderHeader.IsHeader(header));
+
+        // Other settings are a later DA Drive's, not "no header": never written over with an older copy.
+        Assert.Equal(FolderHeaderProblem.NewerVersion, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(text, account: null), header)).Problem);
 
         await using var b = await B.StartServiceAsync();
         await b.EnterCodeAsync(text.Normalize(NormalizationForm.FormD), Ct, passphrase: true);

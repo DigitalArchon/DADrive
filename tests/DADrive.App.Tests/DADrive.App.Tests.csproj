@@ -24,6 +24,7 @@
   <ItemGroup>
     <!-- An encrypted folder as a download holds it, for "dadrive decrypt". -->
     <Compile Include="../DADrive.Core.Tests/EncryptedTree.cs" Link="EncryptedTree.cs" />
+    <Compile Include="../DADrive.Core.Tests/EstimateSamples.cs" Link="EstimateSamples.cs" />
   </ItemGroup>
 
   <ItemGroup>

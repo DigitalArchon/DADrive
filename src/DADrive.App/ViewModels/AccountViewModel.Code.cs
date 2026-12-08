@@ -53,6 +53,14 @@ public sealed partial class AccountViewModel
 
     [ObservableProperty]
     public partial bool IsPassphrase { get; set; }
+
+    /// <summary>A passphrase is being chosen now: its strength is shown, and it is typed twice.</summary>
+    [ObservableProperty]
+    public partial bool IsChoosingPassphrase { get; set; }
+
+    /// <summary>The chosen passphrase typed a second time.</summary>
+    [ObservableProperty]
+    public partial string TypedAgain { get; set; } = string.Empty;
     [ObservableProperty]
     public partial string StrengthText { get; set; } = string.Empty;
 
@@ -60,13 +68,13 @@ public sealed partial class AccountViewModel
     private readonly SemaphoreSlim _estimateSlot = new(1);
 
     partial void OnTypedCodeChanged(string value) => RefreshStrength();
-    partial void OnIsPassphraseChanged(bool value) => RefreshStrength();
+    partial void OnIsChoosingPassphraseChanged(bool value) => RefreshStrength();
 
     private async void RefreshStrength()
     {
         _estimating?.Cancel();
         StrengthText = string.Empty;
-        if (!IsPassphrase || TypedCode.Length == 0) return;
+        if (!IsChoosingPassphrase || TypedCode.Length == 0) return;
         var text = TypedCode;
         using var request = new CancellationTokenSource();
         _estimating = request;
@@ -135,6 +143,7 @@ public sealed partial class AccountViewModel
         else
         {
             TypedCode = string.Empty;
+            TypedAgain = string.Empty;
             IsEnteringCode = false;
         }
     }
@@ -169,6 +178,14 @@ public sealed partial class AccountViewModel
     });
 
     [RelayCommand]
+    private void StartChoosingPassphrase()
+    {
+        StartEnteringCode();
+        IsPassphrase = true;
+        IsChoosingPassphrase = true;
+    }
+
+    [RelayCommand]
     private void StartEnteringPassphrase()
     {
         StartEnteringCode();
@@ -179,7 +196,9 @@ public sealed partial class AccountViewModel
     private void StartEnteringCode()
     {
         IsPassphrase = false;
+        IsChoosingPassphrase = false;
         TypedCode = string.Empty;
+        TypedAgain = string.Empty;
         IsEnteringCode = true;
     }
 
@@ -187,6 +206,7 @@ public sealed partial class AccountViewModel
     private void CancelEnteringCode()
     {
         TypedCode = string.Empty;
+        TypedAgain = string.Empty;
         IsEnteringCode = false;
     }
 
@@ -194,9 +214,16 @@ public sealed partial class AccountViewModel
     private async Task EnterCodeAsync()
     {
         var code = TypedCode;
-        if (await TryAsync(() => Service.CallAsync(Methods.EnterCode, new CodeRequest(code, IsPassphrase))))
+        if (IsChoosingPassphrase && !string.Equals(code, TypedAgain, StringComparison.Ordinal))
+        {
+            Report("The two passphrases are not the same. Type it again in both boxes.");
+            return;
+        }
+
+        if (await TryAsync(() => Service.CallAsync(Methods.EnterCode, new CodeRequest(code, IsPassphrase, IsChoosingPassphrase), TimeSpan.FromMinutes(2))))
         {
             TypedCode = string.Empty;
+            TypedAgain = string.Empty;
             IsEnteringCode = false;
         }
     }

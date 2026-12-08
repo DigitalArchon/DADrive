@@ -834,7 +834,8 @@ public sealed record RecoverySheetFolder(string Name, string Header, string? Che
 public sealed record EncryptedFolderPreview(string? Check, string? Problem);
 
 /// <summary>The DA Drive code, as typed or pasted. Never logged.</summary>
-public sealed record CodeRequest(string Code, bool Passphrase = false)
+/// <param name="NewPassphrase">A passphrase being chosen now (held to the minimum strength), not one chosen before.</param>
+public sealed record CodeRequest(string Code, bool Passphrase = false, bool NewPassphrase = false)
 {
     public override string ToString() => $"{nameof(CodeRequest)} {{ Code = (hidden) }}";
 }

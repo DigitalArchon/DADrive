@@ -48,6 +48,7 @@ FILE_HEADER = 40
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 MOST_ITEMS = 1_000_000
 HEADERS_TRIED = 64
+PASSPHRASE_HEADERS_TRIED = 8  # each one is stretched with Argon2id, a second or more
 WHAT_OPENED_MEANS = (
     "Every name and every content written is one DA Drive encrypted for this folder with your code. "
     "What this cannot tell: whether each content was the one under that name (whoever made the download could have "
@@ -61,6 +62,15 @@ class NotOpened(Exception):
 
 def hkdf(key, length, salt, info):
     return HKDF(hashes.SHA256(), length, salt, info).derive(key)
+
+
+def first_line(stream, longest=4096):
+    """The code from standard input: its first line without its end (\\n or \\r\\n). What follows is not read."""
+    limit = longest * 4  # UTF-8 bytes of the longest passphrase taken
+    line = stream.readline(limit + 2).removesuffix(b"\n").removesuffix(b"\r")
+    if len(line) > limit:
+        raise NotOpened("The first line of standard input is longer than any code or passphrase.")
+    return line.decode("utf-8")
 
 
 def parse_code(typed):
@@ -114,7 +124,7 @@ def open_header(typed, header):
         bound = 22
     elif version == 2 and len(header) == PASSPHRASE_HEADER_SIZE:
         if header[22:31] != struct.pack("<IIB", 262144, 3, 1):
-            raise NotOpened("Unsupported passphrase parameters in the folder header.")
+            raise NotOpened("This encrypted folder was made by a newer version of DA Drive than this script knows.")
         wrapping_key = passphrase_key(typed, header[6:22])
         bound = 31
     elif version not in (1, 2):
@@ -337,7 +347,7 @@ def main():
                       else sum(item.size for item in listed) if os.path.isdir(arguments.download)
                       else os.path.getsize(arguments.download))
 
-        typed = getpass.getpass("Your DA Drive code: ") if sys.stdin.isatty() else sys.stdin.buffer.read().decode("utf-8").removesuffix("\n")
+        typed = getpass.getpass("Your DA Drive code: ") if sys.stdin.isatty() else first_line(sys.stdin.buffer)
 
         # The header: the one given (from the recovery sheet), or else a file of the header's name in the download
         # that this code opens. Each such file is tried, the nearest the top first: one put above the real folder,
@@ -350,10 +360,15 @@ def main():
         elif not headers:
             raise NotOpened(f"There is no {HEADER_NAME} file in the download. Give the folder's header from your recovery sheet with --header.")
         else:
+            stretched = 0
             for candidate in headers:
                 try:
                     with candidate.opener() as stream:
                         header = stream.read(PASSPHRASE_HEADER_SIZE + 1)
+                    if len(header) == PASSPHRASE_HEADER_SIZE and header[:6] == b"DADRE\x02":
+                        stretched += 1
+                        if stretched > PASSPHRASE_HEADERS_TRIED:
+                            continue
                     folder, found = Folder(*open_header(typed, header)), candidate
                     break
                 except NotOpened as problem:

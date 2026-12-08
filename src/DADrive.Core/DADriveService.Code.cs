@@ -68,19 +68,35 @@ public sealed partial class DADriveService
     /// Nothing on the Drive is asked whether the code is the right one: what is locked with it says so where it is
     /// used (joining change records, adding an encrypted folder), and <see cref="DADriveCode.Check"/> lets the user compare.
     /// </remarks>
-    public async Task EnterCodeAsync(string typed, CancellationToken cancellationToken, bool passphrase = false)
+    /// <param name="choosing">
+    /// A passphrase chosen now: held to the minimum strength. One chosen before is taken as it is, so that a change in
+    /// how strength is estimated never locks the user out of their own folders on another computer.
+    /// </param>
+    public async Task EnterCodeAsync(string typed, CancellationToken cancellationToken, bool passphrase = false, bool choosing = false)
     {
-
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var backend = BackendForCode();
-            if (passphrase && !Passphrase.Estimate(typed).Accepted)
-                throw new ServiceException("Use at least 16 characters and 70 estimated bits. Add unrelated words or randomly chosen characters.");
-            var code = passphrase ? DADriveCode.FromPassphrase(typed) : DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
+            if (passphrase && Passphrase.Problem(typed) is { } problem)
+                throw new ServiceException(problem);
+            try
+            {
+                if (passphrase && choosing && !Passphrase.Estimate(typed).Accepted)
+                    throw new ServiceException("Use at least 16 characters and 70 estimated bits. Add unrelated words or randomly chosen characters.");
+            }
+            catch (ArgumentException)
+            {
+                throw new ServiceException("Enter complete Unicode characters.");
+            }
+
+            var code = passphrase ? DADriveCode.FromPassphrase(typed, backend.AccountId) : DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
+
+            // A passphrase is stretched for the account's own uses now, outside any lock: the state shows its check.
+            _ = await Task.Run(() => code.Check, cancellationToken).ConfigureAwait(false);
             if (_code is { } held)
             {
-                if (held.Secret.SequenceEqual(code.Secret))
+                if (held.SameAs(code))
                 {
                     return;
                 }
@@ -237,7 +253,8 @@ public sealed partial class DADriveService
                 return;
             }
 
-            var code = DADriveCode.FromVault(secret);
+            var code = DADriveCode.FromVault(secret, backend.AccountId);
+            _ = code.Check;
             lock (_lock)
             {
                 _code = code;

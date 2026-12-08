@@ -135,7 +135,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
 
             case Methods.EnterCode:
                 var entered = Params<CodeRequest>();
-                await service.EnterCodeAsync(entered.Code, ct, entered.Passphrase);
+                await service.EnterCodeAsync(entered.Code, ct, entered.Passphrase, entered.NewPassphrase);
                 return null;
 
             case Methods.ShowCode:

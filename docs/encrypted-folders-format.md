@@ -62,9 +62,17 @@ associated data. The recovery sheet encodes all 91 bytes as 122 unpadded base64u
 The folder key gives the same name and content formats as version 1.
 
 Change records and the short code check must work between computers before either has a
-folder ID. For these uses the same Argon2id profile takes the ASCII salt
-`DA Drive passphrase records v2`. Its 32-byte result takes the place of the generated
-20-byte code in the existing domain-separated HKDF derivations.
+folder ID. For these uses the same Argon2id profile takes as salt the ASCII text
+`DA Drive passphrase records v3`, a zero byte, and the Proton account's user ID in UTF-8.
+Its 32-byte result takes the place of the generated 20-byte code in the existing
+domain-separated HKDF derivations. Salted with the account, the value the records' headers
+carry lets a server test guesses against one account at a time, never against all users at
+once, and does not show which accounts use the same passphrase. The recovery tools open
+folders only, and do not need it.
+
+A passphrase is one line: no line breaks, tabs or other control characters, and no space at
+either end. The tools read it as typed, or as the first line of standard input without its
+line end.
 
 ## Names
 

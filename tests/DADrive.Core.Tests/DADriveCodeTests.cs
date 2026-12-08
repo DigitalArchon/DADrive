@@ -22,6 +22,72 @@ public sealed class DADriveCodeTests : IDisposable
 
     public void Dispose() => _harness.Dispose();
 
+    private const string Phrase = "correct horse battery staple ünïcödé";
+
+    [Fact]
+    public void Argon2id_gives_the_RFC_9106_test_vector()
+    {
+        // RFC 9106, 5.3: the implementation DA Drive builds from source (it takes another path with AVX2: run everywhere).
+        using var argon = new Konscious.Security.Cryptography.Argon2id(Enumerable.Repeat((byte)1, 32).ToArray())
+        {
+            Salt = Enumerable.Repeat((byte)2, 16).ToArray(),
+            KnownSecret = Enumerable.Repeat((byte)3, 8).ToArray(),
+            AssociatedData = Enumerable.Repeat((byte)4, 12).ToArray(),
+            Iterations = 3,
+            MemorySize = 32,
+            DegreeOfParallelism = 4,
+        };
+        Assert.Equal("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659", Convert.ToHexStringLower(argon.GetBytes(32)));
+    }
+
+    [Fact]
+    public void A_passphrase_gives_fixed_keys_for_a_folder_and_for_its_account()
+    {
+        // The same values as tools/dadrive-decrypt.py gives (ReferenceScriptTests): neither may change on its own.
+        Assert.Equal(ReferenceScriptTests.FolderVector, Convert.ToHexStringLower(Passphrase.Derive(Phrase, Enumerable.Range(0, 16).Select(i => (byte)i).ToArray())));
+        Assert.Equal(ReferenceScriptTests.RecordsVector, Convert.ToHexStringLower(DADriveCode.FromPassphrase(Phrase, "user-1").Secret));
+    }
+
+    [Fact]
+    public void A_passphrases_account_key_is_the_accounts_own()
+    {
+        // Found by the review of rc.10: one salt for everyone let a server test a guess against all users at once, and
+        // see who shares a passphrase, by the group each change record carries in plain.
+        var one = DADriveCode.FromPassphrase(Phrase, "user-1");
+        Assert.Equal(one.RecordsGroup, DADriveCode.FromPassphrase(Phrase.Normalize(System.Text.NormalizationForm.FormD), "user-1").RecordsGroup);
+        Assert.NotEqual(one.RecordsGroup, DADriveCode.FromPassphrase(Phrase, "user-2").RecordsGroup);
+        Assert.True(one.SameAs(DADriveCode.FromPassphrase(Phrase, "user-1")));
+        Assert.False(one.SameAs(DADriveCode.FromPassphrase(Phrase + "!", "user-1")));
+        Assert.False(one.SameAs(DADriveCode.New()));
+
+        // Without the account, folders open (each is salted by its own ID), and nothing of the account is worked out.
+        var tools = DADriveCode.FromPassphrase(Phrase, account: null);
+        var key = FolderKey.New();
+        Assert.True(FolderHeader.Open(tools, FolderHeader.Seal(one, key)).Matches(key));
+        Assert.Throws<InvalidOperationException>(() => tools.Check);
+    }
+
+    [Theory]
+    [InlineData("two\nlines")]
+    [InlineData("a\ttab in it of many characters")]
+    [InlineData(" leading space and many more words")]
+    [InlineData("trailing space and many more words ")]
+    [InlineData("")]
+    public void A_passphrase_is_one_line_without_space_at_its_ends(string text) =>
+        Assert.NotNull(Passphrase.Problem(System.Text.RegularExpressions.Regex.Unescape(text)));
+
+    [Fact]
+    public async Task Only_a_passphrase_chosen_now_is_held_to_the_minimum()
+    {
+        await using var service = await _harness.StartServiceAsync();
+        Assert.Contains("70 estimated bits", (await Assert.ThrowsAsync<ServiceException>(() => service.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true, choosing: true))).Message, StringComparison.Ordinal);
+        Assert.Contains("one line", (await Assert.ThrowsAsync<ServiceException>(() => service.EnterCodeAsync(Phrase + "\n", Ct, passphrase: true))).Message, StringComparison.Ordinal);
+
+        // One chosen before, on another computer, is taken as it is: estimates may change between versions.
+        await service.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true);
+        Assert.NotNull(service.GetState().Code?.Check);
+    }
+
     [Theory]
     [InlineData("passwordpasswordpassword", false)]
     [InlineData("alexanderalexander", false)]
@@ -35,24 +101,16 @@ public sealed class DADriveCodeTests : IDisposable
     public void The_local_passphrase_estimate_counts_characters_and_recognizes_patterns(string text, bool accepted) =>
         Assert.Equal(accepted, Passphrase.Estimate(text).Accepted);
 
-    [Fact]
-    public void The_strength_of_a_passphrase_is_the_same_in_each_computers_language()
-    {
-        var before = System.Globalization.CultureInfo.CurrentCulture;
-        try
-        {
-            const string sample = "INTERNATIONAL dictionary";
-            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
-            var estimate = Passphrase.Estimate(sample);
-            System.Globalization.CultureInfo.CurrentCulture = new("tr-TR");
-            Assert.Equal(estimate, Passphrase.Estimate(sample));
-            Assert.Equal("tr-TR", System.Globalization.CultureInfo.CurrentCulture.Name);
-        }
-        finally
-        {
-            System.Globalization.CultureInfo.CurrentCulture = before;
-        }
-    }
+    /// <summary>
+    /// Exact estimates, here in the service (no ICU: invariant globalization) and the same in the app's tests (with ICU,
+    /// in the user's language): the meter the user sees and the minimum the service holds them to must agree.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Estimates))]
+    public void The_service_estimates_a_passphrase_as_the_app_does(string text, int characters, int bits) =>
+        Assert.Equal(new PassphraseStrength(characters, bits), Passphrase.Estimate(text));
+
+    public static TheoryData<string, int, int> Estimates => EstimateSamples.All;
 
     [Fact]
     public void The_check_shown_for_a_code_is_the_same_for_the_same_code_and_is_no_part_of_it()
