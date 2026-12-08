@@ -311,7 +311,7 @@ public sealed class DesktopTrashTests : IDisposable
         }
 
         var subvolume = _folder.Combine("Photos");
-        using (var create = Process.Start(new ProcessStartInfo("btrfs", ["subvolume", "create", subvolume]) { RedirectStandardOutput = true })!)
+        using (var create = Programs.Start(new ProcessStartInfo("btrfs", ["subvolume", "create", subvolume]) { RedirectStandardOutput = true }))
         {
             Assert.True(create.WaitForExit(10_000));
             Assert.Equal(0, create.ExitCode);

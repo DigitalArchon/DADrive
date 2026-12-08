@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="../DADrive.Sync.Linux.Tests/TestFolder.cs" Link="TestFolder.cs" />
+    <Compile Include="../DADrive.Sync.Linux.Tests/Programs.cs" Link="Programs.cs" />
   </ItemGroup>
 
   <ItemGroup>

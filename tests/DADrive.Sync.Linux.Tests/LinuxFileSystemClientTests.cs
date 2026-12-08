@@ -203,7 +203,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
         void Btrfs(params string[] arguments)
         {
-            using var run = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("btrfs", arguments) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            using var run = Programs.Start(new System.Diagnostics.ProcessStartInfo("btrfs", arguments) { RedirectStandardOutput = true, RedirectStandardError = true });
             Assert.True(run.WaitForExit(20_000) && run.ExitCode == 0, $"btrfs {string.Join(' ', arguments)}");
         }
 
@@ -1181,7 +1181,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
 
     private static string Mkfifo(string path)
     {
-        using var process = System.Diagnostics.Process.Start("mkfifo", [path]);
+        using var process = Programs.Start("mkfifo", [path]);
         process.WaitForExit(5000);
         Assert.Equal(0, process.ExitCode);
 
@@ -1191,7 +1191,7 @@ public sealed class LinuxFileSystemClientTests : IDisposable
     /// <summary>Runs a bash command with one argument ($1), and waits a few seconds for it to succeed.</summary>
     private static void Shell(string command, string argument)
     {
-        using var process = System.Diagnostics.Process.Start("bash", ["-c", command, "_", argument]);
+        using var process = Programs.Start("bash", ["-c", command, "_", argument]);
         Assert.True(process.WaitForExit(5000));
         Assert.Equal(0, process.ExitCode);
     }

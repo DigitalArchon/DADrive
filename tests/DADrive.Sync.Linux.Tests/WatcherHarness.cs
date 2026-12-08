@@ -39,7 +39,13 @@ internal sealed class WatcherHarness : IDisposable
         var harness = new WatcherHarness();
         try
         {
-            prepare?.Invoke(harness);
+            // No program is started meanwhile: a file written here would stay open in the new process for a moment, and
+            // its closing would be told of after the watcher had begun to listen (see Programs).
+            lock (Programs.Gate)
+            {
+                prepare?.Invoke(harness);
+            }
+
             harness.Watcher.Start();
             await harness.Watcher.Ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 

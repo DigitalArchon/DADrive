@@ -31,7 +31,7 @@ internal sealed class TestFolder : IDisposable
     /// <summary>Gives a file a second name (a hard link), as <c>ln</c> does.</summary>
     public static void HardLink(string existing, string newName)
     {
-        using var ln = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ln", [existing, newName]) { UseShellExecute = false })!;
+        using var ln = Programs.Start("ln", [existing, newName]);
         if (!ln.WaitForExit(10_000) || ln.ExitCode != 0)
         {
             throw new IOException($"ln failed for {newName}");

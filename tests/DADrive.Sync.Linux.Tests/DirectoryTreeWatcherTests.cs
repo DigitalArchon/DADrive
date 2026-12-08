@@ -765,7 +765,7 @@ public sealed class DirectoryTreeWatcherTests
 
         static void Shell(string command, string argument)
         {
-            using var process = Process.Start("bash", ["-c", command, "_", argument]);
+            using var process = Programs.Start("bash", ["-c", command, "_", argument]);
             Assert.True(process.WaitForExit(5000));
             Assert.Equal(0, process.ExitCode);
         }

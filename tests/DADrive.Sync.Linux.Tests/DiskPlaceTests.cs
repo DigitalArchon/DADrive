@@ -114,7 +114,7 @@ public sealed class DiskPlaceTests : IDisposable
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardError = true, RedirectStandardOutput = true })!;
+            using var process = Programs.Start(new ProcessStartInfo(program, arguments) { RedirectStandardError = true, RedirectStandardOutput = true });
             if (!process.WaitForExit(TimeSpan.FromSeconds(10)))
             {
                 process.Kill();
