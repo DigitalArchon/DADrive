@@ -1513,9 +1513,19 @@ account, from one computer:
   every name was unreadable and the header was there. Opened with `dadrive decrypt` and with
   `tools/dadrive-decrypt.py`, both gave every file and folder back byte for byte, names and
   all.
-- **What it did not.** No two computers changed the folder at the same time; nothing was put
-  into it or taken from it on the web (items not made by DA Drive, the header removed, the
-  folder moved). Those have run only against the stand-in.
+- **Three computers at once (8 December 2026).** Three computers (Linux Mint, Fedora and
+  CachyOS, on DA Drive 1.0.0-rc.9) synced one encrypted folder, with change records on. Files
+  made on one reached the other two byte for byte; edits, renames, moves and deletions went
+  every way, deleted files into each computer's desktop Trash; the same file saved on two of
+  them at once was kept twice, the second as an "Edit conflict" copy, on all three; a 300 MB
+  upload whose service was killed half way arrived once and whole; 150 files removed on one
+  were held before the Drive and again on the other two until confirmed on each; a file made
+  while one computer kept no records was held on the other two until accepted; and an edit
+  that kept the file's size and put its time back was held as possible damage, and put right
+  with Restore from Drive. At the end the folder was the same on all three.
+- **What it did not.** Nothing was put into the folder or taken from it on the web (items not
+  made by DA Drive, the header removed, the folder moved). Those have run only against the
+  stand-in.
 
 So on your own account, try first, with files you have elsewhere:
 1. Look at the folder in Proton's web app: only unreadable names, and a `.dadrive-encrypted`
