@@ -5,7 +5,7 @@
 #   - the tests are built once (published with the .NET runtime included, so no machine needs anything installed)
 #     and the same binaries run everywhere;
 #   - every machine runs at the same time as the others;
-#   - on each machine the suites run side by side, and inside a suite as many test classes at once as there are.
+#   - on each machine the suites run side by side, with concurrent classes inside each suite.
 # The tests spend nearly all their time waiting on the sync engine's own timers, not computing, so a machine is
 # barely loaded by all of them together.
 #
@@ -92,8 +92,14 @@ run_suite() {
     at=$(date +%s)
     cd "$bin/$suite" || return 1
     chmod +x "$suite"
-    # As many test classes at once as there are: they wait far more than they compute.
-    timeout 1500 "./$suite" --max-threads unlimited --no-progress --no-ansi \
+    local threads=unlimited
+    # Core classes each run several sync engines and real cryptography. On a shared VM host,
+    # hundreds of these at once starve even the daemon answering a local IPC request.
+    if [[ $suite == DADrive.Core.Tests ]]; then
+        threads=$(nproc)
+        (( threads > 12 )) && threads=12
+    fi
+    timeout 1500 "./$suite" --max-threads "$threads" --no-progress --no-ansi \
         --report-xunit --report-xunit-filename "$suite.xml" --results-directory "$results" > "$results/$suite.log" 2>&1
     echo $? > "$results/$suite.status"
     echo $(( $(date +%s) - at )) > "$results/$suite.seconds"
