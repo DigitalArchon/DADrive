@@ -36,16 +36,24 @@ public sealed class SignedContentTests : IDisposable
         await backend.Browser.UploadAsync(path, folder, null, Ct);
         var item = Assert.Single(await backend.Browser.ListAsync(folder, Ct));
         Assert.NotEmpty(_drive.Proton.Drive.Find(item.Id)!.Active!.Thumbnails);
-        var preview = await backend.Browser.ThumbnailAsync(item.Id, Ct);
-        Assert.NotNull(preview);
-        Assert.Equal(png[..8], preview[..8]);
-        Assert.DoesNotContain("Thumb::URI", System.Text.Encoding.Latin1.GetString(preview), StringComparison.Ordinal);
 
+        // Without the signed manifest: none.
         var stored = _drive.Proton.Drive.Find(item.Id)!.Active!;
         var manifest = stored.ManifestSignature;
         stored.ManifestSignature = null;
         Assert.Null(await backend.Browser.ThumbnailAsync(item.Id, Ct));
         stored.ManifestSignature = manifest;
+
+        var preview = await backend.Browser.ThumbnailAsync(item.Id, Ct);
+        Assert.NotNull(preview);
+        Assert.Equal(png[..8], preview[..8]);
+        Assert.DoesNotContain("Thumb::URI", System.Text.Encoding.Latin1.GetString(preview), StringComparison.Ordinal);
+
+        // Found by the review of rc.10: each row shown read the revision's whole list of blocks again. A verified
+        // preview of a revision is kept: asked again, the revision and its thumbnail are not read again.
+        var before = _drive.Proton.Requests.Count;
+        Assert.Equal(preview, await backend.Browser.ThumbnailAsync(item.Id, Ct));
+        Assert.DoesNotContain(_drive.Proton.Requests.Skip(before), r => r.Uri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal) || r.Uri.AbsolutePath.Contains("thumbnails", StringComparison.OrdinalIgnoreCase));
     }
 
     [Theory]
@@ -91,12 +99,12 @@ public sealed class SignedContentTests : IDisposable
         var item = Assert.Single(await browser.ListAsync(folder, Ct));
         var stored = _drive.Proton.Drive.Find(item.Id)!.Active!;
         Assert.NotEmpty(stored.Thumbnails);
-        Assert.Equal(expected, await browser.ThumbnailAsync(item.Id, Ct));
         var copy = _drive.Folder.Combine("copy.jpg");
         await browser.DownloadAsync(item.Id, copy, null, Ct);
         Assert.Equal(content, await File.ReadAllBytesAsync(copy, Ct));
 
         // The thumbnail passed off as the first block: the manifest checks out as before, the content is not as signed.
+        // As a thumbnail, the 4 MiB block is refused once more than a thumbnail can be is decrypted.
         _drive.Proton.Drive.ThumbnailsAsBlocks = true;
         Assert.Null(await browser.ThumbnailAsync(item.Id, Ct));
         var tampered = _drive.Folder.Combine("tampered.jpg");
@@ -107,6 +115,10 @@ public sealed class SignedContentTests : IDisposable
         var version = _drive.Folder.Combine("version.jpg");
         await Assert.ThrowsAnyAsync<Exception>(() => browser.DownloadVersionAsync(item.Id, stored.Id, version, null, Ct));
         Assert.False(File.Exists(version));
+
+        // Served as it was uploaded, the thumbnail checks out.
+        _drive.Proton.Drive.ThumbnailsAsBlocks = false;
+        Assert.Equal(expected, await browser.ThumbnailAsync(item.Id, Ct));
     }
 
     private sealed class Extras(byte[] thumbnail) : IThumbnailProvider, IFileMetadataProvider

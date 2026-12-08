@@ -13,14 +13,13 @@ index 31ca1a22..dbf91248 100644
  
      [JsonPropertyName("BareURL")]
 diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
+index 04d5a55c..ca938305 100644
 --- a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
 +++ b/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs
-@@ -92,6 +92,27 @@
-             _state.IsResumable = false;
-             throw;
+@@ -94,6 +94,27 @@ internal sealed partial class RevisionReader
          }
-+    }
-+
+     }
+ 
 +    internal async Task<PgpVerificationStatus> VerifyManifestAsync(Stream manifestStream, CancellationToken cancellationToken)
 +    {
 +        if (_state.RevisionDto.ManifestSignature is not { } manifestSignature)
@@ -40,10 +39,12 @@ diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/c
 +        var verificationResult = new PgpKeyRing(verificationKeys).Verify(manifestStream, manifestSignature.Unarmored.Span);
 +
 +        return verificationResult.Status;
-     }
- 
++    }
++
      private static bool IsResumableError(Exception ex)
-@@ -379,27 +400,6 @@
+     {
+         return ex is not DataIntegrityException
+@@ -379,27 +400,6 @@ internal sealed partial class RevisionReader
          }
      }
  
@@ -73,10 +74,10 @@ diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/Download/RevisionReader.cs b/c
  
 diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
 new file mode 100644
-index 00000000..b5b539d7
+index 00000000..1d140e45
 --- /dev/null
 +++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,227 @@
 +using Proton.Cryptography.Pgp;
 +using Proton.Drive.Sdk.Nodes;
 +using Proton.Drive.Sdk.Nodes.Download;
@@ -86,6 +87,16 @@ index 00000000..b5b539d7
 +
 +public sealed partial class ProtonDriveClient
 +{
++    private const int MostThumbnailBytes = 1024 * 1024;
++    private const long MostThumbnailBytesKept = 32L * 1024 * 1024;
++
++    // A revision's content never changes: its thumbnail, once verified, is kept, so that a row scrolled past again does not
++    // read the revision's whole list of blocks again. Bounded; started afresh when full. One that did not check out is not
++    // kept: a file without a thumbnail costs nothing more to ask about, and one that fails its check is the server's doing.
++    private readonly Lock _thumbnailsLock = new();
++    private readonly Dictionary<RevisionUid, byte[]> _verifiedThumbnails = [];
++    private long _verifiedThumbnailBytes;
++
 +    /// <summary>Returns the thumbnail only after authenticating the revision manifest and the downloaded ciphertext.</summary>
 +    public async ValueTask<byte[]?> GetVerifiedThumbnailAsync(NodeUid uid, CancellationToken cancellationToken)
 +    {
@@ -96,6 +107,39 @@ index 00000000..b5b539d7
 +        }
 +
 +        var revision = file.ActiveRevision.Uid;
++        lock (_thumbnailsLock)
++        {
++            if (_verifiedThumbnails.TryGetValue(revision, out var known))
++            {
++                return known;
++            }
++        }
++
++        if (await ReadVerifiedThumbnailAsync(file, revision, cancellationToken).ConfigureAwait(false) is not { } found)
++        {
++            return null;
++        }
++
++        lock (_thumbnailsLock)
++        {
++            if (_verifiedThumbnails.Count >= 4096 || _verifiedThumbnailBytes + found.Length > MostThumbnailBytesKept)
++            {
++                _verifiedThumbnails.Clear();
++                _verifiedThumbnailBytes = 0;
++            }
++
++            if (_verifiedThumbnails.TryAdd(revision, found))
++            {
++                _verifiedThumbnailBytes += found.Length;
++            }
++        }
++
++        return found;
++    }
++
++    private async ValueTask<byte[]?> ReadVerifiedThumbnailAsync(FileNode file, RevisionUid revision, CancellationToken cancellationToken)
++    {
++        var uid = file.Uid;
 +        var state = await RevisionOperations.CreateDownloadStateAsync(this, revision, 0, cancellationToken).ConfigureAwait(false);
 +        await using var release = state.ConfigureAwait(false);
 +        var page = state.RevisionDto;
@@ -110,7 +154,7 @@ index 00000000..b5b539d7
 +        }
 +
 +        var chosen = thumbnails.SingleOrDefault(t => t.Type == ApiThumbnailType.Thumbnail);
-+        if (chosen is null || chosen.SizeOnCloudStorage is <= 0 or > 1024 * 1024 ||
++        if (chosen is null || chosen.SizeOnCloudStorage is <= 0 or > MostThumbnailBytes ||
 +            !file.ActiveRevision.Thumbnails.Contains(new ThumbnailHeader(chosen.Id, ThumbnailType.Thumbnail)))
 +        {
 +            return null;
@@ -174,15 +218,90 @@ index 00000000..b5b539d7
 +
 +        var target = response.Blocks[0];
 +        using var plain = new MemoryStream();
-+        var digest = await ThumbnailBlockDownloader.DownloadAsync(
-+            revision,
-+            0,
-+            target.BareUrl,
-+            target.Token,
-+            state.ContentKey,
-+            plain,
-+            null,
-+            cancellationToken).ConfigureAwait(false);
-+        return plain.Length <= 1024 * 1024 && digest.Span.SequenceEqual(chosen.HashDigest.Span) ? plain.ToArray() : null;
++        ReadOnlyMemory<byte> digest;
++        try
++        {
++            digest = await ThumbnailBlockDownloader.DownloadAsync(
++                revision,
++                0,
++                target.BareUrl,
++                target.Token,
++                state.ContentKey,
++                new AtMost(plain, MostThumbnailBytes),
++                null,
++                cancellationToken).ConfigureAwait(false);
++        }
++        catch (FileContentsDecryptionException)
++        {
++            // Not content of this revision's key, or more than a thumbnail can be (refused as it was decrypted).
++            return null;
++        }
++
++        return plain.Length <= MostThumbnailBytes && digest.Span.SequenceEqual(chosen.HashDigest.Span) ? plain.ToArray() : null;
++    }
++
++    /// <summary>
++    /// What a thumbnail is decrypted into: no more than a thumbnail can be. More is refused as content that does not
++    /// decrypt to a thumbnail (a CryptographicException, which the downloader does not retry), before it fills the memory.
++    /// </summary>
++    private sealed class AtMost(MemoryStream inner, int most) : Stream
++    {
++        public override bool CanRead => false;
++
++        public override bool CanSeek => true;
++
++        public override bool CanWrite => true;
++
++        public override long Length => inner.Length;
++
++        public override long Position
++        {
++            get => inner.Position;
++            set => Seek(value, SeekOrigin.Begin);
++        }
++
++        public override void Flush()
++        {
++        }
++
++        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
++
++        // A retry starts the block again from nothing.
++        public override long Seek(long offset, SeekOrigin origin)
++        {
++            if (offset != 0 || origin != SeekOrigin.Begin)
++            {
++                throw new NotSupportedException();
++            }
++
++            inner.SetLength(0);
++            return 0;
++        }
++
++        public override void SetLength(long value) => throw new NotSupportedException();
++
++        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
++
++        public override void Write(ReadOnlySpan<byte> buffer)
++        {
++            if (inner.Length + buffer.Length > most)
++            {
++                throw new System.Security.Cryptography.CryptographicException("More than a thumbnail can be");
++            }
++
++            inner.Write(buffer);
++        }
++
++        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
++        {
++            Write(buffer.Span);
++            return ValueTask.CompletedTask;
++        }
++
++        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
++        {
++            Write(buffer.AsSpan(offset, count));
++            return Task.CompletedTask;
++        }
 +    }
 +}
