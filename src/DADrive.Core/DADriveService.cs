@@ -1840,6 +1840,16 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 try
                 {
+                    // Asked again now that the folder's check has stopped: one under way may have found damage after the
+                    // question above, and the record of what that file held is what restores it.
+                    lock (_lock)
+                    {
+                        if (_damaged.Count != 0 || _restoring.Count != 0)
+                        {
+                            throw new ServiceException("Damage was found while the records were being deleted. Resolve the damaged files first: their checksums are needed for recovery.");
+                        }
+                    }
+
                     ContentRecords.Delete(_vault, folder.Id);
                 }
                 finally

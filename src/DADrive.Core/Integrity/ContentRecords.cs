@@ -306,10 +306,12 @@ public sealed class ContentRecords : IContentWitness, IAsyncDisposable
                 new DateTime(BinaryPrimitives.ReadInt64LittleEndian(entry[32..]), DateTimeKind.Utc));
         }
 
-        // Old records keep every checksum and their schedule. Only the new format distinguishes
-        // a complete pass from an interrupted or incomplete one for display.
-        var lastWhole = headerSize == HeaderSize ? Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(21))) : null;
-        var lastCount = headerSize == HeaderSize ? BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(29)) : 0;
+        // Old records keep every checksum and their schedule. Only the new format tells a complete pass from an
+        // interrupted one; an old record's last pass is shown as the earlier version showed it (when the folder was last
+        // checked, of the files it holds), until the first pass of this version takes its place. Shown as nothing, every
+        // card said that no check had ever finished, for up to a month after updating.
+        var lastWhole = headerSize == HeaderSize ? Time(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(21))) : lastPassFinished;
+        var lastCount = headerSize == HeaderSize ? BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(29)) : lastPassFinished is null ? 0 : count;
         return (records, passStarted, lastPassFinished, lastWhole, lastCount);
 
         static DateTime? Time(long ticks) => ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);

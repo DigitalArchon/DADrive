@@ -45,6 +45,23 @@ public sealed class IntegrityCheckTests : IAsyncDisposable
     /// finds a file damaged since, and says how far it has got.
     /// </summary>
     [Fact]
+    public async Task A_record_kept_by_the_earlier_version_shows_its_last_pass_until_a_new_one_finishes()
+    {
+        // Found by the review of rc.10: records of the earlier format had no complete pass in them, and every card said
+        // that no check had ever finished, for up to the month until the next pass.
+        var vault = await DADrive.Secrets.SecretVault.OpenAsync(new MemoryKeyring(), _folder.Combine("vault"), NullLogger.Instance, TestContext.Current.CancellationToken);
+        var finished = new DateTime(2026, 12, 3, 9, 30, 0, DateTimeKind.Utc);
+        var old = new byte[21];
+        old[0] = 2;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(old.AsSpan(9), finished.Ticks);
+        vault.Write(ContentRecords.ItemName(7), old);
+
+        var records = ContentRecords.Open(vault, 7, NullLogger.Instance);
+        Assert.Equal((finished, 0), records.LastWhole);
+        Assert.Equal(finished, records.LastPassFinishedUtc);
+    }
+
+    [Fact]
     public async Task A_check_asked_for_starts_at_once_reads_at_full_speed_and_finds_damage()
     {
         Files("a", 20);
