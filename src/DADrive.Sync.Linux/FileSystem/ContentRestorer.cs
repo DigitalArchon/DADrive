@@ -87,7 +87,9 @@ internal static class ContentRestorer
                 }
             }
 
-            trash.MoveToTrash(parent, copyName, path, stat.Device);
+            // Under the file's own name in the Trash: under the copy's, which begins with a dot, file managers that hide
+            // such names hid it there too (live test of 8 December).
+            trash.MoveToTrash(parent, copyName, path, stat.Device, trashedAs: name);
         }
         catch
         {

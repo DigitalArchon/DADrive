@@ -215,5 +215,8 @@ public sealed class ContentRestorerTests : IDisposable
         Assert.Equal("the Drive's copy", File.ReadAllText(path));
         Assert.Equal("damaged", File.ReadAllText(Assert.Single(Directory.GetFiles(_folder.Combine("Trash", "files")))));
         Assert.Equal([name], Directory.GetFiles(sync).Select(Path.GetFileName));
+
+        // In the Trash under its own name, not the copy's hidden one (live test of 8 December).
+        Assert.Equal([name], Directory.GetFiles(_folder.Combine("Trash", "files")).Select(Path.GetFileName));
     }
 }
