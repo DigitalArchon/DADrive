@@ -166,13 +166,15 @@ internal sealed class LateAdoption : IDisposable
     /// Whether a file here changed in the last <see cref="SettleFor"/>: being written or copied in. Goes by the time its
     /// status changed, which a copy cannot set back as it sets back the modification time.
     /// </summary>
+    internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
     private bool ChangedJustNow(string relativePath)
     {
         try
         {
             using var fd = LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, Path.Combine(_localRoot, relativePath));
 
-            return LinuxFs.StatusChangedUtc(fd) is { } changed && DateTime.UtcNow - changed < SettleFor;
+            return LinuxFs.StatusChangedUtc(fd) is { } changed && UtcNow() - changed < SettleFor;
         }
         catch (Exception ex) when (ex is LinuxIoException or IOException or UnauthorizedAccessException)
         {
@@ -208,7 +210,7 @@ internal sealed class LateAdoption : IDisposable
                 return null;
             }
 
-            if (changed is not { } at || DateTime.UtcNow - at >= SettleFor || System.Diagnostics.Stopwatch.GetElapsedTime(since) >= SettleInListingAtMost)
+            if (changed is not { } at || UtcNow() - at >= SettleFor || System.Diagnostics.Stopwatch.GetElapsedTime(since) >= SettleInListingAtMost)
             {
                 return stat;
             }

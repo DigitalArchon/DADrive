@@ -143,9 +143,9 @@ public sealed class ChangeRecordsLongListTests : ChangeRecordsSyncBase
         // All accepted at once. A go gets to three of them before its time is up. (What it had fetched was thrown away
         // with the go, the next began at the first again, and none of the twelve ever arrived.)
         Assert.Equal(12, await a.AcceptHeldChangesAsync([.. a.GetState().Records!.HeldChanges.Select(h => (h.Id, h.Token))], Ct));
-        await A.WaitUntilAsync(
+        await A.WaitWhileProgressingAsync(
             () => Directory.EnumerateFiles(local, "scan *").Count() == 12,
-            () => "all twelve on this computer; there are: " + string.Join(", ", Directory.EnumerateFiles(local, "scan *").Select(Path.GetFileName).Order()));
+            () => Directory.EnumerateFiles(local, "scan *").Count(), "all twelve accepted files downloaded");
         Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
     }
 }
@@ -187,9 +187,9 @@ public sealed class ChangeRecordsReleaseGoTests : ChangeRecordsSyncBase
             // What the app sees: it stopped waiting. The changes were accepted all the same.
         }
 
-        await A.WaitUntilAsync(
+        await A.WaitWhileProgressingAsync(
             () => Directory.EnumerateFiles(local, "scan *").Count() == 12,
-            () => "all twelve on this computer; there are: " + string.Join(", ", Directory.EnumerateFiles(local, "scan *").Select(Path.GetFileName).Order()));
+            () => Directory.EnumerateFiles(local, "scan *").Count(), "all twelve accepted files downloaded");
         Assert.Equal(0, a.GetState().Records!.HeldChangeCount);
     }
 

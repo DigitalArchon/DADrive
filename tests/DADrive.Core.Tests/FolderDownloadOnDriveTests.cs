@@ -148,6 +148,8 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         {
             (a, _, var folder, _) = await FirstComputerAsync([.. Enumerable.Range(0, 6).Select(i => ($"film {i}.mkv", $"film {i}"))]);
             top = folder.RemoteFolderId;
+            // Keep the folder's independent header-upkeep reads out of the download gate.
+            await a.SetFolderPausedAsync(folder.Id, true, Ct);
         }
         else
         {

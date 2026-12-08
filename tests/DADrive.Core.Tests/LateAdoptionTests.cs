@@ -40,16 +40,21 @@ public sealed class LateAdoptionTests : IDisposable
         var content = RandomNumberGenerator.GetBytes(40_000);
         var path = _folder.Combine("a.txt");
         await File.WriteAllBytesAsync(path, content.AsMemory(0, 20_000), Ct);
-        var (late, listing, _, drive) = SetupWith(new Watcher(), null, null, null, ("a.txt", content, "r1", "rev1"));
+        var (late, listing, _) = Setup(("a.txt", content, "r1", "rev1"));
         using var _late = late;
-        // The local listing captured the partial file. Finish the copy when it asks for the
-        // counterpart: a listing that keeps its stale size or time now fails deterministically.
-        drive.OnListing = () =>
+        // The copy finishes when the settling loop first checks the partial file. The
+        // next clock reading sees it settled, independently of how long the VM was paused.
+        var checks = 0;
+        var before = DateTime.UtcNow.AddDays(-1);
+        late.UtcNow = () =>
         {
-            File.WriteAllBytes(path, content);
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
+            if (++checks == 2)
+            {
+                File.WriteAllBytes(path, content);
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
+            }
+            return checks <= 2 ? before : DateTime.UtcNow + LateAdoption.SettleFor;
         };
-        File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
         var entry = Assert.Single(await ListAsync(listing).WaitAsync(TimeSpan.FromSeconds(30), Ct));
         Assert.Equal(("a.txt", Adoption.VersionOf("r1", "rev1"), (long)content.Length), (entry.Name, entry.ContentVersionHint, entry.Size));
         Assert.Equal(File.GetLastWriteTimeUtc(path), entry.LastWriteTimeUtc);
@@ -639,14 +644,11 @@ public sealed class LateAdoptionTests : IDisposable
         public List<NodeInfo<TId>> Children { get; init; } = [];
 
         /// <summary>Set: a listing answers only once it completes (a slow connection).</summary>
-        public Action? OnListing { get; set; }
-
         public TaskCompletionSource? Gate { get; set; }
 
         public override async IAsyncEnumerable<NodeInfo<TId>> EnumerateAsync(NodeInfo<TId> info, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await Task.Yield();
-            OnListing?.Invoke();
             if (Gate is { } gate)
             {
                 await gate.Task.WaitAsync(cancellationToken);
