@@ -65,7 +65,7 @@ else
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
     "$root/.dotnet/dotnet" publish "$project" -c Debug -r linux-x64 --self-contained true -o "$out" -v q -clp:ErrorsOnly
-    timeout 300 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:dadrive-tests/DADrive.Secrets.Tests/"
+    timeout 300 rsync -a --checksum --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/" "$host:dadrive-tests/DADrive.Secrets.Tests/"
     # bash is named explicitly: the login shell on the other side may be something else.
     printf '%s\n' "$steps" | timeout 600 ssh -o ConnectTimeout=10 "$host" \
         bash -s -- '"$HOME/dadrive-tests/DADrive.Secrets.Tests/DADrive.Secrets.Tests"'

@@ -150,7 +150,8 @@ run_here() {
 
 run_there() {
     local host=$1
-    timeout 600 rsync -a --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/bin/" "$host:dadrive-tests/" || return 1
+    # Rebuilt packages can contain different DLLs with the same size and reproducible timestamp.
+    timeout 600 rsync -a --checksum --delete --mkpath -e 'ssh -o ConnectTimeout=10' "$out/bin/" "$host:dadrive-tests/" || return 1
     # bash is named explicitly: the login shell on the other side may be something else.
     { echo "$settings"; echo 'set -- "$HOME/dadrive-tests" "$@"'; echo "$steps"; } \
         | timeout 3200 ssh -o ConnectTimeout=10 "$host" bash -s -- "${suites[@]}"
