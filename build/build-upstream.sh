@@ -56,6 +56,24 @@ echo "== 2/4 Proton.Cryptography and its tests"
 "$dotnet" test --project "$up/dotnet-crypto/tests/dotnet/Proton.Cryptography.Tests.csproj"
 "$dotnet" pack "$up/dotnet-crypto/src/dotnet/Proton.Cryptography.csproj" \
     -c Release -p:Version=0.40.1 -p:ContinuousIntegrationBuild=true --output "$feed" -v q
+# Fixed before the SDK is packed: the SDK restores it, and the copy NuGet unpacks is the one the lock files pin.
+"$dotnet" run "$root/build/normalize-nupkg.cs" -- "$feed"/Proton.Cryptography.*.nupkg
+
+# This project's patches change these packages but not their versions, and NuGet keeps every package it has unpacked
+# by version alone: a copy unpacked before a patch changed would go on being used. Dropped before the SDK is packed: it
+# is compiled against Proton.Cryptography from that cache, and was compiled against the copy unpacked before the crypto
+# library's update of 8 December (same version, other content). Its packages then differed from a clean machine's, and
+# the lock files pinned this machine's: a build from a fresh clone stopped at the restore.
+packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
+drop_unpacked() {
+    rm -rf -- "$packages/proton.cryptography/0.40.1" "$packages/proton.sdk/0.32.1-rust" \
+        "$packages/proton.drive.sdk/0.32.1-rust" "$packages/proton.drive.sdk.account/0.32.1-rust"
+}
+drop_unpacked
+
+# Nor is the SDK's own earlier output kept: the packages' files carry fixed times, so a Proton.Cryptography of other
+# content looks no newer than the one compiled against, and MSBuild left the SDK as it was.
+find "$up/sdk" -type d \( -name bin -o -name obj \) -prune -exec rm -rf -- {} +
 
 echo "== 3/4 Drive SDK"
 # CryptoBackend=rust selects Proton.Cryptography 0.40.1 (the default is still the Go build).
@@ -73,12 +91,8 @@ done
 # are mapped away above, and the packages' own time stamps are fixed here.
 "$dotnet" run "$root/build/normalize-nupkg.cs" -- "$feed"/*.nupkg
 
-# This project's patches change these packages but not their versions, and NuGet keeps every package it has unpacked
-# by version alone: a copy unpacked before a patch changed would go on being used. The lock files then refuse it (its
-# content hash no longer matches), but only after a confusing failure; so drop the old copies here.
-packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
-rm -rf -- "$packages/proton.cryptography/0.40.1" "$packages/proton.sdk/0.32.1-rust" \
-    "$packages/proton.drive.sdk/0.32.1-rust" "$packages/proton.drive.sdk.account/0.32.1-rust"
+# And after: whatever the SDK's packing unpacked is dropped, so that DA Drive restores the packages as they are now.
+drop_unpacked
 
 # The normalized package files have fixed timestamps. MSBuild's copy-if-newer would otherwise leave
 # assemblies from a previous patch in the application or test output, even after a successful restore.
