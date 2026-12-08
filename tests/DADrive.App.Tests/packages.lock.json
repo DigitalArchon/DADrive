@@ -325,8 +325,8 @@
           "Avalonia.Fonts.Inter": "[11.3.23, )",
           "Avalonia.Themes.Fluent": "[11.3.23, )",
           "CommunityToolkit.Mvvm": "[8.4.2, )",
-          "DADrive.Encryption": "[1.0.0-rc.11, )",
-          "DADrive.Ipc": "[1.0.0-rc.11, )",
+          "DADrive.Encryption": "[1.0.0-rc.12, )",
+          "DADrive.Ipc": "[1.0.0-rc.12, )",
           "Tmds.DBus.Protocol": "[0.21.3, )"
         }
       },

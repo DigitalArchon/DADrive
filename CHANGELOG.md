@@ -8,6 +8,26 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.12] - 2026-12-08
+
+What the review of rc.11 found. rc.11 is not for testers.
+
+### Fixed
+
+- rc.11 ran the service without the Unicode library, where normalizing a passphrase does
+  nothing. A passphrase typed or pasted with combining marks gave other keys than the same
+  one typed composed, and the recovery tools could not open what it made. The service
+  normalizes again (with an invariant culture of its own), passphrase handling refuses to
+  work where it cannot normalize, and a header rc.11 wrote that way still opens with the
+  passphrase typed the same way.
+- A file shared with you on its own, from inside an encrypted folder, could be given a plain new
+  version: only folders' names were looked at. Every name on the way is.
+- A passphrase entered as one chosen before, and below the minimum, no longer makes new encrypted
+  folders or starts change records. It still opens what is locked with it.
+- A chosen passphrase is at most 1,024 bytes. Both recovery tools read up to 16,384 bytes of
+  standard input, counted the same way.
+- A key change of someone else who made a folder in a share holds the first write into it too.
+
 ## [1.0.0-rc.11] - 2026-12-08
 
 What the review of rc.10 found.
