@@ -1506,10 +1506,16 @@ account, from one computer:
 - **Later, two computers.** One computer uploaded an encrypted folder; a
   second computer, set up with the same DA Drive code, added the folder and received every
   file whole.
-- **What it did not.** Nobody looked at the folder in Proton's own apps; no two computers
-  changed it at the same time; nothing was put into it or taken from it on the web (items not
-  made by DA Drive, the header removed, the folder moved); and `dadrive decrypt` was not run
-  on a download from the web. Those have run only against the stand-in.
+- **A zip from Proton's web app (8 December 2026).** A new encrypted folder of 25 files and
+  an empty folder (files on either side of each encryption segment's edge, a 50 MB file,
+  names of 255 bytes, in Japanese, with emoji and punctuation, two differing only in case, a
+  hidden file, folders eight deep) was downloaded as a zip in Proton's web app. In the zip,
+  every name was unreadable and the header was there. Opened with `dadrive decrypt` and with
+  `tools/dadrive-decrypt.py`, both gave every file and folder back byte for byte, names and
+  all.
+- **What it did not.** No two computers changed the folder at the same time; nothing was put
+  into it or taken from it on the web (items not made by DA Drive, the header removed, the
+  folder moved). Those have run only against the stand-in.
 
 So on your own account, try first, with files you have elsewhere:
 1. Look at the folder in Proton's web app: only unreadable names, and a `.dadrive-encrypted`
