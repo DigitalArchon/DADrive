@@ -136,13 +136,16 @@ public sealed class ProtonDriveTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(downloads, ".~*"));
 
         // Third review, U23: a run of the service killed mid-download left its temporary file, and every later
-        // download of that name into that folder failed. One last written before this run began is a killed run's.
+        // download of that name into that folder failed. Each download now has a working file of its own: a left-over
+        // stops nothing, and is not taken either (it might not be DA Drive's: review of rc.12).
         var leftOver = Path.Combine(downloads, ".~again.txt-download.tmp");
         await File.WriteAllTextAsync(leftOver, "half of it", Ct);
         File.SetLastWriteTimeUtc(leftOver, DateTime.UtcNow.AddDays(-1));
         var again2 = service.StartDownload(fileId!, "again.txt", downloads);
-        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == again2 && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "downloaded over the left-over");
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == again2 && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "downloaded beside the left-over");
         Assert.Equal(texts[2], await File.ReadAllTextAsync(Path.Combine(downloads, "again.txt"), Ct));
+        Assert.Equal("half of it", await File.ReadAllTextAsync(leftOver, Ct));
+        File.Delete(leftOver);
         Assert.Empty(Directory.EnumerateFiles(downloads, ".~*"));
 
         // Restored: a fourth version with the first one's content, the three before it kept; it comes down to the sync

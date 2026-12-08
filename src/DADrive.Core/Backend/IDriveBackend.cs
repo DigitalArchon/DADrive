@@ -32,47 +32,31 @@ public sealed record HeldDriveItem(string Id, string? ParentId, string Reason, D
 internal static class DownloadTemporary
 {
     /// <summary>
-    /// Beside the file to be, under a name the sync leaves out (".~", ".tmp"). A name may be 255 bytes: where the
-    /// file's own is too long to carry the additions, a short name made from it stands in (the same each time, so
-    /// that two downloads to one name still meet). Seen on a real account: a file with a name of 250 bytes could
-    /// not be downloaded at all.
+    /// Beside the file to be, under a name the sync leaves out (".~", ".tmp"), with a random part of its own: no other
+    /// file has it, so nothing that was there is ever written over or taken away. A name may be 255 bytes: where the
+    /// file's own is too long to carry the additions, a short name made from it stands in. Seen on a real account: a
+    /// file with a name of 250 bytes could not be downloaded at all.
     /// </summary>
+    /// <remarks>
+    /// The name was the same for every download of a file into a folder, and a file of that name left from before this
+    /// run of the service was removed as a killed download's (it stopped every later download of the name: third review,
+    /// U23). That also took a file of the same name that was not DA Drive's, or another computer's download under way on
+    /// a shared disk (review of rc.12). With a name of its own, a killed download's file stops nothing; it stays, as the
+    /// hidden partial file it is, for the user to delete. Two downloads to one name still meet where the file gets its
+    /// name, which is never over something there (<see cref="GiveName"/>).
+    /// </remarks>
     public static string For(string localFilePath)
     {
         var name = Path.GetFileName(localFilePath);
-        var temporary = $".~{name}-download.tmp";
+        var own = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6));
+        var temporary = $".~{name}-{own}-download.tmp";
         if (System.Text.Encoding.UTF8.GetByteCount(temporary) > 255)
         {
             var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name));
-            temporary = $".~{Convert.ToHexString(digest, 0, 16)}-download.tmp";
+            temporary = $".~{Convert.ToHexString(digest, 0, 16)}-{own}-download.tmp";
         }
 
         return Path.Combine(Path.GetDirectoryName(localFilePath)!, temporary);
-    }
-
-    /// <summary>When this run of DA Drive's service began: a temporary file last written before then is a killed run's.</summary>
-    private static readonly DateTime RunStartedUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime();
-
-    /// <summary>
-    /// Removes a download's temporary file that a run of the service before this one left (it was killed mid-download):
-    /// every later download of that name into that folder failed, as its temporary cannot be made over it (third
-    /// review, U23). One of this run's, a download going on, is left: the two meet, and the second says so. Only a plain
-    /// file of the temporary's own name, not a link, is removed.
-    /// </summary>
-    public static void RemoveLeftOver(string temporary)
-    {
-        try
-        {
-            var found = new FileInfo(temporary);
-            if (found.Exists && found.LinkTarget is null && found.LastWriteTimeUtc < RunStartedUtc)
-            {
-                found.Delete();
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Left as it is: the download then says it could not be made.
-        }
     }
 
     /// <summary>

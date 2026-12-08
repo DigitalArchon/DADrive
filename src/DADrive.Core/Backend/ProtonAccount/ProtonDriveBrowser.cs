@@ -267,7 +267,6 @@ internal sealed class ProtonDriveBrowser(
         }
 
         var temporary = DownloadTemporary.For(localFilePath);
-        DownloadTemporary.RemoveLeftOver(temporary);
         var created = false;
         var named = false;
         try
@@ -571,7 +570,6 @@ internal sealed class ProtonDriveBrowser(
     internal static async Task<string> DownloadToAsync(IFileSystemClient<string> client, NodeInfo<string> current, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? onNamed = null)
     {
         var temporary = DownloadTemporary.For(localFilePath);
-        DownloadTemporary.RemoveLeftOver(temporary);
         var created = false;
         var named = false;
         string digest;

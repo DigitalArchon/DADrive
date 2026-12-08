@@ -156,7 +156,6 @@ public sealed class TestDriveBackend : IDriveBackend
         {
             var content = drive.ReadContent(id);
             var temporary = DownloadTemporary.For(localFilePath);
-            DownloadTemporary.RemoveLeftOver(temporary);
             var created = false;
 
             try

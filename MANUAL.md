@@ -343,7 +343,11 @@ that makes no progress for five minutes is given up: nothing came from the Drive
 folder it was being written to stopped answering (a network share that has gone). Once all
 of a file has come, the disk has an hour to take the last of it, as a large file can need on
 a slow disk. Either way the transfer's line says which, nothing is kept, and Cancel ends a
-download at once even where its last write never returns.
+download at once even where its last write never returns. While it comes, the file is written
+beside its name as a hidden working file (`.~<name>-<random>-download.tmp`) of its own, and
+gets its name only when whole. If DA Drive is killed in the middle of a download, that hidden
+file stays: DA Drive never deletes a file by its name, as one with such a name may not be its
+own. Delete it yourself if you see one.
 
 **Downloading a folder.** With a folder selected, **Download…** asks where to put it and
 fetches it with everything in it, folders inside folders included, as one line in the list of

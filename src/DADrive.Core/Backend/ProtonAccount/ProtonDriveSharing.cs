@@ -533,7 +533,6 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         var revision = file.ActiveRevision;
         var size = revision.ClaimedSize ?? -1;
         var temporary = DownloadTemporary.For(localFilePath);
-        DownloadTemporary.RemoveLeftOver(temporary);
         var created = false;
         var named = false;
         string digest;

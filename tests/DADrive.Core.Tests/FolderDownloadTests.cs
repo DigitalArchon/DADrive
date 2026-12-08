@@ -528,7 +528,7 @@ public sealed class FolderDownloadTests : IDisposable
 
     /// <summary>A file's download as the real one is while it runs: its temporary file beside the name it will get.</summary>
     private static string TemporaryFor(string localFilePath) =>
-        Path.Combine(Path.GetDirectoryName(localFilePath)!, ".~" + Path.GetFileName(localFilePath) + "-download.tmp");
+        Path.Combine(Path.GetDirectoryName(localFilePath)!, ".~" + Path.GetFileName(localFilePath) + "-" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)) + "-download.tmp");
 
     [Fact]
     public async Task Stopped_before_anything_arrived_it_leaves_nothing_once_the_files_downloads_have_taken_their_temporaries()

@@ -255,14 +255,21 @@ public sealed class ServiceTests
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.Download, new DownloadRequest(uploaded.Id, "../escape.jpg", downloads), cancellationToken: Ct));
         await Assert.ThrowsAsync<ServiceException>(() => f.Client.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(photos.Id, "a/b"), cancellationToken: Ct));
 
-        // A file that happens to have the name a download works under is the user's: the download fails and
-        // leaves it alone.
+        // Files that look like a download's working file are not DA Drive's to take: one of the user's, and one as old
+        // as a download a killed run left, or another computer's under way on a shared disk. Before, the download
+        // either failed on the first or deleted the second (review of rc.12). Each download now works under a name of
+        // its own, and both stay as they were.
         var inTheWay = Path.Combine(downloads, ".~copy.jpg-download.tmp");
         File.WriteAllText(inTheWay, "not DA Drive's");
+        var olderOne = Path.Combine(downloads, ".~copy.jpg-0123456789ab-download.tmp");
+        File.WriteAllText(olderOne, "another computer's download, under way");
+        File.SetLastWriteTimeUtc(olderOne, DateTime.UtcNow.AddDays(-1));
         await f.Client.CallAsync<int>(Methods.Download, new DownloadRequest(uploaded.Id, "copy.jpg", downloads), cancellationToken: Ct);
-        await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Name == "copy.jpg" && t.Status == ActivityStatus.Failed), "download failed", 30);
+        await f.WaitForStateAsync(s => s.Transfers.Any(t => t.Name == "copy.jpg" && t.Status == ActivityStatus.Done), "downloaded beside them", 30);
+        Assert.Equal("pixels", File.ReadAllText(Path.Combine(downloads, "copy.jpg")));
         Assert.Equal("not DA Drive's", File.ReadAllText(inTheWay));
-        Assert.False(File.Exists(Path.Combine(downloads, "copy.jpg")));
+        Assert.Equal("another computer's download, under way", File.ReadAllText(olderOne));
+        Assert.Equal([".~copy.jpg-0123456789ab-download.tmp", ".~copy.jpg-download.tmp", "copy.jpg", "holiday.jpg"], Directory.GetFileSystemEntries(downloads).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
