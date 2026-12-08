@@ -208,7 +208,8 @@ says what it changes and why. Every script here that builds (`build/build-upstre
 `dotnet build` or `dotnet test` does not check: after pulling, run `build/fetch-upstream.sh`
 (or the check) before either. The AppImage's About page shows a digest of
 the pins, the patches and the Rust crates' lock, which anyone can work out from the
-repository and compare.
+repository and compare. The [upstream maintenance plan](docs/upstream-maintenance-plan.md)
+records how to port these patches across Proton releases and verify the resulting client.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
 `x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (rc.12 sends
