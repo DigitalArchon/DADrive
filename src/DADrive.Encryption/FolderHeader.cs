@@ -68,6 +68,21 @@ public static class FolderHeader
 
     /// <summary>Unlocks a header with the code.</summary>
     /// <exception cref="FolderHeaderException">It is not a header, or this code does not open it (another code, or the header was changed).</exception>
+    private static bool Unlocks(byte[] wrappingKey, ReadOnlySpan<byte> header, int bound, Span<byte> secret)
+    {
+        try
+        {
+            using var aes = new AesGcm(wrappingKey, TagSize);
+            aes.Decrypt(header.Slice(bound, NonceSize), header.Slice(bound + NonceSize, FolderKey.SecretSize), header[^TagSize..], secret, header[..bound]);
+
+            return true;
+        }
+        catch (AuthenticationTagMismatchException)
+        {
+            return false;
+        }
+    }
+
     public static FolderKey Open(DADriveCode code, ReadOnlySpan<byte> header)
     {
         // A version this DA Drive does not know, or a passphrase header stretched with settings it does not know (a later
@@ -86,15 +101,15 @@ public static class FolderHeader
         if (UsesPassphrase(header) != code.IsPassphrase) throw new FolderHeaderException(FolderHeaderProblem.NotOpened);
         var bound = header.Length - NonceSize - FolderKey.SecretSize - TagSize;
         var secret = new byte[FolderKey.SecretSize];
+        var folderId = header.Slice(MagicSize + 1, FolderKey.IdSize);
         try
         {
-            using var aes = new AesGcm(code.WrappingKey(header.Slice(MagicSize + 1, FolderKey.IdSize)), TagSize);
-            aes.Decrypt(header.Slice(bound, NonceSize), header.Slice(bound + NonceSize, FolderKey.SecretSize), header[^TagSize..], secret, header[..bound]);
+            if (Unlocks(code.WrappingKey(folderId), header, bound, secret) ||
+                (UsesPassphrase(header) && code.AlternativeWrappingKey(folderId) is { } asTyped && Unlocks(asTyped, header, bound, secret)))
+            {
+                return FolderKey.From(secret, folderId);
+            }
 
-            return FolderKey.From(secret, header.Slice(MagicSize + 1, FolderKey.IdSize));
-        }
-        catch (AuthenticationTagMismatchException)
-        {
             throw new FolderHeaderException(FolderHeaderProblem.NotOpened);
         }
         finally

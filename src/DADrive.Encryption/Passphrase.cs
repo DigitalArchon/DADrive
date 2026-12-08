@@ -31,9 +31,31 @@ public static class Passphrase
         return null;
     }
 
+    /// <summary>The longest passphrase that can be chosen, in UTF-8 bytes. The recovery tools read up to <see cref="MostBytesRead"/>.</summary>
+    public const int MostBytesChosen = 1024;
+
+    /// <summary>The longest first line the recovery tools take as a code (UTF-8 bytes): room for any passphrase chosen before there was a limit.</summary>
+    public const int MostBytesRead = 16 * 1024;
+
+    /// <summary>Whether this process can normalize text at all: without ICU (invariant globalization), Normalize does nothing.</summary>
+    private static readonly bool CanNormalize = "e\u0301".Normalize() == "\u00e9";
+
+    /// <summary>
+    /// A passphrase in NFC, as every reader (the service, the app, both recovery tools) takes it. Refused, rather than
+    /// taken as typed, where this process cannot normalize and the text needs it: the same passphrase typed another way
+    /// would give other keys.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The text is not all ASCII, and Unicode normalization is not available here.</exception>
+    public static string Normalized(string text)
+    {
+        if (CanNormalize) return text.Normalize();
+        if (System.Text.Ascii.IsValid(text)) return text;
+        throw new InvalidOperationException("Unicode normalization is not available here (no ICU), so a passphrase with letters beyond ASCII cannot be used.");
+    }
+
     public static PassphraseStrength Estimate(string text)
     {
-        var normalized = text.Normalize();
+        var normalized = Normalized(text);
         var characters = 0;
         var sample = new StringBuilder();
         // Keep scoring bounded while accepting long input. A supplementary character counts once for guessing.

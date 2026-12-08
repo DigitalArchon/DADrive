@@ -65,6 +65,33 @@ public sealed class ReferenceScriptTests : IDisposable
     }
 
     [Fact]
+    public void The_script_opens_a_header_rc_11_wrote_from_a_passphrase_as_typed()
+    {
+        // DA Drive 1.0.0-rc.11's service could not normalize, and stretched a passphrase as typed. The script tries the
+        // typed spelling after NFC, as DA Drive does.
+        Assert.SkipUnless(Argon2There.Value, "Needs python3 with Argon2id (the cryptography package, or libargon2)");
+        const string decomposed = "correct horse battery staple u\u0308ni\u0308co\u0308de\u0301";
+        var key = FolderKey.New();
+        var header = FolderHeader.Seal(DADriveCode.FromPassphrase(decomposed, account: null), key);
+        var bound = header.Length - 12 - FolderKey.SecretSize - 16;
+        using (var aes = new System.Security.Cryptography.AesGcm(Passphrase.Derive(decomposed, header.AsSpan(6, FolderKey.IdSize)), 16))
+        {
+            aes.Encrypt(header.AsSpan(bound, 12), key.Secret, header.AsSpan(bound + 12, FolderKey.SecretSize), header.AsSpan(header.Length - 16), header.AsSpan(0, bound));
+        }
+
+        var file = _folder.Combine("rc11-header");
+        File.WriteAllBytes(file, header);
+        var program = """
+            import importlib.util, sys
+            spec = importlib.util.spec_from_file_location("tool", sys.argv[1])
+            tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+            print(tool.open_header(sys.argv[2], open(sys.argv[3], "rb").read())[0].hex())
+            """;
+        Assert.True(Run("python3", ["-I", "-c", program, _script, decomposed, file], null, out var output, out var error) == 0, error);
+        Assert.Equal(Convert.ToHexStringLower(key.Secret), output.Trim());
+    }
+
+    [Fact]
     public async Task The_independent_reader_opens_a_version_two_header_with_Argon2id()
     {
         Assert.SkipUnless(Argon2There.Value, "Needs python3 with Argon2id (the cryptography package, or libargon2)");
@@ -74,7 +101,9 @@ public sealed class ReferenceScriptTests : IDisposable
         var zip = _folder.Combine("Private.zip");
         await tree.WriteZipAsync(zip);
         var output = _folder.Combine("opened");
-        Assert.True(Run("python3", ["-I", _script, zip, output], text.Normalize(NormalizationForm.FormD), out _, out var error) == 0, error);
+        var decomposed = text.Normalize(NormalizationForm.FormD);
+        Assert.NotEqual(text, decomposed);
+        Assert.True(Run("python3", ["-I", _script, zip, output], decomposed, out _, out var error) == 0, error);
         AssertSame(tree, output);
     }
 

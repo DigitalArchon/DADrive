@@ -398,6 +398,10 @@ public sealed partial class DADriveService
             }
 
             var code = _code ?? throw new ServiceException(CodeComesFirst);
+            if (!joining)
+            {
+                ThrowIfTooWeakForNewData(code);
+            }
 
             // Nothing from an earlier try that did not finish: a file it read would not be read again for these records.
             lock (_lock)

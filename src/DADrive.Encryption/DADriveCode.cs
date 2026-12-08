@@ -23,6 +23,9 @@ public sealed class DADriveCode
 
     private readonly Lazy<byte[]> _secret;
     private readonly string? _passphrase;
+
+    /// <summary>The passphrase exactly as typed or kept, where that is not its NFC form: rc.11 stretched it so (see <see cref="AlternativeWrappingKey"/>).</summary>
+    private readonly string? _asTyped;
     private static ReadOnlySpan<byte> VaultPrefix => "DA Drive passphrase v2:"u8;
     public bool IsPassphrase => _passphrase is not null;
 
@@ -31,9 +34,10 @@ public sealed class DADriveCode
         _secret = new Lazy<byte[]>(secret);
     }
 
-    private DADriveCode(string passphrase, string? account)
+    private DADriveCode(string passphrase, string? asTyped, string? account)
     {
         _passphrase = passphrase;
+        _asTyped = asTyped != passphrase ? asTyped : null;
 
         // Salted with the Proton account the code is used with: a server that has the records of many users has to
         // guess each one's passphrase on its own, and cannot tell who uses the same one. Worked out only when a use
@@ -78,9 +82,9 @@ public sealed class DADriveCode
     /// <summary>A chosen passphrase, for the Proton account it is used with (null where only folders are opened).</summary>
     public static DADriveCode FromPassphrase(string typed, string? account)
     {
-        var normalized = typed.Normalize();
+        var normalized = Passphrase.Normalized(typed);
         if (normalized.Length == 0) throw new ArgumentException("Enter a passphrase.", nameof(typed));
-        return new DADriveCode(normalized, account);
+        return new DADriveCode(normalized, typed, account);
     }
 
     // A folder's random ID salts its own Argon2id invocation. Each folder's result is kept while the code is in use, so
@@ -108,6 +112,14 @@ public sealed class DADriveCode
 
         return derived;
     }
+
+    /// <summary>
+    /// The folder key's key from the passphrase as typed, where that differs from its NFC form; null otherwise. DA Drive
+    /// 1.0.0-rc.11's service could not normalize (it ran without ICU) and stretched the passphrase as typed: a header it
+    /// wrote from a passphrase typed in decomposed form opens with this one. Never used to write.
+    /// </summary>
+    internal byte[]? AlternativeWrappingKey(ReadOnlySpan<byte> folderId) =>
+        _asTyped is null ? null : Passphrase.Derive(_asTyped, folderId);
 
     public byte[] ForVault() => _passphrase is null ? _secret.Value.ToArray() : [.. VaultPrefix, .. Encoding.UTF8.GetBytes(_passphrase)];
 

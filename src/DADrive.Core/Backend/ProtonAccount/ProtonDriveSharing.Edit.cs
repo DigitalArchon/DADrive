@@ -69,11 +69,12 @@ internal sealed partial class ProtonDriveSharing
             if (node is FolderNode)
             {
                 folders.Add(node.Uid);
-
-                // Every name inside an encrypted folder is encrypted: a share of a folder inside one (made outside
-                // DA Drive) shows no header, but its folders' names give it away.
-                encryptedName |= NameCipher.HasEncryptedForm(name);
             }
+
+            // Every name inside an encrypted folder is encrypted: a share of a folder or a file inside one (made outside
+            // DA Drive) shows no header, but its names give it away. A file shared on its own has no folder to look in
+            // for a header: its own name is all there is to tell by. Nor is an encrypted folder's header file written.
+            encryptedName |= NameCipher.HasEncryptedForm(name) || (node is FileNode && name == FolderHeader.FileName);
 
             if (node.DirectRole != MemberRole.Inherited)
             {
@@ -121,7 +122,8 @@ internal sealed partial class ProtonDriveSharing
                 continue;
             }
 
-            if (!api.Pins.IsMet(author) || keys.ChangedFor(author) || (await keys.OthersKeysAsync(author, ct).ConfigureAwait(false)).Count == 0)
+            // Looked up first, as for the sharer: the lookup is what notes keys that changed since the address was met.
+            if (!api.Pins.IsMet(author) || (await keys.OthersKeysAsync(author, ct).ConfigureAwait(false)).Count == 0 || keys.ChangedFor(author))
             {
                 return $"A folder on the way to this item was made by {author}, whom you have not exchanged an invitation with. DA Drive writes only into folders made by you, by {sharer}, or by people you have shared with.";
             }

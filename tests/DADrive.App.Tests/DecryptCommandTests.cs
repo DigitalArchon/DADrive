@@ -29,7 +29,11 @@ public sealed class DecryptCommandTests : IDisposable
         var reader = new StringReader("first\nsecond");
         await DecryptCommand.FirstLineAsync(reader, TestContext.Current.CancellationToken);
         Assert.Equal("second", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('x', 5000)), TestContext.Current.CancellationToken));
+        // Up to 16,384 UTF-8 bytes, as the Python tool reads: counted in bytes, not in characters.
+        Assert.Equal(16_384, (await DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_384)), TestContext.Current.CancellationToken)).Length);
+        await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('x', 16_385)), TestContext.Current.CancellationToken));
+        Assert.Equal(5_461, (await DecryptCommand.FirstLineAsync(new StringReader(new string('é', 5_461)), TestContext.Current.CancellationToken)).Length);
+        await Assert.ThrowsAsync<InvalidDataException>(() => DecryptCommand.FirstLineAsync(new StringReader(new string('é', 8_193)), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -41,7 +45,9 @@ public sealed class DecryptCommandTests : IDisposable
         var zip = Path.Combine(_folder, "Private.zip");
         await tree.WriteZipAsync(zip);
         var output = Path.Combine(_folder, "opened");
-        Assert.Equal(0, await RunAsync([zip, output], text.Normalize(System.Text.NormalizationForm.FormD)));
+        var decomposed = text.Normalize(System.Text.NormalizationForm.FormD);
+        Assert.NotEqual(text, decomposed);
+        Assert.Equal(0, await RunAsync([zip, output], decomposed));
         Assert.Equal("page", await File.ReadAllTextAsync(Path.Combine(output, "note.txt"), Ct));
     }
 

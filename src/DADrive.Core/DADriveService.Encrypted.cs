@@ -105,6 +105,7 @@ public sealed partial class DADriveService
         try
         {
             var (backend, code) = ReadyForEncryptedFolder();
+            ThrowIfTooWeakForNewData(code);
             ThrowIfBadName(name);
             var (localProblem, root) = await CheckNewFolderWithinAsync(localPath, remoteFolderId: string.Empty, cancellationToken).ConfigureAwait(false);
             if (localProblem is not null)

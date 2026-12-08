@@ -25,6 +25,14 @@ if (ProcessGuard.SetNotDumpable() != 0)
     Console.Error.WriteLine("dadrive-daemon: could not keep its memory out of crash dumps");
 }
 
+// Not the computer's language: what the service compares, sorts and writes is the same on every computer. (ICU is
+// loaded all the same, for Unicode normalization: without it, string.Normalize does nothing, and a passphrase typed in
+// decomposed form gave other keys than the recovery tools derive.)
+System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = System.Globalization.CultureInfo.InvariantCulture;
+System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.InvariantCulture;
+
 var paths = DADrivePaths.FromEnvironment();
 paths.EnsureExist();
 

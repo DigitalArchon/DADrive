@@ -9,7 +9,7 @@
     <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <!-- Avalonia formats with the user's culture; the shared props turn that off for the service code only. -->
+    <!-- Avalonia formats with the user's culture: ICU, and the user's culture (the service sets an invariant one). -->
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 

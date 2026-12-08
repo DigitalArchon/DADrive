@@ -71,8 +71,14 @@ once, and does not show which accounts use the same passphrase. The recovery too
 folders only, and do not need it.
 
 A passphrase is one line: no line breaks, tabs or other control characters, and no space at
-either end. The tools read it as typed, or as the first line of standard input without its
-line end.
+either end; one chosen is at most 1,024 bytes of UTF-8. It is taken in NFC wherever it is
+used. The tools read it as typed, or as the first line of standard input without its line
+end, up to 16,384 bytes.
+
+DA Drive 1.0.0-rc.11 ran its service without the Unicode library, where normalizing does
+nothing: a passphrase typed in decomposed form was stretched as typed. A reader that cannot
+open a version 2 header with the NFC form tries the text exactly as given, when that differs.
+Nothing is written that way.
 
 ## Names
 

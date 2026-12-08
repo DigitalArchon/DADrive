@@ -22,7 +22,10 @@ public sealed class DADriveCodeTests : IDisposable
 
     public void Dispose() => _harness.Dispose();
 
-    private const string Phrase = "correct horse battery staple ünïcödé";
+    private const string Phrase = "correct horse battery staple \u00fcn\u00efc\u00f6d\u00e9";
+
+    /// <summary>The same passphrase typed in decomposed form: written out, not made with Normalize (which does nothing without ICU).</summary>
+    private const string Decomposed = "correct horse battery staple u\u0308ni\u0308co\u0308de\u0301";
 
     [Fact]
     public void Argon2id_gives_the_RFC_9106_test_vector()
@@ -54,7 +57,9 @@ public sealed class DADriveCodeTests : IDisposable
         // Found by the review of rc.10: one salt for everyone let a server test a guess against all users at once, and
         // see who shares a passphrase, by the group each change record carries in plain.
         var one = DADriveCode.FromPassphrase(Phrase, "user-1");
-        Assert.Equal(one.RecordsGroup, DADriveCode.FromPassphrase(Phrase.Normalize(System.Text.NormalizationForm.FormD), "user-1").RecordsGroup);
+        Assert.NotEqual(Phrase, Decomposed);
+        Assert.Equal(one.RecordsGroup, DADriveCode.FromPassphrase(Decomposed, "user-1").RecordsGroup);
+        Assert.Equal(Passphrase.Estimate(Phrase), Passphrase.Estimate(Decomposed));
         Assert.NotEqual(one.RecordsGroup, DADriveCode.FromPassphrase(Phrase, "user-2").RecordsGroup);
         Assert.True(one.SameAs(DADriveCode.FromPassphrase(Phrase, "user-1")));
         Assert.False(one.SameAs(DADriveCode.FromPassphrase(Phrase + "!", "user-1")));
@@ -77,15 +82,50 @@ public sealed class DADriveCodeTests : IDisposable
         Assert.NotNull(Passphrase.Problem(System.Text.RegularExpressions.Regex.Unescape(text)));
 
     [Fact]
+    public void The_service_normalizes_what_is_typed_as_the_recovery_tools_do()
+    {
+        // Found by the review of rc.11: run without ICU, the service's Normalize did nothing, and a passphrase typed in
+        // decomposed form gave other keys than the recovery tools (which normalize) derive from it.
+        Assert.Equal("\u00e9", "e\u0301".Normalize());
+        var key = FolderKey.New();
+        var header = FolderHeader.Seal(DADriveCode.FromPassphrase(Decomposed, "user-1"), key);
+        Assert.True(FolderHeader.Open(DADriveCode.FromPassphrase(Phrase, account: null), header).Matches(key));
+    }
+
+    [Fact]
+    public void A_header_rc_11_wrote_from_a_passphrase_as_typed_still_opens()
+    {
+        // rc.11 stretched the passphrase as typed: such a header opens when it is typed the same way again.
+        var key = FolderKey.New();
+        var header = FolderHeader.Seal(DADriveCode.FromPassphrase(Phrase, account: null), key);
+        var asTyped = Passphrase.Derive(Decomposed, header.AsSpan(6, FolderKey.IdSize));
+        var rc11 = (byte[])header.Clone();
+        using (var aes = new System.Security.Cryptography.AesGcm(asTyped, 16))
+        {
+            var bound = rc11.Length - 12 - FolderKey.SecretSize - 16;
+            aes.Encrypt(rc11.AsSpan(bound, 12), key.Secret, rc11.AsSpan(bound + 12, FolderKey.SecretSize), rc11.AsSpan(rc11.Length - 16), rc11.AsSpan(0, bound));
+        }
+
+        Assert.True(FolderHeader.Open(DADriveCode.FromPassphrase(Decomposed, account: null), rc11).Matches(key));
+        Assert.Equal(FolderHeaderProblem.NotOpened, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(Phrase, account: null), rc11)).Problem);
+    }
+
+    [Fact]
     public async Task Only_a_passphrase_chosen_now_is_held_to_the_minimum()
     {
         await using var service = await _harness.StartServiceAsync();
         Assert.Contains("70 estimated bits", (await Assert.ThrowsAsync<ServiceException>(() => service.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true, choosing: true))).Message, StringComparison.Ordinal);
         Assert.Contains("one line", (await Assert.ThrowsAsync<ServiceException>(() => service.EnterCodeAsync(Phrase + "\n", Ct, passphrase: true))).Message, StringComparison.Ordinal);
 
-        // One chosen before, on another computer, is taken as it is: estimates may change between versions.
+        Assert.Contains("at most 1,024 bytes", (await Assert.ThrowsAsync<ServiceException>(() => service.EnterCodeAsync(Phrase + new string('x', 1000), Ct, passphrase: true, choosing: true))).Message, StringComparison.Ordinal);
+
+        // One chosen before, on another computer, is taken as it is: estimates may change between versions. It opens
+        // what is locked with it, and locks nothing new (found by the review of rc.11).
         await service.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true);
         Assert.NotNull(service.GetState().Code?.Check);
+        var local = Directory.CreateDirectory(_harness.Folder.Combine("New")).FullName;
+        Assert.Contains("below the minimum", (await Assert.ThrowsAsync<ServiceException>(() => service.AddNewEncryptedFolderAsync(local, "New", Ct))).Message, StringComparison.Ordinal);
+        Assert.Contains("below the minimum", (await Assert.ThrowsAsync<ServiceException>(() => service.StartRecordsAsync(Ct))).Message, StringComparison.Ordinal);
     }
 
     [Theory]

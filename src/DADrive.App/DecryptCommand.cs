@@ -80,15 +80,18 @@ internal static class DecryptCommand
     /// </summary>
     internal static async Task<string> FirstLineAsync(TextReader input, CancellationToken cancellationToken)
     {
-        const int Longest = 4096;
         var line = new StringBuilder();
+        var bytes = 0;
         var one = new char[1];
-        while (line.Length <= Longest && await input.ReadAsync(one, cancellationToken).ConfigureAwait(false) == 1 && one[0] != '\n')
+        while (bytes <= Passphrase.MostBytesRead && await input.ReadAsync(one, cancellationToken).ConfigureAwait(false) == 1 && one[0] != '\n')
         {
             line.Append(one[0]);
+
+            // UTF-8 bytes, as the Python tool counts them: a unit of a pair counts two, a pair four.
+            bytes += one[0] < 0x80 ? 1 : one[0] < 0x800 || char.IsSurrogate(one[0]) ? 2 : 3;
         }
 
-        if (line.Length > Longest) throw new InvalidDataException("The first line of standard input is longer than any code or passphrase.");
+        if (bytes > Passphrase.MostBytesRead) throw new InvalidDataException("The first line of standard input is longer than any code or passphrase.");
         return line.Length > 0 && line[^1] == '\r' ? line.ToString(0, line.Length - 1) : line.ToString();
     }
 

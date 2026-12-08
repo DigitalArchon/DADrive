@@ -80,17 +80,23 @@ public sealed partial class DADriveService
             var backend = BackendForCode();
             if (passphrase && Passphrase.Problem(typed) is { } problem)
                 throw new ServiceException(problem);
+            DADriveCode code;
             try
             {
+                if (passphrase && choosing && System.Text.Encoding.UTF8.GetByteCount(typed) > Passphrase.MostBytesChosen)
+                    throw new ServiceException($"A passphrase is at most {Passphrase.MostBytesChosen:N0} bytes long (as UTF-8: about as many letters of the Latin alphabet, a third as many in some scripts).");
                 if (passphrase && choosing && !Passphrase.Estimate(typed).Accepted)
                     throw new ServiceException("Use at least 16 characters and 70 estimated bits. Add unrelated words or randomly chosen characters.");
+                code = passphrase ? DADriveCode.FromPassphrase(typed, backend.AccountId) : DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
             }
             catch (ArgumentException)
             {
                 throw new ServiceException("Enter complete Unicode characters.");
             }
-
-            var code = passphrase ? DADriveCode.FromPassphrase(typed, backend.AccountId) : DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
+            catch (InvalidOperationException ex)
+            {
+                throw new ServiceException(ex.Message);
+            }
 
             // A passphrase is stretched for the account's own uses now, outside any lock: the state shows its check.
             _ = await Task.Run(() => code.Check, cancellationToken).ConfigureAwait(false);
@@ -208,6 +214,19 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
+    }
+
+    /// <summary>
+    /// A passphrase entered as one chosen before (not chosen here, so not held to the minimum then) opens what is locked
+    /// with it already, but locks nothing new while it is below the minimum: a new encrypted folder, or change records
+    /// started anew. One chosen here met the minimum when it was chosen; estimates can change, so it is asked again.
+    /// </summary>
+    private static void ThrowIfTooWeakForNewData(DADriveCode code)
+    {
+        if (code.IsPassphrase && !Passphrase.Estimate(code.ToString()).Accepted)
+        {
+            throw new ServiceException("This passphrase opens what is locked with it already, but is below the minimum for anything new (at least 16 characters and 70 estimated bits). To make a new encrypted folder or start change records, forget it on this computer and choose a stronger one.");
+        }
     }
 
     /// <summary>At start, with an account signed in: the code kept from before is taken up again.</summary>

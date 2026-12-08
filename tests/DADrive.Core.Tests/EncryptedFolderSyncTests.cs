@@ -480,7 +480,10 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
         Assert.Equal(FolderHeaderProblem.NewerVersion, Assert.Throws<FolderHeaderException>(() => FolderHeader.Open(DADriveCode.FromPassphrase(text, account: null), header)).Problem);
 
         await using var b = await B.StartServiceAsync();
-        await b.EnterCodeAsync(text.Normalize(NormalizationForm.FormD), Ct, passphrase: true);
+        // Typed the other way on B (Normalize works here: the service runs with ICU, and the next line says so).
+        var decomposed = text.Normalize(NormalizationForm.FormD);
+        Assert.NotEqual(text, decomposed);
+        await b.EnterCodeAsync(decomposed, Ct, passphrase: true);
         var second = Directory.CreateDirectory(B.Folder.Combine("Chosen")).FullName;
         await b.AddExistingEncryptedFolderAsync(second, folder.RemoteFolderId, "Chosen", Ct);
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(second, "letter.txt")), "decrypted the letter");

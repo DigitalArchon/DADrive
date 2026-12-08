@@ -11,7 +11,10 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Off: a passphrase is normalized to NFC (string.Normalize), which does nothing at all without ICU. The service
+         sets an invariant culture at its start instead (DADrive.Daemon's Program), so that it does not follow the
+         computer's language either. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- Linux x86-64 is the only target. Declared for every project, so that a plain build and a publish
          for linux-x64 restore the same packages and write the same lock file. -->

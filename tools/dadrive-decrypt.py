@@ -64,9 +64,10 @@ def hkdf(key, length, salt, info):
     return HKDF(hashes.SHA256(), length, salt, info).derive(key)
 
 
-def first_line(stream, longest=4096):
-    """The code from standard input: its first line without its end (\\n or \\r\\n). What follows is not read."""
-    limit = longest * 4  # UTF-8 bytes of the longest passphrase taken
+def first_line(stream, limit=16384):
+    """The code from standard input: its first line without its end (\\n or \\r\\n). What follows is not read.
+
+    At most 16,384 UTF-8 bytes, as DA Drive's own recovery command reads (Passphrase.MostBytesRead)."""
     line = stream.readline(limit + 2).removesuffix(b"\n").removesuffix(b"\r")
     if len(line) > limit:
         raise NotOpened("The first line of standard input is longer than any code or passphrase.")
@@ -94,8 +95,10 @@ def parse_code(typed):
     return bytes(out)
 
 
-def passphrase_key(typed, salt):
-    password = unicodedata.normalize("NFC", typed).encode("utf-8")
+def passphrase_key(typed, salt, as_typed=False):
+    # NFC, as DA Drive takes a passphrase. as_typed: the text as given, for a header DA Drive 1.0.0-rc.11 wrote (its
+    # service could not normalize, and stretched a passphrase typed in decomposed form as it was typed).
+    password = (typed if as_typed else unicodedata.normalize("NFC", typed)).encode("utf-8")
     try:
         from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
         return Argon2id(salt=salt, length=32, iterations=3, lanes=1, memory_cost=262144).derive(password)
@@ -134,7 +137,15 @@ def open_header(typed, header):
     try:
         folder_key = AESGCM(wrapping_key).decrypt(header[bound:bound+12], header[bound+12:], header[:bound])
     except InvalidTag:
-        raise NotOpened("The code does not open this folder: it was made with another code, or its header was changed.")
+        folder_key = None
+        if version == 2 and unicodedata.normalize("NFC", typed) != typed:
+            try:
+                folder_key = AESGCM(passphrase_key(typed, header[6:22], as_typed=True)).decrypt(
+                    header[bound:bound+12], header[bound+12:], header[:bound])
+            except InvalidTag:
+                pass
+        if folder_key is None:
+            raise NotOpened("The code does not open this folder: it was made with another code, or its header was changed.")
     return folder_key, header[6:22]
 
 
