@@ -393,13 +393,13 @@
       "dadrive.core": {
         "type": "Project",
         "dependencies": {
-          "DADrive.Encryption": "[1.0.0-rc.10, )",
-          "DADrive.Ipc": "[1.0.0-rc.10, )",
-          "DADrive.Secrets": "[1.0.0-rc.10, )",
-          "DADrive.Sync.Journal": "[1.0.0-rc.10, )",
-          "DADrive.Sync.Linux": "[1.0.0-rc.10, )",
-          "DADrive.Sync.Safety": "[1.0.0-rc.10, )",
-          "DADrive.Sync.TestDrive": "[1.0.0-rc.10, )",
+          "DADrive.Encryption": "[1.0.0-rc.11, )",
+          "DADrive.Ipc": "[1.0.0-rc.11, )",
+          "DADrive.Secrets": "[1.0.0-rc.11, )",
+          "DADrive.Sync.Journal": "[1.0.0-rc.11, )",
+          "DADrive.Sync.Linux": "[1.0.0-rc.11, )",
+          "DADrive.Sync.Safety": "[1.0.0-rc.11, )",
+          "DADrive.Sync.TestDrive": "[1.0.0-rc.11, )",
           "Microsoft.Extensions.Configuration.Json": "[10.0.14, )",
           "Proton.Drive.Sdk.Sync.Agent": "[3.1.0, )"
         }
@@ -432,7 +432,7 @@
       "dadrive.sync.linux": {
         "type": "Project",
         "dependencies": {
-          "DADrive.Sync.Safety": "[1.0.0-rc.10, )",
+          "DADrive.Sync.Safety": "[1.0.0-rc.11, )",
           "Proton.Drive.Sdk.Sync.Shared": "[3.1.0, )",
           "Proton.Drive.Shared": "[3.1.0, )"
         }

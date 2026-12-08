@@ -175,7 +175,13 @@ and signed with your own address key, as Proton's apps do; conflicts kept as for
 items; refused where your role is viewer. On the Drive page first, then (with phase 6) on
 demand. Test: on the stand-in, an editor's change reaches the owner signed by the editor, a
 viewer's is refused before anything is sent, and a key the sharer changes is held as other
-people's changed keys are. The owner confirmed that the two-way live sharing check between the two accounts was already completed.
+people's changed keys are. Built on the Drive page in rc.10 (the owner's go-ahead) and tightened
+in rc.11: writes go only through keys traced to the user, the sharer or someone the user
+exchanged an invitation with, and never into an encrypted folder. Still to try live: an edit
+made by DA Drive in a share between the test account and the owner's account, as Proton's own
+apps then show it (the two-account check of 8 December covered invitations and downloads, with
+rc.9, which could not write into a share), including a rename, which DA Drive sends as a move
+within the same folder.
 
 ## Decisions (owner, 8 December)
 
@@ -187,4 +193,6 @@ people's changed keys are. The owner confirmed that the two-way live sharing che
 3. **Thumbnails (3.4):** uploaded for plain folders, never for encrypted ones.
 4. **More file managers (3.3):** not added; Nemo, Dolphin and GNOME Files are enough.
 
-The local rc.10 work covers phases 1–4 and the Drive page in phase 7. The public repository and publication wait for the owner. Phase 6 remains deferred.
+The rc.10 work covers phases 1–4 and the Drive page in phase 7, with the owner's go-ahead; rc.11
+fixes what the review of rc.10 found in it. The public repository and publication wait for the
+owner. Phase 6 remains deferred: too large to do now.

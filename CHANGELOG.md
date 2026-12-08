@@ -8,6 +8,52 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.11] - 2026-12-08
+
+What the review of rc.10 found.
+
+### Security
+
+- Editing in a folder shared with you writes only where every key above it comes from you, the
+  person who shared it, or someone you exchanged an invitation with (none of whose keys
+  changed). A folder someone else made in the share is not written into: a server could make one
+  with keys of its own and read what went in.
+- Nothing is written into a DA Drive encrypted folder shared from Proton's other apps, found by
+  its header or by its encrypted name. rc.10 left out only the preview there, and uploaded,
+  renamed and replaced in plain.
+- "Forget it…" releases the forgotten folder and what was in it then, not what comes into it
+  later: an encrypted folder made or moved there is held again. It refuses a folder of your own
+  (one that opens with your code).
+- A passphrase's account key (change records, the check letters) is salted with your Proton
+  account, not with one text for everyone. Passphrase codes set up with rc.10 lose the change
+  records written under the old salt.
+- A thumbnail is refused once more than 1 MiB is decrypted.
+
+### Changed
+
+- Choosing a passphrase and entering one are separate. A new one is typed twice and held to the
+  minimum; one chosen before is taken as it is. A passphrase is one line, with no space at
+  either end. The recovery tools read the first line of standard input only.
+- A verified preview is kept for its revision, so scrolling does not read the file's blocks
+  again.
+- A shared folder whose sharer's keys cannot be checked opens read-only, rather than not at all.
+
+### Fixed
+
+- "Delete checksum records" asks again about damage once each folder has stopped, so damage
+  found meanwhile keeps its record.
+- After updating, a folder's card shows the last damage check of the earlier version, not "No
+  full damage check has finished yet".
+- A passphrase header with Argon2 settings this version does not know is a newer version, never
+  written over with an older copy.
+- The question "Forget that … is encrypted?" stays while its card is made anew.
+- The service runs with invariant globalization again, as before rc.10.
+
+### Known
+
+- Going back to rc.9 or earlier discards the checksum records (rc.10 changed their format).
+  They are made again as files are read.
+
 ## [1.0.0-rc.10] - 2026-12-08
 
 ### Added

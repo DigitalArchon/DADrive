@@ -1702,7 +1702,7 @@ Only the requests the work needs, to Proton, over HTTPS:
   there is one, so that its address, which carries a key, is not on a command line other
   users of the computer can read.
 - Requests carry `x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>`
-  (rc.10 sends `external-drive-dadrive@1.0.0-beta+rc.10`, and stable releases use `-stable`), as Proton asks of
+  (rc.11 sends `external-drive-dadrive@1.0.0-beta+rc.11`, and stable releases use `-stable`), as Proton asks of
   third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the one request that is always made is the Drive's change feed:

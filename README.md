@@ -17,7 +17,7 @@ with that build. In the folder containing the AppImage and its `.sha256` file, s
 Proceed only if the checksum command prints `OK`.
 
 ```sh
-image=DADrive-1.0.0-rc.10-x86_64.AppImage
+image=DADrive-1.0.0-rc.11-x86_64.AppImage
 sha256sum --check "$image.sha256" &&
     chmod +x "$image" &&
     DADRIVE_BACKEND=test "./$image"
@@ -211,8 +211,8 @@ the pins, the patches and the Rust crates' lock, which anyone can work out from 
 repository and compare.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
-`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (rc.10 sends
-`external-drive-dadrive@1.0.0-beta+rc.10`). A stable release sends `external-drive-dadrive@<release>-stable`. Besides the work itself, the only
+`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (rc.11 sends
+`external-drive-dadrive@1.0.0-beta+rc.11`). A stable release sends `external-drive-dadrive@<release>-stable`. Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.
 
