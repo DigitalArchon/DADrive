@@ -81,7 +81,23 @@ public static partial class FolderRecovery
     /// <param name="header">The folder's header from a recovery sheet, for a download that has none; null to use the download's own.</param>
     /// <exception cref="FolderRecoveryException">The download cannot be opened: no header, another code's folder, an output folder already there.</exception>
     /// <param name="limits">How much the download is let cost; the usual limits if not given.</param>
-    public static async Task<RecoveredFolder> OpenAsync(string download, string output, DADriveCode code, byte[]? header, CancellationToken cancellationToken, RecoveryLimits? limits = null)
+    public static Task<RecoveredFolder> OpenAsync(string download, string output, DADriveCode code, byte[]? header, CancellationToken cancellationToken, RecoveryLimits? limits = null) =>
+        OpenFolderAsync(download, output, bytes => FolderHeader.Open(code, bytes), header, cancellationToken, limits);
+
+    public static Task<RecoveredFolder> OpenTypedAsync(string download, string output, string typed, byte[]? header, CancellationToken cancellationToken, RecoveryLimits? limits = null)
+    {
+        DADriveCode? passphrase = null;
+        var generated = DADriveCode.Parse(typed);
+        return OpenFolderAsync(download, output, bytes =>
+        {
+            var code = FolderHeader.IsHeader(bytes) && FolderHeader.UsesPassphrase(bytes) && typed.Length != 0
+                ? passphrase ??= DADriveCode.FromPassphrase(typed) : generated;
+            if (code is null) throw new FolderHeaderException(FolderHeaderProblem.BadCode);
+            return FolderHeader.Open(code, bytes);
+        }, header, cancellationToken, limits);
+    }
+
+    private static async Task<RecoveredFolder> OpenFolderAsync(string download, string output, Func<byte[], FolderKey> open, byte[]? header, CancellationToken cancellationToken, RecoveryLimits? limits)
     {
         limits ??= new RecoveryLimits();
         if (string.IsNullOrWhiteSpace(download) || string.IsNullOrWhiteSpace(output))
@@ -112,7 +128,7 @@ public static partial class FolderRecovery
         {
             try
             {
-                opened = FolderHeader.Open(code, header);
+                opened = open(header);
             }
             catch (FolderHeaderException ex)
             {
@@ -132,7 +148,7 @@ public static partial class FolderRecovery
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    opened = FolderHeader.Open(code, await ReadHeaderAsync(source, candidate, cancellationToken).ConfigureAwait(false));
+                    opened = open(await ReadHeaderAsync(source, candidate, cancellationToken).ConfigureAwait(false));
                     headerEntry = candidate;
 
                     break;
@@ -364,7 +380,7 @@ public static partial class FolderRecovery
 
     private static async Task<byte[]> ReadHeaderAsync(Source source, Entry entry, CancellationToken cancellationToken)
     {
-        var header = new byte[FolderHeader.Size + 1];
+        var header = new byte[FolderHeader.MaxSize + 1];
         await using var stream = source.Open(entry);
         var read = await stream.ReadAtLeastAsync(header, header.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
 

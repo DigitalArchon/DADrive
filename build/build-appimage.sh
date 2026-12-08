@@ -145,6 +145,10 @@ ln -s dadrive.png "$appdir/.DirIcon"
 
 # Licences: DA Drive's own, and those of Proton's code it is built on.
 doc="$appdir/usr/share/doc/dadrive"
+for library in Konscious Zxcvbn; do
+    install -D -m 644 "$root/third-party/$library/LICENSE" "$doc/$library/LICENSE"
+done
+install -D -m 644 "$root/third-party/SOURCES.md" "$doc/passphrase-sources.md"
 install -D -m 644 "$root/LICENSE" "$doc/LICENSE"
 install -D -m 644 "$work/THIRD-PARTY-NOTICES.txt" "$doc/THIRD-PARTY-NOTICES.txt"
 install -D -m 644 "$root/upstream/windows-drive/LICENSE.md" "$doc/windows-drive/LICENSE.md"

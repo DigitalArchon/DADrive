@@ -458,6 +458,34 @@ public sealed class EncryptedFolderSetUpTests : EncryptedFolderSyncBase
     }
 
     [Fact]
+    public async Task A_chosen_passphrase_opens_a_folder_on_another_computer_in_another_normalisation()
+    {
+        const string text = "Café 月桂 48jG tP69 Vx7s 雲舟 203";
+        await using var a = await A.StartServiceAsync();
+        await Assert.ThrowsAsync<ServiceException>(() => a.EnterCodeAsync("passwordpasswordpassword", Ct, passphrase: true));
+        await a.EnterCodeAsync(text, Ct, passphrase: true);
+        var local = Directory.CreateDirectory(A.Folder.Combine("Chosen")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(local, "letter.txt"), Secret, Ct);
+        var folder = await a.AddNewEncryptedFolderAsync(local, "Chosen", Ct);
+        await A.WaitUntilAsync(() => a.GetState().Status == OverallStatus.UpToDate, "uploaded the letter");
+        var sheet = a.ShowRecoverySheet();
+        Assert.True(sheet.Passphrase);
+        var header = FolderHeader.FromText(sheet.Folders.Single().Header)!;
+        Assert.Equal(2, header[5]);
+        Assert.Equal(FolderHeader.MaxSize, header.Length);
+        header[22] ^= 1;
+        Assert.False(FolderHeader.IsHeader(header));
+
+        await using var b = await B.StartServiceAsync();
+        await b.EnterCodeAsync(text.Normalize(NormalizationForm.FormD), Ct, passphrase: true);
+        var second = Directory.CreateDirectory(B.Folder.Combine("Chosen")).FullName;
+        await b.AddExistingEncryptedFolderAsync(second, folder.RemoteFolderId, "Chosen", Ct);
+        await B.WaitUntilAsync(() => File.Exists(Path.Combine(second, "letter.txt")), "decrypted the letter");
+        Assert.Equal(Secret, await File.ReadAllTextAsync(Path.Combine(second, "letter.txt"), Ct));
+        Assert.Equal(sheet.Code, b.ShowCode());
+    }
+
+    [Fact]
     public async Task A_new_computer_can_restore_a_missing_header_from_its_sheet()
     {
         var (a, _, folder, code) = await FirstComputerAsync(("letter.txt", Secret));

@@ -815,7 +815,7 @@ public sealed record NewEncryptedFolderRequest(string LocalPath, string Name);
 /// The code, and for each encrypted folder set up on this computer its name and its header as text: what
 /// <c>dadrive decrypt</c> needs to open a download of the folder, whatever becomes of the Drive's copy of the header. Never logged.
 /// </summary>
-public sealed record RecoverySheet(string Code, IReadOnlyList<RecoverySheetFolder> Folders)
+public sealed record RecoverySheet(string Code, IReadOnlyList<RecoverySheetFolder> Folders, bool Passphrase = false)
 {
     public override string ToString() => $"{nameof(RecoverySheet)} {{ Code = (hidden), Folders = {Folders.Count} }}";
 }
@@ -832,7 +832,7 @@ public sealed record RecoverySheetFolder(string Name, string Header, string? Che
 public sealed record EncryptedFolderPreview(string? Check, string? Problem);
 
 /// <summary>The DA Drive code, as typed or pasted. Never logged.</summary>
-public sealed record CodeRequest(string Code)
+public sealed record CodeRequest(string Code, bool Passphrase = false)
 {
     public override string ToString() => $"{nameof(CodeRequest)} {{ Code = (hidden) }}";
 }

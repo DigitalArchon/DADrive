@@ -34,6 +34,20 @@ public sealed class ReferenceScriptTests : IDisposable
     public void Dispose() => _folder.Dispose();
 
     [Fact]
+    public async Task The_independent_reader_opens_a_version_two_header_with_Argon2id()
+    {
+        Assert.SkipUnless(PythonThere.Value, "Needs python3 with the cryptography package");
+        const string text = "Café 苔虹 random 2G9SpT8Q 🌿";
+        var tree = new EncryptedTree(DADriveCode.FromPassphrase(text));
+        tree.Items["letter.txt"] = "paper"u8.ToArray();
+        var zip = _folder.Combine("Private.zip");
+        await tree.WriteZipAsync(zip);
+        var output = _folder.Combine("opened");
+        Assert.True(Run("python3", ["-I", _script, zip, output], text.Normalize(NormalizationForm.FormD), out _, out var error) == 0, error);
+        AssertSame(tree, output);
+    }
+
+    [Fact]
     public async Task The_script_opens_the_zip_of_an_encrypted_folder_names_of_every_length_and_content_of_every_size()
     {
         Assert.SkipUnless(PythonThere.Value, "Needs python3 with the cryptography package");

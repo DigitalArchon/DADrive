@@ -47,6 +47,25 @@ bytes 0 to 21 as associated data.
 On a recovery sheet the header is written as unpadded base64url of those 82 bytes (110
 characters); spaces and line breaks in it are skipped.
 
+### Version 2 for a chosen passphrase
+
+Normalize the complete passphrase to Unicode NFC and encode it as UTF-8. Preserve case, spaces
+and punctuation. Derive a 32-byte wrapping key using Argon2id version 0x13 with the random
+16-byte folder ID as salt. The supported profile uses 262144 KiB of memory, three passes and
+one lane. Readers check the profile before allocating memory.
+
+The 91-byte header starts with `DADRE`, version byte 2 and the folder ID. Bytes 22–25 and
+26–29 store the memory size in KiB and pass count as little-endian uint32 values. Byte 30
+stores the lane count. Bytes 31–42 hold the random nonce, bytes 43–74 the encrypted folder
+key, and bytes 75–90 the authentication tag. AES-256-GCM authenticates bytes 0–30 as
+associated data. The recovery sheet encodes all 91 bytes as 122 unpadded base64url characters.
+The folder key gives the same name and content formats as version 1.
+
+Change records and the short code check must work between computers before either has a
+folder ID. For these uses the same Argon2id profile takes the ASCII salt
+`DA Drive passphrase records v2`. Its 32-byte result takes the place of the generated
+20-byte code in the existing domain-separated HKDF derivations.
+
 ## Names
 
 Every name inside the folder (not the folder's own, and not the header file's) is the name's

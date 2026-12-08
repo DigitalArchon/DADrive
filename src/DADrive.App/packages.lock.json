@@ -202,13 +202,19 @@
         "contentHash": "wb2kYgU7iy84nQLYZwMeJXixvK++GoIuECjU4ECaUKNuflyRlJKyiRhN1MAHswvlvzuvkrjRWlK0Za6+kYQK7w=="
       },
       "dadrive.encryption": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "PassphraseSources": "[1.0.0, )"
+        }
       },
       "dadrive.ipc": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )"
         }
+      },
+      "passphrasesources": {
+        "type": "Project"
       }
     },
     "net10.0/linux-x64": {

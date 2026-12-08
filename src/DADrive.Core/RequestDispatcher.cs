@@ -134,7 +134,8 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(new CodeAnswer(await service.CreateCodeAsync(ct)));
 
             case Methods.EnterCode:
-                await service.EnterCodeAsync(Params<CodeRequest>().Code, ct);
+                var entered = Params<CodeRequest>();
+                await service.EnterCodeAsync(entered.Code, ct, entered.Passphrase);
                 return null;
 
             case Methods.ShowCode:

@@ -68,13 +68,16 @@ public sealed partial class DADriveService
     /// Nothing on the Drive is asked whether the code is the right one: what is locked with it says so where it is
     /// used (joining change records, adding an encrypted folder), and <see cref="DADriveCode.Check"/> lets the user compare.
     /// </remarks>
-    public async Task EnterCodeAsync(string typed, CancellationToken cancellationToken)
+    public async Task EnterCodeAsync(string typed, CancellationToken cancellationToken, bool passphrase = false)
     {
-        var code = DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
+
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var backend = BackendForCode();
+            if (passphrase && !Passphrase.Estimate(typed).Accepted)
+                throw new ServiceException("Use at least 16 characters and 70 estimated bits. Add unrelated words or randomly chosen characters.");
+            var code = passphrase ? DADriveCode.FromPassphrase(typed) : DADriveCode.Parse(typed) ?? throw new ServiceException(NotACode);
             if (_code is { } held)
             {
                 if (held.Secret.SequenceEqual(code.Secret))
@@ -234,7 +237,7 @@ public sealed partial class DADriveService
                 return;
             }
 
-            var code = DADriveCode.FromSecret(secret);
+            var code = DADriveCode.FromVault(secret);
             lock (_lock)
             {
                 _code = code;
@@ -332,7 +335,7 @@ public sealed partial class DADriveService
         {
             // Whose it is first: a code is never in the vault without it, whatever stops this half-way.
             _vault!.WriteString(CodeAccountItem, backend.AccountId);
-            _vault.Write(CodeSecretItem, code.Secret);
+            _vault.Write(CodeSecretItem, code.ForVault());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

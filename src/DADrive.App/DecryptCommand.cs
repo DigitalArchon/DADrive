@@ -133,11 +133,11 @@ internal static class DecryptCommand
             }
             else
             {
-                typed = await input.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                typed = await input.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+                if (typed.EndsWith('\n')) typed = typed[..^1];
             }
 
-            var code = DADriveCode.Parse(typed) ?? throw new FolderRecoveryException("That is not a DA Drive code: it has eight groups of four letters and digits.");
-            var result = await FolderRecovery.OpenAsync(places[0], places[1], code, header, cancellationToken, limits).ConfigureAwait(false);
+            var result = await FolderRecovery.OpenTypedAsync(places[0], places[1], typed ?? string.Empty, header, cancellationToken, limits).ConfigureAwait(false);
 
             await output.WriteLineAsync($"{result.Files} file(s) written to {places[1]}.").ConfigureAwait(false);
             if (result.Files > 0)

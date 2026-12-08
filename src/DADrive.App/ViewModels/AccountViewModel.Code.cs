@@ -48,14 +48,45 @@ public sealed partial class AccountViewModel
     [NotifyPropertyChangedFor(nameof(CanSetUpCode))]
     public partial bool IsEnteringCode { get; set; }
 
-    /// <summary>
-    /// Said where a code is pasted: DA Drive takes any code of the right form, and does not ask where it came from. One
-    /// the user made up is theirs to use; it has to be as hard to guess as one DA Drive makes, since nothing slows a
-    /// guesser down (the keys come straight from the code).
-    /// </summary>
     public string OwnCodeWarning =>
-        "DA Drive takes any code of this form: 32 letters and digits. If you use one you made yourself and not one DA Drive made, it must be as hard to guess: all 32 picked at random (by a password manager, say), never a word, a date or a pattern. "
-        + "Everything in your encrypted folders is only as safe as this code, and someone who has your files from Proton can try guesses as fast as their computers allow.";
+        "A passphrase needs at least 16 characters and 70 estimated bits. Aim for 160 bits. Add unrelated words or random characters to make it stronger.";
+
+    [ObservableProperty]
+    public partial bool IsPassphrase { get; set; }
+    [ObservableProperty]
+    public partial string StrengthText { get; set; } = string.Empty;
+
+    private CancellationTokenSource? _estimating;
+    private readonly SemaphoreSlim _estimateSlot = new(1);
+
+    partial void OnTypedCodeChanged(string value) => RefreshStrength();
+    partial void OnIsPassphraseChanged(bool value) => RefreshStrength();
+
+    private async void RefreshStrength()
+    {
+        _estimating?.Cancel();
+        StrengthText = string.Empty;
+        if (!IsPassphrase || TypedCode.Length == 0) return;
+        var text = TypedCode;
+        using var request = new CancellationTokenSource();
+        _estimating = request;
+        try
+        {
+            await Task.Delay(150, request.Token);
+            await _estimateSlot.WaitAsync(request.Token);
+            try
+            {
+                var estimate = await Task.Run(() => Encryption.Passphrase.Estimate(text), request.Token);
+                if (!request.IsCancellationRequested)
+                    StrengthText = $"{estimate.Bits} estimated bits · {estimate.Characters} characters" +
+                        (estimate.Accepted ? " · Meets the minimum" : " · Add more unrelated words or random characters");
+            }
+            finally { _estimateSlot.Release(); }
+        }
+        catch (OperationCanceledException) { }
+        catch (ArgumentException) { if (!request.IsCancellationRequested) StrengthText = "Enter complete Unicode characters."; }
+        finally { if (ReferenceEquals(_estimating, request)) _estimating = null; }
+    }
 
     /// <summary>The code as the user types or pastes it.</summary>
     [ObservableProperty]
@@ -138,8 +169,16 @@ public sealed partial class AccountViewModel
     });
 
     [RelayCommand]
+    private void StartEnteringPassphrase()
+    {
+        StartEnteringCode();
+        IsPassphrase = true;
+    }
+
+    [RelayCommand]
     private void StartEnteringCode()
     {
+        IsPassphrase = false;
         TypedCode = string.Empty;
         IsEnteringCode = true;
     }
@@ -155,7 +194,7 @@ public sealed partial class AccountViewModel
     private async Task EnterCodeAsync()
     {
         var code = TypedCode;
-        if (await TryAsync(() => Service.CallAsync(Methods.EnterCode, new CodeRequest(code))))
+        if (await TryAsync(() => Service.CallAsync(Methods.EnterCode, new CodeRequest(code, IsPassphrase))))
         {
             TypedCode = string.Empty;
             IsEnteringCode = false;
@@ -266,6 +305,7 @@ public sealed partial class AccountViewModel
         var text = new System.Text.StringBuilder();
         text.AppendLine("DA Drive recovery sheet");
         text.AppendLine();
+        text.AppendLine(sheet.Passphrase ? "Code type: chosen passphrase" : "Code type: generated, eight groups of four");
         text.AppendLine("Your DA Drive code:");
         text.AppendLine(sheet.Code);
         foreach (var folder in sheet.Folders)

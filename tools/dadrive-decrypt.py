@@ -34,13 +34,14 @@ import unicodedata
 import zipfile
 import zlib
 
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, AESSIV
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 HEADER_NAME = ".dadrive-encrypted"
 HEADER_SIZE = 82
+PASSPHRASE_HEADER_SIZE = 91
 SEGMENT = 1 << 20
 TAG = 16
 FILE_HEADER = 40
@@ -83,15 +84,45 @@ def parse_code(typed):
     return bytes(out)
 
 
-def open_header(code, header):
-    """"DADRE" | version 1 | folder ID (16) | nonce (12) | AES-256-GCM(folder key) with its tag (48)."""
-    if len(header) != HEADER_SIZE or header[:5] != b"DADRE":
-        raise NotOpened("That is not the header of an encrypted folder.")
-    if header[5] != 1:
-        raise NotOpened("This encrypted folder was made by a newer version of DA Drive than this script knows.")
-    wrapping_key = hkdf(code, 32, b"DA Drive", b"folder keys v1")
+def passphrase_key(typed, salt):
+    password = unicodedata.normalize("NFC", typed).encode("utf-8")
     try:
-        folder_key = AESGCM(wrapping_key).decrypt(header[22:34], header[34:], header[:22])
+        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+        return Argon2id(salt=salt, length=32, iterations=3, lanes=1, memory_cost=262144).derive(password)
+    except (ImportError, UnsupportedAlgorithm):
+        # Older distributions provide the same algorithm through the system's libargon2.
+        import ctypes
+        import ctypes.util
+        library = ctypes.util.find_library("argon2")
+        if not library:
+            raise NotOpened("This passphrase needs Argon2id support from Python cryptography or the system libargon2.")
+        derive = ctypes.CDLL(library).argon2id_hash_raw
+        derive.argtypes = [ctypes.c_uint32] * 3 + [ctypes.c_void_p, ctypes.c_size_t] * 3
+        derive.restype = ctypes.c_int
+        result = ctypes.create_string_buffer(32)
+        if derive(3, 262144, 1, password, len(password), salt, len(salt), result, 32):
+            raise NotOpened("Argon2id could not derive the folder key.")
+        return result.raw
+
+
+def open_header(typed, header):
+    if len(header) < 6 or header[:5] != b"DADRE":
+        raise NotOpened("That is not the header of an encrypted folder.")
+    version = header[5]
+    if version == 1 and len(header) == HEADER_SIZE:
+        wrapping_key = hkdf(parse_code(typed), 32, b"DA Drive", b"folder keys v1")
+        bound = 22
+    elif version == 2 and len(header) == PASSPHRASE_HEADER_SIZE:
+        if header[22:31] != struct.pack("<IIB", 262144, 3, 1):
+            raise NotOpened("Unsupported passphrase parameters in the folder header.")
+        wrapping_key = passphrase_key(typed, header[6:22])
+        bound = 31
+    elif version not in (1, 2):
+        raise NotOpened("This encrypted folder was made by a newer version of DA Drive than this script knows.")
+    else:
+        raise NotOpened("That is not the header of an encrypted folder.")
+    try:
+        folder_key = AESGCM(wrapping_key).decrypt(header[bound:bound+12], header[bound+12:], header[:bound])
     except InvalidTag:
         raise NotOpened("The code does not open this folder: it was made with another code, or its header was changed.")
     return folder_key, header[6:22]
@@ -273,7 +304,7 @@ def printable(name):
 
 def read_header_text(text):
     compact = "".join(text.split())
-    if len(compact) != 110 or not all(c.isascii() and (c.isalnum() or c in "-_") for c in compact):
+    if len(compact) not in (110, 122) or not all(c.isascii() and (c.isalnum() or c in "-_") for c in compact):
         raise NotOpened("That is not a header from a recovery sheet.")
     return base64.urlsafe_b64decode(compact + "==")
 
@@ -306,8 +337,7 @@ def main():
                       else sum(item.size for item in listed) if os.path.isdir(arguments.download)
                       else os.path.getsize(arguments.download))
 
-        typed = getpass.getpass("Your DA Drive code: ") if sys.stdin.isatty() else sys.stdin.readline()
-        code = parse_code(typed)
+        typed = getpass.getpass("Your DA Drive code: ") if sys.stdin.isatty() else sys.stdin.buffer.read().decode("utf-8").removesuffix("\n")
 
         # The header: the one given (from the recovery sheet), or else a file of the header's name in the download
         # that this code opens. Each such file is tried, the nearest the top first: one put above the real folder,
@@ -316,15 +346,15 @@ def main():
                          key=lambda item: len(item.parts))[:HEADERS_TRIED]
         found, folder, first_problem = None, None, None
         if arguments.header:
-            folder = Folder(*open_header(code, read_header_text(arguments.header)))
+            folder = Folder(*open_header(typed, read_header_text(arguments.header)))
         elif not headers:
             raise NotOpened(f"There is no {HEADER_NAME} file in the download. Give the folder's header from your recovery sheet with --header.")
         else:
             for candidate in headers:
                 try:
                     with candidate.opener() as stream:
-                        header = stream.read(HEADER_SIZE + 1)
-                    folder, found = Folder(*open_header(code, header)), candidate
+                        header = stream.read(PASSPHRASE_HEADER_SIZE + 1)
+                    folder, found = Folder(*open_header(typed, header)), candidate
                     break
                 except NotOpened as problem:
                     first_problem = first_problem or str(problem)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Buffers.Text;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace DADrive.Encryption;
@@ -22,7 +23,15 @@ public static class FolderHeader
 
     public const int Size = MagicSize + 1 + FolderKey.IdSize + NonceSize + FolderKey.SecretSize + TagSize;
 
-    private const byte Version = 1;
+    // After the folder ID, v2 records little-endian memory in KiB, iterations and lanes.
+    private const int ProfileSize = 9;
+    public const int MaxSize = Size + ProfileSize;
+    public static bool UsesPassphrase(ReadOnlySpan<byte> header) =>
+        header.Length == MaxSize && header[..MagicSize].SequenceEqual(Magic) && header[MagicSize] == 2;
+
+    private static bool SupportedProfile(ReadOnlySpan<byte> profile) =>
+        BinaryPrimitives.ReadUInt32LittleEndian(profile) == Passphrase.MemoryKiB &&
+        BinaryPrimitives.ReadUInt32LittleEndian(profile[4..]) == Passphrase.Passes && profile[8] == Passphrase.Lanes;
     private const int MagicSize = 5;
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -33,27 +42,35 @@ public static class FolderHeader
     /// <summary>Locks a folder's key under the code. Each call gives different bytes (a new nonce) that open the same.</summary>
     public static byte[] Seal(DADriveCode code, FolderKey key)
     {
-        var header = new byte[Size];
+        var bound = BoundSize + (code.IsPassphrase ? ProfileSize : 0);
+        var header = new byte[bound + NonceSize + FolderKey.SecretSize + TagSize];
         Magic.CopyTo(header);
-        header[MagicSize] = Version;
+        header[MagicSize] = code.IsPassphrase ? (byte)2 : (byte)1;
         key.Id.CopyTo(header.AsSpan(MagicSize + 1));
-        var nonce = header.AsSpan(BoundSize, NonceSize);
+        if (code.IsPassphrase)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(BoundSize), Passphrase.MemoryKiB);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(BoundSize + 4), Passphrase.Passes);
+            header[BoundSize + 8] = Passphrase.Lanes;
+        }
+        var nonce = header.AsSpan(bound, NonceSize);
         RandomNumberGenerator.Fill(nonce);
-        using var aes = new AesGcm(code.FolderKeysKey, TagSize);
-        aes.Encrypt(nonce, key.Secret, header.AsSpan(BoundSize + NonceSize, FolderKey.SecretSize), header.AsSpan(Size - TagSize), header.AsSpan(0, BoundSize));
+        using var aes = new AesGcm(code.WrappingKey(key.Id), TagSize);
+        aes.Encrypt(nonce, key.Secret, header.AsSpan(bound + NonceSize, FolderKey.SecretSize), header.AsSpan(header.Length - TagSize), header.AsSpan(0, bound));
 
         return header;
     }
 
     /// <summary>Whether the bytes are a header at all (of a version known here), whatever code locked it.</summary>
     public static bool IsHeader(ReadOnlySpan<byte> header) =>
-        header.Length == Size && header[..MagicSize].SequenceEqual(Magic) && header[MagicSize] == Version;
+        (header.Length == Size && header[..MagicSize].SequenceEqual(Magic) && header[MagicSize] == 1) ||
+        (UsesPassphrase(header) && SupportedProfile(header[BoundSize..]));
 
     /// <summary>Unlocks a header with the code.</summary>
     /// <exception cref="FolderHeaderException">It is not a header, or this code does not open it (another code, or the header was changed).</exception>
     public static FolderKey Open(DADriveCode code, ReadOnlySpan<byte> header)
     {
-        if (header.Length >= MagicSize + 1 && header[..MagicSize].SequenceEqual(Magic) && header[MagicSize] != Version)
+        if (header.Length >= MagicSize + 1 && header[..MagicSize].SequenceEqual(Magic) && header[MagicSize] is not (1 or 2))
         {
             throw new FolderHeaderException(FolderHeaderProblem.NewerVersion);
         }
@@ -63,11 +80,13 @@ public static class FolderHeader
             throw new FolderHeaderException(FolderHeaderProblem.NotAHeader);
         }
 
+        if (UsesPassphrase(header) != code.IsPassphrase) throw new FolderHeaderException(FolderHeaderProblem.NotOpened);
+        var bound = header.Length - NonceSize - FolderKey.SecretSize - TagSize;
         var secret = new byte[FolderKey.SecretSize];
         try
         {
-            using var aes = new AesGcm(code.FolderKeysKey, TagSize);
-            aes.Decrypt(header.Slice(BoundSize, NonceSize), header.Slice(BoundSize + NonceSize, FolderKey.SecretSize), header[(Size - TagSize)..], secret, header[..BoundSize]);
+            using var aes = new AesGcm(code.WrappingKey(header.Slice(MagicSize + 1, FolderKey.IdSize)), TagSize);
+            aes.Decrypt(header.Slice(bound, NonceSize), header.Slice(bound + NonceSize, FolderKey.SecretSize), header[^TagSize..], secret, header[..bound]);
 
             return FolderKey.From(secret, header.Slice(MagicSize + 1, FolderKey.IdSize));
         }
@@ -93,7 +112,7 @@ public static class FolderHeader
         }
 
         var compact = string.Concat(text.Where(c => !char.IsWhiteSpace(c)));
-        if (compact.Length != Base64Url.GetEncodedLength(Size) || !Base64Url.IsValid(compact))
+        if ((compact.Length != Base64Url.GetEncodedLength(Size) && compact.Length != Base64Url.GetEncodedLength(MaxSize)) || !Base64Url.IsValid(compact))
         {
             return null;
         }
@@ -108,6 +127,7 @@ public enum FolderHeaderProblem
 {
     /// <summary>Not a header file of an encrypted folder.</summary>
     NotAHeader,
+    BadCode,
 
     /// <summary>A header of a format this version of DA Drive does not know.</summary>
     NewerVersion,
@@ -118,6 +138,7 @@ public enum FolderHeaderProblem
 
 public sealed class FolderHeaderException(FolderHeaderProblem problem) : Exception(problem switch
 {
+    FolderHeaderProblem.BadCode => "That is not a DA Drive code for this header.",
     FolderHeaderProblem.NotAHeader => "This is not the header of an encrypted folder.",
     FolderHeaderProblem.NewerVersion => "This encrypted folder was made by a newer version of DA Drive.",
     _ => "The code does not open this encrypted folder: it was made with another code, or its header has been changed.",

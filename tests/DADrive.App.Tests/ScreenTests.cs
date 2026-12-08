@@ -1393,7 +1393,7 @@ public sealed class ScreenTests
         account.StartEnteringCodeCommand.Execute(null);
 
         // Where a code is pasted, it is said that one the user made is taken too, and what it then has to be.
-        Assert.Contains("If you use one you made yourself and not one DA Drive made, it must be as hard to guess", account.OwnCodeWarning, StringComparison.Ordinal);
+        Assert.Contains("16 characters and 70 estimated bits", account.OwnCodeWarning, StringComparison.Ordinal);
         Headless.Settle();
         Headless.Screenshot(window, "12b-account-paste-code");
         account.TypedCode = code;

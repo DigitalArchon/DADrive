@@ -350,7 +350,7 @@ public sealed partial class DADriveService
             return new RecoverySheet(
                 code.ToString(),
                 [.. _folders.Folders.Where(f => f.Encrypted && _encrypted.ContainsKey(f.RemoteFolderId))
-                    .Select(f => new RecoverySheetFolder(f.RemoteFolderName, FolderHeader.ToText(_encrypted[f.RemoteFolderId].Header), _encrypted[f.RemoteFolderId].Folder.Key.Check))]);
+                    .Select(f => new RecoverySheetFolder(f.RemoteFolderName, FolderHeader.ToText(_encrypted[f.RemoteFolderId].Header), _encrypted[f.RemoteFolderId].Folder.Key.Check))], code.IsPassphrase);
         }
     }
 
@@ -418,10 +418,11 @@ public sealed partial class DADriveService
         {
             try
             {
-                if (_vault.Read(EncryptedItemName(folder.RemoteFolderId)) is { Length: FolderHeader.Size + FolderKey.SecretSize } kept)
+                if (_vault.Read(EncryptedItemName(folder.RemoteFolderId)) is { } kept &&
+                    (kept.Length == FolderHeader.Size + FolderKey.SecretSize || kept.Length == FolderHeader.MaxSize + FolderKey.SecretSize))
                 {
-                    var header = kept[..FolderHeader.Size];
-                    var key = FolderKey.From(kept.AsSpan(FolderHeader.Size), header.AsSpan(6, FolderKey.IdSize));
+                    var header = kept[..^FolderKey.SecretSize];
+                    var key = FolderKey.From(kept.AsSpan(header.Length), header.AsSpan(6, FolderKey.IdSize));
                     lock (_lock)
                     {
                         _encrypted[folder.RemoteFolderId] = new KeptEncryptedFolder(new EncryptedFolder(folder.RemoteFolderId, key), header);

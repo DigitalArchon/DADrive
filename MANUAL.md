@@ -1108,19 +1108,18 @@ that version, or it is refused. Proton's apps ignore the records: nothing change
 **Your DA Drive code comes first.** On the Account page, **DA Drive code**, **Create a code**
 on one computer. DA Drive makes a code of 32 letters and digits (160 random bits, so it
 cannot be guessed from anything the server holds) and shows it, with a **Copy** button. Keep it somewhere safe, such as a password manager. On each of your other
-computers, choose **Paste the code from another computer**. **Show the code** shows it again
+computers, choose **Enter a generated code**. **Show the code** shows it again
 on any computer that has it. The code is kept in the keyring-protected vault and is never
 sent anywhere.
 - The card shows a **check** of four letters and digits. It is the same on every computer
   that has the same code, and says nothing of the code itself: if two computers show
   different checks, one of them has a mistyped code.
-- **A code of your own.** Where a code is pasted, DA Drive takes any 32 letters and digits
-  and does not ask where they came from. If you would rather make the code yourself, it must
-  be as hard to guess as the one DA Drive makes: all 32 characters picked at random (by a
-  password manager, say), never a word, a date or a pattern. The keys come straight from the
-  code, with nothing to slow a guesser down, so someone who has your files from Proton can try
-  guesses as fast as their computers allow. Only letters and digits are taken (no symbols):
-  32 of them at random are already far beyond guessing.
+- **A passphrase of your own.** Choose **Choose or enter a passphrase** on each computer.
+  Use at least 16 characters, in any script. The local strength indicator estimates the
+  guessing work in bits. DA Drive requires 70 bits and recommends 160. Add unrelated words
+  or use a password manager to generate random characters. Spaces and case matter. The
+  recovery sheet records which type of code you used. Computers opening a passphrase folder
+  need DA Drive 1.0.0-rc.10 or later.
 - **Forget it on this computer** removes the code from that computer only, and is refused
   while change records are on there. Signing out forgets it too.
 - A code that was made by turning change records on, in a version of DA Drive before the

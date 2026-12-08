@@ -6,8 +6,8 @@ using System.Text;
 namespace DADrive.Encryption;
 
 /// <summary>
-/// The DA Drive code, which ties a user's computers together: 160 random bits, made by DA Drive (never chosen by the
-/// user, so it cannot be guessed from anything the server holds), shown as eight groups of four letters and digits. It
+/// The DA Drive code, which ties a user's computers together. The default has 160 random bits, shown as eight groups
+/// of four letters and digits. A chosen passphrase uses Argon2id for its account and folder keys. The code
 /// is entered once on each computer, kept in the keyring-protected vault, and never sent anywhere.
 /// </summary>
 /// <remarks>
@@ -23,9 +23,14 @@ public sealed class DADriveCode
 
     private readonly byte[] _secret;
 
-    private DADriveCode(byte[] secret)
+    private readonly string? _passphrase;
+    private static ReadOnlySpan<byte> VaultPrefix => "DA Drive passphrase v2:"u8;
+    public bool IsPassphrase => _passphrase is not null;
+
+    private DADriveCode(byte[] secret, string? passphrase = null)
     {
         _secret = secret;
+        _passphrase = passphrase;
         var derived = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 48, Encoding.ASCII.GetBytes("DA Drive change records"), Encoding.ASCII.GetBytes("v1 key and group"));
         RecordsKey = derived[..32];
         RecordsGroup = derived[32..];
@@ -54,6 +59,38 @@ public sealed class DADriveCode
 
     public static DADriveCode FromSecret(ReadOnlySpan<byte> secret) =>
         secret.Length == Bytes ? new DADriveCode(secret.ToArray()) : throw new ArgumentException("A code is 20 bytes", nameof(secret));
+
+    public static DADriveCode FromPassphrase(string typed)
+    {
+        var normalized = typed.Normalize();
+        if (normalized.Length == 0) throw new ArgumentException("Enter a passphrase.", nameof(typed));
+        return new DADriveCode(Passphrase.Derive(normalized, "DA Drive passphrase records v2"u8), normalized);
+    }
+
+    // A folder's random ID salts its own Argon2id invocation. Remember the most recent result to avoid repeating
+    // expensive work during ordinary header checks. The account-wide records key uses a separate domain.
+    private readonly object _wrapping = new();
+    private byte[]? _lastId;
+    private byte[]? _lastWrappingKey;
+
+    internal byte[] WrappingKey(ReadOnlySpan<byte> folderId)
+    {
+        if (_passphrase is null) return FolderKeysKey;
+        lock (_wrapping)
+        {
+            if (_lastWrappingKey is null || !folderId.SequenceEqual(_lastId))
+            {
+                _lastWrappingKey = Passphrase.Derive(_passphrase, folderId);
+                _lastId = folderId.ToArray();
+            }
+            return _lastWrappingKey;
+        }
+    }
+
+    public byte[] ForVault() => _passphrase is null ? _secret.ToArray() : [.. VaultPrefix, .. Encoding.UTF8.GetBytes(_passphrase)];
+
+    public static DADriveCode FromVault(ReadOnlySpan<byte> stored) =>
+        stored.StartsWith(VaultPrefix) ? FromPassphrase(new UTF8Encoding(false, true).GetString(stored[VaultPrefix.Length..])) : FromSecret(stored);
 
     /// <summary>Reads a code as typed: groups may be split by spaces or dashes, in any case, with O read as 0 and I or L as 1.</summary>
     public static DADriveCode? Parse(string? typed)
@@ -118,6 +155,7 @@ public sealed class DADriveCode
     /// <summary>As shown to the user: eight groups of four, joined by dashes.</summary>
     public override string ToString()
     {
+        if (_passphrase is not null) return _passphrase;
         var text = new StringBuilder(39);
         var bits = 0;
         var value = 0;

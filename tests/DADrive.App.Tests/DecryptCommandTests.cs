@@ -22,6 +22,19 @@ public sealed class DecryptCommandTests : IDisposable
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
     [Fact]
+    public async Task The_decrypt_command_reads_the_passphrase_kind_from_the_header()
+    {
+        const string text = "Café 苔虹 random 2G9SpT8Q 🌿";
+        var tree = new EncryptedTree(DADriveCode.FromPassphrase(text));
+        tree.Items["note.txt"] = "page"u8.ToArray();
+        var zip = Path.Combine(_folder, "Private.zip");
+        await tree.WriteZipAsync(zip);
+        var output = Path.Combine(_folder, "opened");
+        Assert.Equal(0, await RunAsync([zip, output], text.Normalize(System.Text.NormalizationForm.FormD)));
+        Assert.Equal("page", await File.ReadAllTextAsync(Path.Combine(output, "note.txt"), Ct));
+    }
+
+    [Fact]
     public async Task The_code_comes_from_the_terminal_or_standard_input_and_the_folder_is_opened()
     {
         var tree = new EncryptedTree(_code);

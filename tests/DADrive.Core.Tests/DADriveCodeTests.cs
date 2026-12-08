@@ -22,6 +22,19 @@ public sealed class DADriveCodeTests : IDisposable
 
     public void Dispose() => _harness.Dispose();
 
+    [Theory]
+    [InlineData("passwordpasswordpassword", false)]
+    [InlineData("alexanderalexander", false)]
+    [InlineData("qwertyuiopasdfghjkl", false)]
+    [InlineData("1990122519901225", false)]
+    [InlineData("日日日日日日日日日日日日日日日日日日日日", false)]
+    [InlineData("🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈🐈", false)]
+    [InlineData("9NdYpVwRkHXm", false)]
+    [InlineData("pVgXwn94Jq8ZrLaF6shECuT2W", true)]
+    [InlineData("雲旅峰冬季猫廣秋島灯森草鶴塔虹南町夜藤砂鏡月舟青", true)]
+    public void The_local_passphrase_estimate_counts_characters_and_recognizes_patterns(string text, bool accepted) =>
+        Assert.Equal(accepted, Passphrase.Estimate(text).Accepted);
+
     [Fact]
     public void The_check_shown_for_a_code_is_the_same_for_the_same_code_and_is_no_part_of_it()
     {

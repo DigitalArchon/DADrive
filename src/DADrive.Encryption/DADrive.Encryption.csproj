@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../third-party/PassphraseSources.csproj" />
     <InternalsVisibleTo Include="DADrive.Core.Tests" />
   </ItemGroup>
 
