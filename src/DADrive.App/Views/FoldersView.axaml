@@ -166,6 +166,11 @@
                     <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
+                    <Button Content="Forget it…" Command="{Binding AskForgetFoundCommand}" IsVisible="{Binding CanForgetFound}" />
+                    <StackPanel Spacing="6" IsVisible="{Binding ForgetQuestion, Converter={x:Static ObjectConverters.IsNotNull}}">
+                      <TextBlock Classes="wrap" Text="{Binding ForgetQuestion}" />
+                      <WrapPanel><Button Content="Cancel" Command="{Binding CancelForgetFoundCommand}" /><Button Content="Forget it" Command="{Binding ForgetFoundCommand}" /></WrapPanel>
+                    </StackPanel>
                     <Button Content="{Binding ShowNotEncryptedLabel}" Command="{Binding ShowNotEncryptedCommand}" IsVisible="{Binding HasNotEncrypted}" HorizontalAlignment="Left" />
                     <!-- An earlier copy of the folder at its path (a snapshot brought back): the user chooses what is done with it. -->
                     <WrapPanel Orientation="Horizontal" IsVisible="{Binding OffersEarlierCopyChoice}">

@@ -304,6 +304,11 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 await service.UpdateSettingsAsync(Params<SettingsInfo>(), ct);
                 return null;
 
+            case Methods.ForgetEncryptedInside:
+                var found = Params<FoundEncryptedRequest>();
+                await service.ForgetEncryptedInsideAsync(found.FolderId, found.RemoteId, ct);
+                return null;
+
             case Methods.WipeDamageRecords:
                 await service.WipeDamageRecordsAsync(ct);
                 return null;

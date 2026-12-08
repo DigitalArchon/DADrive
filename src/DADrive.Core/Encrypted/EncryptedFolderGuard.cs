@@ -2,6 +2,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using DADrive.Ipc;
 using DADrive.Core.Configuration;
 using DADrive.Encryption;
 using Microsoft.Extensions.Logging;
@@ -88,6 +89,90 @@ internal sealed class EncryptedFolderGuard : IDisposable
     /// <summary>Folders the feed said hold a header and that turned out not to be in this sync folder: not asked about again.</summary>
     private readonly HashSet<string> _elsewhere = new(StringComparer.Ordinal);
 
+    private readonly HashSet<string> _forgotten = new(StringComparer.Ordinal);
+    // Only directories below an explicit exception need a parent link. Moving a branch
+    // out of that folder ends the exception for its whole subtree.
+    private readonly Dictionary<string, string> _plainParents = new(StringComparer.Ordinal);
+    private event Action? Relist;
+
+    private bool IsPlain(string? id)
+    {
+        lock (_lock)
+        {
+            for (var depth = 0; id is not null && depth < 1024; depth++)
+            {
+                if (_encrypted.Contains(id) || _inside.Contains(id)) return false;
+                if (_forgotten.Contains(id)) return true;
+                id = _plainParents.GetValueOrDefault(id);
+            }
+            return false;
+        }
+    }
+
+    private void ObserveParent(string? id, string? parent)
+    {
+        if (id is null || parent is null) return;
+        bool changed;
+        lock (_lock)
+        {
+            if (IsPlain(parent))
+            {
+                changed = _plainParents.GetValueOrDefault(id) != parent;
+                _plainParents[id] = parent;
+            }
+            else
+            {
+                changed = _plainParents.Remove(id);
+            }
+        }
+        if (changed) Save();
+    }
+
+    public async Task ForgetAsync(string id, CancellationToken cancellationToken)
+    {
+        await ReadyAsync(cancellationToken).ConfigureAwait(false);
+        IFileSystemClient<string> drive;
+        lock (_lock)
+        {
+            if (!_encrypted.Contains(id) || _drive is null) throw new ServiceException("That folder is no longer listed as encrypted here.");
+            drive = _drive;
+        }
+
+        // Old guard files kept the descendants of all protected folders in a single set.
+        // Confirm which ones belong to this particular folder before releasing any of them.
+        var parents = new Dictionary<string, string>();
+        var pending = new Queue<string>([id]);
+        while (pending.TryDequeue(out var parent))
+        {
+            await foreach (var child in drive.EnumerateAsync(NodeInfo<string>.Directory().WithId(parent), cancellationToken).ConfigureAwait(false))
+            {
+                if (!child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory) && child.Id is { } folder && child.ParentId == parent && folder != id && parents.TryAdd(folder, parent))
+                {
+                    if (parents.Count > 100_000) throw new ServiceException("Too many folders to check in one operation.");
+                    pending.Enqueue(folder);
+                }
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_saving)
+        {
+            lock (_lock)
+            {
+                if (!_encrypted.Contains(id)) throw new ServiceException("This folder is no longer held.");
+                var next = new Kept([.. _encrypted.Where(root => root != id)], [.. _inside.Where(child => !parents.ContainsKey(child))],
+                    [.. _forgotten, id], new Dictionary<string, string>(_plainParents));
+                foreach (var pair in parents) next.PlainParents![pair.Key] = pair.Value;
+                if (_stateFile is not null) JsonFile.Write(_stateFile, next);
+                _encrypted.Remove(id);
+                _inside.ExceptWith(parents.Keys);
+                _forgotten.Add(id);
+                foreach (var pair in parents) _plainParents[pair.Key] = pair.Value;
+            }
+        }
+        Relist?.Invoke();
+        Raise();
+    }
+
     private IFileSystemClient<string>? _drive;
     private TaskCompletionSource? _reading;
 
@@ -126,6 +211,9 @@ internal sealed class EncryptedFolderGuard : IDisposable
             {
                 _encrypted.UnionWith(kept.Encrypted ?? []);
                 _inside.UnionWith(kept.Inside ?? []);
+                _forgotten.UnionWith(kept.Forgotten ?? []);
+                if (kept.PlainParents is { } parents)
+                    foreach (var pair in parents) _plainParents[pair.Key] = pair.Value;
             }
             else
             {
@@ -249,7 +337,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
         bool changed;
         lock (_lock)
         {
-            var added = !(fromFeed && _elsewhere.Contains(folderId))
+            var added = !(header && IsPlain(folderId)) && !(fromFeed && _elsewhere.Contains(folderId))
                 && (header ? !_inside.Contains(folderId) && _encrypted.Add(folderId) : !_encrypted.Contains(folderId) && _inside.Add(folderId));
             if (!added)
             {
@@ -354,7 +442,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
                     {
                         folders.Add(id);
                     }
-                    else if (!inside && child.Name == FolderHeader.FileName)
+                    else if (!inside && !IsPlain(next.Id) && child.Name == FolderHeader.FileName)
                     {
                         inside = true;
                     }
@@ -539,7 +627,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
             Kept kept;
             lock (_lock)
             {
-                kept = new Kept([.. _encrypted.Order(StringComparer.Ordinal)], [.. _inside.Order(StringComparer.Ordinal)]);
+                kept = new Kept([.. _encrypted.Order(StringComparer.Ordinal)], [.. _inside.Order(StringComparer.Ordinal)], [.. _forgotten.Order(StringComparer.Ordinal)], new(_plainParents));
             }
 
             try
@@ -590,7 +678,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
 
     /// <param name="Encrypted">The folders holding a header.</param>
     /// <param name="Inside">The folders below them.</param>
-    private sealed record Kept(string[]? Encrypted, string[]? Inside);
+    private sealed record Kept(string[]? Encrypted, string[]? Inside, string[]? Forgotten = null, Dictionary<string, string>? PlainParents = null);
 
     private sealed class Files(IRemoteFileSystemClientFactory inner, EncryptedFolderGuard guard) : IRemoteFileSystemClientFactory
     {
@@ -624,7 +712,8 @@ internal sealed class EncryptedFolderGuard : IDisposable
                 // A folder whose own name is an encrypted folder's is one of its folders, header or none.
                 foreach (var child in children)
                 {
-                    if (!child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory) && child.Id is { Length: > 0 } folder && !guard.IsGuarded(folder) && guard.HasOwnName(child.Name))
+                    if (!child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory)) guard.ObserveParent(child.Id, id);
+                    if (!guard.IsPlain(id) && !child.IsHeld && child.Attributes.HasFlag(FileAttributes.Directory) && child.Id is { Length: > 0 } folder && !guard.IsGuarded(folder) && guard.HasOwnName(child.Name))
                     {
                         guard.Add(folder, header: true);
                     }
@@ -650,7 +739,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
             foreach (var child in children)
             {
                 // In an encrypted folder, an encrypted folder itself, or a file under an encrypted folder's name: held.
-                yield return child.IsHeld || !(all || guard.IsGuarded(child.Id) || guard.HasOwnName(child.Name))
+                yield return child.IsHeld || !(all || guard.IsGuarded(child.Id) || (!guard.IsPlain(info.Id) && !guard.IsPlain(child.Id) && guard.HasOwnName(child.Name)))
                     ? child
                     : EncryptedFileSystemClient.Held(child.Id, info.Id, child.Attributes.HasFlag(FileAttributes.Directory));
             }
@@ -686,7 +775,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
         {
             await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfInto(info);
-            if (IsHeader(info.Name, info.Attributes))
+            if (!guard.IsPlain(info.ParentId) && IsHeader(info.Name, info.Attributes))
             {
                 throw NotAHeaderFromHere(info.Id);
             }
@@ -723,7 +812,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
             await guard.ReadyAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfTouched(info);
             ThrowIfInto(destinationInfo);
-            if (IsHeader(destinationInfo.Name, info.Attributes))
+            if (!guard.IsPlain(destinationInfo.ParentId) && IsHeader(destinationInfo.Name, info.Attributes))
             {
                 throw NotAHeaderFromHere(info.Id);
             }
@@ -820,6 +909,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
             _guard = guard;
             _inner.LogEntriesReceived += OnEntries;
             _guard.ReadingDone += Deliver;
+            _guard.Relist += OnRelist;
         }
 
         public event EventHandler<EventLogEntriesReceivedEventArgs<string>>? LogEntriesReceived;
@@ -834,8 +924,11 @@ internal sealed class EncryptedFolderGuard : IDisposable
         {
             _inner.LogEntriesReceived -= OnEntries;
             _guard.ReadingDone -= Deliver;
+            _guard.Relist -= OnRelist;
             (_inner as IDisposable)?.Dispose();
         }
+
+        private void OnRelist() => OnEntries(this, new EventLogEntriesReceivedEventArgs<string>([new(EventLogChangeType.Skipped)]));
 
         private void OnEntries(object? sender, EventLogEntriesReceivedEventArgs<string> args)
         {
@@ -883,6 +976,8 @@ internal sealed class EncryptedFolderGuard : IDisposable
                             continue;
                         }
 
+                        if (entry.Attributes.HasFlag(FileAttributes.Directory)) _guard.ObserveParent(entry.Id, parent);
+                        if (_guard.IsPlain(parent)) continue;
                         if (IsHeader(entry.Name, entry.Attributes))
                         {
                             reading |= _guard.Add(parent, header: true, fromFeed: true);
@@ -913,7 +1008,7 @@ internal sealed class EncryptedFolderGuard : IDisposable
                     _keptBack.Dequeue();
                     _askedForHead.Clear();
                     kept = [.. args.Entries.Where(entry => !_guard.IsGuarded(entry.Id) && !_guard.IsGuarded(entry.ParentId)
-                        && !(entry.ChangeType is not (EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom) && _guard.HasOwnName(entry.Name)))];
+                        && !(entry.ChangeType is not (EventLogChangeType.Deleted or EventLogChangeType.DeletedOrMovedFrom) && !_guard.IsPlain(entry.ParentId) && !_guard.IsPlain(entry.Id) && _guard.HasOwnName(entry.Name)))];
                 }
 
                 LogEntriesReceived?.Invoke(this, kept.Count == args.Entries.Count

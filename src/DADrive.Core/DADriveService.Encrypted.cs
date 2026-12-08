@@ -579,6 +579,24 @@ public sealed partial class DADriveService
         }
     }
 
+    public async Task ForgetEncryptedInsideAsync(int folderId, string remoteId, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(EncryptedSetUpLimit);
+        await _changes.WaitAsync(limit.Token).ConfigureAwait(false);
+        try
+        {
+            Sync.FolderSync engine;
+            lock (_lock)
+            {
+                engine = _engines.GetValueOrDefault(folderId) ?? throw new ServiceException("Resume the sync folder first.");
+            }
+            await engine.ForgetEncryptedInsideAsync(remoteId, limit.Token).ConfigureAwait(false);
+            engine.SyncNow();
+        }
+        finally { _changes.Release(); }
+    }
+
     private static byte[] ChooseHeader(byte[]? onDrive, string? recoveryText)
     {
         if (string.IsNullOrWhiteSpace(recoveryText))

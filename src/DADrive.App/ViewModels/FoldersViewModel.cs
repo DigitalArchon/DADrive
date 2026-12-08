@@ -43,6 +43,25 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     /// <summary>What there is to say of the folder's encryption (items DA Drive did not make, a header put back, an encrypted folder inside a plain one); null if nothing.</summary>
     public string? EncryptionNote => Info.EncryptionNote;
 
+    public bool CanForgetFound => Info.FoundEncryptedId is not null;
+    [ObservableProperty]
+    public partial string? ForgetQuestion { get; set; }
+    [RelayCommand]
+    private async Task AskForgetFoundAsync()
+    {
+        if (Info.FoundEncryptedId is { } id && await owner.FoundPathAsync(id) is { } path)
+            ForgetQuestion = $"Forget that {path} is encrypted? This computer will sync its contents as ordinary files. Files you add there will go to Proton without DA Drive’s extra encryption.";
+    }
+    [RelayCommand]
+    private void CancelForgetFound() => ForgetQuestion = null;
+    [RelayCommand]
+    private async Task ForgetFoundAsync()
+    {
+        if (ForgetQuestion is not null && Info.FoundEncryptedId is { } id)
+            await owner.ForgetFoundAsync(Info.Id, id);
+        ForgetQuestion = null;
+    }
+
     public bool HasEncryptionNote => Info.EncryptionNote is not null;
 
     /// <summary>What is said beside the Drive folder's name: that it is encrypted.</summary>
@@ -481,6 +500,15 @@ public sealed partial class FoldersViewModel : PageViewModel
 
         HasFolders = Folders.Count > 0;
     }
+
+    internal async Task<string?> FoundPathAsync(string id)
+    {
+        DrivePathInfo? path = null;
+        await TryAsync(async () => path = await Service.CallAsync<DrivePathInfo>(Methods.DrivePath, new RemoteIdRequest(id)));
+        return path?.Folders.LastOrDefault()?.Id == id ? string.Join("/", path.Folders.Select(f => DisplayText.Name(f.Name))) : null;
+    }
+
+    internal Task ForgetFoundAsync(int folder, string id) => TryAsync(() => Service.CallAsync(Methods.ForgetEncryptedInside, new FoundEncryptedRequest(folder, id), TimeSpan.FromMinutes(2)));
 
     internal Task CheckForDamageNowAsync(int id) => TryAsync(() => Service.CallAsync(Methods.CheckForDamageNow, new FolderIdRequest(id)));
 

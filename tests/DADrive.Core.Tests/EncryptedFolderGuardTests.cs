@@ -26,6 +26,27 @@ public sealed class EncryptedFolderGuardTests : IDisposable
     public void Dispose() => _folder.Dispose();
 
     [Fact]
+    public async Task Forgetting_one_folder_syncs_its_items_as_plain_and_survives_restart()
+    {
+        var state = _folder.Combine("found.json");
+        using var guard = new EncryptedFolderGuard(state, NullLogger.Instance);
+        var client = guard.Wrap(new Factory(_drive)).CreateClient(default);
+        _drive.Children["private"] = [File("header", "private", FolderHeader.FileName), Folder("sub", "private", "sub")];
+        _drive.Children["sub"] = [File("note", "sub", "note.txt")];
+        _drive.Children["other"] = [File("header2", "other", FolderHeader.FileName)];
+        Assert.All(await ListAsync(client, "private"), file => Assert.True(file.IsHeld));
+        Assert.All(await ListAsync(client, "other"), file => Assert.True(file.IsHeld));
+        await guard.ForgetAsync("private", Ct);
+        using var restarted = new EncryptedFolderGuard(state, NullLogger.Instance);
+        client = restarted.Wrap(new Factory(_drive)).CreateClient(default);
+        Assert.Equal(["other"], restarted.Found);
+        Assert.All(await ListAsync(client, "private"), file => Assert.False(file.IsHeld));
+        Assert.False(Assert.Single(await ListAsync(client, "sub")).IsHeld);
+        await client.CreateDirectoryAsync(Folder(null, "sub", "ordinary"), Ct);
+        Assert.True(Assert.Single(await ListAsync(client, "other")).IsHeld);
+    }
+
+    [Fact]
     [Trait("Attack", "Encrypted")]
     public async Task A_folder_holding_a_header_is_shown_held_with_all_in_it_and_nothing_goes_in_or_out_or_away()
     {

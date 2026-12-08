@@ -126,7 +126,8 @@ public sealed record FolderInfo(
     DateTime? DamageCheckedUtc = null,
     bool CheckingForDamage = false,
     int DamageCheckRead = 0,
-    int DamageCheckTotal = 0)
+    int DamageCheckTotal = 0,
+    string? FoundEncryptedId = null)
 {
     /// <summary>The most items counted as left: a folder with more says this number, which then means "more than".</summary>
     public const int MostItemsCounted = 20_000;
@@ -691,6 +692,7 @@ public static class Methods
     /// <summary>Leaves an item another shares with the user (<see cref="RemoteIdRequest"/>).</summary>
     public const string LeaveShared = "leaveShared";
     public const string UpdateSettings = "updateSettings";
+    public const string ForgetEncryptedInside = "forgetEncryptedInside";
     public const string WipeDamageRecords = "wipeDamageRecords";
     public const string WipeJournal = "wipeJournal";
     public const string ListDrive = "listDrive";
@@ -842,6 +844,8 @@ public sealed record CodeAnswer(string Code)
 }
 
 /// <summary>A damaged file, as listed in <see cref="ServiceState.DamagedFiles"/>.</summary>
+public sealed record FoundEncryptedRequest(int FolderId, string RemoteId);
+
 public sealed record DamagedFileRequest(int FolderId, string Path);
 
 public sealed record FolderPausedRequest(int FolderId, bool Paused);

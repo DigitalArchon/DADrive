@@ -837,7 +837,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     DamageCheckedUtc: _content.GetValueOrDefault(f.Id)?.LastWhole.FinishedUtc,
                     CheckingForDamage: _checks.GetValueOrDefault(f.Id)?.Checking == true,
                     DamageCheckRead: _checks.GetValueOrDefault(f.Id) is { Checking: true } check ? check.ReadThisPass : _content.GetValueOrDefault(f.Id)?.LastWhole.Files ?? 0,
-                    DamageCheckTotal: _content.GetValueOrDefault(f.Id)?.Count ?? 0))
+                    DamageCheckTotal: _content.GetValueOrDefault(f.Id)?.Count ?? 0,
+                    FoundEncryptedId: _engines.GetValueOrDefault(f.Id)?.EncryptedInside.Min(StringComparer.Ordinal)))
                 .ToList();
 
             // "Syncing" with nothing found to sync and nothing on its way is the engine looking for changes: said so,

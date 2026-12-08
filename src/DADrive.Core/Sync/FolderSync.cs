@@ -255,6 +255,9 @@ public sealed class FolderSync : IAsyncDisposable
     internal IEncryptionWitness? EncryptionWitness { get; init; }
 
     /// <summary>The Drive IDs of the encrypted folders found inside this plain sync folder, which are not synced through it.</summary>
+    public Task ForgetEncryptedInsideAsync(string id, CancellationToken ct) =>
+        _encryptedInside?.ForgetAsync(id, ct) ?? throw new InvalidOperationException("The folder is not running");
+
     public IReadOnlyCollection<string> EncryptedInside => _encryptedInside?.Found ?? [];
 
     /// <summary>What the folder's listings leave out that the user would expect synced, in words; null if nothing.</summary>
