@@ -1152,6 +1152,42 @@ public sealed class ScreenTests
         Assert.Equal(saved.DetailedLogPath, model.Settings.DetailedLogPath);
     });
 
+    /// <summary>
+    /// Found by the review of rc.12: a passphrase was shown whole while it was typed, twice when chosen. It shows as dots
+    /// unless the user asks to see it, and neither box keeps it once the page is put away.
+    /// </summary>
+    [Fact]
+    public Task A_passphrase_is_masked_while_it_is_typed_and_gone_when_the_page_is_put_away() => Headless.RunAsync(() =>
+    {
+        var service = new FakeService { State = FakeService.Busy() with { Code = new CodeInfo(Available: true, Held: false, Check: null, Problem: null) } };
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Account;
+        model.Account.StartChoosingPassphraseCommand.Execute(null);
+        model.Account.TypedCode = "correct horse battery staple";
+        model.Account.TypedAgain = "correct horse battery staple";
+        Headless.Settle();
+
+        var boxes = window.GetVisualDescendants().OfType<TextBox>().Where(box => box.IsEffectivelyVisible && (box.Text?.StartsWith("correct horse", StringComparison.Ordinal) ?? false)).ToList();
+        Assert.Equal(2, boxes.Count);
+        Assert.All(boxes, box => Assert.Equal('\u2022', box.PasswordChar));
+
+        model.Account.ShowTyped = true;
+        Headless.Settle();
+        Assert.All(boxes, box => Assert.Equal('\0', box.PasswordChar));
+
+        // A generated code is not a secret anyone types in public: it shows as typed.
+        model.Account.StartEnteringCodeCommand.Execute(null);
+        Assert.Equal('\0', model.Account.MaskChar);
+        model.Account.StartChoosingPassphraseCommand.Execute(null);
+        Assert.Equal('\u2022', model.Account.MaskChar);
+
+        model.Account.TypedCode = "typed";
+        model.Account.TypedAgain = "typed";
+        model.Account.PutCodeAway();
+        Assert.Equal((string.Empty, string.Empty), (model.Account.TypedCode, model.Account.TypedAgain));
+        return Task.CompletedTask;
+    });
+
     [Fact]
     public Task The_account_and_about_pages() => Headless.RunAsync(async () =>
     {

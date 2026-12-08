@@ -61,9 +61,10 @@
             <TextBlock Classes="wrap" IsVisible="{Binding IsPassphrase}"
                        Text="Type the passphrase exactly as you chose it, on one line." />
             <TextBlock Classes="wrap" Text="{Binding StrengthText}" IsVisible="{Binding IsChoosingPassphrase}" />
-            <TextBox Text="{Binding TypedCode}" AcceptsReturn="False" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" />
+            <TextBox Text="{Binding TypedCode}" PasswordChar="{Binding MaskChar}" AcceptsReturn="False" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" />
             <TextBlock Classes="wrap small" Text="Type it again:" IsVisible="{Binding IsChoosingPassphrase}" />
-            <TextBox Text="{Binding TypedAgain}" AcceptsReturn="False" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" IsVisible="{Binding IsChoosingPassphrase}" />
+            <TextBox Text="{Binding TypedAgain}" PasswordChar="{Binding MaskChar}" AcceptsReturn="False" TextWrapping="Wrap" FontFamily="monospace" IsUndoEnabled="False" IsVisible="{Binding IsChoosingPassphrase}" />
+            <CheckBox Content="Show what I type" IsChecked="{Binding ShowTyped}" IsVisible="{Binding IsPassphrase}" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
               <Button Content="Cancel" Command="{Binding CancelEnteringCodeCommand}" />
               <Button Classes="accent" Content="Use this code" Command="{Binding EnterCodeCommand}" />

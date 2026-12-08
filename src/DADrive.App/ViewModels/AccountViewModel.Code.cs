@@ -61,6 +61,19 @@ public sealed partial class AccountViewModel
     /// <summary>The chosen passphrase typed a second time.</summary>
     [ObservableProperty]
     public partial string TypedAgain { get; set; } = string.Empty;
+
+    /// <summary>
+    /// A passphrase is shown as dots while it is typed, unless the user asks to see it (review of rc.12: it was shown
+    /// whole, twice when chosen, to anyone looking at the screen or at a screen share).
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MaskChar))]
+    public partial bool ShowTyped { get; set; }
+
+    /// <summary>What a passphrase's characters are shown as: a dot, or themselves when asked for. A generated code shows.</summary>
+    public char MaskChar => IsPassphrase && !ShowTyped ? '\u2022' : '\0';
+
+    partial void OnIsPassphraseChanged(bool value) => OnPropertyChanged(nameof(MaskChar));
     [ObservableProperty]
     public partial string StrengthText { get; set; } = string.Empty;
 
@@ -197,6 +210,7 @@ public sealed partial class AccountViewModel
     {
         IsPassphrase = false;
         IsChoosingPassphrase = false;
+        ShowTyped = false;
         TypedCode = string.Empty;
         TypedAgain = string.Empty;
         IsEnteringCode = true;
@@ -282,6 +296,8 @@ public sealed partial class AccountViewModel
         HideSheet();
         HideCode();
         TypedCode = string.Empty;
+        TypedAgain = string.Empty;
+        ShowTyped = false;
         IsEnteringCode = false;
     }
 
