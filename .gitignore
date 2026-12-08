@@ -22,8 +22,16 @@ target/
 /dist/
 *.AppImage
 
-# Personal Claude Code settings (permission rules for this machine)
-.claude/settings.local.json
+# Coding assistants' own folders, and anything dropped in for them to read
+.claude/
+.codex/
+.agents/
+.aws/
+/incoming/
+
+# Downloads and logs lying about: never part of the source
+*.zip
+*.log
 
 # Editors
 .idea/

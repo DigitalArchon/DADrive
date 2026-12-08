@@ -20,7 +20,7 @@
          for linux-x64 restore the same packages and write the same lock file. -->
     <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
     <Product>DA Drive</Product>
-    <Copyright>GPL-3.0-or-later</Copyright>
+    <Copyright>Copyright (C) 2026 Digital Archon. GPL-3.0-or-later.</Copyright>
   </PropertyGroup>
   <ItemGroup>
     <!-- This code is for Linux only; saying so lets the compiler check platform-specific calls against that. -->

@@ -2,7 +2,7 @@
 # Format: <name> <git url> <commit> <what it is>
 # Fetched into ./upstream/<name> by build/fetch-upstream.sh, which refuses any other commit.
 #
-# windows-drive  Proton Drive for Windows 3.1.0: the sync engine and app logic (GPL-3.0).
+# windows-drive  Proton Drive for Windows 3.1.0: the sync engine and app logic (GPL-3.0-or-later; some parts MIT).
 # sdk            Proton Drive SDK, tag cs/v0.32.1: the version windows-drive 3.1.0 references (MIT).
 # dotnet-crypto  Proton.Cryptography: Rust FFI library plus .NET wrapper (MIT). Upstream has no
 #                tags; pinned to its native memory accounting update of 2026-12-04. The SDK asks for package

@@ -26,7 +26,7 @@
     <!-- Sentry (referenced by Proton's sync agent) would write every build property, the project folder among them,
          into the sync service as strings. DA Drive sends no crash reports. -->
     <SentryDisableSourceGenerator>true</SentryDisableSourceGenerator>
-    <Copyright>GPL-3.0-or-later</Copyright>
+    <Copyright>Copyright (C) 2026 Digital Archon. GPL-3.0-or-later.</Copyright>
   </PropertyGroup>
   <ItemGroup>
     <!-- This code is for Linux only; saying so lets the compiler check platform-specific calls against that. -->

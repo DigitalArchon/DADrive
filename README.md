@@ -6,14 +6,16 @@
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
 
-> **Status: public beta (1.0.0-beta.1).** It runs, and has synced real Proton accounts on
-> six Linux machines, but it has no track record yet. Use it with files you also keep
-> elsewhere, and not yet with an account that holds data you cannot afford to lose.
+> **Status: public beta (1.0.0-beta.1).** It runs, its tests pass on six Linux machines, and
+> it has synced two real Proton accounts on three of them, but it has no track record yet.
+> Use it with files you also keep elsewhere, and not yet with an account that holds data you
+> cannot afford to lose.
 
 ## Try the beta
 
-DA Drive comes as one x86-64 AppImage, with a `.sha256` file beside it. In the folder holding
-both, run the following in a terminal. Proceed only if the checksum command prints `OK`.
+DA Drive comes as one x86-64 AppImage, with a `.sha256` file beside it. Download both from
+this repository's **Releases** page. In the folder holding both, run the following in a
+terminal. Proceed only if the checksum command prints `OK`.
 
 ```sh
 image=DADrive-1.0.0-beta.1-x86_64.AppImage
@@ -24,9 +26,10 @@ sha256sum --check "$image.sha256" &&
 
 Sign in on the welcome screen to try the sample Test Drive on this computer. When you
 are ready, quit DA Drive and run `"./$image"` to sign in to Proton with a spare account.
-Use files you also keep elsewhere. For a bug report, start with **About → Copy details
-for a report**. Review any detailed logs before sharing them because they can contain
-file names and addresses. [How it was tested](docs/beta-testing.md) says what this beta
+Use files you also keep elsewhere. Report a bug as an issue in this repository, starting
+from **About → Copy details for a report**. Review any detailed logs before sharing them
+because they can contain file names and addresses. A vulnerability is reported privately
+instead: see [SECURITY.md](SECURITY.md). [How it was tested](docs/beta-testing.md) says what this beta
 was checked against, and what was not tried.
 
 ## Two goals
@@ -165,8 +168,9 @@ two-way sync, the Drive browser, held removals, conflicts, sign-in and sign-out,
 corruption check with Restore and Keep, the protections listed above except where the manual
 says otherwise.
 
-Not there yet: the rest of the hostile-server work (the
-[manual](MANUAL.md#what-is-not-done-yet) lists it), files on demand and long runs on real accounts.
+Not there yet: files on demand, and long runs on real accounts. The
+[manual](MANUAL.md#what-is-not-done-yet) says what is planned and what is not, and
+[docs/roadmap.md](docs/roadmap.md) how it is to be built.
 
 To try the app on the stand-in Drive (nothing leaves the computer; it keeps its settings and
 records in folders of its own, `dadrive-test`, apart from a real setup's):
@@ -220,9 +224,17 @@ seconds or so, one request for all the sync folders on the Drive.
 
 ## Building and testing
 
-Needs git, bash, cargo and the .NET SDK version named in `global.json`, unpacked into
-`./.dotnet`. The build sends nothing anywhere: set `DOTNET_CLI_TELEMETRY_OPTOUT=1` for the
-.NET tools (the scripts do); Avalonia's build telemetry is kept out of the build itself.
+Needs git, bash, and two toolchains at the versions the build pins and checks:
+
+- the .NET SDK named in `global.json`, unpacked into `./.dotnet` (Microsoft's
+  `dotnet-install.sh --version <that version> --install-dir .dotnet` does it, or its `tar.gz`
+  unpacked there);
+- Rust through rustup, with the toolchain `build/build-upstream.sh` names
+  (`rustup toolchain install <that version>`).
+
+The AppImage needs more: see [The AppImage](#the-appimage). The build sends nothing anywhere:
+set `DOTNET_CLI_TELEMETRY_OPTOUT=1` for the .NET tools (the scripts do); Avalonia's build
+telemetry is kept out of the build itself.
 
 ```
 build/fetch-upstream.sh    # fetch Proton's sources at the pinned commits into ./upstream
@@ -252,6 +264,10 @@ caused by load.
 build/build-appimage.sh [--clean] [--image-only] [<output folder>]
 build/check-appimage.sh [--quick] [--image-only]    # builds twice from clean and compares the SHA-256
 ```
+
+Besides the two toolchains above it needs `mksquashfs` at the exact version
+`build/build-appimage.sh` names, `curl` and `sha256sum` (for the AppImage runtime, fetched once
+and checked against its pin), and `podman` (Dolphin's plugin is compiled in a pinned container).
 
 Every tool is pinned: the .NET SDK and the runtime packs by checksum in `build/toolchain.lock`,
 NuGet packages by lock file, Proton's sources by commit, the Rust toolchain by version and
@@ -292,4 +308,21 @@ public issues.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Copyright © 2026 Digital Archon. DA Drive is free software under the GNU General Public
+License, version 3 or (at your option) any later version: see [LICENSE](LICENSE). It comes
+with no warranty.
+
+It builds on other people's work, each under its own licence:
+
+- **Proton's code** is not in this repository. It is fetched at the commits pinned in
+  `build/upstream.lock`: Proton Drive for Windows (GPL-3.0-or-later, some parts MIT), the Proton
+  Drive SDK (MIT) and Proton's cryptography library (MIT), all © Proton AG. The files in
+  `build/patches` are changes to that code and carry lines of it; each is under the licence of
+  the file it changes.
+- **Public links and sharing** (`src/DADrive.Core/Backend/ProtonAccount/ProtonDriveSharing*.cs`)
+  follow the way Proton's JavaScript SDK does them (MIT, © Proton AG).
+- **`third-party/`** holds the sources of two MIT libraries compiled into DA Drive, with their
+  licences: Konscious.Security.Cryptography (Argon2id) and zxcvbn-cs (the strength estimate
+  and its word lists). `third-party/SOURCES.md` says where each came from.
+- The AppImage carries all of these licences, and those of the .NET packages it includes, under
+  `usr/share/doc/dadrive`.

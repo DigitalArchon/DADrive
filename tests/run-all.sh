@@ -12,7 +12,7 @@
 #   tests/run-all.sh [options] [<where>...]
 #
 #   <where>             "here" (this machine), or an ssh host. Default: here. The suite must pass on both ext4 and
-#                       btrfs: name a machine of each, e.g.  tests/run-all.sh p330-2 p330-cachyos
+#                       btrfs: name a machine of each, e.g.  tests/run-all.sh here my-btrfs-host
 #   --serial            one suite after another on each machine (to tell a real failure from one caused by load)
 #   --suite <name>      only this suite (may be given several times), e.g. --suite DADrive.Core.Tests
 #   --test-dir <dir>    where the tests make their files on a remote machine (default: next to the copied binaries)

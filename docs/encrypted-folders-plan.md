@@ -1,8 +1,9 @@
 # Plan: encrypted folders
 
 Written 2026-12-01. Status: **built** (2026-12-02), phases E0 to E4 and the documentation of
-E5, each reviewed and tested as described under Phases. **Not yet run against a real Proton
-account, and not yet at scale:** the manual lists what to try first. What changed between the
+E5, each reviewed and tested as described under Phases. Since run on real Proton accounts, with
+up to three computers on one account (see [how it was tested](beta-testing.md)); **not yet at
+scale on a real account:** the manual lists what to try first. What changed between the
 plan and what was built is listed at the end.
 
 ## Goal

@@ -1,8 +1,9 @@
 # DA Drive manual
 
-This manual describes DA Drive as of 2026-12-01. DA Drive is in early development: the
+This manual describes DA Drive 1.0.0-beta.1, as of 2026-12-08. DA Drive is a public beta: the
 features below work in the tests and were tried on two different Proton accounts, but there
-is no long track record yet. Do not point it at an account that holds data you care about.
+is no track record yet. Use it with files you also keep elsewhere, and not yet with an account
+that holds data you cannot afford to lose.
 
 DA Drive is a third-party application, not made, endorsed or supported by Proton AG.
 "Proton" and "Proton Drive" are trademarks of Proton AG.
@@ -1584,9 +1585,9 @@ about what the server stores and no client can change; DA Drive aims to pass the
 | # | Attack | Proton's Windows client | DA Drive now |
 |---|---|---|---|
 | 1 | Key material the server can swap | Fails | **Fixed**: a swapped share, folder or file key, or content key, is refused, and the item is held |
-| 2 | Public keys the server can swap | Fails | **Fixed** for your own keys. No one else's keys are used |
+| 2 | Public keys the server can swap | Fails | **Fixed** for your own keys. Partly for the people you share with: the key Proton gives for an address is the server's word the first time (DA Drive has no key transparency yet); DA Drive keeps the keys it first saw, and a later change is not taken without your say (see [Others' keys](#others-keys)) |
 | 3 | Downgrade to weaker encryption | Passes | Passes |
-| 4 | Leaks through shared links | Not applicable | Not applicable: DA Drive makes no links |
+| 4 | Leaks through shared links | Not applicable: it makes no links | Not scored. DA Drive makes a link as Proton's own apps do: what opens the item is the part of the link after `#`, which is not sent to Proton, and whoever has the whole link can read the item (see **Sharing** under [The Drive page](#the-drive-page)) |
 | 5 | Encryption without integrity | Passes | Passes: the encryption library refuses it |
 | 6 | Blocks of a file reordered, dropped or swapped | Fails | **Fixed** |
 | 7 | Files and names swapped, or rolled back to older versions | Partly | Partly: items cannot be moved between folders. A name or a version older than one DA Drive has seen for the item is held (an hour's allowance for clocks). What was seen is kept when the server ends the session, and forgotten when you sign out. Swapping two names for newer ones, or rolling back before DA Drive first saw an item, cannot be told apart from a real change; a local version replaced goes to the Trash all the same, and many at once are held |
@@ -1829,12 +1830,33 @@ in numbers. It names no files, no folders and not your account.
       content, even with the same size and time;
   27. cutting the names it makes up (a conflict copy's) to 255 bytes, as Linux measures a name,
       not 255 characters;
-  and five to Proton's SDK: refusing items, and shares, whose signatures fail; checking each
-  upload block in full; refusing a downloaded block larger than any block can be, before it
-  fills the memory; handing over an item's keys for sharing it; checking a download against
-  its signed details (each block's length, the whole length and SHA-1). One to its
-  cryptography library binds the signature details (their times) its native code already
-  gives.
+  28. reading and tidying the engine's records of a folder only on the one scheduler that owns
+      them;
+  29. using an item whose signatures do not check out when you accepted exactly those parts of
+      it (see **Using a held item anyway**);
+  30. and 33. keeping a file's version when DA Drive compared its content and found it
+      unchanged (a copy of the same file written or moved over it): nothing goes up;
+  31. saying a new version apart from a new file, for the activity list;
+  32. decoding a page of the Drive's change feed once for all the sync folders that read it.
+
+  Thirteen patches go to Proton's SDK:
+  1. refusing items, and shares, whose signatures fail;
+  2. checking each upload block in full;
+  3. refusing a downloaded block larger than any block can be, before it fills the memory;
+  4. handing over an item's keys for sharing it;
+  5. checking a download against its signed details (each block's length, the whole length and
+     SHA-1);
+  6. giving back the buffer of an upload's last, empty read;
+  7. using an item you accepted as it is, part by part;
+  8. giving back the transfer buffers kept between transfers, once the service is quiet;
+  9. checking a thumbnail against what its uploader signed, and refusing one larger than 1 MiB;
+  10. keeping the key your account signs with after a rename or a move, for what is signed next;
+  11. to 13. three fixes taken from later versions of Proton's SDK: buffers released when a
+      transfer fails, times read as UTC whatever this computer's zone, and the original error
+      kept when one is passed on.
+
+  One patch to Proton's cryptography library binds the signature details (their times) its
+  native code already gives.
 - **DA Drive's own code:** the Linux file layer (file IDs, change watching, the desktop
   Trash), the removal gate, the vault, the corruption check, the background service, the app,
   the trusted-key provider and the network rule; and the file managers' parts: Nemo's

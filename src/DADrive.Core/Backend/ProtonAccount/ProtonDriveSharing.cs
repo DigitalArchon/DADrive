@@ -25,6 +25,11 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// </summary>
 /// <remarks>
 /// <para>
+/// Proton's JavaScript SDK is Copyright (c) 2025-2026 Proton AG, under the MIT License (github.com/ProtonDriveApps/sdk,
+/// LICENSE.md; the AppImage carries its text). What was taken from it is how the requests and the keys are put
+/// together; the code here is DA Drive's own.
+/// </para>
+/// <para>
 /// What the link opens is guarded by its password, which the server never sees: it is the part of the address after
 /// <c>#</c>, which browsers do not send. The share's passphrase is encrypted with a key made from it (Proton's key
 /// password: bcrypt of the password and a salt), and the server is given an SRP verifier, so that it can check a
