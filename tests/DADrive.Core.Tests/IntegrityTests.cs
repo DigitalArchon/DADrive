@@ -81,6 +81,32 @@ public sealed class IntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task Damage_found_while_a_folder_stops_for_the_wipe_keeps_its_checksums()
+    {
+        // Found by the review of rc.10 (the fix: rc.11) and asked for as a test by the review of rc.12: damage a check
+        // found after the question "anything damaged?" and before its folder had stopped lost its record, and Restore
+        // from Drive then could not work. Here it is found in that moment, as a check that ends during the stop finds it.
+        var (service, local, _) = await SyncedFolderAsync(("recorded.txt", 4000));
+        await using var _ = service;
+        var id = service.GetState().Folders.Single().Id;
+        service.CheckForDamageNow(id);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single() is { CheckingForDamage: false, DamageCheckRead: 1 }, "the checksum recorded");
+        var path = Path.Combine(local, "recorded.txt");
+        service.AfterStopForWipe = folder =>
+        {
+            service.OnDamagedFile(folder, new IntegrityFinding(TestFolder.IdOf(path), "recorded.txt", IntegrityProblem.ContentChanged, DateTime.UtcNow));
+            return Task.CompletedTask;
+        };
+
+        Assert.Contains("Damage was found while the records were being deleted", (await Assert.ThrowsAsync<ServiceException>(() => service.WipeDamageRecordsAsync(Ct))).Message, StringComparison.Ordinal);
+
+        var vault = await SecretVault.OpenAsync(_drive.Keyring, _drive.Paths.VaultDirectory, NullLogger.Instance, Ct);
+        Assert.NotNull(vault.Read(ContentRecords.ItemName(id)));
+        Assert.Single(service.GetState().DamagedFiles!);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Single() is { Paused: false, Status: not FolderStatus.Paused }, "the folder syncing again");
+    }
+
+    [Fact]
     public async Task The_check_settings_survive_a_restart_and_wiping_starts_a_fresh_baseline()
     {
         var (service, _, _) = await SyncedFolderAsync(("recorded.txt", 4000));

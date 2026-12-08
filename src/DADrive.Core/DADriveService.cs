@@ -1810,6 +1810,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         OnChanged();
     }
 
+    /// <summary>
+    /// Run for each folder once it has stopped for "Delete checksum records", before anything of it is deleted: a test
+    /// puts damage found during the stop here. This service's only; null otherwise.
+    /// </summary>
+    internal Func<int, Task>? AfterStopForWipe { get; set; }
+
     public async Task WipeDamageRecordsAsync(CancellationToken cancellationToken)
     {
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1840,6 +1846,11 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 try
                 {
+                    if (AfterStopForWipe is { } stopped)
+                    {
+                        await stopped(folder.Id).ConfigureAwait(false);
+                    }
+
                     // Asked again now that the folder's check has stopped: one under way may have found damage after the
                     // question above, and the record of what that file held is what restores it.
                     lock (_lock)
@@ -5256,7 +5267,7 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// <summary>Whether an engine of the folder's from before is still stopping. Called under the lock.</summary>
     private bool IsStillStopping(int folderId) => _stillStopping.TryGetValue(folderId, out var old) && !old.StillStopping.IsCompleted;
 
-    private void OnDamagedFile(int folderId, IntegrityFinding finding)
+    internal void OnDamagedFile(int folderId, IntegrityFinding finding)
     {
         lock (_lock)
         {
