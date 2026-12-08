@@ -106,27 +106,43 @@ the lab (two new VMs, or the desktops installed on an existing one).
 - **On upload:** the engine has a thumbnail step that DA Drive leaves out now. Made with the
   desktop's own thumbnailers in a separate, time-limited process (a picture can be made to
   crash a decoder). Never for an encrypted folder: a thumbnail is a small copy of the
-  picture, readable with Proton's keys, and would undo the second layer. Off unless turned on.
+  picture, readable with Proton's keys, and would undo the second layer. In a plain folder
+  it shows Proton nothing new: the thumbnail is encrypted with the file's own key, as its
+  content is, and Proton sees only that there is one and its encrypted size.
 - Test: a picture uploaded with a thumbnail shows it on the Drive page here and in the
   stand-in's store; none is made inside an encrypted folder; a thumbnailer that hangs or
   crashes is let go of, and the upload goes on without one.
 
-## Phase 4: DA Drive codes with symbols (medium, waits on a decision)
+## Phase 4: DA Drive codes of the user's own choosing (medium)
 
-Self-made codes are allowed today if they are 32 letters and digits. Any text (a passphrase)
-would be stretched into a key with a slow, memory-hard function (Argon2id, with its
-parameters stored beside the folder key), so that guessing it costs what guessing a random
-code does. That is a change of format: a folder made with such a code says so in its header,
-and older versions of DA Drive refuse it rather than misread it; `dadrive decrypt` and the
-Python reader learn it too. The recovery sheet notes which kind the code is.
+**Decided (owner, 8 December):** the user may enter whatever they want as the code, with a
+minimum strength enforced. Today a self-made code must be 32 letters and digits.
 
-**To decide:** whether to do it at all. A passphrase a person chooses is almost always weaker
-than the 160 random bits DA Drive makes, stretching or not. The alternative is to keep codes
-as they are and say why in the manual.
+- **Any text,** in any script, as typed (normalised to Unicode NFC, so the same words typed on
+  two computers give the same code), stretched into the key with a slow, memory-hard function
+  (Argon2id; its parameters stored beside the folder key, so they can be raised later). Each
+  guess then costs an attacker about a second of a computer's time and a few hundred MB of
+  memory.
+- **The minimum, proposed:** at least 16 characters, and an estimate of at least 70 bits
+  of guessing work from a strength estimator in the manner of zxcvbn (dictionary words, names,
+  keyboard runs, repeats and dates count for little). Refused below that, with what would
+  make it stronger. The 32-character codes DA Drive makes are unchanged and remain the
+  default offered.
+- **A change of format:** a folder whose key comes from such a code says so in its header;
+  an older DA Drive refuses it rather than misreading it; `dadrive decrypt` and the Python
+  reader learn it too; the recovery sheet says which kind of code it is.
+- **Test:** the strength rules on examples from each class (word lists, keyboard runs, long
+  random text, other scripts); a folder made with a passphrase opens on a second computer and
+  with both recovery tools, and is refused by a build that predates it; the same passphrase
+  typed in another normalisation opens it.
 
 ## Phase 5: checking the Drive's own copies (large)
 
-Today a file's copy on the Drive is checked each time it is downloaded. A periodic check would
+Not the same as the damage check, which re-reads the local files monthly (or on **Check for
+damage now**) against the checksums recorded when they synced, nor **Check my Drive**, which
+reads every item's keys, names and signatures on the Drive but no file contents. Today the
+contents of a file's copy on the Drive are checked only when it is downloaded: a stored copy
+that went bad, or was replaced, unseen, is found only when it is next needed. A periodic check would
 read each file's blocks, check them against the signed list of their hashes and against the
 local record, and keep nothing. It means downloading everything, which Proton's rules for
 third-party apps discourage when done often. So: very slowly (all of a large Drive over many
@@ -176,7 +192,10 @@ ways.
 
 ## Decisions wanted from the owner
 
-1. Codes with symbols (phase 4): build it, or explain in the manual why not.
-2. The Drive-copy check (phase 5): all files, slowly, or a daily sample.
-3. Thumbnails (3.4): uploading them at all, given what they show Proton about plain folders.
-4. More file managers (3.3): which desktops to add to the lab for them.
+1. Codes of the user's own choosing (phase 4): **decided**, build them, with a minimum
+   strength; the proposed minimum is still to be agreed.
+2. The Drive-copy check (phase 5): wanted at all, given the local damage check and the check on
+   every download; and if so, all files slowly, or a daily sample.
+3. Thumbnails (3.4): uploading them for plain folders (never for encrypted ones).
+4. More file managers (3.3): a lab VM with the MATE and Xfce desktops (Linux Mint's editions
+   would fit), for Caja and Thunar.
