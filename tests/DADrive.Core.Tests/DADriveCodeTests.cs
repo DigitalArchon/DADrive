@@ -36,6 +36,25 @@ public sealed class DADriveCodeTests : IDisposable
         Assert.Equal(accepted, Passphrase.Estimate(text).Accepted);
 
     [Fact]
+    public void The_strength_of_a_passphrase_is_the_same_in_each_computers_language()
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            const string sample = "INTERNATIONAL dictionary";
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+            var estimate = Passphrase.Estimate(sample);
+            System.Globalization.CultureInfo.CurrentCulture = new("tr-TR");
+            Assert.Equal(estimate, Passphrase.Estimate(sample));
+            Assert.Equal("tr-TR", System.Globalization.CultureInfo.CurrentCulture.Name);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
+
+    [Fact]
     public void The_check_shown_for_a_code_is_the_same_for_the_same_code_and_is_no_part_of_it()
     {
         var code = DADriveCode.New();

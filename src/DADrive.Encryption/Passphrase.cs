@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Konscious.Security.Cryptography;
@@ -30,8 +31,18 @@ public static class Passphrase
             if (++characters <= 100)
                 sample.Append(rune.IsBmp ? (char)rune.Value : (char)(0xE000 + rune.Value % 6400));
         }
-        var bits = sample.Length == 0 ? 0 : (int)Math.Floor(Math.Log2(Zxcvbn.Core.EvaluatePassword(sample.ToString()).Guesses));
-        return new(characters, bits);
+        // The estimator lowercases dictionary words. All computers must use the same casing rules.
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            var bits = sample.Length == 0 ? 0 : (int)Math.Floor(Math.Log2(Zxcvbn.Core.EvaluatePassword(sample.ToString()).Guesses));
+            return new(characters, bits);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+        }
     }
 
     // Work on separate requests is serialized so multiple folders cannot exhaust memory.
