@@ -93,7 +93,10 @@ public sealed class LargeFolderRemovalToDriveTests
         await h.ConvergeAsync();
         var before = h.Drive.Snapshot();
 
-        Directory.Delete(h.Local("photos"), recursive: true);
+        // Move the entire folder out in one operation, as a file manager does when moving it
+        // to the Trash. A recursive unlink can report individual files first; the separate
+        // file-removal test covers the threshold for that sequence.
+        Directory.Move(h.Local("photos"), Path.Combine(Path.GetDirectoryName(h.LocalRoot)!, "removed photos"));
         await h.WaitUntilAsync(() => h.Gate.HeldMassRemovals.Count > 0, "the brake to engage");
         await h.SettleAsync();
 
