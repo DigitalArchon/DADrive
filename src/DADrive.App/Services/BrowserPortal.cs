@@ -13,11 +13,13 @@ internal static class BrowserPortal
     private const string Portal = "org.freedesktop.portal.Desktop";
     private const string PortalPath = "/org/freedesktop/portal/desktop";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+    // A portal that has accepted the URL may now be waiting for the user to choose a browser.
+    private static readonly TimeSpan BrowserChoiceLimit = TimeSpan.FromMinutes(2);
 
     // An exec starts with fresh memory. The helper has no URL in its arguments or environment.
     internal static Task<bool> TryOpenAsync(string url) => Task.Run(async () =>
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(BrowserChoiceLimit + TimeSpan.FromSeconds(25));
         var host = Environment.ProcessPath!;
         var start = Path.GetFileName(host) == "dotnet"
             ? new ProcessStartInfo(host, [typeof(BrowserPortal).Assembly.Location, Command])
@@ -81,8 +83,16 @@ internal static class BrowserPortal
                 else response.TrySetException(error);
             }, ObserverFlags.None, emitOnCapturedContext: false).AsTask().WaitAsync(Limit).ConfigureAwait(false);
             await connection.CallMethodAsync(OpenUriMessage(connection, url!, token)).WaitAsync(Limit).ConfigureAwait(false);
-            // 1 means the user cancelled the request; honour it without launching a second browser.
-            return await response.Task.WaitAsync(Limit).ConfigureAwait(false) <= 1 ? 0 : 1;
+            try
+            {
+                // A cancellation (1) is final. A portal failure (2) allows the document-opening fallback.
+                return await response.Task.WaitAsync(BrowserChoiceLimit).ConfigureAwait(false) <= 1 ? 0 : 1;
+            }
+            catch (TimeoutException)
+            {
+                // The portal already accepted this request. A second launch could open the same page twice.
+                return 0;
+            }
         }
         catch (Exception)
         {
