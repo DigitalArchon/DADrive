@@ -111,6 +111,35 @@ public sealed class LargeFolderRemovalToDriveTests
     }
 }
 
+/// <summary>A whole folder deleted with rm -r: a class of its own, so that it runs beside the one above (each takes minutes).</summary>
+public sealed class RecursiveFolderRemovalToDriveTests
+{
+    [Fact]
+    public async Task A_large_folder_deleted_with_rm_r_is_stopped_at_the_threshold_in_whatever_order_it_is_seen()
+    {
+        // Found by the review of rc.10: the test above moved from rm -r to one move, and nothing tested a recursive
+        // delete any more, though it is a common way to remove a folder. Its removals may be seen file by file or as
+        // the folder: what must hold either way is that no more than the threshold reaches the Drive before the user
+        // says so, and that all of it goes once they do.
+        await using var h = await EngineHarness.StartAsync(x => MassRemoval.Photos(x, 30), MassRemoval.Brake);
+        await h.ConvergeAsync();
+
+        Directory.Delete(h.Local("photos"), recursive: true);
+        await h.WaitUntilAsync(() => h.Gate.HeldMassRemovals.Count > 0, "the brake to engage");
+        await h.SettleAsync();
+
+        Assert.DoesNotContain("photos", h.Drive.TrashSnapshot().Keys);
+        Assert.InRange(h.Drive.TrashSnapshot().Count, 0, MassRemoval.Brake.Threshold);
+        Assert.InRange(h.Drive.Snapshot().Keys.Count(k => k.StartsWith("photos/", StringComparison.Ordinal)), 30 - MassRemoval.Brake.Threshold, 30);
+        Assert.Equal(RemovalDirection.ToDrive, Assert.Single(h.Gate.HeldMassRemovals).Direction);
+
+        h.ConfirmHeld(RemovalDirection.ToDrive);
+        await h.ConvergeAsync(timeoutSeconds: 180);
+
+        Assert.DoesNotContain(h.Drive.Snapshot().Keys, k => k == "photos" || k.StartsWith("photos/", StringComparison.Ordinal));
+    }
+}
+
 /// <summary>Files given new versions on the Drive, because they were changed locally.</summary>
 public sealed class MassReplacementToDriveTests
 {
