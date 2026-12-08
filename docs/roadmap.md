@@ -169,14 +169,13 @@ before it is whole.
 
 ## Phase 7: editing what others share with you (medium)
 
-Agreed to come with the drive ("Later, with the drive"). Read only today. For an item shared
+The Drive page ships independently. On-demand integration is deferred with phase 6. For an item shared
 with you as an editor: uploads, renames and new files inside it, made with the share's keys
 and signed with your own address key, as Proton's apps do; conflicts kept as for your own
 items; refused where your role is viewer. On the Drive page first, then (with phase 6) on
 demand. Test: on the stand-in, an editor's change reaches the owner signed by the editor, a
 viewer's is refused before anything is sent, and a key the sharer changes is held as other
-people's changed keys are; then live, between the test account and the owner's account, both
-ways.
+people's changed keys are. The owner confirmed that the two-way live sharing check between the two accounts was already completed.
 
 ## Decisions (owner, 8 December)
 
@@ -188,4 +187,4 @@ ways.
 3. **Thumbnails (3.4):** uploaded for plain folders, never for encrypted ones.
 4. **More file managers (3.3):** not added; Nemo, Dolphin and GNOME Files are enough.
 
-Nothing in this plan is being built yet: it waits for the owner's word to start.
+The local rc.10 work covers phases 1–4 and the Drive page in phase 7. The public repository and publication wait for the owner. Phase 6 remains deferred.

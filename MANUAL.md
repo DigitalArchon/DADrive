@@ -441,9 +441,10 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   share with you: open folders and download files and folders as anywhere on the Drive page
   (each file is checked as any download is, against its owner's keys as DA Drive keeps them).
   One item that cannot be read or checked is shown as such, and the rest as they are; a
-  shared folder is listed whole or not at all. Nothing there is synced, and nothing can be
-  changed from DA Drive; **Remove from Shared with me…** names the item it will take away
-  from your list, and takes that one.
+  shared folder is listed whole or not at all. Editors can create folders, upload files, rename
+  items inside a shared folder and upload a new version of a shared file. DA Drive signs edits
+  with the editor’s address key and rechecks the share before writing. Viewers can browse and
+  download. **Remove from Shared with me…** names the item it will take away from your list.
 - <a id="others-keys"></a>**Others' keys.** The keys of someone else's Proton address are
   taken from Proton when DA Drive first meets the address (an invitation from them, or one
   you send them), and kept. Keys Proton lists for that address later that were not there are
@@ -920,8 +921,8 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   SHA-256 and SHA-1. Files synced before this record existed get one the first time they are
   checked. The record is kept by file ID, never by name, and is encrypted in DA Drive's vault.
 - **It checks them again, slowly.** In the background, every file in every sync folder is read
-  again about once every 30 days and compared with its record. It reads at most 10 MB a
-  second for all sync folders together, starts 10 minutes after syncing starts, waits while a
+  again every 30 days by default and compared with its record. In **Settings → Local damage check**,
+  choose a full-check interval of 1–365 days and a shared limit of 10 or 40 MiB/s on mains power. The check starts 10 minutes after syncing starts, waits while a
   folder is busy syncing or the computer is on battery (a battery that is discharging, however
   the computer is charged), and picks up where it left off after a restart. It looks at what
   sync looks at: not through links, not into other disks or btrfs subvolumes, not at
@@ -929,7 +930,7 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 - **You can check a folder now.** Each folder's card on the Folders page says when it was last
   checked, and has **Check for damage now**. That reads every file of the folder at once, at
   full speed and on battery too (syncing still comes first), and the card counts the files read
-  as it goes. What it finds is shown as below. The monthly check goes on as before.
+  as it goes. What it finds is shown as below. The card shows the checked file count and last completed pass. **Delete checksum records…** in Settings starts a fresh baseline on this computer. Resolve any reported damage first.
 - **It never takes a folder it cannot see properly as one whose files are gone.** If the sync
   folder is not in its place (an unplugged disk leaves an empty folder), it waits. A folder or
   file it cannot read is passed over, and records are kept: they are only dropped after a
@@ -1287,6 +1288,10 @@ The local folder has to be empty, unless the encrypted folder holds nothing yet:
 folder is never added with files on both sides (see the limits of
 [seeding](#sync-folders)).
 
+When adding an existing encrypted folder whose header is missing from the Drive, paste the
+header from that folder’s recovery sheet into the add screen. DA Drive checks it against your
+code, restores the header when you start sync, and refuses a different header already on the Drive.
+
 **The rules.**
 - **Only at the top of your Drive, and a sync folder of its own.** Never inside another
   folder, and never inside another sync folder. A computer that syncs the whole Drive as one
@@ -1295,6 +1300,8 @@ folder is never added with files on both sides (see the limits of
   encrypted folder is not synced through it at all: nothing in it is downloaded, nothing goes
   into it, and it is not removed or moved. That folder's card says so. A file called
   `.dadrive-encrypted` is never uploaded from a plain sync folder.
+  **Forget it…** on the plain folder’s card shows which folder was found and asks for confirmation.
+  Confirming syncs that folder as ordinary Drive files, including future uploads.
   A plain sync folder knows an encrypted folder by its header file. A server that hides the
   header from the first time the folder is seen has it synced as a plain one there: scrambled
   names and content come down as files, and what you put into it goes up unencrypted. Where
@@ -1488,13 +1495,14 @@ not made by DA Drive for the folder, or was changed, is left out and listed.
   takes (what DA Drive encrypted does not shrink when zipped) is written only as far as
   that. `--no-limits` is for a download that really is yours and that large.
 [`tools/dadrive-decrypt.py`](tools/dadrive-decrypt.py) does the same with Python and its
-`cryptography` package alone, for a day when DA Drive is not at hand, and
+`cryptography` package. Passphrase folders need Argon2id from that package or the system’s
+`libargon2` on an older distribution, and
 [the format](docs/encrypted-folders-format.md) is written down in full.
 
 **How it is encrypted.** Standard constructions only, so that another app can read it with an
 existing library: content with the streaming encryption of Google's Tink (AES-256-GCM in
 segments of 1 MiB, a fresh key for every version of every file), names with AES-SIV, keys
-derived with HKDF-SHA-256. DA Drive's own code for these gives, byte for byte, what Tink
+derived from the folder key with HKDF-SHA-256. A chosen passphrase uses Argon2id to unlock the folder key. DA Drive's own code for these gives, byte for byte, what Tink
 gives, and passes RFC 5297's and Project Wycheproof's test vectors for AES-SIV.
 
 **Before you rely on it.** The automatic tests never reach Proton: they run against a stand-in
@@ -1587,9 +1595,7 @@ each one anyway, or leave it held. A new account shows none, and neither did eit
 accounts DA Drive was tested on, once DA Drive accepted folders signed the way Proton's
 older apps signed them.
 
-Other things not built yet: a drive with files on demand, editing what others share with
-you (it is read only here), thumbnails (for plain folders only), codes of your own choosing,
-and the settings and progress display of the damage check. What is planned for each is in
+A drive with files on demand remains planned. The design is in
 [docs/roadmap.md](docs/roadmap.md). Not planned: marks and menus in file managers other than
 Nemo, Dolphin and Files, and a periodic check of every copy on the Drive (each file is checked
 when it is synced or downloaded).
@@ -1677,7 +1683,7 @@ Only the requests the work needs, to Proton, over HTTPS:
   there is one, so that its address, which carries a key, is not on a command line other
   users of the computer can read.
 - Requests carry `x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>`
-  (1.0.0-rc.9 sends `external-drive-dadrive@1.0.0-beta+rc.9`), as Proton asks of
+  (rc.10 sends `external-drive-dadrive@1.0.0-beta+rc.10`, and stable releases use `-stable`), as Proton asks of
   third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the one request that is always made is the Drive's change feed:

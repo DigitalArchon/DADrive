@@ -9,7 +9,7 @@
 #     and the AppImage runtime already downloaded (checked against its pinned SHA-256 on every build) are shared.
 # Equal hashes then show that the result depends neither on where it is built nor on anything left from before.
 #
-#   build/check-appimage.sh [--quick] [--image-only]
+#   build/check-appimage.sh [--quick] [--output DIRECTORY] [--image-only]
 #
 #   --quick   build the second copy here too (minutes rather than half an hour; catches less)
 #
@@ -22,6 +22,12 @@ quick=false
 if [ "${1:-}" = --quick ]; then
     quick=true
     shift
+fi
+
+verified_output=
+if [ "${1:-}" = --output ]; then
+    verified_output=${2:?--output needs a directory for the verified artifacts}
+    shift 2
 fi
 
 first=$(mktemp -d)
@@ -91,6 +97,11 @@ if [ "$a" != "$b" ]; then
     echo "kept in $kept; files that differ:" >&2
     diff -rq "$kept/first/squashfs-root" "$kept/second/squashfs-root" >&2 || true
     exit 1
+fi
+
+if [ -n "$verified_output" ]; then
+    mkdir -p -- "$verified_output"
+    cp -p -- "$first"/* "$verified_output/"
 fi
 
 echo "reproducible: both builds are identical$($quick && echo " (built in the same place)" || echo ", the second from a fresh clone elsewhere")"

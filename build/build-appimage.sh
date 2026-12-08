@@ -230,4 +230,8 @@ fi
 
 touch --date="@$SOURCE_DATE_EPOCH" "$target.part"
 mv "$target.part" "$target"
+if ! $image_only; then
+    (cd "$out" && sha256sum -- "$(basename "$target")") > "$target.sha256.part"
+    mv "$target.sha256.part" "$target.sha256"
+fi
 sha256sum "$target"

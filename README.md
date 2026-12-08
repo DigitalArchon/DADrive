@@ -166,8 +166,7 @@ corruption check with Restore and Keep, the protections listed above except wher
 says otherwise.
 
 Not there yet: the rest of the hostile-server work (the
-[manual](MANUAL.md#what-is-not-done-yet) lists it), thumbnails, files on demand, editing what
-others share with you, long runs on real accounts.
+[manual](MANUAL.md#what-is-not-done-yet) lists it), files on demand and long runs on real accounts.
 
 To try the app on the stand-in Drive (nothing leaves the computer; it keeps its settings and
 records in folders of its own, `dadrive-test`, apart from a real setup's):
@@ -212,8 +211,8 @@ the pins, the patches and the Rust crates' lock, which anyone can work out from 
 repository and compare.
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
-`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (1.0.0-rc.9 sends
-`external-drive-dadrive@1.0.0-beta+rc.9`). Besides the work itself, the only
+`x-pm-appversion: external-drive-dadrive@<release>-beta+<candidate>` (rc.10 sends
+`external-drive-dadrive@1.0.0-beta+rc.10`). A stable release sends `external-drive-dadrive@<release>-stable`. Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.
 

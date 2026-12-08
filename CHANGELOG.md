@@ -8,6 +8,26 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-rc.10] - 2026-12-08
+
+### Added
+
+- Choose a passphrase in any script or keep the generated DA Drive code. The local strength
+  meter shows the estimate in bits. Both recovery tools read passphrase folders.
+- Change the damage check’s read speed and interval, see its progress on each folder card, and
+  erase this computer’s checksum records to start a fresh baseline.
+- Restore a missing encrypted-folder header from the recovery sheet when adding the folder.
+  A plain sync folder can resume syncing a detected encrypted subtree after confirmation.
+- The Drive page shows verified image and video previews. Plain uploads can use the desktop
+  thumbnailer. Encrypted uploads send a checksum of the ciphertext and omit previews.
+- Editors can create folders, upload files and revisions, and rename items inside shared folders
+  from the Drive page. The changes are signed with the editor’s address key.
+
+### Fixed
+
+- A rename keeps the account’s signing key available for subsequent transfers.
+- The release build writes a matching SHA-256 file beside the AppImage.
+
 ## [1.0.0-rc.9] - 2026-12-07
 
 ### Fixed
