@@ -1418,10 +1418,13 @@ public sealed class EncryptedFolderRecordsTests : EncryptedFolderSyncBase
         // The records are of plain names and plain content, read through the encryption: a change one computer makes
         // is taken by the other without asking. (The starting point never saw the header or an encrypted name.)
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "three.txt"), Secret + "the third");
+        // Progress is what only goes forward: the file on the Drive, what was written there (the upload, the records),
+        // what B holds. A state that comes and goes (busy, syncing) would count as progress at every look of the
+        // engine, and a file that never came would never end the wait.
         await B.WaitWhileProgressingAsync(
             () => File.Exists(Path.Combine(bLocal, "three.txt")),
-            () => (A.Proton.Drive.ChildrenOf(folder.RemoteFolderId).Count(), a.GetState().Records?.Busy,
-                   b.GetState().Records?.HeldChangeCount, b.GetState().Folders.First().Status),
+            () => (A.Proton.Drive.ChildrenOf(folder.RemoteFolderId).Count(), A.Proton.Requests.Count(r => r.Method != HttpMethod.Get),
+                   b.GetState().Records?.HeldChangeCount),
             "A's new file uploaded, recorded and downloaded to B");
         Assert.Equal(0, b.GetState().Records!.HeldChangeCount);
         Assert.Equal(0, a.GetState().Records!.HeldChangeCount);

@@ -42,18 +42,21 @@ public sealed class LateAdoptionTests : IDisposable
         await File.WriteAllBytesAsync(path, content.AsMemory(0, 20_000), Ct);
         var (late, listing, _) = Setup(("a.txt", content, "r1", "rev1"));
         using var _late = late;
-        // The copy finishes when the settling loop first checks the partial file. The
-        // next clock reading sees it settled, independently of how long the VM was paused.
-        var checks = 0;
+        // Judged while it is half written: the copy finishes then, and the file has just changed. Looked at again, it
+        // has been left alone. Told by the file itself, not by how many times the clock is read, and independent of
+        // how long a busy machine pauses the test.
         var before = DateTime.UtcNow.AddDays(-1);
         late.UtcNow = () =>
         {
-            if (++checks == 2)
+            if (new FileInfo(path).Length < content.Length)
             {
                 File.WriteAllBytes(path, content);
                 File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-5));
+
+                return before;
             }
-            return checks <= 2 ? before : DateTime.UtcNow + LateAdoption.SettleFor;
+
+            return DateTime.UtcNow + LateAdoption.SettleFor;
         };
         var entry = Assert.Single(await ListAsync(listing).WaitAsync(TimeSpan.FromSeconds(30), Ct));
         Assert.Equal(("a.txt", Adoption.VersionOf("r1", "rev1"), (long)content.Length), (entry.Name, entry.ContentVersionHint, entry.Size));

@@ -547,14 +547,16 @@ public sealed class HostileServerKeyTests : HostileServerTestsBase
         try
         {
             await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "Docs", "letter.txt"), "for my eyes only");
+            // The upload's own outcome: the engine's creating the file failed on the share. (That the share could not
+            // be verified, alone, can be said by any look at it, before the upload was even tried.)
             await Drive.WaitUntilAsync(
-                () => Drive.Log.Lines.Any(line => line.Contains("The share share-2 could not be verified", StringComparison.Ordinal)),
-                "the upload checked and refused the replacement share");
+                () => Drive.Log.Lines.Any(line => line.Contains("Executing Create File", StringComparison.Ordinal) && line.Contains("The share share-2 could not be verified", StringComparison.Ordinal)),
+                "the upload refused");
 
             Assert.DoesNotContain(Server.Nodes.Where(n => n.ParentId == docsId), n => ServerCrypto.CanDecrypt(docsKey, n.NodePassphrase));
             Assert.True(File.Exists(Path.Combine(local, "Docs", "letter.txt")));
 
-            // Refused for the right reason: everything below the share checked out.
+            // Refused for the right reason: everything below the share checked out, the share did not.
             Assert.Contains(Drive.Log.Lines, line => line.Contains("The share share-2 could not be verified", StringComparison.Ordinal));
         }
         finally

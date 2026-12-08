@@ -141,7 +141,11 @@ public sealed class DocumentFileTypesTests : IDisposable
         {
             var loading = settings.LoadDesktopSettingsAsync();
             Assert.False(await readingOnUiThread.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+            var reading = System.Diagnostics.Stopwatch.StartNew();
             await loading.WaitAsync(TimeSpan.FromSeconds(20));
+
+            // Given up at the page's own limit (200 ms here), not at the 10 s a real page waits: the limit is honoured.
+            Assert.True(reading.Elapsed < TimeSpan.FromSeconds(5), $"gave up after {reading.Elapsed}");
             Headless.Settle();
             Assert.False(settings.DesktopSettingsKnown);
             Assert.Contains("has not answered", settings.DesktopSettingsNote, StringComparison.Ordinal);
