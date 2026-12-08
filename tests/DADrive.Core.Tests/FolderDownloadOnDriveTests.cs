@@ -148,8 +148,6 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         {
             (a, _, var folder, _) = await FirstComputerAsync([.. Enumerable.Range(0, 6).Select(i => ($"film {i}.mkv", $"film {i}"))]);
             top = folder.RemoteFolderId;
-            // Keep the folder's independent header-upkeep reads out of the download gate.
-            await a.SetFolderPausedAsync(folder.Id, true, Ct);
         }
         else
         {
@@ -171,10 +169,22 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
 
         await using var _a = a;
 
+        // Wait for this transfer’s six source files, then identify their blocks. The encrypted
+        // folder’s header can be read independently while these files are downloaded.
+        List<DriveItemInfo> films = [];
+        await A.WaitUntilAsync(async () =>
+        {
+            films = [.. (await a.ListDriveAsync(top, Ct)).Where(item => item.Name.StartsWith("film ", StringComparison.Ordinal))];
+            return films.Count == 6;
+        }, "all six films ready on the Drive");
+        var filmBlobs = films.SelectMany(item => A.Proton.Drive.Find(item.Id)!.Active!.Blocks.Values)
+            .Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(6, filmBlobs.Count);
+
         // Two files arrive, and the download is stopped.
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = 0;
-        A.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
+        A.Proton.HoldAnswer = request => request.Method == HttpMethod.Get && filmBlobs.Contains(request.RequestUri!.AbsolutePath) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
         var downloads = Directory.CreateDirectory(A.Folder.Combine("downloads")).FullName;
         var part = Path.Combine(downloads, "Films.part");
         var download = a.StartDownloadFolder(top, "Films", downloads);
@@ -188,19 +198,15 @@ public sealed class FolderDownloadOnDriveTests : EncryptedFolderSyncBase
         Assert.Equal(2, arrived.Count);
 
         // Resumed from its line: its line goes, the new one is the download's, and only the other four are fetched.
-        var blobsBefore = A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal));
+        var blobsBefore = A.Proton.Requests.Count(r => filmBlobs.Contains(r.Uri.AbsolutePath));
         var resumed = a.ResumeTransfer(download);
         Assert.DoesNotContain(a.GetState().Transfers, t => t.Id == download);
         var done = await EndedAsync(A, a, resumed);
         Assert.Equal((ActivityStatus.Done, null, false), (done.Status, done.Error, done.CanResume));
 
-        // The two that had arrived are the same files still, not written again. (The encrypted folder's own header is
-        // read now and then by its sync, so its blobs are not counted there.)
+        // The two completed files keep their inodes; no content blocks from either are fetched again.
         Assert.All(arrived, file => Assert.Equal(file.Value, DADrive.Sync.Linux.Tests.TestFolder.IdOf(Path.Combine(downloads, "Films", file.Key))));
-        if (!encrypted)
-        {
-            Assert.Equal(4, A.Proton.Requests.Count(r => r.Uri.AbsolutePath.StartsWith("/storage/blobs", StringComparison.Ordinal)) - blobsBefore);
-        }
+        Assert.Equal(4, A.Proton.Requests.Count(r => filmBlobs.Contains(r.Uri.AbsolutePath)) - blobsBefore);
 
         Assert.Equal(
             Enumerable.Range(0, 6).ToDictionary(i => $"film {i}.mkv", i => $"film {i}"),
