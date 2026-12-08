@@ -68,23 +68,18 @@ internal sealed record ProtonApiSettings
 /// </summary>
 internal sealed class ProtonApi : IAsyncDisposable
 {
-    /// <summary>The release this build is part of, as major.minor.patch.</summary>
-    public const string Release = "1.0.0";
+    // The AppImage, HTTP clients and user agent all take their version from the build.
+    public static readonly string Version = DADrive.Ipc.BuildInfo.Version.Split('+')[0];
+    public static readonly string Release = Version.Split('-')[0];
+    public static readonly string AppVersion = ClientVersion(Version);
+    public static readonly string UserAgent = $"DADrive/{Version} (Linux)";
 
-    /// <summary>Which build of that release, before it is final ("rc.1"); empty for the release itself.</summary>
-    public const string Prerelease = "rc.9";
-
-    /// <summary>This app's version, as it is named everywhere (src/Directory.Build.props).</summary>
-    public const string Version = $"{Release}-{Prerelease}";
-
-    /// <summary>
-    /// What Proton is told this app is, in the form its rules for third-party apps ask for:
-    /// external-drive-{name}@{major.minor.patch}-{stable, beta or alpha}+{build}. A release candidate is beta, and which
-    /// one goes as the build, so that each can be told apart.
-    /// </summary>
-    public const string AppVersion = $"external-drive-dadrive@{Release}-beta+{Prerelease}";
-
-    public const string UserAgent = $"DADrive/{Version} (Linux)";
+    internal static string ClientVersion(string version)
+    {
+        var parts = version.Split('-', 2);
+        var channel = parts.Length == 1 ? "stable" : $"beta+{parts[1]}";
+        return $"external-drive-dadrive@{parts[0]}-{channel}";
+    }
 
     /// <summary>
     /// Proton's own clock for OpenPGP: the servers' time, as it comes. Proton's code needs one registered, and makes it

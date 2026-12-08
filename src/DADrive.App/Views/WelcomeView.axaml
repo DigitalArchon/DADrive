@@ -19,6 +19,8 @@
         </StackPanel>
       </Border>
 
+      <TextBlock Classes="wrap" Text="This is a beta: try it first with files you also have elsewhere." />
+
       <Border Classes="notice" IsVisible="{Binding IsTestDrive}">
         <TextBlock Classes="wrap small" Text="Test Drive: signing in makes a small sample Drive on this computer, for trying DA Drive out. Nothing leaves this computer." />
       </Border>

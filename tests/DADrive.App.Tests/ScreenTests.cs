@@ -59,6 +59,8 @@ public sealed class ScreenTests
 
         Assert.True(model.ShowWelcome);
         Assert.False(model.ShowShell);
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text =>
+            text.IsEffectivelyVisible && text.Text == "This is a beta: try it first with files you also have elsewhere.");
         Headless.Screenshot(window, $"01-welcome-{theme}");
 
         await model.Welcome.SignInCommand.ExecuteAsync(null);

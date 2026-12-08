@@ -9,6 +9,26 @@
 > **Status: early development.** It runs, and has synced a real Proton account, but it has
 > no track record yet. Do not point it at an account that holds data you care about.
 
+## Try the prerelease
+
+Testers who received an x86-64 AppImage can check it against the matching SHA-256 supplied
+with that build. In the folder containing the AppImage and its `.sha256` file, set
+`image` to the exact filename you received and run the following in a terminal.
+Proceed only if the checksum command prints `OK`.
+
+```sh
+image=DADrive-1.0.0-rc.10-x86_64.AppImage
+sha256sum --check "$image.sha256" &&
+    chmod +x "$image" &&
+    DADRIVE_BACKEND=test "./$image"
+```
+
+Sign in on the welcome screen to try the sample Test Drive on this computer. When you
+are ready, quit DA Drive and run `"./$image"` to sign in to Proton with a spare account.
+Use files you also keep elsewhere. For a bug report, start with **About → Copy details
+for a report**. Review any detailed logs before sharing them because they can contain
+file names and addresses. A public download will be linked here when available.
+
 ## Two goals
 
 **1. Proton Drive on Linux.** DA Drive syncs folders on your computer with your Drive in
