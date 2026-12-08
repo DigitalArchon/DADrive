@@ -100,7 +100,9 @@ run_suite() {
         threads=$(( $(nproc) * 2 ))
     fi
     # A last-resort limit for the whole suite, beside the tests' own bounded waits.
-    timeout 1500 "./$suite" --max-threads "$threads" --no-progress --no-ansi \
+    # A test running more than five minutes is named in the log as it goes (no test should take that long): a suite cut
+    # off at its limit then says which test it was waiting for.
+    timeout 1500 "./$suite" --max-threads "$threads" --long-running 300 --xunit-diagnostics on --no-progress --no-ansi \
         --report-xunit --report-xunit-filename "$suite.xml" --results-directory "$results" > "$results/$suite.log" 2>&1
     echo $? > "$results/$suite.status"
     echo $(( $(date +%s) - at )) > "$results/$suite.seconds"
@@ -116,8 +118,9 @@ for suite in "$@"; do
     log=$results/$suite.log
     [ "$(cat "$results/$suite.status" 2>/dev/null)" = 0 ] || status=1
     echo "== $suite ($(cat "$results/$suite.seconds" 2>/dev/null) s): $(grep -E '^ +(total|failed|succeeded|skipped):' "$log" | tr -s ' \n' ' ')"
-    # On failure: which tests, and the start of what the first one said.
+    # On failure: which tests, and the start of what the first one said; and any test still running after five minutes.
     grep -E '^failed ' "$log"
+    grep -F '[Long Running Test]' "$log" | awk -F"'" '{ last[$2] = $0 } END { for (t in last) print "   " last[t] }' | cut -c1-240 | head -20
     grep -m1 -A40 -E '^failed ' "$log" | grep -v ' Information ' | cut -c1-240 | tail -n +2 | head -30
     if [ "$slowest" -gt 0 ] && [ -f "$results/$suite.xml" ]; then
         # A class's tests run one after another, so the slowest class is how long the suite takes at best.
