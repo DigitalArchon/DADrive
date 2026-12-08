@@ -37,6 +37,12 @@ internal sealed class ProtonDriveHarness : IDisposable
 
     public RecordingLogger Log { get; init; } = new();
 
+    /// <summary>Which of a test's computers this is ("A", "B"), in the name of a log kept when a wait times out.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>Other computers of the same test, whose logs are kept beside this one's when a wait of its times out.</summary>
+    public List<ProtonDriveHarness> Others { get; } = [];
+
     /// <summary>The desktop keyring, kept across restarts of the service (it holds the vault's key).</summary>
     public MemoryKeyring Keyring { get; } = new();
 
@@ -132,7 +138,7 @@ internal sealed class ProtonDriveHarness : IDisposable
         {
             if (DateTime.UtcNow > deadline)
             {
-                var kept = await KeepLogAsync();
+                var kept = await KeepLogsAsync();
 
                 var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
                 Assert.Fail($"Timed out waiting for {what()}. Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}\nSaved log: {kept}");
@@ -161,7 +167,7 @@ internal sealed class ProtonDriveHarness : IDisposable
             }
             else if (DateTime.UtcNow > deadline)
             {
-                var kept = await KeepLogAsync();
+                var kept = await KeepLogsAsync();
                 var problems = Log.Lines.Where(l => l.Contains(" Warning ", StringComparison.Ordinal) || l.Contains(" Error ", StringComparison.Ordinal)).TakeLast(30);
                 Assert.Fail($"Timed out waiting for {what}: no progress for 90 s (last: {last}). Unexpected requests: {string.Join(", ", Proton.Unexpected)}\n{string.Join("\n", problems)}\nSaved log: {kept}");
             }
@@ -170,10 +176,21 @@ internal sealed class ProtonDriveHarness : IDisposable
         }
     }
 
+    /// <summary>This computer's log and those of the others (<see cref="Others"/>), kept; where this one's is.</summary>
+    private async Task<string> KeepLogsAsync()
+    {
+        foreach (var other in Others)
+        {
+            await other.KeepLogAsync();
+        }
+
+        return await KeepLogAsync();
+    }
+
     /// <summary>The captured log, kept next to the tests for a failure that does not come again when looked for; where it is.</summary>
     public async Task<string> KeepLogAsync()
     {
-        var kept = Path.Combine(AppContext.BaseDirectory, "wait-timeouts", $"{TestContext.Current.Test?.TestDisplayName ?? "test"}-{DateTime.UtcNow:HHmmss}.log".Replace('/', '_'));
+        var kept = Path.Combine(AppContext.BaseDirectory, "wait-timeouts", $"{TestContext.Current.Test?.TestDisplayName ?? "test"}-{DateTime.UtcNow:HHmmss}{(Name is null ? string.Empty : "-" + Name)}.log".Replace('/', '_'));
         Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
         await File.WriteAllLinesAsync(kept, Log.Lines, CancellationToken.None);
 

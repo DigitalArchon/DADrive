@@ -28,8 +28,10 @@ public abstract class EncryptedFolderSyncBase : IDisposable
             HeldChangeGrace = TimeSpan.Zero,
             StartingRetryDelay = TimeSpan.FromMilliseconds(300),
         };
-        A = new ProtonDriveHarness { Records = quick, Options = Quick };
-        B = new ProtonDriveHarness(A.Proton) { Records = quick, Options = Quick };
+        A = new ProtonDriveHarness { Records = quick, Options = Quick, Name = "A" };
+        B = new ProtonDriveHarness(A.Proton) { Records = quick, Options = Quick, Name = "B" };
+        A.Others.Add(B);
+        B.Others.Add(A);
         Web = new ProtonDriveHarness(A.Proton);
     }
 

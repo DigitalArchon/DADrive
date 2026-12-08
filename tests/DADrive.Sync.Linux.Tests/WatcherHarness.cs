@@ -44,7 +44,12 @@ internal sealed class WatcherHarness : IDisposable
             await harness.Watcher.Ready.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
             var initial = await harness.SettleAsync(quietMilliseconds: 100);
-            Assert.Equal([new WatcherEvent(WatcherChange.Skipped)], initial);
+
+            // Said in full when it is not so: once, on a busy lab machine, a Changed came with the Skipped, and xunit's
+            // comparison cut off what it was of.
+            Assert.True(
+                initial.SequenceEqual([new WatcherEvent(WatcherChange.Skipped)]),
+                "At the start, more than the one Skipped: " + string.Join("; ", initial.Select(e => $"{e.Change} {(e.IsDirectory ? "folder" : "file")} \"{e.Path}\" (id {e.Id}, size {e.Size}, written {e.LastWriteTimeUtc:O})")));
 
             return harness;
         }
