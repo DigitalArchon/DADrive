@@ -1559,27 +1559,25 @@ recorded that change.
 
 ## What is not done yet
 
-The hostile-server work is in phases. Done: the quick fixes (downloads, the network), the
-test server, trusted keys, held items, the checks on both paths that read items, names and
-metadata, and guards for what already passed. Still to do:
+The hostile-server work is done in its planned phases: the quick fixes (downloads, the
+network), the test server, trusted keys, held items, the checks on both paths that read
+items, names and metadata, guards for what already passed, and accepting a held item (an
+item held only because signatures on it do not check out can be used anyway, on your word:
+see **Using a held item anyway** under [What DA Drive does](#what-da-drive-does)).
 
-- **Accepting a held item.** An item signed with a key that can no longer be checked (for
-  example from before a key change on an older account) is held, and for now there is no way
-  to accept it. Accepting will be recorded on your computer against the item's keys as they
-  are, so a later swap by the server is held again.
+**Before running DA Drive against an older account:** items signed by keys that can no
+longer be checked are held, and so are items from Proton Drive's early days that were never
+signed (names before 2021, folder hash keys before August 2021). Run
+[Check my Drive](#checking-your-drive) first to see what would be held; you can then use
+each one anyway, or leave it held. A new account shows none, and neither did either of the
+accounts DA Drive was tested on, once DA Drive accepted folders signed the way Proton's
+older apps signed them.
 
-**Before running a current build against an older account:** items signed by keys that can
-no longer be checked will be held until accepting is built, and so would items from Proton
-Drive's early days that were never signed (names before 2021, folder hash keys before August
-2021). Run [Check my Drive](#checking-your-drive) first to see what would be held. A new
-account shows none, and neither did either of the accounts DA Drive was tested on, once DA
-Drive accepted folders signed the way Proton's older apps signed them.
-
-Other things not built yet: thumbnails, editing what others share with you (it is read
-only here), marks and menus in file managers other than Nemo, Dolphin and Files, a drive
-with files on demand (these three are planned in
-[docs/desktop-sharing-drive-plan.md](docs/desktop-sharing-drive-plan.md)), the Drive-copy
-check and the settings for the corruption check.
+Other things not built yet: a drive with files on demand, editing what others share with
+you (it is read only here), thumbnails, marks and menus in file managers other than Nemo,
+Dolphin and Files, the periodic check of the Drive's own copies, and the settings and
+progress display of the damage check. What is planned for each is in
+[docs/roadmap.md](docs/roadmap.md).
 
 **A snapshot restored into a sync folder** in place (`rsync`, snapper undochange) cannot be
 told from your own edits: the older versions go up as new ones, and files made since go to
