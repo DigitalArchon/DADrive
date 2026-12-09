@@ -52,7 +52,9 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq '"$(printf '%s ' $DOLPHIN_
 apt-get clean
 rm -rf /var/lib/apt/lists/*'
     "${podman[@]}" pull -q "$DOLPHIN_IMAGE" >/dev/null
-    container=$("${podman[@]}" create -v "$ca:/etc/ssl/certs/dadrive-ca.crt:ro" "$DOLPHIN_IMAGE" bash -c "$setup")
+    # label=disable: on an SELinux host (Fedora) the container may not read the system's bundle otherwise, and it is not
+    # relabelled for it.
+    container=$("${podman[@]}" create --security-opt label=disable -v "$ca:/etc/ssl/certs/dadrive-ca.crt:ro" "$DOLPHIN_IMAGE" bash -c "$setup")
     if ! "${podman[@]}" start -a "$container"; then
         "${podman[@]}" rm -f "$container" >/dev/null
         echo "error: the Dolphin plugin's builder could not be made (Debian's snapshot, or the pinned packages)" >&2
@@ -62,7 +64,7 @@ rm -rf /var/lib/apt/lists/*'
     "${podman[@]}" rm -f "$container" >/dev/null
 fi
 
-"${podman[@]}" run --rm --network=none \
+"${podman[@]}" run --rm --network=none --security-opt label=disable \
     -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -v "$root/src/DADrive.Dolphin:/src:ro" \
     -v "$root/tests/DADrive.App.Tests/Desktop:/standin:ro" \

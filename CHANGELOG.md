@@ -21,6 +21,14 @@ then is listed under it.
   and says what Proton keeps; a moment that would move most of the folder to the trash is said
   plainly first.
 
+### Changed
+
+- The AppImage is built in a pinned container (Ubuntu 24.04 by digest, its packages from a
+  dated snapshot, Rust and .NET by checksum), as Digital Archon's other apps are. The same
+  commit gives the same AppImage, byte for byte, on any distribution with podman: checked on
+  Linux Mint and CachyOS. Proton's SDK is pinned to where its `cs/v0.32.1` tag points now:
+  Proton rewrote that repository's history, and the commit pinned before is on no branch.
+
 ### Fixed
 
 - What someone you shared a folder with as an editor makes in it (a rename, a new version, a
