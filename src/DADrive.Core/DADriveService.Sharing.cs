@@ -205,9 +205,87 @@ public sealed partial class DADriveService
     /// <summary>The invitations to items others share with the user.</summary>
     public async Task<IReadOnlyList<InvitationInfo>> ListInvitationsAsync(CancellationToken cancellationToken)
     {
+        var backend = _backend;
+        var answered = Volatile.Read(ref _invitationsAnswered);
         var invitations = await Browse(b => b.InvitationsAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+        Found(backend, answered, [.. invitations.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified))]);
 
         return [.. invitations.Select(i => new InvitationInfo(i.Id, i.From, i.Name, i.IsFolder, i.Editor, i.SinceUtc, i.Verified, i.Token, i.Readable))];
+    }
+
+    /// <summary>How often Proton is asked for invitations to the user, while signed in: the app says on the desktop when one comes.</summary>
+    internal TimeSpan InvitationsEvery { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>The backend whose invitations are looked for, so that it is by one round only.</summary>
+    private IDriveBackend? _invitationsFor;
+
+    /// <summary>
+    /// Looks for invitations to the user when the account is taken up, and again every so often for as long as it is
+    /// the account in use, so that the app can say on the desktop that something was shared with them.
+    /// </summary>
+    private async Task KeepInvitationsFreshAsync(IDriveBackend backend)
+    {
+        if (Interlocked.Exchange(ref _invitationsFor, backend) == backend)
+        {
+            return;
+        }
+
+        try
+        {
+            while (_backend == backend)
+            {
+                try
+                {
+                    await ListInvitationsAsync(_stopping.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
+                {
+                    _logger.LogInformation("Invitations could not be looked for: {ExceptionType}", ex.GetType().Name);
+                }
+
+                await Task.Delay(InvitationsEvery, _stopping.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopping.
+        }
+    }
+
+    /// <summary>How many invitations were answered here: a list read before the last answer would bring it back, and is not used.</summary>
+    private int _invitationsAnswered;
+
+    /// <summary>The invitations found, for the account they were found for (not one signed in to since), unless one was answered meanwhile.</summary>
+    private void Found(IDriveBackend? backend, int answered, IReadOnlyList<InvitationNoticeInfo> invitations)
+    {
+        lock (_lock)
+        {
+            if (backend is null || _backend != backend || answered != _invitationsAnswered || (_invitations is { } known && known.SequenceEqual(invitations)))
+            {
+                return;
+            }
+
+            _invitations = invitations;
+        }
+
+        OnChanged();
+    }
+
+    /// <summary>An invitation answered here is no longer waiting: said at once, not at the next look.</summary>
+    private void Answered(string invitationId)
+    {
+        lock (_lock)
+        {
+            _invitationsAnswered++;
+            if (_invitations is not { } known || !known.Any(i => i.Id == invitationId))
+            {
+                return;
+            }
+
+            _invitations = [.. known.Where(i => i.Id != invitationId)];
+        }
+
+        OnChanged();
     }
 
     /// <summary>Accepts an invitation as it was shown: refused if it changed since (<see cref="InvitationInfo.Token"/>).</summary>
@@ -227,6 +305,7 @@ public sealed partial class DADriveService
             return true;
         }, cancellationToken).ConfigureAwait(false);
         _logger.LogInformation("An invitation to an item another shares was accepted");
+        Answered(invitationId);
     }
 
     public async Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken)
@@ -238,6 +317,7 @@ public sealed partial class DADriveService
 
             return true;
         }, cancellationToken).ConfigureAwait(false);
+        Answered(invitationId);
     }
 
     /// <summary>

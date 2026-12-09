@@ -573,6 +573,26 @@ public sealed class SharedWithMeTests : IDisposable
     }
 
     [Fact]
+    public async Task Invitations_are_looked_for_at_sign_in_and_regularly_and_one_answered_leaves_the_state_at_once()
+    {
+        var waiting = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(200));
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations is [{ From: Friend, IsFolder: true, Verified: true }], "the invitation found at sign-in");
+        Assert.Equal(waiting, service.GetState().Invitations![0].Id);
+
+        // One that comes later is found by a later look, without the Drive page asking.
+        var later = FriendSharesFolder("Plans", [("plan.txt", "the plan")]);
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations?.Any(i => i.Id == later) == true, "the later invitation found");
+
+        // Answered here: gone from the state at once.
+        var token = (await service.ListInvitationsAsync(Ct)).Single(i => i.Id == waiting).Token;
+        await service.AcceptInvitationAsync(waiting, token, Ct);
+        Assert.Equal([later], service.GetState().Invitations!.Select(i => i.Id));
+        await service.DeclineInvitationAsync(later, Ct);
+        Assert.Empty(service.GetState().Invitations!);
+    }
+
+    [Fact]
     public async Task One_shared_item_that_cannot_be_checked_does_not_hide_the_others_or_the_invitations()
     {
         await using var service = await _drive.StartServiceAsync();

@@ -248,7 +248,8 @@ public sealed record ServiceState(
     string? Reminder = null,
     ProtonChangeInfo? ProtonChange = null,
     RestoreInfo? Restore = null,
-    IReadOnlyList<string>? ChangedKeys = null)
+    IReadOnlyList<string>? ChangedKeys = null,
+    IReadOnlyList<InvitationNoticeInfo>? Invitations = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -315,6 +316,13 @@ public sealed record TopFolderQuestionInfo(string Id, string Name);
 
 /// <summary>The user's word on a folder at the top of the Drive.</summary>
 public sealed record TopFolderAnswer(string Id, bool Encrypted);
+
+/// <summary>
+/// An invitation to the user not answered yet, as the service last found it (every so often, and whenever the Drive page
+/// lists them): for the app to say once, on the desktop, that something was shared with them.
+/// </summary>
+/// <param name="Verified">Its signature is that of the address it says it is from.</param>
+public sealed record InvitationNoticeInfo(string Id, string From, bool IsFolder, bool Verified);
 
 /// <summary>An invitation to accept, as it was shown (<see cref="InvitationInfo.Token"/>).</summary>
 public sealed record InvitationAnswer(string Id, string Token);

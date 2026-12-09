@@ -98,6 +98,37 @@ public sealed class BackgroundTrayTests
     }
 
     [Fact]
+    public void Each_invitation_is_said_once_on_the_desktop_also_after_the_window_goes_to_the_tray()
+    {
+        var said = new List<(string Summary, string Body)>();
+        Task Notify(string summary, string body) { said.Add((summary, body)); return Task.CompletedTask; }
+        var state = FakeService.SignedOut() with { Invitations = [new("inv-1", "friend@proton.me", IsFolder: true, Verified: true)] };
+
+        var window = new DesktopNotices();
+        window.Update(state, Notify, Notify);
+        window.Update(state, Notify, Notify);
+        var only = Assert.Single(said);
+        Assert.Equal("DA Drive: shared with you", only.Summary);
+        Assert.StartsWith("friend@proton.me shared a folder with you.", only.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("inv-1", window.Export(), StringComparison.Ordinal);
+
+        // In the tray: not said again. A new one, from an address that was not checked, is, and says so.
+        var tray = new DesktopNotices();
+        tray.Restore(window.Export());
+        tray.Update(state, Notify, Notify);
+        Assert.Single(said);
+        tray.Update(state with { Invitations = [.. state.Invitations!, new("inv-2", "someone@proton.me", IsFolder: false, Verified: false)] }, Notify, Notify);
+        Assert.Equal(2, said.Count);
+        Assert.StartsWith("Someone giving the address someone@proton.me (not checked) shared a file with you.", said[1].Body, StringComparison.Ordinal);
+
+        // Many at once are said together; one answered and then shared again is said again.
+        tray.Update(state with { Invitations = [.. Enumerable.Range(3, 5).Select(i => new InvitationNoticeInfo($"inv-{i}", "f@proton.me", true, true))] }, Notify, Notify);
+        Assert.Equal((3, "5 items were shared with you."), (said.Count, said[2].Body[..29]));
+        tray.Update(state, Notify, Notify);
+        Assert.Equal(4, said.Count);
+    }
+
+    [Fact]
     public async Task A_panel_can_read_the_tray_status_open_the_window_and_request_quit_confirmation()
     {
         using var daemon = Process.Start(new ProcessStartInfo("dbus-daemon", ["--session", "--nofork", "--nopidfile", "--print-address=1"])

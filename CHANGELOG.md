@@ -8,6 +8,12 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Added
+
+- A desktop notification when someone shares something with you. DA Drive looks for
+  invitations when you sign in and every ten minutes, and says each one once, also while it is
+  in the tray. Accept or decline it on the Drive page, under Shared with me.
+
 ### Fixed
 
 - What someone you shared a folder with as an editor makes in it (a rename, a new version, a

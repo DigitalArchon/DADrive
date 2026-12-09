@@ -449,8 +449,12 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   the Drive page, lists all of it: **Share…** shows and changes its link and people there,
   **Download…** fetches it, and a folder opens where it is in My files.
 - **Shared with me**, at the top of the Drive page, shows invitations from others, to
-  **Accept** or **Decline**: one whose signature is not that of the address it says it is
-  from (by the keys DA Drive keeps for it) says so. An invitation to another address of
+  **Accept** or **Decline**. DA Drive looks for new ones when you sign in and every ten
+  minutes, and says once on the desktop, with a notification, when someone has shared
+  something with you (also with the window closed, while DA Drive is in the tray). The
+  notification names the sender only as their address; if their signature could not be
+  checked, it says so. On the Drive page too, an invitation whose signature is not that of
+  the address it says it is from (by the keys DA Drive keeps for it) says so. An invitation to another address of
   yours is read with that address's keys; one that cannot be read here is listed, to be
   declined. **Accept** accepts the invitation as it was shown: if it changed since (what it
   gives, or whom it is from), you are asked to look at it again. Below them is what others

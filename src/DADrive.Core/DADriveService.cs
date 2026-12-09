@@ -251,6 +251,9 @@ public sealed partial class DADriveService : IAsyncDisposable
     private string? _signInError;
     private bool _signInCancelled;
     private StorageUse? _storage;
+
+    /// <summary>The invitations to the user not answered yet, as last found; null until they are looked for.</summary>
+    private IReadOnlyList<InvitationNoticeInfo>? _invitations;
     private ChangeJournal? _journal;
 
     /// <summary>The list of sync folders could not be read at start; until a folder is added again.</summary>
@@ -922,7 +925,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 reminder,
                 DescribeProtonChange(),
                 DescribeRestore(),
-                [.. (_backend?.ChangedKeys ?? []).Take(ServiceState.ListedAtMost)]);
+                [.. (_backend?.ChangedKeys ?? []).Take(ServiceState.ListedAtMost)],
+                _invitations);
         }
     }
 
@@ -1139,6 +1143,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _backend = null;
                 _backendReady = false;
                 _storage = null;
+                _invitations = null;
                 _listedInTrash.Clear();
                 _headerNamedInTrash.Clear();
                 _accountNotice = null;
@@ -3383,6 +3388,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         }
 
         _ = KeepStorageUseFreshAsync(backend);
+        _ = KeepInvitationsFreshAsync(backend);
 
         if (backend.ClockSkew is not null)
         {
@@ -3614,6 +3620,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _backend = null;
                     _backendReady = false;
                     _storage = null;
+                    _invitations = null;
                     _listedInTrash.Clear();
                     _headerNamedInTrash.Clear();
                     _signInError = reason;
