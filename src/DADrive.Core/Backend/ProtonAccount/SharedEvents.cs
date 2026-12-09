@@ -269,9 +269,16 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
     /// How long, and into how many answers, an item to read again goes. Sync folders at different places in the feed
     /// each ask for their own answer: the items went into the first only, and reached one engine (third review, R6). Each
     /// engine asks every 90 seconds; an item read again twice by one is read twice, which is no harm. An item stops
-    /// going as soon as an answer tells of a change of it: what was put back is the item as it was then, and handed on
-    /// after a newer change it would take the item back (a folder removed since came back).
+    /// going as soon as an answer tells of a newer change of it: what was put back is the item as it was then, and
+    /// handed on after a newer change it would take the item back (a folder removed since came back).
     /// </summary>
+    /// <remarks>
+    /// A newer change, not any change. A sync folder that is behind in the feed asks for an answer of its own, and that
+    /// answer tells of the change that was held, as it tells of everything since its place: the item put back stopped
+    /// going for it, before the folder that held it had asked again. A file another computer made then stayed held and
+    /// was never passed on, until its folder was read in full (seen with change records and two sync folders: twice in
+    /// nine lab runs on 9 December 2026, and live on 5 December as a folder that reached one computer at its restart).
+    /// </remarks>
     internal static readonly TimeSpan RecheckFor = TimeSpan.FromMinutes(3);
 
     /// <summary>See <see cref="RecheckFor"/>.</summary>
@@ -318,12 +325,11 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
             if (_rechecks.TryGetValue(volumeId, out var kept))
             {
                 var now = Stopwatch.GetTimestamp();
-                var changed = events.Events.Select(e => e.Link?.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
                 kept.RemoveAll(k =>
                 {
                     var why = k.Given >= RecheckAnswers ? "went into as many answers as it goes into"
                         : Stopwatch.GetElapsedTime(k.Since, now) > RecheckFor ? "its time is up"
-                        : k.Item.Link?.Id is { } id && changed.Contains(id) ? "an answer told of a change of it"
+                        : k.Item.Link?.Id is { } id && events.Events.Any(e => e.Link?.Id == id && TellsOfNewer(e, k.Item)) ? "an answer told of a newer change of it"
                         : null;
                     if (why is not null)
                     {
@@ -347,6 +353,33 @@ internal sealed class SharedVolumeEventClient(IVolumeEventClient proton, TimeSpa
         }
 
         return new SharedPage(events.ResumeToken, pending.Count == 0 ? events.Events : [.. events.Events, .. pending]);
+    }
+
+    /// <summary>
+    /// Whether a change the feed tells of is newer than an item as it was put back. The same item in the same state is
+    /// the change it was put back for (or the item unchanged since), and so is a removal told of an item put back as
+    /// removed; a change of the item made before the state it was put back in is older. Anything else counts as newer:
+    /// an item is never brought back, or taken away, on a guess.
+    /// </summary>
+    internal static bool TellsOfNewer(EventListItem told, EventListItem putBack)
+    {
+        var toldRemoved = told.Type == EventType.Delete || told.Link is not { State: not (LinkState.Trashed or LinkState.Deleted) };
+        if (putBack.Type == EventType.Delete || putBack.Link is null)
+        {
+            return !toldRemoved;
+        }
+
+        if (toldRemoved)
+        {
+            return true;
+        }
+
+        var (now, then) = (told.Link!, putBack.Link);
+        var same = now.State == then.State && now.Type == then.Type && now.ModificationTime == then.ModificationTime
+            && string.Equals(now.ParentId, then.ParentId, StringComparison.Ordinal) && string.Equals(now.Name, then.Name, StringComparison.Ordinal)
+            && string.Equals(now.FileProperties?.ActiveRevision?.Id, then.FileProperties?.ActiveRevision?.Id, StringComparison.Ordinal);
+
+        return !same && now.ModificationTime >= then.ModificationTime;
     }
 
     // Only the engines receiving this exact answer in this signed-in account share a decode. A later

@@ -234,16 +234,74 @@ public sealed class SharedChangeFeedTests : IDisposable
         proton.Answer("last", "last+");
         Assert.DoesNotContain((await last).Events, e => e.Link?.Id == "a");
 
-        // Nor once an answer tells of a change of it: what was put back is the item as it was, and handed on after a
-        // newer change it would take the item back.
-        shared.Recheck("volume", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "dadrive-recheck-b", Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "b" } }]);
+        // Nor once an answer tells of a newer change of it: what was put back is the item as it was, and handed on
+        // after a newer change it would take the item back.
+        shared.Recheck("volume", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "dadrive-recheck-b", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.UpdateMetadata, Link = Link("b", "as it was", 100) }]);
         var withChange = shared.GetEventsAsync("volume", At("changed"), CancellationToken.None);
-        proton.Answer("changed", "changed+", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "real", Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "b" } }]);
+        proton.Answer("changed", "changed+", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "real", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.UpdateMetadata, Link = Link("b", "renamed since", 101) }]);
         Assert.Equal(["real"], (await withChange).Events.Where(e => e.Link?.Id == "b").Select(e => e.Id));
         var after = shared.GetEventsAsync("volume", At("after"), CancellationToken.None);
         proton.Answer("after", "after+");
         Assert.DoesNotContain((await after).Events, e => e.Link?.Id == "b");
     }
+
+    /// <summary>
+    /// A sync folder that is behind in the feed asks for an answer of its own, which tells of the change the item was
+    /// held for: not a newer one. The item put back stopped going at that answer, before the folder that held it had
+    /// asked again, and a file another computer made was never passed on to it.
+    /// </summary>
+    [Fact]
+    public async Task An_answer_telling_of_the_change_that_was_held_does_not_stop_the_item_put_back()
+    {
+        var proton = new HeldFeed();
+        var shared = new SharedVolumeEventClient(proton, TimeSpan.FromSeconds(10));
+        var asItIs = Link("file", "a.txt", 100);
+
+        // One folder took the change at event-5, held it, and has it put back once it is recorded.
+        shared.Recheck("volume", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "dadrive-release-file", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.UpdateMetadata, Link = asItIs }]);
+
+        // The other folder, behind, asks first, and is told of that same change.
+        var behind = shared.GetEventsAsync("volume", At("event-4"), CancellationToken.None);
+        proton.Answer("event-4", "event-6", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "event-5", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.Create, Link = Link("file", "a.txt", 100) }]);
+        Assert.Equal(["event-5", "dadrive-release-file"], (await behind).Events.Select(e => e.Id));
+
+        // The folder that held it still gets it.
+        var holder = shared.GetEventsAsync("volume", At("event-6"), CancellationToken.None);
+        proton.Answer("event-6", "event-7");
+        Assert.Equal(["dadrive-release-file"], (await holder).Events.Select(e => e.Id));
+
+        // An older change of it (a folder further behind still) does not stop it either; a removal does.
+        var furtherBehind = shared.GetEventsAsync("volume", At("event-1"), CancellationToken.None);
+        proton.Answer("event-1", "event-7", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "event-2", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.Create, Link = Link("file", "first name", 90) }]);
+        Assert.Contains((await furtherBehind).Events, e => e.Id == "dadrive-release-file");
+        var removed = shared.GetEventsAsync("volume", At("event-7"), CancellationToken.None);
+        proton.Answer("event-7", "event-9", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "event-8", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.Delete, Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "file" } }]);
+        Assert.Equal(["event-8"], (await removed).Events.Select(e => e.Id));
+
+        // A removal put back (one another computer recorded) goes on past the removal itself told to a folder behind,
+        // as trashed or as gone, and stops when the item is told of as there.
+        var gone = new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem { Id = "dadrive-release-gone", Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.Delete, Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "gone" } };
+        shared.Recheck("volume", [gone]);
+        var trashed = shared.GetEventsAsync("volume", At("event-9"), CancellationToken.None);
+        proton.Answer("event-9", "event-11", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem
+        {
+            Id = "event-10",
+            Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.UpdateMetadata,
+            Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "gone", ParentId = "folder", Name = "b.txt", State = Proton.Drive.Sdk.Sync.Client.Contracts.LinkState.Trashed, ModificationTime = 120 },
+        }]);
+        Assert.Equal(["event-10", "dadrive-release-gone"], (await trashed).Events.Select(e => e.Id));
+        var back = shared.GetEventsAsync("volume", At("event-11"), CancellationToken.None);
+        proton.Answer("event-11", "event-13", [new Proton.Drive.Sdk.Sync.Client.Contracts.EventListItem
+        {
+            Id = "event-12",
+            Type = Proton.Drive.Sdk.Sync.Client.Contracts.EventType.UpdateMetadata,
+            Link = new Proton.Drive.Sdk.Sync.Client.Contracts.Link { Id = "gone", ParentId = "folder", Name = "b.txt", State = Proton.Drive.Sdk.Sync.Client.Contracts.LinkState.Active, ModificationTime = 130 },
+        }]);
+        Assert.Equal(["event-12"], (await back).Events.Select(e => e.Id));
+    }
+
+    private static Proton.Drive.Sdk.Sync.Client.Contracts.Link Link(string id, string name, long modified) =>
+        new() { Id = id, ParentId = "folder", Name = name, State = Proton.Drive.Sdk.Sync.Client.Contracts.LinkState.Active, ModificationTime = modified };
 
     [Fact]
     public async Task The_last_shared_page_expires_even_if_every_folder_stops_polling()

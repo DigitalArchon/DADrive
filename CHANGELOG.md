@@ -41,6 +41,12 @@ The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
   computers writes its change records. It read them once, shortly after holding a change, and then
   only every five minutes: a change whose record arrived a moment late stayed held, and could be
   shown as held, until then.
+- With change records on and more than one sync folder, a change another of your computers made
+  could stay held and never be passed on, until its folder was next read in full (at a restart,
+  for one). A held change, once recorded, is put back into the Drive's change feed for the sync
+  engines; it was dropped from there as soon as any folder's look at the feed told of a change of
+  the same item, which for a folder a step behind was the very change that had been held. It is
+  dropped now only for a newer change. The same went for a held item you chose to use anyway.
 - `dadrive status` answers in words before you have signed in and before the first sync folder.
   It said `NotSyncing`.
 - The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
