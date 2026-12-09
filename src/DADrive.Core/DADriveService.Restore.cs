@@ -55,6 +55,62 @@ public sealed partial class DADriveService
 
         /// <summary>What the look showed would be done (see <see cref="Effect"/>): all that putting back may do.</summary>
         public IReadOnlySet<string> Shown { get; set; } = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>How long, and how many, old versions the Drive keeps for the account, as it said at the look; null if it did not.</summary>
+        public VersionLimits? Limits { get; set; }
+
+        /// <summary>Files whose version from then the Drive is likely no longer to keep (see <see cref="RestorePlanner.LikelyGone"/>).</summary>
+        public int VersionsGone { get; set; }
+
+        /// <summary>The user's word: a file whose version from then is gone gets the oldest the Drive still keeps.</summary>
+        public bool OldestIfGone { get; set; }
+    }
+
+    /// <summary>The account's version limits as last read, and when, so that each look does not ask again.</summary>
+    private (IDriveBackend Backend, VersionLimits Limits, DateTime AtUtc)? _versionLimits;
+
+    /// <summary>How long the account's version limits are taken as they were read: they change only when its plan or setting does.</summary>
+    private static readonly TimeSpan VersionLimitsFor = TimeSpan.FromHours(1);
+
+    /// <summary>How long, and how many, old versions Proton keeps for the account, as it says; null if it does not say.</summary>
+    public async Task<VersionLimitsInfo?> VersionLimitsAsync(CancellationToken cancellationToken) =>
+        await LimitsAsync(cancellationToken).ConfigureAwait(false) is { } limits ? new VersionLimitsInfo(limits.Days, limits.MaxVersions) : null;
+
+    private async Task<VersionLimits?> LimitsAsync(CancellationToken cancellationToken)
+    {
+        var backend = _backend;
+        lock (_lock)
+        {
+            if (_versionLimits is { } known && known.Backend == backend && DateTime.UtcNow - known.AtUtc < VersionLimitsFor)
+            {
+                return known.Limits;
+            }
+        }
+
+        if (backend is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (await Browse(b => b.VersionLimitsAsync(cancellationToken), cancellationToken).ConfigureAwait(false) is not { } limits)
+            {
+                return null;
+            }
+
+            lock (_lock)
+            {
+                _versionLimits = (backend, limits, DateTime.UtcNow);
+            }
+
+            return limits;
+        }
+        catch (ServiceException)
+        {
+            // Not said: a look goes on without it.
+            return null;
+        }
     }
 
     /// <summary>The restore looked at, running or last done; guarded by <see cref="_lock"/>.</summary>
@@ -119,7 +175,8 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Does what was worked out for the folder, on the user's word.</summary>
-    public void StartRestore(int folderId)
+    /// <param name="oldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest it still keeps.</param>
+    public void StartRestore(int folderId, bool oldestIfGone = false)
     {
         RestoreJob job;
         lock (_lock)
@@ -130,6 +187,7 @@ public sealed partial class DADriveService
             }
 
             job = ready;
+            job.OldestIfGone = oldestIfGone;
             job.Stage = "running";
             job.Progress = 0;
             job.Text = "Putting the folder back…";
@@ -181,7 +239,7 @@ public sealed partial class DADriveService
 
     /// <summary>What the app shows of the restore; called under the lock.</summary>
     private RestoreInfo? DescribeRestore() => _restore is { } job
-        ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress)
+        ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress, job.Stage == "ready" ? job.VersionsGone : 0)
         : null;
 
     private void SetRestore(RestoreJob job, string stage, string text, IReadOnlyList<string>? details = null, double? progress = null)
@@ -214,6 +272,7 @@ public sealed partial class DADriveService
                     : "The Drive history has recorded nothing yet.");
             }
 
+            job.Limits = await LimitsAsync(job.Cancel.Token).ConfigureAwait(false);
             var (now, trash) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
             var (plan, rest, effects) = PlanRestore(view, folder, now, trash, backend);
             if (!view.TreeOf(folder.RemoteFolderId).Any() && now.Count > 0 && !plan.Complete)
@@ -227,7 +286,12 @@ public sealed partial class DADriveService
                 job.Shown = effects;
             }
 
-            var (text, details) = DescribePlan(job.MomentUtc, plan, rest, view);
+            var (text, details, gone) = DescribePlan(job.MomentUtc, plan, rest, view, now, folder.RemoteFolderId, job.Limits, DateTime.UtcNow);
+            lock (_lock)
+            {
+                job.VersionsGone = gone;
+            }
+
             SetRestore(job, "ready", text, details);
         }
         catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
@@ -307,7 +371,7 @@ public sealed partial class DADriveService
     /// <param name="effects">What would be done now (see <see cref="Effect"/>).</param>
     /// <param name="preview">What a look now would show: the same, or worked out from it when it is to be shown.</param>
     /// <param name="broughtBack">How many items were brought back from the trash before it was found.</param>
-    private bool ShowAgainIfMore(RestoreJob job, JournalView view, HashSet<string> effects, Func<Preview> preview, int broughtBack)
+    private bool ShowAgainIfMore(RestoreJob job, JournalView view, HashSet<string> effects, Func<Preview> preview, int broughtBack, Dictionary<string, DriveNow> now, string rootId)
     {
         IReadOnlySet<string> shown;
         lock (_lock)
@@ -321,7 +385,7 @@ public sealed partial class DADriveService
         }
 
         var (newPlan, newRest, newEffects) = preview();
-        var (text, details) = DescribePlan(job.MomentUtc, newPlan, newRest, view);
+        var (text, details, gone) = DescribePlan(job.MomentUtc, newPlan, newRest, view, now, rootId, job.Limits, DateTime.UtcNow);
         var what = broughtBack > 0
             ? $"{Items(broughtBack)} {(broughtBack == 1 ? "was" : "were")} brought back from the Drive's trash, as shown. After that, putting the folder back would do more than was shown, so nothing more was changed. Look at what it would do now, and put it back if that is right."
             : "The folder on the Drive, or what the Drive history knows of it, has changed since you looked: putting the folder back would now do more than was shown, so nothing was changed. Look at what it would do now, and put it back if that is right.";
@@ -329,6 +393,7 @@ public sealed partial class DADriveService
         {
             job.Plan = newPlan;
             job.Shown = newEffects;
+            job.VersionsGone = gone;
         }
 
         SetRestore(job, "ready", what + " " + text, details, progress: null);
@@ -471,6 +536,7 @@ public sealed partial class DADriveService
         var done = new Dictionary<RestoreStepKind, HashSet<string>>();
         var failures = new List<string>();
         var failed = new HashSet<string>(StringComparer.Ordinal);
+        var oldest = new List<string>();
         var plan = job.Plan!;
         var comesBack = 0;
         try
@@ -487,7 +553,7 @@ public sealed partial class DADriveService
             var (now, trashNow) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
             var first = PlanRestore(view, folder, now, trashNow, backend);
             plan = first.Plan;
-            if (ShowAgainIfMore(job, view, first.Effects, () => first, broughtBack: 0))
+            if (ShowAgainIfMore(job, view, first.Effects, () => first, broughtBack: 0, now, folder.RemoteFolderId))
             {
                 return;
             }
@@ -522,7 +588,7 @@ public sealed partial class DADriveService
                 plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: false, LeftAloneBy(backend));
 
                 // Brought back, a folder may hold what the look could not see in the trash: something made in it since.
-                if (ShowAgainIfMore(job, view, Effects(plan, read), () => PlanRestore(view, folder, read, trash, backend), done.GetValueOrDefault(RestoreStepKind.BringBack)?.Count ?? 0))
+                if (ShowAgainIfMore(job, view, Effects(plan, read), () => PlanRestore(view, folder, read, trash, backend), done.GetValueOrDefault(RestoreStepKind.BringBack)?.Count ?? 0, read, folder.RemoteFolderId))
                 {
                     return;
                 }
@@ -578,7 +644,11 @@ public sealed partial class DADriveService
                             break;
 
                         case RestoreStepKind.PutBackVersion:
-                            await PutBackVersionAsync(browser, journal, step, job.Cancel.Token).ConfigureAwait(false);
+                            if (await PutBackVersionAsync(browser, journal, step, job.OldestIfGone, job.Cancel.Token).ConfigureAwait(false))
+                            {
+                                oldest.Add($"{step.Path}: the version from then is no longer kept by the Drive; given the oldest it keeps");
+                            }
+
                             break;
                     }
 
@@ -593,8 +663,8 @@ public sealed partial class DADriveService
             }
 
             LookSoon();
-            var summary = Summary(job.MomentUtc, done, comesBack, plan, failures.Count);
-            SetRestore(job, failures.Count == 0 ? "done" : "failed", summary, [.. failures, .. plan.Lost.Select(p => $"{p}: deleted from the Drive for good, so it cannot be put back")], progress: null);
+            var summary = Summary(job.MomentUtc, done, comesBack, plan, failures.Count, oldest: oldest.Count);
+            SetRestore(job, failures.Count == 0 ? "done" : "failed", summary, [.. failures, .. oldest, .. plan.Lost.Select(p => $"{p}: deleted from the Drive for good, so it cannot be put back")], progress: null);
         }
         catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
         {
@@ -619,20 +689,34 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>A file's version from then, made its newest again: downloaded (and checked) and put up as a new version.</summary>
-    private async Task PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, RestoreStep step, CancellationToken cancellationToken)
+    /// <summary>
+    /// A file's version from then, made its newest again: downloaded (and checked) and put up as a new version. If the
+    /// Drive no longer keeps it and the user said so (<paramref name="oldestIfGone"/>), the oldest version it does keep
+    /// instead: the nearest to then there is. Which is oldest goes by the times the Drive gives (its word, unsigned);
+    /// its content is checked as any version's is. True if that was done.
+    /// </summary>
+    private async Task<bool> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, RestoreStep step, bool oldestIfGone, CancellationToken cancellationToken)
     {
         var versions = await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-        if (versions?.Any(v => v.Id == step.RevisionId) != true)
+        var revision = step.RevisionId!;
+        var instead = false;
+        if (versions?.Any(v => v.Id == revision) != true)
         {
-            throw new ServiceException("the version it had then is no longer kept by the Drive");
+            if (!oldestIfGone)
+            {
+                throw new ServiceException("the version it had then is no longer kept by the Drive");
+            }
+
+            revision = versions?.Where(v => !v.Current).OrderBy(v => v.CreatedUtc ?? DateTime.MaxValue).FirstOrDefault()?.Id
+                ?? throw new ServiceException("the version it had then is no longer kept by the Drive, nor any older than the one it has now");
+            instead = true;
         }
 
         Directory.CreateDirectory(_paths.RestoreDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var fetched = Path.Combine(_paths.RestoreDirectory, Guid.NewGuid().ToString("N"));
         try
         {
-            await WatchedAsync(new Progress<double>(), cancellationToken, (watched, limited) => browser.DownloadVersionAsync(step.Id, step.RevisionId!, fetched, watched, limited), restoring: true).ConfigureAwait(false);
+            await WatchedAsync(new Progress<double>(), cancellationToken, (watched, limited) => browser.DownloadVersionAsync(step.Id, revision, fetched, watched, limited), restoring: true).ConfigureAwait(false);
             // Stop is not kept waiting by an upload that does not take notice of it.
             var made = await browser.UploadNewVersionAsync(step.Id, fetched, null, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -643,7 +727,9 @@ public sealed partial class DADriveService
             // offers it again.
             if (made is not null)
             {
-                journal.RecordSameVersion(step.Id, made, step.RevisionId!);
+                // The version it holds: the oldest kept, where that was put back instead (a later look offers the one
+                // from then again, and finds it gone again).
+                journal.RecordSameVersion(step.Id, made, revision);
             }
             else
             {
@@ -661,6 +747,8 @@ public sealed partial class DADriveService
                 // Cleared at the next start with the rest of the folder.
             }
         }
+
+        return instead;
     }
 
     /// <summary>
@@ -684,10 +772,15 @@ public sealed partial class DADriveService
 
     /// <summary>What putting the folder back would do, in words, with examples.</summary>
     /// <param name="rest">With items to bring back from the trash first: what the rest would be, once they are.</param>
-    private static (string Text, List<string> Details) DescribePlan(DateTime moment, RestorePlan plan, RestorePlan? rest, JournalView view)
+    /// <param name="now">What is in the folder on the Drive now.</param>
+    /// <param name="limits">How long, and how many, old versions the Drive keeps for the account; null if not known.</param>
+    /// <returns>With how many files' version from then the Drive likely no longer keeps.</returns>
+    private static (string Text, List<string> Details, int VersionsGone) DescribePlan(
+        DateTime moment, RestorePlan plan, RestorePlan? rest, JournalView view, Dictionary<string, DriveNow> now, string rootId, VersionLimits? limits, DateTime nowUtc)
     {
         var parts = new List<string>();
         var details = new List<string>();
+        var warnings = new List<string>();
         if (plan.BringsBackFirst)
         {
             var count = plan.Count(RestoreStepKind.BringBack);
@@ -706,6 +799,27 @@ public sealed partial class DADriveService
         }
 
         plan = shown;
+
+        // Most of what is in the folder now to the trash: said first, plainly, as a moment chosen too early does it.
+        var trashed = plan.Steps.Where(s => s.Kind == RestoreStepKind.Trash).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var going = trashed.Count == 0 ? 0 : now.Keys.Count(id => trashed.Contains(id) || RestorePlanner.Above(id, now).Any(trashed.Contains));
+        if (going >= MostOfTheFolderAtLeast && going * 2 > now.Count)
+        {
+            var then = view.TreeOf(rootId).Count;
+            warnings.Add($"Look carefully: this moves {going:N0} of the {now.Count:N0} items in the folder now to the Drive's trash. On {Shown(moment)} the folder held {(then == 0 ? "nothing" : Items(then))}, as far as the Drive history knows. If that is not the moment you meant, choose a later one.");
+        }
+
+        // Versions from then that the Drive likely no longer keeps, by its limits and the versions seen since.
+        var gone = plan.Steps.Where(s => s.Kind == RestoreStepKind.PutBackVersion && RestorePlanner.LikelyGone(view, s.Id, s.RevisionId!, limits, nowUtc)).ToList();
+        if (gone.Count > 0)
+        {
+            warnings.Add($"For {gone.Count:N0} {(gone.Count == 1 ? "file" : "files")}, the version from then is likely no longer kept by Proton ({DescribeLimits(limits!)}). You can have {(gone.Count == 1 ? "it" : "them")} given the oldest version Proton still keeps instead, or left as {(gone.Count == 1 ? "it is" : "they are")}.");
+            details.AddRange(gone.Take(10).Select(s => $"Version from then likely gone: {s.Path}"));
+        }
+        else if (limits is null && plan.Count(RestoreStepKind.PutBackVersion) > 0)
+        {
+            warnings.Add("Proton did not say how long it keeps old versions for your account, so whether each version from then is still kept is found out only as it is put back.");
+        }
 
         var text = parts.Count == 0
             ? $"The folder on the Drive is as it was on {Shown(moment)}, as far as the Drive history knows: there is nothing to put back."
@@ -744,7 +858,9 @@ public sealed partial class DADriveService
             notes.Add("Nothing is deleted for good: the versions since stay in each file's history, and what goes to the trash can be brought back from it.");
         }
 
-        return (notes.Count > 0 ? text + " " + string.Join(" ", notes) : text, details);
+        text = string.Join(" ", [.. warnings, text]);
+
+        return (notes.Count > 0 ? text + " " + string.Join(" ", notes) : text, details, gone.Count);
 
         void Add(int count, string one, string many, string what, string label)
         {
@@ -762,7 +878,27 @@ public sealed partial class DADriveService
         }
     }
 
-    private static string Summary(DateTime moment, Dictionary<RestoreStepKind, HashSet<string>> done, int comesBack, RestorePlan plan, int failures, bool stopped = false)
+    /// <summary>The fewest items moving to the trash that are said to be most of a folder: one or two of three is not worth the alarm.</summary>
+    private const int MostOfTheFolderAtLeast = 3;
+
+    /// <summary>The account's version limits, in words.</summary>
+    internal static string DescribeLimits(VersionLimits limits)
+    {
+        var said = new List<string>();
+        if (limits.Days is { } days)
+        {
+            said.Add(days == 0 ? "it keeps no old versions" : $"it keeps old versions for {days:N0} {(days == 1 ? "day" : "days")}");
+        }
+
+        if (limits.MaxVersions is { } most)
+        {
+            said.Add($"at most {most:N0} versions of a file");
+        }
+
+        return said.Count > 0 ? $"for your account, {string.Join(", ", said)}" : "for your account";
+    }
+
+    private static string Summary(DateTime moment, Dictionary<RestoreStepKind, HashSet<string>> done, int comesBack, RestorePlan plan, int failures, bool stopped = false, int oldest = 0)
     {
         int Count(params RestoreStepKind[] kinds) => kinds.SelectMany(k => done.GetValueOrDefault(k) ?? []).Distinct(StringComparer.Ordinal).Count();
 
@@ -772,9 +908,14 @@ public sealed partial class DADriveService
             parts.Add($"{Items(back)} brought back from the trash{(comesBack > 0 ? $" (with what was in them)" : string.Empty)}");
         }
 
-        if (Count(RestoreStepKind.PutBackVersion) is var versions and > 0)
+        if (Count(RestoreStepKind.PutBackVersion) - oldest is var versions and > 0)
         {
             parts.Add($"{versions:N0} {(versions == 1 ? "file" : "files")} given back the version from then");
+        }
+
+        if (oldest > 0)
+        {
+            parts.Add($"{oldest:N0} {(oldest == 1 ? "file" : "files")} given the oldest version Proton still keeps, as the one from then is gone");
         }
 
         if (Count(RestoreStepKind.Move, RestoreStepKind.Rename) is var moved and > 0)

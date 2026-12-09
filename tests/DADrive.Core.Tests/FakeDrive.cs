@@ -182,6 +182,16 @@ internal sealed partial class FakeDrive
     }
 
     /// <summary>Answers a Drive or storage request, or null if it is not one of the Drive's.</summary>
+    /// <summary>What the account's plan allows of old versions, as Proton's entitlements say it: days, and versions of one file.</summary>
+    public int MaxRevisionDays { get; set; } = 3650;
+
+    public int MaxRevisionCount { get; set; } = 1000;
+
+    /// <summary>The account's own setting for how long old versions are kept (null: none chosen), and the default.</summary>
+    public int? RevisionRetentionDays { get; set; }
+
+    public int DefaultRevisionRetentionDays { get; set; } = 3650;
+
     public HttpResponseMessage? Answer(string method, Uri uri, string? body, byte[] bytes, string? contentType, string? storageToken)
     {
         var path = uri.AbsolutePath;
@@ -229,6 +239,12 @@ internal sealed partial class FakeDrive
             ("POST", ["drive", "v2", "volumes", VolumeId, "files"]) => CreateFile(json!),
             ("POST", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions"]) => CreateRevision(id, json!),
             ("GET", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions"]) => RevisionList(id),
+            ("GET", ["drive", "entitlements"]) => Ok(new JsonObject { ["Entitlements"] = new JsonObject { ["MaxRevisionDays"] = MaxRevisionDays, ["MaxRevisionCount"] = MaxRevisionCount, ["PublicCollaboration"] = false } }),
+            ("GET", ["drive", "me", "settings"]) => Ok(new JsonObject
+            {
+                ["UserSettings"] = new JsonObject { ["RevisionRetentionDays"] = RevisionRetentionDays },
+                ["Defaults"] = new JsonObject { ["RevisionRetentionDays"] = DefaultRevisionRetentionDays },
+            }),
             ("GET", ["drive", "v2", "volumes", VolumeId, "links", var id, "revisions", var rev, "verification"]) => Verification(id, rev),
             ("POST", ["drive", "blocks"]) => PrepareBlocks(json!),
             ("PUT", ["drive", "v2", "volumes", VolumeId, "files", var id, "revisions", var rev]) => Commit(id, rev, json!),

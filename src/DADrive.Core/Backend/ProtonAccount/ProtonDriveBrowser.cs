@@ -231,6 +231,18 @@ internal sealed class ProtonDriveBrowser(
         return [.. failed.Select(f => new TrashFailure(f.Id, Failures.DescribeTrashDelete(f.Error)))];
     }
 
+    public async Task<VersionLimits?> VersionLimitsAsync(CancellationToken cancellationToken)
+    {
+        if (versions is null)
+        {
+            return null;
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await versions.LimitsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken)
     {
         if (versions is null)

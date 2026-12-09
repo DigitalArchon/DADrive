@@ -156,6 +156,7 @@ internal sealed class FakeService : IServiceClient
             Methods.CreateCode or Methods.ShowCode => new CodeAnswer(Code),
             Methods.ShowRecoverySheet => new RecoverySheet(Code, [new RecoverySheetFolder("Private", new string('h', 110))]),
             Methods.HistoryBegins => HistoryBegins,
+            Methods.VersionLimits => VersionLimits,
             _ => null,
         };
 
@@ -173,6 +174,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>The folders from "My files" down to a folder, by the folder's ID.</summary>
     public Dictionary<string, DrivePathInfo> Paths { get; } = [];
+
+    /// <summary>What Proton keeps of old versions for the account, as the service says it.</summary>
+    public VersionLimitsInfo? VersionLimits { get; set; } = new(30, 100);
 
     /// <summary>How far back the Drive history goes, as the service says it.</summary>
     public DateTime? HistoryBegins { get; set; } = new DateTime(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc);

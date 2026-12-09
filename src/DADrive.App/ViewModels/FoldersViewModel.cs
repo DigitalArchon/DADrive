@@ -257,7 +257,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>The restore the service says is for this folder (looked at, running or done), or null.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment))]
+    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest))]
     public partial RestoreInfo? Restore { get; set; }
 
     public bool HasRestore => Restore is not null;
@@ -269,17 +269,41 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public string? HistoryBeginsText => owner.HistoryBeginsText;
 
+    /// <summary>The first day the history knows of: the picker offers none before it.</summary>
+    public DateTime? EarliestDate => owner.HistoryBeginsDate;
+
+    /// <summary>What Proton keeps of old versions for the account, said beside the moment; null if it did not say.</summary>
+    public string? VersionLimitsText => owner.VersionLimitsText;
+
+    /// <summary>Said when the moment chosen is longer ago than Proton keeps old versions; null otherwise.</summary>
+    public string? MomentWarning => owner.MomentWarning();
+
     public DateTime? RestoreDate
     {
         get => owner.RestoreDate;
-        set => owner.RestoreDate = value;
+        set
+        {
+            owner.RestoreDate = value;
+            OnPropertyChanged(nameof(MomentWarning));
+        }
     }
 
     public TimeSpan? RestoreTime
     {
         get => owner.RestoreTime;
-        set => owner.RestoreTime = value;
+        set
+        {
+            owner.RestoreTime = value;
+            OnPropertyChanged(nameof(MomentWarning));
+        }
     }
+
+    /// <summary>Some files' version from then is likely gone: the oldest kept can be put back instead.</summary>
+    public bool OffersOldest => Restore is { Stage: "ready", VersionsGone: > 0 };
+
+    /// <summary>The user's word: a file whose version from then is gone gets the oldest Proton still keeps.</summary>
+    [ObservableProperty]
+    public partial bool OldestIfGone { get; set; }
 
     public string RestoreText => Restore?.Text ?? string.Empty;
 
@@ -308,6 +332,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         OnPropertyChanged(nameof(IsPickingMoment));
         OnPropertyChanged(nameof(CanPutBack));
         OnPropertyChanged(nameof(HistoryBeginsText));
+        OnPropertyChanged(nameof(EarliestDate));
+        OnPropertyChanged(nameof(VersionLimitsText));
+        OnPropertyChanged(nameof(MomentWarning));
         OnPropertyChanged(nameof(RestoreDate));
         OnPropertyChanged(nameof(RestoreTime));
     }
@@ -322,7 +349,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     private Task LookAsync() => owner.LookForRestoreAsync(Info.Id);
 
     [RelayCommand]
-    private Task StartRestoreAsync() => owner.CallRestoreAsync(Methods.StartRestore, new FolderIdRequest(Info.Id));
+    private Task StartRestoreAsync() => owner.CallRestoreAsync(Methods.StartRestore, new RestoreStartRequest(Info.Id, OffersOldest && OldestIfGone));
 
     [RelayCommand]
     private Task StopRestoreAsync() => owner.CallRestoreAsync(Methods.StopRestore, null);
@@ -552,6 +579,35 @@ public sealed partial class FoldersViewModel : PageViewModel
     /// <summary>How far back the Drive history goes, said beside the moment being chosen.</summary>
     internal string? HistoryBeginsText { get; private set; }
 
+    /// <summary>The day the Drive history begins, here; null if not known.</summary>
+    internal DateTime? HistoryBeginsDate { get; private set; }
+
+    /// <summary>What Proton keeps of old versions for the account, as it said; null if it did not.</summary>
+    internal VersionLimitsInfo? VersionLimits { get; private set; }
+
+    internal string? VersionLimitsText => VersionLimits is { } limits && (limits.Days is not null || limits.MaxVersions is not null)
+        ? "Proton keeps " + string.Join(", ", new[]
+        {
+            limits.Days is { } days ? days == 0 ? "no old versions" : $"old versions for {days:N0} {(days == 1 ? "day" : "days")}" : null,
+            limits.MaxVersions is { } most ? $"at most {most:N0} versions of a file" : null,
+        }.Where(p => p is not null)) + " for your account. An older version than that cannot be put back."
+        : null;
+
+    /// <summary>Said when the moment chosen is longer ago than Proton keeps old versions; null otherwise.</summary>
+    internal string? MomentWarning()
+    {
+        if (VersionLimits?.Days is not { } days || RestoreDate is not { } date)
+        {
+            return null;
+        }
+
+        var moment = date.Date + (RestoreTime ?? TimeSpan.Zero);
+
+        return moment < DateTime.Now - TimeSpan.FromDays(days)
+            ? $"That is longer ago than Proton keeps old versions ({days:N0} {(days == 1 ? "day" : "days")}): files changed since then may no longer have their version from then. The look says which, and you can choose to give them the oldest version Proton still keeps."
+            : null;
+    }
+
     internal DateTime? RestoreDate { get; set; }
 
     internal TimeSpan? RestoreTime { get; set; }
@@ -563,14 +619,20 @@ public sealed partial class FoldersViewModel : PageViewModel
         RestoreDate = now.Date;
         RestoreTime = new TimeSpan(now.Hour, now.Minute, 0);
         HistoryBeginsText = null;
+        HistoryBeginsDate = null;
         TellPicking();
         await TryAsync(async () =>
         {
             var begins = await Service.CallAsync<DateTime?>(Methods.HistoryBegins);
+            HistoryBeginsDate = begins?.ToLocalTime().Date;
             HistoryBeginsText = begins is { } utc
                 ? $"The Drive history goes back to {utc.ToLocalTime().ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture)}."
                 : "The Drive history has recorded nothing yet.";
         });
+        TellPicking();
+
+        // What Proton keeps of old versions: said, not needed; a look goes on without it.
+        await TryAsync(async () => VersionLimits = await Service.CallAsync<VersionLimitsInfo?>(Methods.VersionLimits));
         TellPicking();
     }
 

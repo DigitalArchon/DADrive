@@ -1298,6 +1298,13 @@ public sealed class ScreenTests
         Assert.False(model.Folders.Folders[1].IsPickingMoment);
         Assert.Equal(DateTime.Now.Date, card.RestoreDate);
         Assert.StartsWith("The Drive history goes back to 20 Nov 2026", card.HistoryBeginsText, StringComparison.Ordinal);
+        Assert.Equal(new DateTime(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc).ToLocalTime().Date, card.EarliestDate);
+        Assert.Equal("Proton keeps old versions for 30 days, at most 100 versions of a file for your account. An older version than that cannot be put back.", card.VersionLimitsText);
+        Assert.Null(card.MomentWarning);
+
+        // Longer ago than Proton keeps old versions: said before the look.
+        card.RestoreDate = DateTime.Now.Date.AddDays(-45);
+        Assert.StartsWith("That is longer ago than Proton keeps old versions (30 days)", card.MomentWarning, StringComparison.Ordinal);
         card.RestoreDate = new DateTime(2026, 12, 1);
         card.RestoreTime = new TimeSpan(9, 30, 0);
         Headless.Settle();
@@ -1312,16 +1319,18 @@ public sealed class ScreenTests
         service.Set(busy with
         {
             Settings = history,
-            Restore = new RestoreInfo(1, moment, "ready", "Putting the folder back as it was on 1 Dec 2026, 09:30: 3 files given back the version they had then; 1 item made since moved to the Drive's trash (with what is in them).", ["Version from then: report.odt", "To the trash: README_DECRYPT.txt"], null),
+            Restore = new RestoreInfo(1, moment, "ready", "For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 30 days, at most 100 versions of a file). You can have it given the oldest version Proton still keeps instead, or left as it is. Putting the folder back as it was on 1 Dec 2026, 09:30: 3 files given back the version they had then; 1 item made since moved to the Drive's trash (with what is in them).", ["Version from then: report.odt", "To the trash: README_DECRYPT.txt", "Version from then likely gone: budget.ods"], null, VersionsGone: 1),
         });
         card = model.Folders.Folders[0];
         Assert.False(card.IsPickingMoment);
         Assert.True(card.IsRestoreReady);
+        Assert.True(card.OffersOldest);
         Assert.False(model.Folders.Folders[1].HasRestore);
+        card.OldestIfGone = true;
         Headless.Settle();
         Headless.Screenshot(window, "06d-folder-put-back-look");
         await card.StartRestoreCommand.ExecuteAsync(null);
-        Assert.Equal(Methods.StartRestore, service.Calls[^1].Method);
+        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: true)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
 
         service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "running", "Putting the folder back: 2 of 4 steps…", [], 0.5) });
         card = model.Folders.Folders[0];

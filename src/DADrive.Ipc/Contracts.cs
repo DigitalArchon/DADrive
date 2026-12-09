@@ -269,7 +269,20 @@ public sealed record ServiceState(
 /// <param name="Text">What it would do, is doing or did, in words for the user.</param>
 /// <param name="Details">Items it names (what could not be done, examples of what it would do), at most <see cref="ServiceState.ListedAtMost"/>.</param>
 /// <param name="Progress">How far it has got, from 0 to 1, while running.</param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress);
+/// <param name="VersionsGone">
+/// Files whose version from then the Drive is likely no longer to keep, by its limits for the account and the versions
+/// the history saw since: putting back can give them the oldest it still keeps instead (<see cref="RestoreStartRequest.OldestIfGone"/>).
+/// </param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0);
+
+/// <summary>Putting a folder back as was looked at.</summary>
+/// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>
+public sealed record RestoreStartRequest(int FolderId, bool OldestIfGone = false);
+
+/// <summary>How long, and how many, old versions of a file Proton keeps for the account, as it says; null where it does not.</summary>
+/// <param name="Days">Old versions are kept this many days; 0 keeps none.</param>
+/// <param name="MaxVersions">At most this many versions of one file are kept.</param>
+public sealed record VersionLimitsInfo(int? Days, int? MaxVersions);
 
 /// <summary>
 /// A public link to an item of the Drive: the whole address, the password after <c>#</c> included. Shown to be copied;
@@ -625,7 +638,7 @@ public static class Methods
     /// </summary>
     public const string LookForRestore = "lookForRestore";
 
-    /// <summary>Does what <see cref="LookForRestore"/> found, for the folder it was for (<see cref="FolderIdRequest"/>).</summary>
+    /// <summary>Does what <see cref="LookForRestore"/> found, for the folder it was for (<see cref="RestoreStartRequest"/>).</summary>
     public const string StartRestore = "startRestore";
 
     /// <summary>Stops looking, or putting back (what was done stays done).</summary>
@@ -636,6 +649,9 @@ public static class Methods
 
     /// <summary>How far back the Drive history goes: a moment (UTC), or null when it holds nothing.</summary>
     public const string HistoryBegins = "historyBegins";
+
+    /// <summary>How long, and how many, old versions Proton keeps for the account; answers with a <see cref="VersionLimitsInfo"/>, or null.</summary>
+    public const string VersionLimits = "versionLimits";
 
     /// <summary>An item's public link (<see cref="RemoteIdRequest"/>): a <see cref="DriveLinkInfo"/>, or null for none.</summary>
     public const string GetDriveLink = "getDriveLink";

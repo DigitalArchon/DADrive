@@ -185,7 +185,11 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             }
 
             case Methods.StartRestore:
-                service.StartRestore(Params<FolderIdRequest>().FolderId);
+                {
+                    var request = Params<RestoreStartRequest>();
+                    service.StartRestore(request.FolderId, request.OldestIfGone);
+                }
+
                 return null;
 
             case Methods.StopRestore:
@@ -289,6 +293,9 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.LeaveShared:
                 await service.LeaveSharedAsync(Params<RemoteIdRequest>().Id, ct);
                 return null;
+
+            case Methods.VersionLimits:
+                return Protocol.ToNode(await service.VersionLimitsAsync(ct));
 
             case Methods.HistoryBegins:
                 return await service.HistoryBeginsAsync(ct) is { } begins ? JsonValue.Create(begins) : null;

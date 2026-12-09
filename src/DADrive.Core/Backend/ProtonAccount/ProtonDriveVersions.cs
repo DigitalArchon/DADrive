@@ -15,6 +15,9 @@ internal interface IDriveVersions
     /// <param name="currentVersionId">The version the file has now, as the Drive's signed word for the file gives it; null if not known.</param>
     Task<IReadOnlyList<DriveVersion>> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken);
 
+    /// <summary>How long, and how many, old versions the Drive keeps for the account.</summary>
+    Task<VersionLimits> LimitsAsync(CancellationToken cancellationToken);
+
     /// <summary>Writes one version's content to the stream, as Proton stores it for the file (for an encrypted folder: still DA Drive's encryption).</summary>
     Task DownloadAsync(string fileId, string versionId, Stream destination, IProgress<double>? progress, CancellationToken cancellationToken);
 }
@@ -47,10 +50,38 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
 
     private const int LongestId = 256;
 
-    public async Task<IReadOnlyList<DriveVersion>> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken)
+    /// <summary>
+    /// What the account's plan allows (<c>entitlements</c>: at most so many days, and so many versions of one file) and
+    /// what the account chose within it (<c>me/settings</c>: its own number of days, or the default where it chose
+    /// none; a free account always has the default), as Proton's web app reads them for its version history setting.
+    /// The server's word: used only to say ahead what a restore may not find, never to decide what is kept.
+    /// </summary>
+    public async Task<VersionLimits> LimitsAsync(CancellationToken cancellationToken)
+    {
+        using var entitlements = await GetAsync("entitlements", "the account's entitlements", cancellationToken).ConfigureAwait(false);
+        using var settings = await GetAsync("me/settings", "the account's settings", cancellationToken).ConfigureAwait(false);
+        var allowed = entitlements.RootElement.TryGetProperty("Entitlements", out var e) ? e : default;
+        var maxDays = Count(allowed, "MaxRevisionDays");
+        var maxVersions = Count(allowed, "MaxRevisionCount");
+        var chosen = settings.RootElement.TryGetProperty("UserSettings", out var u) ? Count(u, "RevisionRetentionDays") : null;
+        var otherwise = settings.RootElement.TryGetProperty("Defaults", out var d) ? Count(d, "RevisionRetentionDays") : null;
+        var days = chosen ?? otherwise;
+        if (maxDays is { } most && (days is null || days > most))
+        {
+            days = most;
+        }
+
+        return new VersionLimits(days, maxVersions is > 0 ? maxVersions : null);
+
+        static int? Count(JsonElement element, string name) =>
+            element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number is >= 0 and <= 100_000 ? number : null;
+    }
+
+    /// <summary>A GET to Proton's Drive API, its answer read whole (and kept small).</summary>
+    private async Task<JsonDocument> GetAsync(string path, string what, CancellationToken cancellationToken)
     {
         var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"v2/volumes/{Uri.EscapeDataString(volumeId)}/files/{Uri.EscapeDataString(fileId)}/revisions");
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
 
         // As Proton's own requests are marked: the session is filled in further down the chain.
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer");
@@ -58,13 +89,19 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
         if (!response.IsSuccessStatusCode)
         {
             // Proton's own words are not shown; its answer is, as a number.
-            throw new InvalidOperationException($"Proton did not list the file's versions (its answer: {(int)response.StatusCode})");
+            throw new InvalidOperationException($"Proton did not give {what} (its answer: {(int)response.StatusCode})");
         }
 
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var limited = new LimitedMemoryStream(4 * 1024 * 1024, () => new InvalidDataException("The list of versions is larger than any real one"));
+        using var limited = new LimitedMemoryStream(4 * 1024 * 1024, () => new InvalidDataException($"The answer for {what} is larger than any real one"));
         await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
-        using var json = JsonDocument.Parse(limited.ToArray());
+
+        return JsonDocument.Parse(limited.ToArray());
+    }
+
+    public async Task<IReadOnlyList<DriveVersion>> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken)
+    {
+        using var json = await GetAsync($"v2/volumes/{Uri.EscapeDataString(volumeId)}/files/{Uri.EscapeDataString(fileId)}/revisions", "the file's versions", cancellationToken).ConfigureAwait(false);
         if (!json.RootElement.TryGetProperty("Revisions", out var revisions) || revisions.ValueKind != JsonValueKind.Array)
         {
             throw new InvalidDataException("Proton's answer holds no list of versions");

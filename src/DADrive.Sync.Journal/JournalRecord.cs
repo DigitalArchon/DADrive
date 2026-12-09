@@ -64,6 +64,11 @@ public sealed record JournalNode(string Id, string? ParentId, string Name, bool 
 /// </param>
 /// <param name="GapsAfter">The moments after <see cref="At"/> at which changes may have been missed.</param>
 /// <param name="SameVersions">Versions that hold what an earlier one held (put back by DA Drive): each with that earlier one.</param>
+/// <param name="Versions">
+/// Each file's versions the journal saw, to its end (not only to the moment), in the order they were first seen, with
+/// when that was. Two versions made between two looks at the Drive's changes are seen as one, so the list can be short
+/// of what the Drive made, never long; and a version is first seen when the journal learned of it, never before it was made.
+/// </param>
 public sealed record JournalView(
     DateTime At,
     DateTime? Begins,
@@ -71,8 +76,30 @@ public sealed record JournalView(
     IReadOnlySet<string> KnownFolders,
     IReadOnlyDictionary<string, (DateTime At, string? ParentId)> Arrived,
     IReadOnlyList<DateTime> GapsAfter,
-    IReadOnlyDictionary<string, string>? SameVersions = null)
+    IReadOnlyDictionary<string, string>? SameVersions = null,
+    IReadOnlyDictionary<string, IReadOnlyList<(string RevisionId, DateTime At)>>? Versions = null)
 {
+    /// <summary>
+    /// For a file's version: how many newer versions of it the journal saw (at least that many were made), and when the
+    /// first of them was first seen (the version was no longer the newest by then, at the latest); null if the journal
+    /// never saw that version of the file.
+    /// </summary>
+    public (int Newer, DateTime? ReplacedBy)? Since(string fileId, string revisionId)
+    {
+        if (Versions?.GetValueOrDefault(fileId) is not { } seen)
+        {
+            return null;
+        }
+
+        var index = seen.ToList().FindIndex(v => v.RevisionId == revisionId);
+        if (index < 0)
+        {
+            return null;
+        }
+
+        return (seen.Count - index - 1, index + 1 < seen.Count ? seen[index + 1].At : null);
+    }
+
     /// <summary>Whether a version holds what another held: the same one, or put back from it (at any remove).</summary>
     public bool IsSameVersion(string? version, string other)
     {

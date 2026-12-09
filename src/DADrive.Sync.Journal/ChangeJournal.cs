@@ -232,6 +232,7 @@ public sealed class ChangeJournal : IAsyncDisposable
         var arrived = new Dictionary<string, (DateTime At, string? ParentId)>(StringComparer.Ordinal);
         var gaps = new List<DateTime>();
         var same = new Dictionary<string, string>(StringComparer.Ordinal);
+        var versions = new Dictionary<string, List<(string RevisionId, DateTime At)>>(StringComparer.Ordinal);
         DateTime? begins = null;
 
         foreach (var record in ReadAll())
@@ -250,6 +251,20 @@ public sealed class ChangeJournal : IAsyncDisposable
             if (record is { Kind: JournalRecordKind.SameVersion, RevisionId: { } version, SameAs: { } earlier })
             {
                 same[version] = earlier;
+            }
+
+            // Each file's versions, in the order they were first seen.
+            if (record is { Kind: JournalRecordKind.Present, Id: { } fileId, IsFolder: false, RevisionId: { Length: > 0 } revision })
+            {
+                if (!versions.TryGetValue(fileId, out var seen))
+                {
+                    versions[fileId] = seen = [];
+                }
+
+                if (!seen.Exists(v => v.RevisionId == revision))
+                {
+                    seen.Add((revision, record.At));
+                }
             }
 
             // When each item now present came to be present: the first sign of it since it was last gone.
@@ -276,7 +291,7 @@ public sealed class ChangeJournal : IAsyncDisposable
             Apply(current, record);
         }
 
-        return new JournalView(utc, begins, then, known, arrived, gaps, same);
+        return new JournalView(utc, begins, then, known, arrived, gaps, same, versions.ToDictionary(p => p.Key, p => (IReadOnlyList<(string, DateTime)>)p.Value, StringComparer.Ordinal));
     }
 
     /// <summary>The moments after <paramref name="sinceUtc"/> at which changes may have been missed.</summary>

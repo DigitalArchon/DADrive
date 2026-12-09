@@ -109,8 +109,16 @@ internal static class DownloadTemporary
 /// <param name="Current">Whether it is the file as it is now.</param>
 public sealed record DriveVersion(string Id, DateTime? CreatedUtc, long? StoredBytes, bool Current);
 
+/// <summary>How long, and how many, old versions of a file the Drive keeps for the account; null where it does not say.</summary>
+/// <param name="Days">Old versions are kept this many days (the account's setting, within what its plan allows); 0 keeps none.</param>
+/// <param name="MaxVersions">At most this many versions of one file are kept.</param>
+public sealed record VersionLimits(int? Days, int? MaxVersions);
+
 public interface IDriveBrowser
 {
+    /// <summary>How long, and how many, old versions the Drive keeps for this account; null where it cannot say.</summary>
+    Task<VersionLimits?> VersionLimitsAsync(CancellationToken cancellationToken) => Task.FromResult<VersionLimits?>(null);
+
     /// <summary>The versions the Drive keeps of a file, the newest first; null where the Drive has none to list.</summary>
     Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DriveVersion>?>(null);
 
