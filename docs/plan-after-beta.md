@@ -67,6 +67,9 @@ What this plan adds is the order:
 
 ## Part 3: a drive with files on demand
 
+**Parked for now** (the owner, 9 December 2026): it is a big project, and the current app is
+to be cleaned up further first. What follows stays the plan for when it starts.
+
 The design is in [desktop-sharing-drive-plan.md, part 4](desktop-sharing-drive-plan.md#part-4-a-drive-with-files-on-demand).
 In short: a folder can be added "with files on demand". DA Drive keeps it in a private store,
 runs Proton's engine over that store in its on-demand mode, and a small helper program mounts
@@ -230,6 +233,11 @@ earlier:
   managers; packages other than the AppImage, signed releases and CI.
 
 ## Decisions for the owner
+
+**Answered on 9 December 2026:** part 1 is started at once and becomes `1.0.0-beta.2`; the
+drive (part 3) is parked a while longer, while the current app is cleaned up further. Releases
+go out as ordinary GitHub releases, not marked as pre-releases. The questions below wait
+until the drive starts.
 
 Each has a recommendation; nothing in part 3 is started until 1 and 2 are answered.
 
