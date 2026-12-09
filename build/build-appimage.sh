@@ -114,6 +114,10 @@ if $clean; then
     for project in "$root"/src/*/ "$root"/third-party/; do
         rm -rf "${project}bin" "${project}obj"
     done
+
+    # And the Release outputs of Proton's engine, which is compiled again with them: a build of it outside this script
+    # (build/publish-dev.sh) leaves outputs that hold the paths it was built at, and MSBuild took them as up to date.
+    find "$root/upstream/windows-drive" -type d \( -path '*/bin/Release' -o -path '*/obj/Release' \) -prune -exec rm -rf {} +
 fi
 
 # --- The app and the service, each self-contained, in sibling folders (they use different versions of
