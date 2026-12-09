@@ -30,6 +30,7 @@ DA Drive is an independent Linux client for Proton Drive. An important question 
 ### Not yet known
 
 - **Editing in a share on real accounts** (tried after the release, on 9 December, for the next beta). One real account shared a folder with another as an editor; the editor renamed a file, uploaded a new version of it and added a file, from DA Drive. All of it showed as it should in Proton's web app on both accounts. On the owner's side, DA Drive itself held all of it as unreadable: it trusted only the owner's own keys in the owner's Drive. That is fixed for the next beta, and with the fix both files read and downloaded whole on the owner's side. [Release history](../CHANGELOG.md) · [Tests](../tests/DADrive.Core.Tests/EditorSignatureTests.cs)
+- **Putting a folder back as it was, on a real account** (tried after the release, on 9 December, for the next beta). On the test account's encrypted sync folder, a new version, a deletion, two renames and a new file were put back to a moment chosen a minute and a half after the last change before it; every file matched its SHA-256 at that moment, and nothing was held. Until then it had run only against the stand-in. [Drive history](../MANUAL.md#the-drive-history)
 - **Older notes below.** The rest of this page describes the RC.9 runs and reviews. Their tests all ran again for this beta and passed; where this beta changed what those reviews looked at (the guard for encrypted folders, the damage check, sharing), the change was reviewed as described above, not by the RC.9 reviews.
 
 ## What ran, and where

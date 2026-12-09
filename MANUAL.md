@@ -921,6 +921,9 @@ What it acts on is only what the history knows:
   before), it cannot tell an item made since from one that was there all along, unseen: such
   items are left as they are, and the look says so. So is anything the history never saw, and
   anything that was elsewhere on your Drive then and was moved into the folder since.
+- **The last minute or so before the moment** may not be known yet. The history learns of a
+  change from the Drive's change feed, usually within half a minute of it, and dates it then.
+  To keep something you changed just before, choose a moment a minute or more after it.
 - **Changes missed since then** (the history says when it could not follow every change) are
   said too: it may not know everything that changed.
 - **A version Proton no longer keeps** cannot be put back: Proton keeps old versions for a

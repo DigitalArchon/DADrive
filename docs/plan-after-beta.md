@@ -56,7 +56,12 @@ Released as `1.0.0-beta.2` once there is something worth sending.
 6. **A live try of putting a folder back as it was** (Drive history), on the test account. The
    feature is built and tested on the stand-in; it has not yet been run against the real
    Proton. Change and delete files in a sync folder, put it back, and compare every file's
-   SHA-256 with what it was.
+   SHA-256 with what it was. **Done 9 December 2026,** on the test account's encrypted sync
+   folder: a new version, a deletion, two renames (one a move out of a subfolder) and a new
+   file were put back as they were; every file matched its SHA-256 at the moment, and nothing
+   was held. A first try, with the moment six seconds after the files were uploaded, found
+   nothing to put back: the history dates a change when the Drive's change feed tells of it
+   (here 18 seconds later), as designed. The manual now says so.
 
 ## Part 2: keeping up with Proton
 
