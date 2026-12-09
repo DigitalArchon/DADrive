@@ -226,15 +226,14 @@ seconds or so, one request for all the sync folders on the Drive.
 
 ## Building and testing
 
-Needs git, bash, and two toolchains at the versions the build pins and checks:
+Needs git, bash, rootless `podman`, and the .NET SDK named in `global.json` unpacked into
+`./.dotnet` for the tests (Microsoft's `dotnet-install.sh --version <that version>
+--install-dir .dotnet` does it, or its `tar.gz` unpacked there).
 
-- the .NET SDK named in `global.json`, unpacked into `./.dotnet` (Microsoft's
-  `dotnet-install.sh --version <that version> --install-dir .dotnet` does it, or its `tar.gz`
-  unpacked there);
-- Rust through rustup, with the toolchain `build/build-upstream.sh` names
-  (`rustup toolchain install <that version>`).
-
-The AppImage needs more: see [The AppImage](#the-appimage). The build sends nothing anywhere:
+Proton's crypto library, its SDK and the AppImage are built in a container
+(`build/in-builder.sh`), the same on every distribution: Ubuntu 24.04 by digest, its packages
+from a dated snapshot of Ubuntu's archive, and Rust and the .NET SDK by checksum, all pinned in
+`build/toolchain.lock`. The first build makes the container (a few minutes, once per pin). The build sends nothing anywhere:
 set `DOTNET_CLI_TELEMETRY_OPTOUT=1` for the .NET tools (the scripts do); Avalonia's build
 telemetry is kept out of the build itself.
 
@@ -267,22 +266,19 @@ build/build-appimage.sh [--clean] [--image-only] [<output folder>]
 build/check-appimage.sh [--quick] [--image-only]    # builds twice from clean and compares the SHA-256
 ```
 
-Besides the two toolchains above it needs `mksquashfs` at the exact version
-`build/build-appimage.sh` names, `curl` and `sha256sum` (for the AppImage runtime, fetched once
-and checked against its pin), and `podman` (Dolphin's plugin is compiled in a pinned container).
+Both run in the builder container above; Dolphin's plugin is compiled first, in a pinned
+container of its own (Debian, by digest and snapshot). Nothing comes from the machine it is
+started on but the source tree: the same commit gives the same file, byte for byte, on any
+distribution with podman.
 
-Every tool is pinned: the .NET SDK and the runtime packs by checksum in `build/toolchain.lock`,
-NuGet packages by lock file, Proton's sources by commit, the Rust toolchain by version and
-Proton's crates by checksum, mksquashfs by version, and the AppImage runtime by version and
+Every input is pinned: the builder's base image by digest and its packages (the C compiler
+and library, mksquashfs and its zstd) by snapshot date, Rust and the .NET SDK by checksum, the
+runtime packs by checksum in `build/toolchain.lock`, NuGet packages by lock file, Proton's
+sources by commit and Proton's crates by checksum, and the AppImage runtime by version and
 SHA-256 in `build/appimage/runtime.lock`. The build refuses anything else. File times come
-from the commit, and the build folder leaves no trace in the output.
-
-Two parts are not pinned to the byte, and come from the system that builds: the C compiler
-and C library that link Proton's crypto library (the hash of its package in the lock files
-is the one a build on Linux Mint 22.3 gives), and the zstd library that mksquashfs compresses
-the image with. So the same commit gives the same file wherever it is built on that release;
-on another distribution the build may stop at the lock files, or give a different file. A
-pinned build container would close this, and is not done yet. Inside the AppImage, the background service is started through the
+from the commit, and the build folder leaves no trace in the output. `build/check-appimage.sh`
+builds a second time from a fresh clone elsewhere, with its own builder made again from the
+pins, and compares. Inside the AppImage, the background service is started through the
 AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after the window is
 closed.
 
