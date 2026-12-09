@@ -31,6 +31,14 @@ then is listed under it.
 
 ### Fixed
 
+- An item on the Drive with a part missing (a key's signature) or not in OpenPGP's form, as
+  Proton's coming encryption will give them, stopped the reading of Drive changes for everything
+  around it, and was asked for again every second. It is now held, as any item that cannot be
+  read is, and the rest syncs on. Syncing still stops at the first sign of Proton's new
+  encryption, until DA Drive is updated or you choose to go on.
+- The trash on the Drive page is listed, and thumbnails fetched, with the requests Proton's API
+  keeps: those used before are deprecated, and would have stopped working when Proton removes
+  them.
 - What someone you shared a folder with as an editor makes in it (a rename, a new version, a
   new file) was held as an unreadable item, on the Drive page and in sync folders, because it is
   signed with their key and DA Drive trusted only yours in your own Drive. It now reads, once

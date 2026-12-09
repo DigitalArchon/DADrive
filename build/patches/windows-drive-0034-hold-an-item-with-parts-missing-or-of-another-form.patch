@@ -1,0 +1,27 @@
+# DA Drive: an item with a part missing or not OpenPGP (Proton's coming encryption, or a server's doing) is held as one
+# that does not decrypt, instead of stopping the reading of its whole page of changes, or of its folder.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
+index cc1cdd0..5736973 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/RemoteNodes/RemoteNodeService.cs
+@@ -167,7 +167,18 @@ internal sealed class RemoteNodeService : IRemoteNodeService
+     private async Task<RemoteNode> GetRemoteNodeAsync(IPrivateKeyHolder parent, Link link, string? parentPath, CancellationToken cancellationToken)
+     {
+         var unverified = new List<UnverifiedPart>();
+-        var node = await ReadRemoteNodeAsync(parent, link, parentPath, unverified, cancellationToken).ConfigureAwait(false);
++        RemoteNode node;
++        try
++        {
++            node = await ReadRemoteNodeAsync(parent, link, parentPath, unverified, cancellationToken).ConfigureAwait(false);
++        }
++        catch (Exception ex) when (ex is ArgumentException or FormatException)
++        {
++            // DA Drive: a part missing (a signature, a key), or not in a form this client reads (Proton's new encryption
++            // wraps keys without OpenPGP), is an item that cannot be read, as one that does not decrypt: held, as such an
++            // item is. It stopped the reading of the whole page of the change feed it came in, or of its folder.
++            throw ex.ToDecryptionException("link", link.Id, "keys or name");
++        }
+ 
+         var notAccepted = unverified.Where(part => _acceptance?.IsAccepted(link.Id, part) != true).ToList();
+         if (notAccepted.Count > 0)
