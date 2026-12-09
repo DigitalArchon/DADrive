@@ -50,8 +50,9 @@ Released as `1.0.0-beta.2` once there is something worth sending.
    with the fix: both files read and downloaded whole.
 5. **A desktop notification when someone shares something with you** (asked by the owner, 9
    December 2026). The service looks for new invitations now and then, and the app says so
-   once per invitation, through the desktop's notifications, as it does for "not syncing";
-   clicking it opens Shared with me on the Drive page.
+   once per invitation, through the desktop's notifications, as it does for "not syncing".
+   **Built 9 December 2026.** Clicking the notification does nothing yet: that needs a
+   listener on the session bus that outlives the window; it says where to go instead.
 6. **A live try of putting a folder back as it was** (Drive history), on the test account. The
    feature is built and tested on the stand-in; it has not yet been run against the real
    Proton. Change and delete files in a sync folder, put it back, and compare every file's
