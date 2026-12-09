@@ -276,7 +276,7 @@
       "Proton.Drive.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "WD99zAqOpU8B6h2GQctxMD95+AOZou4/P1V+eOzg+stJp2IRrvMVWOSaNGIwB5F4U/+o1dxhFTF1CDa0e/QZpg==",
+        "contentHash": "Gm0ynLwS1hxD9ypOxxdSmj0tUwpIuft/PQJYJ23vgXU2SDkyTouZjlxlDJBzLQVPnzMY20pVpI6Vc5p/Z48TVA==",
         "dependencies": {
           "Microsoft.Extensions.Http": "10.0.13",
           "Microsoft.IO.RecyclableMemoryStream": "3.0.1",
@@ -288,7 +288,7 @@
       "Proton.Sdk": {
         "type": "Transitive",
         "resolved": "0.32.1-rust",
-        "contentHash": "csnS3qEqemOQxW3TwL2kUbPp4aumVQfWf9IO2dshlBDJPZ6hd6bNgUhdgAP+43ddP0X6N//92O6nh36jonfHwA==",
+        "contentHash": "u+VLbQy59G0SSbAUxrRkCfoLjkpzGq2LEOrZ2hcgzGbdsTygZgSU0E0J+YL9/hGmqF20JcOBPj1KgzMot7mcyA==",
         "dependencies": {
           "CommunityToolkit.HighPerformance": "8.4.2",
           "Microsoft.Data.Sqlite.Core": "10.0.13",

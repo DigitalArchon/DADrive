@@ -3,7 +3,9 @@
 # Fetched into ./upstream/<name> by build/fetch-upstream.sh, which refuses any other commit.
 #
 # windows-drive  Proton Drive for Windows 3.1.0: the sync engine and app logic (GPL-3.0-or-later; some parts MIT).
-# sdk            Proton Drive SDK, tag cs/v0.32.1: the version windows-drive 3.1.0 references (MIT).
+# sdk            Proton Drive SDK, tag cs/v0.32.1: the version windows-drive 3.1.0 references (MIT). Proton rewrote the
+#                repository's history in December 2026 and moved the tag to this commit; the one pinned before
+#                (227afb88) is on no branch any more. The two differ only in four JavaScript lint settings.
 # dotnet-crypto  Proton.Cryptography: Rust FFI library plus .NET wrapper (MIT). Upstream has no
 #                tags; pinned to its native memory accounting update of 2026-12-04. The SDK asks for package
 #                version 0.40.1, so that is the version it is packed as locally.
@@ -13,5 +15,5 @@
 # Do not switch them to crates.io: the copies there are published by a third party.
 
 windows-drive https://github.com/ProtonDriveApps/windows-drive.git 123f65d8aa2338ee2649e4e3d21b8beb8429eb2a
-sdk           https://github.com/ProtonDriveApps/sdk.git           227afb8815ea9df5f1982c2e360ba3926de5506a
+sdk           https://github.com/ProtonDriveApps/sdk.git           99a87d6637885d27b03a9bb11d2ecede29653bda
 dotnet-crypto https://github.com/ProtonDriveApps/dotnet-crypto.git 72f0a68518bcfc260fd0e5e8d747e857504f11aa
