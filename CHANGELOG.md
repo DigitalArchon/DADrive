@@ -14,6 +14,13 @@ then is listed under it.
   invitations when you sign in and every ten minutes, and says each one once, also while it is
   in the tray. Accept or decline it on the Drive page, under Shared with me.
 
+- Putting a folder back as it was says ahead which files' version from then Proton no longer
+  keeps, from your account's limits (days, and versions of one file, which DA Drive now asks
+  Proton for) and the versions the Drive history saw since, and can give those files the
+  oldest version Proton still keeps instead. The calendar starts at the day the history begins
+  and says what Proton keeps; a moment that would move most of the folder to the trash is said
+  plainly first.
+
 ### Fixed
 
 - What someone you shared a folder with as an editor makes in it (a rename, a new version, a

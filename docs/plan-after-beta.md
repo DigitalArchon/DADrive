@@ -62,6 +62,16 @@ Released as `1.0.0-beta.2` once there is something worth sending.
    was held. A first try, with the moment six seconds after the files were uploaded, found
    nothing to put back: the history dates a change when the Drive's change feed tells of it
    (here 18 seconds later), as designed. The manual now says so.
+7. **Putting back, with Proton's version limits** (asked by the owner, 9 December 2026). The
+   calendar starts at the day the history begins and says what Proton keeps for the account
+   (`drive/entitlements` and `drive/me/settings`, as Proton's web app reads them); the look
+   says which files' version from then is gone, from those limits and the versions the
+   history saw since, and offers the oldest version Proton still keeps instead; a moment that
+   would send most of the folder to the trash is said plainly first. **Built 9 December
+   2026,** and checked live: the test account (a free one) is allowed 7 days and 10 versions;
+   a file edited eleven times after a moment kept its newest 11 versions, so the limit is of
+   old versions besides the current one, and the look said rightly that the version from the
+   moment was gone. Proton's engine spaced the eleven versions out, up to eight minutes apart.
 
 ## Part 2: keeping up with Proton
 

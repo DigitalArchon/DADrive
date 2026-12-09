@@ -93,7 +93,8 @@ internal static class RestorePlanner
     /// <summary>
     /// Whether the Drive is likely no longer to keep a file's version, by its limits for the account and what the history
     /// saw since, without asking the Drive file by file. Gone for sure, if the Drive keeps to its limits: the history saw
-    /// at least as many newer versions as it keeps of a file (it sees no more than were made); or the version was replaced
+    /// more newer versions than the old versions it keeps of a file besides the current one (it sees no more than were
+    /// made; seen on a real account on 9 December 2026: with a limit of 10, a file of 12 versions kept its newest 11); or the version was replaced
     /// longer ago than old versions are kept (the history saw the newer one no earlier than it came, so the version was
     /// no longer the newest by then, and made before it). Not known (false): a version the history never saw, or no
     /// limits from the Drive. A version that is kept may still be gone (two versions made between two looks at the
@@ -116,7 +117,7 @@ internal static class RestorePlanner
             return false;
         }
 
-        return (limits.MaxVersions is { } most && since.Newer >= most)
+        return (limits.MaxVersions is { } most && since.Newer > most)
             || (limits.Days is { } days && since.ReplacedBy is { } replaced && replaced < nowUtc - TimeSpan.FromDays(days));
     }
 

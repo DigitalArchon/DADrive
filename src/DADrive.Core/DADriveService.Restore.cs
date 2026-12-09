@@ -892,7 +892,7 @@ public sealed partial class DADriveService
 
         if (limits.MaxVersions is { } most)
         {
-            said.Add($"at most {most:N0} versions of a file");
+            said.Add($"at most {most:N0} old {(most == 1 ? "version" : "versions")} of a file");
         }
 
         return said.Count > 0 ? $"for your account, {string.Join(", ", said)}" : "for your account";

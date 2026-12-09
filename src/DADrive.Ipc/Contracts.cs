@@ -281,7 +281,7 @@ public sealed record RestoreStartRequest(int FolderId, bool OldestIfGone = false
 
 /// <summary>How long, and how many, old versions of a file Proton keeps for the account, as it says; null where it does not.</summary>
 /// <param name="Days">Old versions are kept this many days; 0 keeps none.</param>
-/// <param name="MaxVersions">At most this many versions of one file are kept.</param>
+/// <param name="MaxVersions">At most this many old versions of one file are kept, besides its current one.</param>
 public sealed record VersionLimitsInfo(int? Days, int? MaxVersions);
 
 /// <summary>

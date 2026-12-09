@@ -1299,7 +1299,7 @@ public sealed class ScreenTests
         Assert.Equal(DateTime.Now.Date, card.RestoreDate);
         Assert.StartsWith("The Drive history goes back to 20 Nov 2026", card.HistoryBeginsText, StringComparison.Ordinal);
         Assert.Equal(new DateTime(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc).ToLocalTime().Date, card.EarliestDate);
-        Assert.Equal("Proton keeps old versions for 30 days, at most 100 versions of a file for your account. An older version than that cannot be put back.", card.VersionLimitsText);
+        Assert.Equal("Proton keeps old versions for 30 days, at most 100 old versions of a file for your account. An older version than that cannot be put back.", card.VersionLimitsText);
         Assert.Null(card.MomentWarning);
 
         // Longer ago than Proton keeps old versions: said before the look.
@@ -1319,7 +1319,7 @@ public sealed class ScreenTests
         service.Set(busy with
         {
             Settings = history,
-            Restore = new RestoreInfo(1, moment, "ready", "For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 30 days, at most 100 versions of a file). You can have it given the oldest version Proton still keeps instead, or left as it is. Putting the folder back as it was on 1 Dec 2026, 09:30: 3 files given back the version they had then; 1 item made since moved to the Drive's trash (with what is in them).", ["Version from then: report.odt", "To the trash: README_DECRYPT.txt", "Version from then likely gone: budget.ods"], null, VersionsGone: 1),
+            Restore = new RestoreInfo(1, moment, "ready", "For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 30 days, at most 100 old versions of a file). You can have it given the oldest version Proton still keeps instead, or left as it is. Putting the folder back as it was on 1 Dec 2026, 09:30: 3 files given back the version they had then; 1 item made since moved to the Drive's trash (with what is in them).", ["Version from then: report.odt", "To the trash: README_DECRYPT.txt", "Version from then likely gone: budget.ods"], null, VersionsGone: 1),
         });
         card = model.Folders.Folders[0];
         Assert.False(card.IsPickingMoment);

@@ -589,7 +589,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         ? "Proton keeps " + string.Join(", ", new[]
         {
             limits.Days is { } days ? days == 0 ? "no old versions" : $"old versions for {days:N0} {(days == 1 ? "day" : "days")}" : null,
-            limits.MaxVersions is { } most ? $"at most {most:N0} versions of a file" : null,
+            limits.MaxVersions is { } most ? $"at most {most:N0} old {(most == 1 ? "version" : "versions")} of a file" : null,
         }.Where(p => p is not null)) + " for your account. An older version than that cannot be put back."
         : null;
 

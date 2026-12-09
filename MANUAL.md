@@ -889,7 +889,9 @@ every folder whole from then on; a folder added later is known whole from its fi
 #### Putting a folder back as it was
 
 On the Folders page, **Put back as it was…** on a sync folder's card (shown while the Drive
-history is on). Choose the day and time, and **Look**: DA Drive works out what it would do and
+history is on). Choose the day and time (the calendar starts at the day the history begins, and
+says how long Proton keeps old versions for your account, and how many of one file; a moment
+longer ago than that is warned of at once), and **Look**: DA Drive works out what it would do and
 says so, with examples, before anything is changed. **Put back** then does it; **Stop** stops it
 part-way (what was done stays done). **Put back** reads the Drive and the history again first: if
 it would now do anything the look did not show (a file synced up since you looked, or one that
@@ -926,8 +928,21 @@ What it acts on is only what the history knows:
   To keep something you changed just before, choose a moment a minute or more after it.
 - **Changes missed since then** (the history says when it could not follow every change) are
   said too: it may not know everything that changed.
-- **A version Proton no longer keeps** cannot be put back: Proton keeps old versions for a
-  time that depends on your plan. Such files are listed.
+- **A version Proton no longer keeps** cannot be put back. Proton keeps old versions for a
+  number of days and up to a number of versions of each file, both set by your plan (and the
+  days, on a paid plan, by your own setting in Proton's web app); DA Drive asks Proton for
+  both. The look then says which files' version from then is gone, without asking for each
+  file's versions: from the history, which knows how many newer versions each file has had,
+  and when its version from then was replaced. You choose whether those files get **the oldest
+  version Proton still keeps** instead, or are left as they are. A file found to be gone only
+  while putting back (two saves close together look like one to the history) is treated the
+  same way. A file saved again and again does not use up its versions as fast as its saves:
+  Proton's sync engine, which DA Drive runs as it is, spaces a file's new versions out, a
+  little more each time it is saved soon after the last, up to eight minutes apart, so the
+  saves in between go up together as one version.
+- **A moment that would empty most of the folder** (more than half of what is in it now to
+  the trash, as when a moment before the files were made is chosen) is said first, plainly,
+  with how much the folder held then.
 - Items held by DA Drive's checks, and the file that marks an encrypted folder, are never
   touched; with change records on, nor is a change none of your DA Drives recorded (one
   waiting for your answer on the Account page), nor the folders it is in.

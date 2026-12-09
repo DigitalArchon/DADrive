@@ -42,7 +42,7 @@ public sealed class RestoreVersionTests : IDisposable
     [Fact]
     public async Task A_version_from_then_Proton_keeps_no_more_is_said_ahead_and_given_the_oldest_kept_only_on_the_users_word()
     {
-        _drive.Proton.Drive.MaxRevisionCount = 2;
+        _drive.Proton.Drive.MaxRevisionCount = 1;
         var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "first"));
         await using var _ = service;
         var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
@@ -56,12 +56,12 @@ public sealed class RestoreVersionTests : IDisposable
             await _drive.WaitUntilAsync(async () => await service.HistoryHasArrivedAsync(file.Id, Ct), "the history to know the file");
         }
 
-        // Proton keeps two versions of a file: the first, the one from then, is gone.
+        // Proton keeps one old version of a file besides its current one: the first, the one from then, is gone.
         file.Revisions.Remove(file.Revisions.First(r => r.State == FakeDrive.RevisionState.Obsolete));
 
         // Said ahead, from the history and the account's limits, without asking for each file's versions.
         var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1);
-        Assert.Contains("For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 3,650 days, at most 2 versions of a file)", looked.Text, StringComparison.Ordinal);
+        Assert.Contains("For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 3,650 days, at most 1 old version of a file)", looked.Text, StringComparison.Ordinal);
         Assert.Contains("Version from then likely gone: a.txt", looked.Details);
 
         // Without the user's word, the file is left as it is.
@@ -106,8 +106,8 @@ public sealed class RestoreVersionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(2, null, 2, null, true)] // Two newer versions seen, two kept at most.
-    [InlineData(2, null, 1, null, false)]
+    [InlineData(2, null, 3, null, true)] // Three newer versions seen, two old ones kept at most besides the current.
+    [InlineData(2, null, 2, null, false)]
     [InlineData(1, null, 0, 40, false)] // No newer version seen: nothing known of it.
     [InlineData(null, 30, 1, 40, true)] // Replaced 40 days ago, kept 30.
     [InlineData(null, 30, 1, 20, false)]

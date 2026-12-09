@@ -111,7 +111,7 @@ public sealed record DriveVersion(string Id, DateTime? CreatedUtc, long? StoredB
 
 /// <summary>How long, and how many, old versions of a file the Drive keeps for the account; null where it does not say.</summary>
 /// <param name="Days">Old versions are kept this many days (the account's setting, within what its plan allows); 0 keeps none.</param>
-/// <param name="MaxVersions">At most this many versions of one file are kept.</param>
+/// <param name="MaxVersions">At most this many old versions of one file are kept, besides its current one.</param>
 public sealed record VersionLimits(int? Days, int? MaxVersions);
 
 public interface IDriveBrowser
