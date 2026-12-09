@@ -27,6 +27,9 @@ The plan this page replaces had seven phases. These are done, and described in t
 
 ## Still to come
 
+How each item below is to be built, and in what order, is in
+[plan-after-beta.md](plan-after-beta.md).
+
 ### A drive with files on demand (large)
 
 Designed in [desktop-sharing-drive-plan.md, part 4](desktop-sharing-drive-plan.md#part-4-a-drive-with-files-on-demand).
