@@ -8,7 +8,7 @@ then is listed under it.
 
 ## [Unreleased]
 
-## [1.0.0-beta.1] - 2026-12-08
+## [1.0.0-beta.1] - 2026-12-09
 
 The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
 
@@ -41,6 +41,8 @@ The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
   computers writes its change records. It read them once, shortly after holding a change, and then
   only every five minutes: a change whose record arrived a moment late stayed held, and could be
   shown as held, until then.
+- `dadrive status` answers in words before you have signed in and before the first sync folder.
+  It said `NotSyncing`.
 - The window takes the desktop's dark or light look again. Since it keeps its memory out of crash
   collectors, the desktop portal refuses it, the toolkit's own question for the look included; it
   is now asked once at the start, before anything private is in the window. A change of look while

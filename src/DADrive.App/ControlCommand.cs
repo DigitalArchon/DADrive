@@ -116,24 +116,28 @@ internal static class ControlCommand
     /// <summary>How syncing stands, a line for the whole and one for each sync folder.</summary>
     internal static string Describe(ServiceState state)
     {
-        var lines = new List<string>
-        {
-            state.Status switch
-            {
-                OverallStatus.UpToDate => "Up to date.",
-                OverallStatus.Syncing => "Syncing.",
-                OverallStatus.Starting => "Starting.",
-                OverallStatus.Paused => "Paused.",
-                OverallStatus.Offline => "Offline: Proton cannot be reached.",
-                OverallStatus.Failed => "Something failed: open DA Drive to see what.",
-                OverallStatus.NeedsAttention => "Needs your attention: open DA Drive to see what.",
-                _ => state.Status.ToString(),
-            },
-        };
-
+        var lines = new List<string>();
         if (!state.Account.SignedIn)
         {
             lines.Add("Not signed in.");
+        }
+
+        // In words, never the state's own name: before the first sync folder, the first thing a new user was shown
+        // here was "NotSyncing".
+        var whole = state.Status switch
+        {
+            OverallStatus.UpToDate => "Up to date.",
+            OverallStatus.Syncing => "Syncing.",
+            OverallStatus.Starting => "Starting.",
+            OverallStatus.Paused => "Paused.",
+            OverallStatus.Offline => "Offline: Proton cannot be reached.",
+            OverallStatus.Failed => "Something failed: open DA Drive to see what.",
+            OverallStatus.NeedsAttention => "Needs your attention: open DA Drive to see what.",
+            _ => state.Account.SignedIn ? "No folders are being synced yet." : null,
+        };
+        if (whole is not null)
+        {
+            lines.Insert(0, whole);
         }
 
         foreach (var folder in state.Folders)

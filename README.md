@@ -14,8 +14,10 @@
 ## Try the beta
 
 DA Drive comes as one x86-64 AppImage, with a `.sha256` file beside it. Download both from
-this repository's **Releases** page. In the folder holding both, run the following in a
-terminal. Proceed only if the checksum command prints `OK`.
+this repository's **Releases** page. It needs a Linux desktop on x86-64; for a Proton account
+also a keyring (GNOME Keyring or KDE Wallet; the Test Drive needs none), and sync folders must
+be on ext4 or btrfs. In the folder holding both files, run the following in a terminal. Proceed
+only if the checksum command prints `OK`.
 
 ```sh
 image=DADrive-1.0.0-beta.1-x86_64.AppImage

@@ -43,6 +43,21 @@ public sealed class ControlCommandTests : IAsyncDisposable
         Assert.Equal([Methods.GetState], _asked.Select(a => a.Method));
     }
 
+    /// <summary>Before sign-in, and before the first sync folder, the answer is in words: it was the state's name, "NotSyncing".</summary>
+    [Fact]
+    public async Task Status_before_sign_in_and_before_the_first_folder_is_said_in_words()
+    {
+        Serve(FakeService.SignedOut());
+        Assert.Equal(0, await RunAsync("status"));
+        Assert.Equal("Not signed in.", _output.ToString().Trim());
+
+        var signedIn = FakeService.Busy() with { Status = OverallStatus.NotSyncing, Folders = [] };
+        Assert.Equal("No folders are being synced yet.", ControlCommand.Describe(signedIn));
+
+        // Whatever the state, a sentence: a state added later must be given words too.
+        Assert.All(Enum.GetValues<OverallStatus>(), status => Assert.Matches(@"^[A-Z][a-z]+[ :.].*(?<=\.)$", ControlCommand.Describe(signedIn with { Status = status })));
+    }
+
     [Fact]
     public async Task Pause_and_resume_take_every_folder_or_the_one_a_path_is_in()
     {

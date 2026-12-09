@@ -16,7 +16,7 @@ but reports are taken seriously and credited in the fix unless you'd rather not 
 
 ## Supported versions
 
-DA Drive is in early development. Only the latest release (or `main`) gets fixes.
+DA Drive is a public beta. Only the latest release (or `main`) gets fixes.
 
 DA Drive is released as an AppImage only. Releases are not signed yet. The build is
 reproducible on the same release of the same distribution, so a release can be checked

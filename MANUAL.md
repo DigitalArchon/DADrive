@@ -1,6 +1,6 @@
 # DA Drive manual
 
-This manual describes DA Drive 1.0.0-beta.1, as of 2026-12-08. DA Drive is a public beta: the
+This manual describes DA Drive 1.0.0-beta.1, as of 2026-12-09. DA Drive is a public beta: the
 features below work in the tests and were tried on two different Proton accounts, but there
 is no track record yet. Use it with files you also keep elsewhere, and not yet with an account
 that holds data you cannot afford to lose.
