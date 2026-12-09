@@ -621,3 +621,53 @@ public sealed class ChangeRecordsAcrossFoldersSyncTests : ChangeRecordsSyncBase
             string.Join(", ", service.GetState().Records!.HeldChanges.Select(h => $"{h.Name} ({h.Change}, {(h.Folder.Contains("Other", StringComparison.Ordinal) ? "other folder" : "first folder")})"));
     }
 }
+
+/// <summary>
+/// Seen live (2026-12-09): after a start, the sync folders said they were up to date for a minute and more, with files
+/// another computer had made meanwhile still to come.
+/// </summary>
+public sealed class ChangeRecordsAtStartTests : ChangeRecordsSyncBase
+{
+    [Fact]
+    public async Task What_another_computer_did_while_this_one_was_off_comes_soon_after_the_start_and_the_folder_says_it_is_syncing()
+    {
+        var (a, aLocal, remote) = await FirstComputerAsync();
+        await using var _a = a;
+        var (b, bLocal) = await SecondComputerAsync(a, remote);
+        await b.DisposeAsync();
+
+        // While B is off: a file made on A, on the Drive and in A's records.
+        int Finished() => A.Proton.Requests.Count(r => r.Method == HttpMethod.Put && r.Uri.AbsolutePath.Contains("/revisions/", StringComparison.Ordinal));
+        var before = Finished();
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(aLocal, "while off.txt"), "made while B was off");
+        await A.WaitUntilAsync(() => Finished() >= before + 2 && a.GetState().Status == OverallStatus.UpToDate, "A's file and its record of it on the Drive");
+
+        // B starts, with the change feed looked at as in use, in proportion: every 40 seconds or so (90 in use), and at
+        // most once in 3 (20 in use). B reads the feed and A's records at the same moment: the file is held for the
+        // instant the records take, and the look asked for when it is passed on is refused, the feed having just been
+        // read. It waited for the next regular look, and the folder said "up to date" meanwhile.
+        B.Options = options => options with { EventsPollingInterval = TimeSpan.FromSeconds(40), EventsThrottleInterval = TimeSpan.FromSeconds(3) };
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var again = await B.StartServiceAsync(signIn: false);
+        await using var _b = again;
+        var file = Path.Combine(bLocal, "while off.txt");
+
+        // Once B has passed the file on to its engine, and until it is there, the folder does not say "up to date".
+        // (Looked at twice: between the engine being handed the file and saying so itself, there is an instant.)
+        await B.WaitUntilAsync(() => File.Exists(file) || B.Log.Lines.Any(l => l.Contains("put in the change feed for the sync engines", StringComparison.Ordinal)), "B passing the file on");
+        var said = new List<FolderStatus>();
+        for (var look = 0; look < 2 && !File.Exists(file); look++)
+        {
+            await Task.Delay(300, Ct);
+            said.Add(again.GetState().Folders.Single().Status);
+        }
+
+        Assert.True(File.Exists(file) || said.Contains(FolderStatus.Syncing), $"with the file still to come, the folder said: {string.Join(", ", said)}");
+
+        await B.WaitUntilAsync(() => File.Exists(file), "A's file on B");
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(25), $"the file came {started.Elapsed.TotalSeconds:F0} s after the start: at a regular look at the change feed, not when it was passed on");
+        Assert.Equal("made while B was off", await File.ReadAllTextAsync(file, Ct));
+        await B.WaitUntilAsync(() => again.GetState().Folders.Single().Status == FolderStatus.UpToDate, "B up to date once it has the file");
+    }
+}
+

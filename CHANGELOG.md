@@ -47,6 +47,13 @@ The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.
   engines; it was dropped from there as soon as any folder's look at the feed told of a change of
   the same item, which for a folder a step behind was the very change that had been held. It is
   dropped now only for a newer change. The same went for a held item you chose to use anyway.
+- With change records on, what another of your computers did while this one was off now arrives
+  about twenty seconds after DA Drive starts, and its folder says it is syncing meanwhile. It
+  arrived a minute and a half or more after the start, and the folder said it was up to date
+  until then: the change is held for the instant it takes to read the other computer's records,
+  and the look at the Drive asked for when it was passed on came too soon after the first one to
+  be allowed. A folder also says it is syncing, not up to date, while a change waits for another
+  computer's record.
 - `dadrive status` answers in words before you have signed in and before the first sync folder.
   It said `NotSyncing`.
 - The window takes the desktop's dark or light look again. Since it keeps its memory out of crash

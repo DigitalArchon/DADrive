@@ -337,6 +337,7 @@ public sealed partial class DADriveService
         _recordsUnread.Clear();
         _recordsNewer.Clear();
         _releaseAttempts.Clear();
+        _passingOn.Clear();
         _recordsProgress = null;
         _recordsWriteFailures = 0;
     }
@@ -349,11 +350,12 @@ public sealed partial class DADriveService
     public async Task AcceptHeldChangeAsync(string id, string token, CancellationToken cancellationToken)
     {
         var records = _records ?? throw new ServiceException("Change records are off");
-        if (records.Accept(IdKey.Of(id), token) is null)
+        if (records.Accept(IdKey.Of(id), token) is not { } accepted)
         {
             throw new ServiceException("That change is no longer held as it was shown. Look at the list again.");
         }
 
+        NotePassingOn([accepted.FolderId]);
         await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         OnChanged();
     }
@@ -363,7 +365,9 @@ public sealed partial class DADriveService
     public async Task<int> AcceptHeldChangesAsync(IReadOnlyList<(string Id, string Token)> shown, CancellationToken cancellationToken)
     {
         var records = _records ?? throw new ServiceException("Change records are off");
-        var accepted = shown.Count(change => records.Accept(IdKey.Of(change.Id), change.Token) is not null);
+        var taken = shown.Select(change => records.Accept(IdKey.Of(change.Id), change.Token)).OfType<HeldChange>().ToList();
+        var accepted = taken.Count;
+        NotePassingOn(taken.Select(change => change.FolderId).Distinct());
         await ReleasePendingAsync(records, cancellationToken, RecordsTiming.AcceptWait).ConfigureAwait(false);
         OnChanged();
 
@@ -1024,6 +1028,80 @@ public sealed partial class DADriveService
     }
 
     /// <summary>An own change that was held before it was recorded is to be shown to the engines again: now, not at the next regular go.</summary>
+    /// <summary>Until when each sync folder has a change, since recorded or accepted, on its way to its engine.</summary>
+    private readonly Dictionary<int, DateTime> _passingOn = [];
+
+    /// <summary>
+    /// How long a change passed on may take to reach its engine: the look asked for at once, and the one asked for when
+    /// the engine's throttle time has passed (see <see cref="LookSoon"/>), with a few seconds for the Drive to answer.
+    /// </summary>
+    private TimeSpan PassingOnFor
+    {
+        get
+        {
+            var throttle = TimeSpan.Zero;
+            lock (_lock)
+            {
+                foreach (var engine in _engines.Values)
+                {
+                    throttle = engine.EventsThrottle > throttle ? engine.EventsThrottle : throttle;
+                }
+            }
+
+            return (_folderOptions.LookAfterOwnChange ?? TimeSpan.FromSeconds(2)) + throttle + TimeSpan.FromSeconds(6);
+        }
+    }
+
+    /// <summary>Notes that these sync folders have a change on its way to their engines: they are not up to date until it is there.</summary>
+    private void NotePassingOn(IEnumerable<int> folderIds)
+    {
+        var lasts = PassingOnFor;
+        lock (_lock)
+        {
+            foreach (var id in folderIds)
+            {
+                _passingOn[id] = DateTime.UtcNow + lasts;
+            }
+        }
+
+        // Should nothing else change meanwhile, the app is told when the time is up.
+        _ = Task.Delay(lasts + TimeSpan.FromSeconds(1), _stopping.Token)
+            .ContinueWith(_ => OnChanged(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Whether a sync folder has a change on the Drive that it has not taken yet for the change records' sake: one held
+    /// until another computer's record of it is read (most are within moments; past the wait it is shown as held, for
+    /// the user), or one since recorded that is on its way to the engine. The folder is not up to date then. It said it
+    /// was: for a minute and a half after every start, with files another computer had made still to come (seen live,
+    /// 9 December 2026). Called under the lock.
+    /// </summary>
+    private bool IsWaitingOnRecords(int folderId)
+    {
+        if (_records is not { } records)
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        if (_passingOn.TryGetValue(folderId, out var until))
+        {
+            if (now < until && records.PendingReleases.Count > 0)
+            {
+                return true;
+            }
+
+            if (now >= until)
+            {
+                _passingOn.Remove(folderId);
+            }
+        }
+
+        var heldSince = now - HeldChangeGrace;
+
+        return records.Held.Any(h => h.FolderId == folderId && h.SinceUtc > heldSince);
+    }
+
     private void OnRecordsReleaseWanted(object? sender, EventArgs e)
     {
         if (sender is ChangeRecords records && records == _records)
@@ -1427,6 +1505,7 @@ public sealed partial class DADriveService
         var vouched = records.TakeVouched();
         if (vouched.Count > 0)
         {
+            NotePassingOn(vouched.Select(change => change.FolderId));
             _logger.LogInformation("Change records: {Count} held changes are recorded by another computer now, and are passed on", vouched.Count);
             foreach (var change in vouched)
             {
@@ -1902,6 +1981,16 @@ public sealed partial class DADriveService
             }
 
             SyncNow();
+
+            // The engine reads the change feed at most once in its throttle time (Proton's 20 seconds), and may have read
+            // it a moment ago: the look just asked for is then refused, and what was put in the feed waited for the next
+            // regular look, a minute and a half away. So at every start with change records on: what another computer
+            // had done meanwhile is held for the instant it takes to read that computer's records, a moment after the
+            // first look. Asked for once more when the throttle time has passed, as after a change DA Drive makes itself.
+            if (result.Passed.Count > 0)
+            {
+                LookSoon();
+            }
 
             return result;
         }

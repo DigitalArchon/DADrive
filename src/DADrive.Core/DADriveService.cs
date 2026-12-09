@@ -1614,6 +1614,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         {
             await backend.RecheckHeldItemsAsync(cancellationToken).WaitAsync(RecheckLimit, cancellationToken).ConfigureAwait(false);
             SyncNow();
+
+            // And once more when the engine is sure to read the change feed again (see ReleaseAsync).
+            LookSoon();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -2472,7 +2475,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             // Idle, with changes left: between two of the engine's tries at an item (never "up to date" while one is left).
             SyncStatus.Idle => IsHoldingBack(folder.Id) ? FolderStatus.Syncing
                 : IsIncomplete(folder.Id) ? FolderStatus.Incomplete
-                : engine.LeftWhenIdle || engine.IsScanning ? FolderStatus.Syncing
+                : engine.LeftWhenIdle || engine.IsScanning || IsWaitingOnRecords(folder.Id) ? FolderStatus.Syncing
                 : FolderStatus.UpToDate,
             SyncStatus.DetectingUpdates or SyncStatus.Synchronizing => FolderStatus.Syncing,
             SyncStatus.Paused => FolderStatus.Paused,
