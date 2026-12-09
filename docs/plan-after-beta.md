@@ -232,9 +232,8 @@ The manual, README, roadmap and changelog are brought up to date with each step 
 Privacy Kit are built: a pinned Ubuntu 24.04 container, its packages from a dated snapshot,
 Rust and .NET by checksum, the builder image trusted only by the ID recorded when it was made
 ([in-builder.sh](../build/in-builder.sh)). The same commit gave the same AppImage, byte for
-byte, built here twice (the second from a fresh clone with its own builder) and on CachyOS; the
-crypto package built on CachyOS and Fedora is the one the lock files pin. What follows was the
-plan.
+byte, built here twice (the second from a fresh clone with its own builder), on CachyOS and on
+Fedora (each in its own builder, made from the pins). What follows was the plan.
 
 The AppImage builds byte for byte the same twice on Linux Mint 22.3. Two parts still come from
 the machine that builds it: the C compiler and library that link Proton's crypto library, and
