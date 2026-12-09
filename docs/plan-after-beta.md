@@ -15,7 +15,7 @@ AppImage that builds byte for byte the same twice.
 | | Part | Size | Can start |
 |---|---|---|---|
 | 1 | Small fixes and testers' reports (beta.2) | small | now |
-| 2 | Keeping up with Proton | small now, large when Proton moves | now, and first whenever Proton moves |
+| 2 | Keeping up with Proton | by hand; large when Proton moves | first whenever Proton moves |
 | 3 | A drive with files on demand | large | after part 1 |
 | 4 | A build that does not depend on the distribution | medium | any time; it does not touch the app |
 | 5 | Parked: not started without the owner's word | | |
@@ -42,20 +42,28 @@ Released as `1.0.0-beta.2` once there is something worth sending.
 4. **A live check of editing in someone else's share,** between two real accounts. This needs
    the owner for about a quarter of an hour: the test account shares a folder with the owner's
    address as an editor; the owner, in DA Drive, uploads, renames and adds a file in it; then
-   both sides look in Proton's own web app. Until this is done, the README and manual keep
-   saying it is tried against the stand-in server only.
+   both sides look in Proton's own web app. **Done 9 December 2026:** Proton's web app showed
+   everything as it should on both sides, but DA Drive on the owner's side held all of the
+   editor's work as unreadable, as it trusted only the owner's keys in the owner's Drive. Fixed:
+   an editor proven one by what Proton's sharing signs is trusted anywhere in the owner's Drive,
+   and stays trusted after being removed (the owner's choices, the same day). Tried again live
+   with the fix: both files read and downloaded whole.
+5. **A desktop notification when someone shares something with you** (asked by the owner, 9
+   December 2026). The service looks for new invitations now and then, and the app says so
+   once per invitation, through the desktop's notifications, as it does for "not syncing";
+   clicking it opens Shared with me on the Drive page.
+6. **A live try of putting a folder back as it was** (Drive history), on the test account. The
+   feature is built and tested on the stand-in; it has not yet been run against the real
+   Proton. Change and delete files in a sync folder, put it back, and compare every file's
+   SHA-256 with what it was.
 
 ## Part 2: keeping up with Proton
 
 What to do is already worked out in [upstream-maintenance-plan.md](upstream-maintenance-plan.md).
 What this plan adds is the order:
 
-1. **Now: a read-only comparison command,** that plan's "first tooling task". It compares the
-   pinned engine, SDK and crypto sources with Proton's latest, replays our 33 engine, 13 SDK and
-   1 crypto patches onto them in a scratch index, and says which apply, which Proton has
-   already fixed, and which conflict, by file. It also lists new advisories against the locked
-   Rust dependencies, which covers the four still open in OpenPGP and SRP. It writes nothing and
-   needs no account, so it can be run weekly and before every release.
+1. **Watching Proton's sources is done by hand** (the owner, 9 December 2026): no comparison
+   tool is built for it.
 2. **Now: a list of everything outside the SDK that depends on Proton's formats:** share
    creation and editing, the OpenPGP packets DA Drive reads itself, pinned keys, the engine's
    signed details and version checks. For each, which test would fail if the format changed.
@@ -226,7 +234,6 @@ earlier:
 - Several Proton accounts on one computer, side by side ("if people want the option when I
   release publicly we can reconsider").
 - Encrypting modification times in encrypted folders ("a maybe for the future").
-- Bringing a folder back as it was at an earlier time, from the change journal.
 - Syncing items shared with you as sync folders, and shared folders on the on-demand drive.
 - Photos.
 - Already decided against: a periodic check of every copy on the Drive; marks in more file

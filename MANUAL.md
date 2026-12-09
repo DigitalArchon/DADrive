@@ -435,6 +435,15 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   **Make viewer** or **Make editor** changes what someone may do, **Send again** has Proton
   send an invitation's email once more, and **Remove** takes someone off, or withdraws an
   invitation not accepted yet.
+- **What an editor makes in what you share.** Their renames, new versions and new files are
+  signed with their key, not yours. DA Drive takes them as theirs, on the Drive page and in
+  sync folders, once it has checked that they are an editor of something you share: your key
+  signed what invited them, to the key DA Drive keeps for their address, and that key signed
+  their acceptance. It checks the first time something of theirs is read. A server cannot make
+  that up, so anything else signed in someone else's name in your Drive is held, as before. A
+  viewer's name never counts (a viewer makes nothing). Someone you take off a share stays
+  trusted for what they made: Proton does not change a folder's keys when someone is removed,
+  so they could still read it anyway.
 - **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
 - What you share is marked **Shared** where it is listed, and **Shared by me**, at the top of
   the Drive page, lists all of it: **Share…** shows and changes its link and people there,
