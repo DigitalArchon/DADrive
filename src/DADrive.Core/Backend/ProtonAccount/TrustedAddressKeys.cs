@@ -26,10 +26,10 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <item>emails are compared without regard to case (the server could otherwise spell yours differently and so
 /// reach its key directory);</item>
 /// <item>someone else's keys only for what they share with the user (read within <see cref="ForSharedContent"/>),
-/// and only those DA Drive pinned when it first met the address (<see cref="PinnedKeys"/>): the user's own Drive is
-/// never taken to be signed by anyone else, so a server cannot make an item in it look signed by a key it lists for
-/// some address of its choosing (review of 6 December, finding 3; Proton's Windows client takes the listed keys
-/// everywhere);</item>
+/// and only those DA Drive pinned when it first met the address (<see cref="PinnedKeys"/>); in the user's own Drive
+/// only those of someone proven an editor of one of the user's shares (<see cref="ProveMembers"/>): otherwise a server
+/// could make an item in it look signed by a key it lists for some address of its choosing (review of 6 December,
+/// finding 3; Proton's Windows client takes the listed keys everywhere);</item>
 /// <item>a key you marked compromised is never used to check a signature (anyone who stole it could sign), and the
 /// primary key, which new things are encrypted to and signed with, is one marked neither compromised nor obsolete
 /// where there is one.</item>
@@ -72,6 +72,32 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     private readonly SemaphoreSlim _listing = new(1, 1);
     private Listing? _own;
 
+    /// <summary>Set while the user's shares are being looked through for editors: what that reads does not start another look.</summary>
+    private static readonly AsyncLocal<bool> Proving = new();
+
+    /// <summary>At most one look through the user's shares a minute, whatever a server plants signed in others' names.</summary>
+    private static readonly TimeSpan ProofsApart = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// How long a read of an item waits for a look through the user's shares that it started. The look goes on after
+    /// that, and what it proves is used from then on (held items are read again: <see cref="PinnedKeys.MembersChanged"/>);
+    /// waiting longer could wait for ever, if the look itself needs the item that read is still reading.
+    /// </summary>
+    private static readonly TimeSpan ProofWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long one look may go on at most (each request in it has its own limits too); the next may start then.</summary>
+    private static readonly TimeSpan LookLimit = TimeSpan.FromMinutes(5);
+
+    private readonly SemaphoreSlim _proving = new(1, 1);
+    private DateTime _provedUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// Looks through the user's own shares for who is proven an editor of one, and pins it (<see cref="PinnedKeys.MarkMember"/>);
+    /// set once the account's Drive is open (<see cref="ProtonDriveSharing.ProveMembersAsync"/>). Started when an item in
+    /// the user's Drive is signed by someone not yet proven one, so that an editor's change reads as soon as it comes.
+    /// </summary>
+    public Func<CancellationToken, Task>? ProveMembers { get; set; }
+
     public async Task<Address> GetAddressAsync(string addressId, CancellationToken cancellationToken)
     {
         var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
@@ -99,8 +125,11 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         var ids = own.Addresses.Where(a => string.Equals(a.Email, emailAddress, StringComparison.OrdinalIgnoreCase)).Select(a => a.Id).ToList();
         if (ids.Count == 0)
         {
-            // Someone else's address: only in what they share with the user, and only the keys pinned for it.
-            return SharedContent.Value ? [.. (await OthersKeysAsync(emailAddress, cancellationToken).ConfigureAwait(false)).Select(k => k.Key)] : [];
+            // Someone else's address: only in what they share with the user, or in the user's own Drive if they are proven
+            // an editor of one of the user's shares; and only the keys pinned for it.
+            return SharedContent.Value || await IsMemberAsync(emailAddress, cancellationToken).ConfigureAwait(false)
+                ? [.. (await OthersKeysAsync(emailAddress, cancellationToken).ConfigureAwait(false)).Select(k => k.Key)]
+                : [];
         }
 
         var keys = await GetAddressKeysAsync(ids, cancellationToken).ConfigureAwait(false);
@@ -158,6 +187,83 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         var trusted = pins.Trusted(email, [.. entries.Select(e => e.Key)]);
 
         return [.. entries.Where(e => trusted.Contains(e.Key))];
+    }
+
+    /// <summary>
+    /// Whether someone else's address is proven an editor of one of the user's shares; if not yet, the shares are looked
+    /// through for it first, unless they were in the last minute, or are being now (a read meanwhile is not held up: an
+    /// item it holds is read again once the look proves anyone).
+    /// </summary>
+    private async Task<bool> IsMemberAsync(string email, CancellationToken cancellationToken)
+    {
+        if (pins is null)
+        {
+            return false;
+        }
+
+        if (pins.IsMember(email))
+        {
+            return true;
+        }
+
+        if (ProveMembers is not { } prove || Proving.Value || !await _proving.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        Task look;
+        try
+        {
+            if (DateTime.UtcNow - _provedUtc < ProofsApart)
+            {
+                _proving.Release();
+
+                return false;
+            }
+
+            _provedUtc = DateTime.UtcNow;
+            Proving.Value = true;
+            look = LookAsync(prove);
+        }
+        catch
+        {
+            _proving.Release();
+            throw;
+        }
+        finally
+        {
+            Proving.Value = false;
+        }
+
+        try
+        {
+            await look.WaitAsync(ProofWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Still looking: what it proves is used from then on.
+        }
+
+        return pins.IsMember(email);
+    }
+
+    /// <summary>One look through the user's shares, on its own (not stopped with the read that started it); the next may start once it ends.</summary>
+    private async Task LookAsync(Func<CancellationToken, Task> prove)
+    {
+        try
+        {
+            await Task.Yield();
+            using var limit = new CancellationTokenSource(LookLimit);
+            await prove(limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Nobody proven by this look; the next may.
+        }
+        finally
+        {
+            _proving.Release();
+        }
     }
 
     /// <summary>Whether the keys listed for someone else's address changed since it was first met (and wait for the user's word).</summary>

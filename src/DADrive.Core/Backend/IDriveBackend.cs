@@ -358,6 +358,16 @@ public interface IDriveBackend : IAsyncDisposable
         remove { }
     }
 
+    /// <summary>
+    /// Someone was newly proven an editor of one of the user's shares: items in the user's Drive they signed, held
+    /// until now, may read once they are read again.
+    /// </summary>
+    event EventHandler? EditorsProven
+    {
+        add { }
+        remove { }
+    }
+
     /// <summary><see cref="HeldItems"/> changed.</summary>
     event EventHandler? HeldItemsChanged
     {

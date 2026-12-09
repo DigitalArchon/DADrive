@@ -45,6 +45,15 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         /// checked out. Only then are its keys trusted for what the user writes into folders it made.
         /// </summary>
         public bool Met { get; set; }
+
+        /// <summary>
+        /// Proven an editor of one of the user's own shares: the user's key signed what invited it, to a key pinned for
+        /// it, and that key signed the acceptance. Its keys are then trusted for what it signs in the user's Drive,
+        /// anywhere in it (a file it made, moved out of the shared folder, still reads). Kept once proven, also after
+        /// it is taken off the share: what it made while it was an editor stays readable (the owner's choice, 9
+        /// December 2026; Proton does not change a share's keys when someone is removed, so they could still read it).
+        /// </summary>
+        public bool Member { get; set; }
     }
 
     private sealed class Stored
@@ -139,6 +148,37 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
             }
         }
     }
+
+    /// <summary>Whether the address is proven an editor of one of the user's own shares (<see cref="Entry.Member"/>).</summary>
+    public bool IsMember(string email)
+    {
+        lock (_lock)
+        {
+            return Loaded().TryGetValue(Normalized(email), out var entry) && entry.Member;
+        }
+    }
+
+    /// <summary>Notes that an address whose keys are pinned already is proven an editor of one of the user's own shares.</summary>
+    public void MarkMember(string email)
+    {
+        lock (_lock)
+        {
+            var known = Loaded();
+            if (!known.TryGetValue(Normalized(email), out var entry) || entry.Member)
+            {
+                return;
+            }
+
+            entry.Member = true;
+            Save(known);
+        }
+
+        logger.LogInformation("An address was proven an editor of one of the user's shares: its signatures are trusted in the user's Drive");
+        MembersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Said when an address is newly proven an editor of one of the user's shares: items it signed may be read now.</summary>
+    public event EventHandler? MembersChanged;
 
     /// <summary>The user's word that an address's changed keys are the person's: they are pinned, and trusted from now on.</summary>
     public bool TrustChanged(string email)

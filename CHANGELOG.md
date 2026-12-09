@@ -10,6 +10,15 @@ then is listed under it.
 
 ### Fixed
 
+- What someone you shared a folder with as an editor makes in it (a rename, a new version, a
+  new file) was held as an unreadable item, on the Drive page and in sync folders, because it is
+  signed with their key and DA Drive trusted only yours in your own Drive. It now reads, once
+  they are proven an editor of one of your shares: your key signed what invited them, to the
+  key DA Drive pinned for their address, and that key signed their acceptance. A server cannot
+  make that up, so an address it merely lists keys for still signs nothing in your Drive. A
+  viewer is not taken, and someone taken off the share stays trusted for what they made (Proton
+  does not change a folder's keys when someone is removed). Found with a real share on
+  9 December 2026.
 - A folder download stopped before anything arrived could leave its empty `Name.part` folder
   behind for good, and say so, if the files it had started ended an instant after the first
   try to remove it. The folder is now tried again whenever something was still running at the

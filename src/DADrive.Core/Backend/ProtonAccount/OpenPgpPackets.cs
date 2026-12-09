@@ -173,6 +173,81 @@ internal static class OpenPgpPackets
             : "x" + Convert.ToHexStringLower(SHA256.HashData(body));
     }
 
+    private const int PublicSubkeyPacket = 14;
+
+    /// <summary>
+    /// The key IDs of a public key's primary key and of each of its subkeys: the last 8 bytes of a version 4 key's
+    /// fingerprint (RFC 4880, 12.2), the first 8 of a version 6 one's (RFC 9580, 5.5.4). A key packet is encrypted to
+    /// a subkey, so it names a subkey's ID, not the primary key's.
+    /// </summary>
+    /// <exception cref="InvalidDataException">What was given is not a public key.</exception>
+    public static IReadOnlySet<ulong> KeyIds(PgpPublicKey key)
+    {
+        var bytes = key.ToBytes(PgpEncoding.None).ToArray();
+        var ids = new HashSet<ulong>();
+        var position = 0;
+        while (position < bytes.Length)
+        {
+            var (tag, headerLength, bodyLength) = Header(bytes.AsSpan(position));
+            if (headerLength == 0)
+            {
+                throw new InvalidDataException("Not a public key");
+            }
+
+            var body = bytes.AsSpan(position + headerLength, bodyLength);
+            if (tag is PublicKeyPacket or PublicSubkeyPacket && body.Length > 0)
+            {
+                if (body[0] == 4)
+                {
+#pragma warning disable CA5350 // A version 4 key's fingerprint is SHA-1 by definition.
+                    ids.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(SHA1.HashData([0x99, (byte)(bodyLength >> 8), (byte)bodyLength, .. body]).AsSpan(12)));
+#pragma warning restore CA5350
+                }
+                else if (body[0] == 6)
+                {
+                    ids.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(SHA256.HashData([0x9B, (byte)(bodyLength >> 24), (byte)(bodyLength >> 16), (byte)(bodyLength >> 8), (byte)bodyLength, .. body])));
+                }
+            }
+
+            position += headerLength + bodyLength;
+        }
+
+        return ids.Count > 0 ? ids : throw new InvalidDataException("Not a public key");
+    }
+
+    /// <summary>
+    /// The key ID each public-key encrypted session key packet is encrypted to: a version 3 packet names it (RFC 4880,
+    /// 5.1), a version 6 one names the key's fingerprint (RFC 9580, 5.1). A packet that names no key (an anonymous
+    /// recipient: a key ID of zero, or no fingerprint) gives 0.
+    /// </summary>
+    /// <exception cref="InvalidDataException">What was given is not key packets alone, or one is of a version not known.</exception>
+    public static IReadOnlyList<ulong> RecipientKeyIds(ReadOnlySpan<byte> keyPackets)
+    {
+        var ids = new List<ulong>();
+        var position = 0;
+        while (position < keyPackets.Length)
+        {
+            var (tag, headerLength, bodyLength) = Header(keyPackets[position..]);
+            if (tag != PublicKeyEncryptedSessionKey || headerLength == 0 || bodyLength < 2)
+            {
+                throw new InvalidDataException("Not key packets alone");
+            }
+
+            var body = keyPackets.Slice(position + headerLength, bodyLength);
+            ids.Add(body[0] switch
+            {
+                3 when body.Length >= 9 => System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(body[1..9]),
+                6 when body[1] == 0 => 0,
+                6 when body[1] is 21 && body.Length >= 23 && body[2] == 4 => System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(body[15..23]),
+                6 when body[1] is 33 && body.Length >= 35 && body[2] == 6 => System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(body[3..11]),
+                _ => throw new InvalidDataException("A key packet of a version not known"),
+            });
+            position += headerLength + bodyLength;
+        }
+
+        return ids.Count > 0 ? ids : throw new InvalidDataException("No key packets");
+    }
+
     /// <summary>A packet's tag, the length of its header and of its body (RFC 4880, 4.2). Partial lengths are not taken.</summary>
     private static (int Tag, int HeaderLength, int BodyLength) Header(ReadOnlySpan<byte> packet)
     {

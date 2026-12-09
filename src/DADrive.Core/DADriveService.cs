@@ -3031,6 +3031,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.ConnectionChanged += OnBackendConnectionChanged;
         backend.HeldItemsChanged += OnHeldItemsChanged;
         backend.ChangedKeysChanged += OnChangedKeysChanged;
+        backend.EditorsProven += OnEditorsProven;
         backend.Ended += OnBackendEnded;
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
@@ -3675,8 +3676,12 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.ConnectionChanged -= OnBackendConnectionChanged;
         backend.HeldItemsChanged -= OnHeldItemsChanged;
         backend.ChangedKeysChanged -= OnChangedKeysChanged;
+        backend.EditorsProven -= OnEditorsProven;
         backend.Ended -= OnBackendEnded;
     }
+
+    /// <summary>Someone was proven an editor of one of the user's shares: what they signed, held till now, is read again.</summary>
+    private void OnEditorsProven(object? sender, EventArgs e) => RecheckHeldItems();
 
     /// <summary>Another's keys were found changed, or trusted again: the app shows which wait for the user's word.</summary>
     private void OnChangedKeysChanged(object? sender, EventArgs e) => OnChanged();

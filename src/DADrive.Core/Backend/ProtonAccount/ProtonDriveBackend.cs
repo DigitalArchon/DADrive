@@ -69,7 +69,19 @@ internal sealed class ProtonDriveBackend : IDriveBackend
         FileSystemClients = api.Services.GetRequiredService<IRemoteFileSystemClientFactory>();
         _sharedEvents = new SharedPollingEventLogClientFactory(api.Services.GetRequiredService<IRemoteEventLogClientFactory>());
         EventLogClients = _sharedEvents;
-        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, new ProtonDriveSharing(api, account.VolumeId));
+        var sharing = new ProtonDriveSharing(api, account.VolumeId);
+        Browser = new ProtonDriveBrowser(BrowserClientAsync, HasNameAsync, new ProtonDriveVersions(api, account.VolumeId), new ProtonDriveTrash(api, account.VolumeId), DocumentKindAsync, sharing);
+
+        // An item signed by someone not proven an editor of one of the user's shares has the shares looked through first.
+        if (api.Services.GetService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() is TrustedAddressKeys keys)
+        {
+            keys.ProveMembers = async cancellationToken =>
+            {
+                using var both = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+                await BrowserClientAsync(both.Token).ConfigureAwait(false);
+                await sharing.ProveMembersAsync(both.Token).ConfigureAwait(false);
+            };
+        }
 
         _authentication.SessionEndedImplicitly += OnSessionEnded;
         ProtonClock.Shared.SkewChanged += OnClockChanged;
@@ -192,6 +204,12 @@ internal sealed class ProtonDriveBackend : IDriveBackend
     {
         add => _api.Pins.Changed += value;
         remove => _api.Pins.Changed -= value;
+    }
+
+    public event EventHandler? EditorsProven
+    {
+        add => _api.Pins.MembersChanged += value;
+        remove => _api.Pins.MembersChanged -= value;
     }
 
     public event EventHandler? HeldItemsChanged
