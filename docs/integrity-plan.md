@@ -70,7 +70,10 @@ Nothing happens on its own; the user is asked, in the same place as held removal
 - Until the user answers, the file is held: a later edit of it is not uploaded over the Drive's good copy without
   asking.
 
-### 4. The Drive's copies (optional)
+### 4. The Drive's copies (decided against)
+
+**Not to be built** (the owner, 2026-12-08): each file is checked when it is synced or
+downloaded, which is what matters. The design below is kept as it was written.
 
 The Drive's copies are checked whenever they are downloaded. A periodic check of them all would mean downloading
 everything (about 2 TB here), so it is **off by default**: a setting turns on a slow pass, capped at so many GB a

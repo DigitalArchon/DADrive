@@ -936,8 +936,9 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   SHA-256 and SHA-1. Files synced before this record existed get one the first time they are
   checked. The record is kept by file ID, never by name, and is encrypted in DA Drive's vault.
 - **It checks them again, slowly.** In the background, every file in every sync folder is read
-  again every 30 days by default and compared with its record. In **Settings → Local damage check**,
-  choose a full-check interval of 1–365 days and a shared limit of 10 or 40 MiB/s on mains power. The check starts 10 minutes after syncing starts, waits while a
+  again every 30 days by default and compared with its record. In **Settings → Local damage
+  check**, choose a full-check interval of 1–365 days and a shared limit of 10 or 40 MiB/s on
+  mains power. The check starts 10 minutes after syncing starts, waits while a
   folder is busy syncing or the computer is on battery (a battery that is discharging, however
   the computer is charged), and picks up where it left off after a restart. It looks at what
   sync looks at: not through links, not into other disks or btrfs subvolumes, not at
@@ -945,7 +946,9 @@ and reports a rotted block as a read error, but nothing would tell you about tha
 - **You can check a folder now.** Each folder's card on the Folders page says when it was last
   checked, and has **Check for damage now**. That reads every file of the folder at once, at
   full speed and on battery too (syncing still comes first), and the card counts the files read
-  as it goes. What it finds is shown as below. The card shows the checked file count and last completed pass. **Delete checksum records…** in Settings starts a fresh baseline on this computer. Resolve any reported damage first.
+  as it goes. What it finds is shown as below. The card shows the checked file count and last
+  completed pass. **Delete checksum records…** in Settings starts a fresh baseline on this
+  computer. Resolve any reported damage first.
 - **It never takes a folder it cannot see properly as one whose files are gone.** If the sync
   folder is not in its place (an unplugged disk leaves an empty folder), it waits. A folder or
   file it cannot read is passed over, and records are kept: they are only dropped after a
@@ -988,11 +991,8 @@ and reports a rotted block as a read error, but nothing would tell you about tha
   put back an older content under a program that has the file open. Writes through such a map
   made after the program closed the file are not noticed by Linux's change watching at all:
   the file is synced only at the next start.
-- Settings for the check (reading rate, how often, deleting the record) and a progress
-  display are not built yet.
-- The Drive's own copies are checked each time they are downloaded, but there is no
-  periodic check of all of them yet (it would mean downloading everything; it is planned as an
-  optional, capped setting).
+- The Drive's own copies are checked each time they are downloaded, not on a schedule: checking
+  them all again would mean downloading everything on the Drive.
 - On upload, each encrypted block is decrypted in full and compared with what was read from
   the file before it is sent (Proton's SDK alone checks only the first 16 bytes, which proves
   the right key was used, not that the block is whole). A block that differs is encrypted
