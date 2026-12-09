@@ -17,13 +17,15 @@
 #   - the build folder is mapped away (PathMap, ContinuousIntegrationBuild) and no debug files are shipped.
 # build/check-appimage.sh builds twice from clean and compares the results.
 #
-# Needs: the upstream chain built (build/build-upstream.sh), mksquashfs, curl and sha256sum for the runtime, and
-# podman for the Dolphin plugin (build/build-dolphin-plugin.sh).
+# Needs: the upstream chain built (build/build-upstream.sh) and podman. The build runs in the builder
+# (build/in-builder.sh: Ubuntu 24.04 by digest, its packages from a dated snapshot, Rust and .NET by checksum), so that
+# it does not depend on the distribution it is started on; the Dolphin plugin first, in its own pinned container
+# (build/build-dolphin-plugin.sh).
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-dotnet="$root/.dotnet/dotnet"
+dotnet="${DADRIVE_DOTNET:-$root/.dotnet/dotnet}"
 
 MKSQUASHFS_VERSION="4.6.1"
 
@@ -38,6 +40,22 @@ for arg in "$@"; do
         *) out=$arg ;;
     esac
 done
+
+# Started outside the builder: the Dolphin plugin is built in its own container, then this script runs in the builder,
+# with the output folder and the plugin given to it.
+if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
+    mkdir -p "$out"
+    out=$(cd "$out" && pwd)
+    dolphin=$(mktemp -d)
+    trap 'rm -rf "$dolphin"' EXIT
+    "$root/build/build-dolphin-plugin.sh" "$dolphin" >&2
+    options=()
+    $clean && options+=(--clean)
+    $image_only && options+=(--image-only)
+    "$root/build/in-builder.sh" --mount "$out:/out" --mount "$dolphin:/dolphin:ro" -- \
+        env DADRIVE_DOLPHIN_BUILT=/dolphin build/build-appimage.sh "${options[@]}" /out
+    exit
+fi
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1
 export TZ=UTC LC_ALL=C
@@ -68,10 +86,10 @@ version=$(sed -n 's|.*<Version>\([0-9][0-9A-Za-z.-]*\)</Version>.*|\1|p' "$root/
 # shellcheck source=toolchain.lock
 . "$root/build/toolchain.lock"
 dotnet_files_sha256() {
-    (cd -P "$root/.dotnet" && find dotnet host shared "sdk/$DOTNET_SDK_VERSION" packs -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1
+    (cd -P "$(dirname "$dotnet")" && find dotnet host shared "sdk/$DOTNET_SDK_VERSION" packs -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1
 }
 if [ "$(dotnet_files_sha256)" != "$DOTNET_FILES_SHA256" ]; then
-    echo "error: the .NET SDK in .dotnet is not the one pinned in build/toolchain.lock (SDK $DOTNET_SDK_VERSION, checked by its files)" >&2
+    echo "error: the .NET SDK in $(dirname "$dotnet") is not the one pinned in build/toolchain.lock (SDK $DOTNET_SDK_VERSION, checked by its files)" >&2
     exit 1
 fi
 
@@ -129,9 +147,10 @@ done
 # Not needed to run: the crypto library's static copy (the shared one is used) and .NET's crash dump writer.
 rm -f "$lib"/*/libproton_crypto.a "$lib"/*/createdump
 
-# Dolphin's marks: a compiled plugin, built and tested in its own pinned container. The app copies it into the user's
-# plugin folder when they turn the marks on.
-"$root/build/build-dolphin-plugin.sh" "$lib/dolphin" >&2
+# Dolphin's marks: a compiled plugin, built and tested in its own pinned container (before the builder was started). The
+# app copies it into the user's plugin folder when they turn the marks on.
+mkdir -p "$lib/dolphin"
+cp -a "${DADRIVE_DOLPHIN_BUILT:?the Dolphin plugin is built before the builder runs this}/." "$lib/dolphin/"
 
 # Every other component's licence and notices, from what was published and what went into the crypto library.
 "$dotnet" run "$root/build/notices.cs" -- "$work/THIRD-PARTY-NOTICES.txt" "$root/upstream/proton-crypto-ffi.metadata.json" \
@@ -183,8 +202,11 @@ search() {
     fi
     [ -z "$found" ] || leaks+=("$found")
 }
-search -F -e "$HOME/" -e "$root"
-search -P "(?:$(utf16 "$HOME/"))|(?:$(utf16 "$root"))"
+# The project and home folders of the machine it was started on, and the builder's home (where NuGet and cargo are).
+# The project is at /dadrive in the builder, which is also what the build's paths are mapped to: not looked for.
+host_root=${DADRIVE_HOST_ROOT:-$root} host_home=${DADRIVE_HOST_HOME:-$HOME}
+search -F -e "$host_home/" -e "$host_root" -e "$HOME/"
+search -P "(?:$(utf16 "$host_home/"))|(?:$(utf16 "$host_root"))|(?:$(utf16 "$HOME/"))"
 if [ "${#leaks[@]}" -gt 0 ]; then
     echo "error: these files hold the builder's home or project path:" >&2
     printf '%s\n' "${leaks[@]}" | sort -u | sed "s|$appdir/||" >&2

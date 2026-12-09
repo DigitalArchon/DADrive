@@ -7,14 +7,19 @@
 #   3. the Drive SDK, packed into upstream/feed
 #   4. the Windows app's sync engine and app logic
 #
-# Run build/fetch-upstream.sh first. Needs cargo and the .NET SDK in ./.dotnet
-# (the version in global.json).
+# Run build/fetch-upstream.sh first. Runs itself in the builder (build/in-builder.sh: podman), which has the pinned
+# Rust, .NET SDK and C compiler: the crypto library goes into a package the lock files pin by hash, so it must be the
+# same wherever it is built.
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
+    exec "$root/build/in-builder.sh" build/build-upstream.sh "$@"
+fi
+
 up="$root/upstream"
-dotnet="$root/.dotnet/dotnet"
+dotnet="${DADRIVE_DOTNET:-$root/.dotnet/dotnet}"
 feed="$up/feed"
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1

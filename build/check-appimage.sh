@@ -3,11 +3,13 @@
 #
 # Checks that the AppImage build is reproducible, and compares the SHA-256 of two builds of the committed tree:
 #   - the first here, from clean;
-#   - the second from a fresh clone of the same commit, at another path and with another home folder: its own NuGet,
-#     cargo and AppImage-runtime caches, and Proton's sources fetched and built from nothing (build/fetch-upstream.sh,
-#     build/build-upstream.sh). Only the pinned .NET SDK (./.dotnet), the Rust toolchains (rustup, pinned by version)
-#     and the AppImage runtime already downloaded (checked against its pinned SHA-256 on every build) are shared.
-# Equal hashes then show that the result depends neither on where it is built nor on anything left from before.
+#   - the second from a fresh clone of the same commit, at another path and with another home folder: its own podman
+#     store, so its own builder image made again from the pins (build/in-builder.sh: Ubuntu's packages, Rust and .NET
+#     downloaded and checked afresh), its own NuGet and cargo caches, and Proton's sources fetched and built from
+#     nothing (build/fetch-upstream.sh, build/build-upstream.sh). Only the AppImage runtime already downloaded (checked
+#     against its pinned SHA-256 on every build) is shared.
+# Equal hashes then show that the result depends neither on where it is built nor on anything left from before. Both
+# builds run in the builder, so the same check on another distribution gives the same hash.
 #
 #   build/check-appimage.sh [--quick] [--output DIRECTORY] [--image-only]
 #
@@ -54,24 +56,18 @@ else
     mkdir -p "$home"
     git clone --quiet --no-local "$root" "$clone"
     git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
-    ln -s "$root/.dotnet" "$clone/.dotnet"
     # The AppImage runtime already downloaded (checked against its pin all the same); not podman's store, so that the
     # Dolphin plugin's builder is made again from its pins.
     mkdir -p "$clone/build/cache"
     find "$root/build/cache" -maxdepth 1 -type f -name 'appimage-runtime-*' -exec cp {} "$clone/build/cache/" \;
 
-    rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
     (
-        export HOME="$home" CARGO_HOME="$home/.cargo" NUGET_PACKAGES="$home/.nuget/packages" RUSTUP_HOME="$rustup_home"
-
-        # No build server may outlive this build: it keeps this environment, and a later build that is handed to it
-        # restores its packages into the other home folder, long after that was deleted (a gigabyte left in the
-        # temporary folder each time, until the disk was full).
-        export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
+        # Another home folder: the record of which builder image was made is kept there, so none is taken from here.
+        # (Podman's own configuration is the user's, as it must be for rootless containers.)
+        export HOME="$home" XDG_STATE_HOME="$home/.local/state"
         "$clone/build/fetch-upstream.sh"
         "$clone/build/build-upstream.sh"
         "$clone/build/build-appimage.sh" --clean "$@" "$second"
-        DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$clone/.dotnet/dotnet" build-server shutdown > /dev/null 2>&1 || true
     ) > "$elsewhere/second-build.log" 2>&1 || {
         echo "the second build, elsewhere, failed:" >&2
         tail -20 "$elsewhere/second-build.log" >&2
