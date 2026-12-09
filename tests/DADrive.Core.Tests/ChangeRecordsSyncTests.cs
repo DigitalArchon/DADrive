@@ -34,8 +34,12 @@ public abstract class ChangeRecordsSyncBase : IDisposable
 
     private protected ChangeRecordsSyncBase()
     {
-        A = new ProtonDriveHarness { Records = Timings };
-        B = new ProtonDriveHarness(A.Proton) { Records = Timings };
+        A = new ProtonDriveHarness { Records = Timings, Name = "A" };
+        B = new ProtonDriveHarness(A.Proton) { Records = Timings, Name = "B" };
+
+        // A wait that runs out keeps both computers' logs: what one waits for is the other's to do.
+        A.Others.Add(B);
+        B.Others.Add(A);
     }
 
     /// <summary>The records' timings for both computers; a class of tests may want its own.</summary>
