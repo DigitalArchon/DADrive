@@ -160,8 +160,8 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         var client = guard.Wrap(new Factory(_drive)).CreateClient(default);
         var feed = new Feed();
         var gated = guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
-        var passed = new List<string?>();
-        gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+        var passed = new PassedOn();
+        gated.LogEntriesReceived += passed.Take;
 
         // A folder synced as a plain one, three levels deep, before any header was there.
         _drive.Children["root"] = [Folder("shared", "root", "Shared")];
@@ -176,6 +176,7 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         // names only their own parent. They are guarded all the same.
         feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "header", ParentId = "shared", Name = FolderHeader.FileName });
         await guard.ReadyAsync(Ct);
+        Assert.Empty(await passed.AfterAsync());
         Assert.Equal(["shared"], guard.Found);
 
         var extras = new NoExtras();
@@ -202,7 +203,6 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         Assert.All(await ListAsync(client, "deeper"), item => Assert.True(item.IsHeld));
 
         // What the feed says of items at any depth is dropped; a folder made there later, and what is put in it, too.
-        passed.Clear();
         feed.Raise(
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "new in sub", ParentId = "sub", Name = "kA3x0" },
             new EventLogEntry<string>(EventLogChangeType.Changed) { Id = "z", ParentId = "deeper", Name = "z.txt" },
@@ -210,7 +210,7 @@ public sealed class EncryptedFolderGuardTests : IDisposable
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "in it", ParentId = "made later", Name = "q7Lm" },
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "elsewhere", ParentId = "root", Name = "plain.txt" });
         await guard.ReadyAsync(Ct);
-        Assert.Equal(["elsewhere"], passed);
+        Assert.Equal(["elsewhere"], await passed.AfterAsync());
         await Assert.ThrowsAsync<FileSystemClientException<string>>(() => client.CreateFileAsync(File(null, "made later", "new.txt").WithSize(3), null, extras, extras, null, Ct));
 
         // All of it is remembered: another start has it without reading anything.
@@ -282,8 +282,8 @@ public sealed class EncryptedFolderGuardTests : IDisposable
             var client = guard.Wrap(new Factory(slow)).CreateClient(default);
             var feed = new Feed();
             var gated = guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
-            var passed = new List<string?>();
-            gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+            var passed = new PassedOn();
+            gated.LogEntriesReceived += passed.Take;
 
             // While the Drive has not answered: an upload into what will turn out to be an encrypted folder waits, and
             // so does everything the feed says.
@@ -294,7 +294,7 @@ public sealed class EncryptedFolderGuardTests : IDisposable
                 new EventLogEntry<string>(EventLogChangeType.Created) { Id = "b", ParentId = "docs", Name = "b.txt" });
             await Task.Delay(300, Ct);
             Assert.False(upload.IsCompleted || plain.IsCompleted);
-            Assert.Empty(passed);
+            Assert.Empty(passed.Now);
             Assert.Empty(slow.Calls);
 
             release.SetResult();
@@ -303,7 +303,7 @@ public sealed class EncryptedFolderGuardTests : IDisposable
             Assert.Equal(FileSystemErrorCode.UnauthorizedAccess, (await Assert.ThrowsAsync<FileSystemClientException<string>>(() => upload)).ErrorCode);
             await plain;
             Assert.Equal(["CreateDirectoryAsync"], slow.Calls);
-            Assert.Equal(["b"], passed);
+            Assert.Equal(["b"], await passed.AfterAsync());
         }
 
         // A sync folder's first start has no record yet and nothing to lose: it reads nothing, and writes its record.
@@ -363,8 +363,8 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         var guard = new EncryptedFolderGuard(_folder.Combine("found.json"), NullLogger.Instance, "docs") { IsOwnName = name => name.StartsWith("enc ", StringComparison.Ordinal) };
         guard.Wrap(new Factory(_drive)).CreateClient(default);
         var feed = new Feed();
-        var passed = new List<string?>();
-        guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1)).LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+        var passed = new PassedOn();
+        guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1)).LogEntriesReceived += passed.Take;
 
         // The first one: the Drive is asked where it is, folder by folder up to the top. Not in this sync folder.
         feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "new 0", ParentId = "private", Name = "enc 0", Attributes = FileAttributes.Directory });
@@ -385,7 +385,7 @@ public sealed class EncryptedFolderGuardTests : IDisposable
 
         // What the feed says of this sync folder's own goes through as ever.
         feed.Raise(new EventLogEntry<string>(EventLogChangeType.Created) { Id = "b", ParentId = "docs", Name = "b.txt" });
-        Assert.Contains("b", passed);
+        Assert.Contains("b", passed.Now);
 
         // And a folder of that kind made inside this sync folder is still found, and held.
         _drive.Parents["planted"] = "docs";
@@ -476,8 +476,8 @@ public sealed class EncryptedFolderGuardTests : IDisposable
         guard.Wrap(new Factory(_drive)).CreateClient(default);
         var feed = new Feed();
         var gated = guard.Wrap(feed).CreateClientForVolume("volume", null!, TimeSpan.FromSeconds(1));
-        var passed = new List<string?>();
-        gated.LogEntriesReceived += (_, e) => passed.AddRange(e.Entries.Select(entry => entry.Id));
+        var passed = new PassedOn();
+        gated.LogEntriesReceived += passed.Take;
 
         // One batch: a new folder, items in it, and its header last. All of it is dropped, the folder's own entry too.
         feed.Raise(
@@ -489,12 +489,11 @@ public sealed class EncryptedFolderGuardTests : IDisposable
 
         // Kept back while what is below the folder is read from the Drive, then passed on without what concerns it.
         await guard.ReadyAsync(Ct);
-        Assert.Equal(["docs", "a"], passed);
+        Assert.Equal(["docs", "a"], await passed.AfterAsync());
         Assert.Equal(["private"], guard.Found);
 
         // Later: more in it, its removal, a change to the folder itself. And what does not mark a folder: a folder called
         // like the header, and a header's removal.
-        passed.Clear();
         feed.Raise(
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "two", ParentId = "private", Name = "p9Zq" },
             new EventLogEntry<string>(EventLogChangeType.Deleted) { Id = "one", ParentId = "private" },
@@ -503,7 +502,7 @@ public sealed class EncryptedFolderGuardTests : IDisposable
             new EventLogEntry<string>(EventLogChangeType.Created) { Id = "named", ParentId = "docs", Name = FolderHeader.FileName, Attributes = FileAttributes.Directory },
             new EventLogEntry<string>(EventLogChangeType.Deleted) { Id = "gone", ParentId = "docs", Name = FolderHeader.FileName },
             new EventLogEntry<string>(EventLogChangeType.Changed) { Id = "a", ParentId = "docs", Name = "a.txt" });
-        Assert.Equal(["named", "gone", "a"], passed);
+        Assert.Equal(["named", "gone", "a"], await passed.AfterAsync());
         Assert.Equal(["private"], guard.Found);
     }
 
@@ -593,6 +592,52 @@ public sealed class EncryptedFolderGuardTests : IDisposable
     private sealed class Factory(IFileSystemClient<string> client) : IRemoteFileSystemClientFactory
     {
         public IFileSystemClient<string> CreateClient(FileSystemClientParameters parameters) => client;
+    }
+
+    /// <summary>
+    /// What a guarded feed passed on. A batch kept back while folders are read is passed on by whichever thread ends the
+    /// reading, a moment after the guard says it is ready: a test waits for the batch itself. (Looked at right after
+    /// "ready", the list was still empty once on a busy lab machine.)
+    /// </summary>
+    private sealed class PassedOn
+    {
+        private readonly List<string?> _ids = [];
+        private readonly SemaphoreSlim _batches = new(0);
+
+        /// <summary>What has been passed on and not been taken by <see cref="AfterAsync"/> yet, without waiting.</summary>
+        public List<string?> Now
+        {
+            get
+            {
+                lock (_ids)
+                {
+                    return [.. _ids];
+                }
+            }
+        }
+
+        public void Take(object? sender, EventLogEntriesReceivedEventArgs<string> e)
+        {
+            lock (_ids)
+            {
+                _ids.AddRange(e.Entries.Select(entry => entry.Id));
+            }
+
+            _batches.Release();
+        }
+
+        /// <summary>Everything passed on since the last time, once one more batch has been.</summary>
+        public async Task<List<string?>> AfterAsync()
+        {
+            Assert.True(await _batches.WaitAsync(TimeSpan.FromSeconds(30), Ct), "a batch from the feed was not passed on");
+            lock (_ids)
+            {
+                List<string?> all = [.. _ids];
+                _ids.Clear();
+
+                return all;
+            }
+        }
     }
 
     private sealed class Feed : IRemoteEventLogClientFactory, IEventLogClient<string>

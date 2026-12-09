@@ -569,7 +569,7 @@ public sealed class FolderDownloadTests : IDisposable
         // Gone once the downloads have ended: within the second the stop waits for them, or after it, when the
         // machine is busy (seen failing under load when only the first was looked at).
         await WaitForAsync(() => !Directory.EnumerateFileSystemEntries(into).Any(), "nothing left once the downloads ended");
-        Assert.Null(download.StoppedNote);
+        await WaitForAsync(() => download.StoppedNote is null, "nothing said to be left behind");
     }
 
     [Fact]
@@ -612,7 +612,10 @@ public sealed class FolderDownloadTests : IDisposable
         // The downloads end: the folder they were in goes with them.
         ending.Release(FolderDownload.FilesAtOnce);
         await WaitForAsync(() => !Directory.EnumerateFileSystemEntries(into).Any(), "the empty folder gone once the downloads ended");
-        Assert.Null(download.StoppedNote);
+
+        // Nothing is said to be left, once the removal that just emptied the folder has noted it: the note is taken
+        // back a moment after the folder goes, and looked at in that moment it still stood (seen once on a lab machine).
+        await WaitForAsync(() => download.StoppedNote is null, "nothing said to be left behind");
     }
 
     [Fact]
