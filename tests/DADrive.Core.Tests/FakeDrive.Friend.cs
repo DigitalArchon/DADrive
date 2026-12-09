@@ -104,7 +104,7 @@ internal sealed partial class FakeDrive
             ("GET", ["drive", "v2", "volumes", FriendVolumeId, "links", var id, "revisions", var rev, "verification"]) when CanEdit(id) => Verification(id, rev),
             ("PUT", ["drive", "v2", "volumes", FriendVolumeId, "files", var id, "revisions", var rev]) when CanEdit(id) => Commit(id, rev, json!),
             ("PUT", ["drive", "volumes", FriendVolumeId, "links", "move-multiple"]) when CanEdit(Text(json!, "ParentLinkID")) => RenameFriendChildren(json!),
-            ("POST", ["drive", "volumes", FriendVolumeId, "thumbnails"]) => ThumbnailTargets(json!),
+            ("POST", ["drive", "volumes", FriendVolumeId, "revisions", "thumbnails"]) => RevisionThumbnailTargets(json!),
             ("GET", ["drive", "shares", var id]) when FriendShares.TryGetValue(id, out var share) => share.MemberId is null ? Refuse(2501, "Share not found") : Ok(MemberShareAnswer(share)),
             ("DELETE", ["drive", "v2", "shares", var id, "members", var member]) when FriendShares.TryGetValue(id, out var share) && share.MemberId == member => Leave(share),
             _ => null,

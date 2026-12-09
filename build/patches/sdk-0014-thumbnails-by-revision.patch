@@ -1,0 +1,304 @@
+# DA Drive: thumbnails asked for by revision and type (POST volumes/{id}/revisions/thumbnails), as Proton's API now wants;
+# the request by thumbnail ID is deprecated (Proton's API schema, 2 December 2026). Both the verified thumbnail (0009)
+# and Proton's own thumbnail listing use it; the old request's types are removed, so nothing sends it.
+
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/FilesApiClient.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/FilesApiClient.cs
+index 8e47e66d..f8905376 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Files/FilesApiClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Files/FilesApiClient.cs
+@@ -100,17 +100,18 @@ internal sealed class FilesApiClient(HttpClient httpClient) : IFilesApiClient
+             .ConfigureAwait(false);
+     }
+ 
+-    public async ValueTask<ThumbnailBlockListResponse> GetThumbnailBlocksAsync(
++    public async ValueTask<RevisionThumbnailListResponse> GetRevisionThumbnailBlocksAsync(
+         VolumeId volumeId,
+-        IEnumerable<string> thumbnailIds,
++        IEnumerable<string> revisionIds,
++        ThumbnailType type,
+         CancellationToken cancellationToken)
+     {
+         return await _httpClient
+-            .Expecting(DriveApiSerializerContext.Default.ThumbnailBlockListResponse)
++            .Expecting(DriveApiSerializerContext.Default.RevisionThumbnailListResponse)
+             .PostAsync(
+-                $"volumes/{volumeId}/thumbnails",
+-                new ThumbnailBlockListRequest { ThumbnailIds = thumbnailIds },
+-                DriveApiSerializerContext.Default.ThumbnailBlockListRequest,
++                $"volumes/{volumeId}/revisions/thumbnails",
++                new RevisionThumbnailListRequest { RevisionIds = revisionIds, Type = type },
++                DriveApiSerializerContext.Default.RevisionThumbnailListRequest,
+                 cancellationToken)
+             .ConfigureAwait(false);
+     }
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/IFilesApiClient.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/IFilesApiClient.cs
+index af77fb4e..50c73d83 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Files/IFilesApiClient.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Files/IFilesApiClient.cs
+@@ -32,7 +32,11 @@ internal interface IFilesApiClient
+         bool withoutBlockUrls,
+         CancellationToken cancellationToken);
+ 
+-    ValueTask<ThumbnailBlockListResponse> GetThumbnailBlocksAsync(VolumeId volumeId, IEnumerable<string> thumbnailIds, CancellationToken cancellationToken);
++    ValueTask<RevisionThumbnailListResponse> GetRevisionThumbnailBlocksAsync(
++        VolumeId volumeId,
++        IEnumerable<string> revisionIds,
++        ThumbnailType type,
++        CancellationToken cancellationToken);
+ 
+     ValueTask<ApiResponse> DeleteRevisionAsync(VolumeId volumeId, LinkId linkId, RevisionId revisionId, CancellationToken cancellationToken);
+ 
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailBlock.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailBlock.cs
+new file mode 100644
+index 00000000..c7b8378b
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailBlock.cs
+@@ -0,0 +1,14 @@
++using System.Text.Json.Serialization;
++
++namespace Proton.Drive.Sdk.Api.Files;
++
++internal sealed class RevisionThumbnailBlock
++{
++    [JsonPropertyName("RevisionID")]
++    public required string RevisionId { get; init; }
++
++    [JsonPropertyName("BareURL")]
++    public required string BareUrl { get; init; }
++
++    public required string Token { get; init; }
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailError.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailError.cs
+new file mode 100644
+index 00000000..abf92231
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailError.cs
+@@ -0,0 +1,15 @@
++using System.Text.Json.Serialization;
++
++namespace Proton.Drive.Sdk.Api.Files;
++
++internal sealed class RevisionThumbnailError
++{
++    [JsonPropertyName("RevisionID")]
++    public required string RevisionId { get; init; }
++
++    [JsonPropertyName("Error")]
++    public required string Error { get; init; }
++
++    [JsonPropertyName("Code")]
++    public required int Code { get; init; }
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailListRequest.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailListRequest.cs
+new file mode 100644
+index 00000000..c5270daf
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailListRequest.cs
+@@ -0,0 +1,13 @@
++using System.Text.Json.Serialization;
++
++namespace Proton.Drive.Sdk.Api.Files;
++
++/// <summary>The thumbnails of revisions, by revision ID and thumbnail type (replaces the request by thumbnail ID, deprecated).</summary>
++internal struct RevisionThumbnailListRequest
++{
++    [JsonPropertyName("RevisionIDs")]
++    public required IEnumerable<string> RevisionIds { get; init; }
++
++    [JsonPropertyName("Type")]
++    public required ThumbnailType Type { get; init; }
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailListResponse.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailListResponse.cs
+new file mode 100644
+index 00000000..3b91ef4c
+--- /dev/null
++++ b/client/cs/src/Proton.Drive.Sdk/Api/Files/RevisionThumbnailListResponse.cs
+@@ -0,0 +1,13 @@
++using System.Text.Json.Serialization;
++using Proton.Sdk.Api;
++
++namespace Proton.Drive.Sdk.Api.Files;
++
++internal sealed class RevisionThumbnailListResponse : ApiResponse
++{
++    [JsonPropertyName("Thumbnails")]
++    public required IReadOnlyList<RevisionThumbnailBlock> Blocks { get; init; }
++
++    [JsonPropertyName("Errors")]
++    public required IReadOnlyList<RevisionThumbnailError> Errors { get; init; }
++}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlock.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlock.cs
+deleted file mode 100644
+index b416d484..00000000
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlock.cs
++++ /dev/null
+@@ -1,14 +0,0 @@
+-using System.Text.Json.Serialization;
+-
+-namespace Proton.Drive.Sdk.Api.Files;
+-
+-internal sealed class ThumbnailBlock
+-{
+-    [JsonPropertyName("ThumbnailID")]
+-    public required string ThumbnailId { get; init; }
+-
+-    [JsonPropertyName("BareURL")]
+-    public required string BareUrl { get; init; }
+-
+-    public required string Token { get; init; }
+-}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockError.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockError.cs
+deleted file mode 100644
+index 11ee8ab1..00000000
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockError.cs
++++ /dev/null
+@@ -1,15 +0,0 @@
+-using System.Text.Json.Serialization;
+-
+-namespace Proton.Drive.Sdk.Api.Files;
+-
+-internal sealed class ThumbnailBlockError
+-{
+-    [JsonPropertyName("ThumbnailID")]
+-    public required string ThumbnailId { get; init; }
+-
+-    [JsonPropertyName("Error")]
+-    public required string Error { get; init; }
+-
+-    [JsonPropertyName("Code")]
+-    public required int Code { get; init; }
+-}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockListRequest.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockListRequest.cs
+deleted file mode 100644
+index cf23f206..00000000
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockListRequest.cs
++++ /dev/null
+@@ -1,9 +0,0 @@
+-using System.Text.Json.Serialization;
+-
+-namespace Proton.Drive.Sdk.Api.Files;
+-
+-internal struct ThumbnailBlockListRequest
+-{
+-    [JsonPropertyName("ThumbnailIDs")]
+-    public required IEnumerable<string> ThumbnailIds { get; init; }
+-}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockListResponse.cs b/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockListResponse.cs
+deleted file mode 100644
+index cafe1497..00000000
+--- a/client/cs/src/Proton.Drive.Sdk/Api/Files/ThumbnailBlockListResponse.cs
++++ /dev/null
+@@ -1,13 +0,0 @@
+-using System.Text.Json.Serialization;
+-using Proton.Sdk.Api;
+-
+-namespace Proton.Drive.Sdk.Api.Files;
+-
+-internal sealed class ThumbnailBlockListResponse : ApiResponse
+-{
+-    [JsonPropertyName("Thumbnails")]
+-    public required IReadOnlyList<ThumbnailBlock> Blocks { get; init; }
+-
+-    [JsonPropertyName("Errors")]
+-    public required IReadOnlyList<ThumbnailBlockError> Errors { get; init; }
+-}
+diff --git a/client/cs/src/Proton.Drive.Sdk/Nodes/FileOperations.cs b/client/cs/src/Proton.Drive.Sdk/Nodes/FileOperations.cs
+index dd99fa64..b01453d9 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Nodes/FileOperations.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Nodes/FileOperations.cs
+@@ -65,10 +65,8 @@ internal static class FileOperations
+                     continue;
+                 }
+ 
+-                foreach (var thumbnail in revision.Thumbnails.Where(thumbnail => thumbnail.Type == thumbnailType))
+-                {
+-                    thumbnailRevisions[thumbnail.Id] = revision;
+-                }
++                // Asked for by revision and type (the request by thumbnail ID is deprecated): one per revision.
++                thumbnailRevisions[revision.Uid.RevisionId.ToString()] = revision;
+             }
+ 
+             foreach (var error in errors)
+@@ -86,14 +84,21 @@ internal static class FileOperations
+             // TODO: allow parallelization across the batch boundaries
+             foreach (var thumbnailIdBatch in thumbnailRevisions.Keys.Chunk(MaxThumbnailIdsPerRequest))
+             {
+-                var response = await client.Api.Files.GetThumbnailBlocksAsync(volumeId, thumbnailIdBatch, cancellationToken).ConfigureAwait(false);
++                var response = await client.Api.Files.GetRevisionThumbnailBlocksAsync(
++                    volumeId,
++                    thumbnailIdBatch,
++                    (Api.Files.ThumbnailType)thumbnailType,
++                    cancellationToken).ConfigureAwait(false);
+ 
+                 var tasks = new Queue<Task<FileThumbnail>>();
+                 var processedThumbnailIds = new HashSet<string>();
+                 foreach (var block in response.Blocks)
+                 {
+-                    processedThumbnailIds.Add(block.ThumbnailId);
+-                    var revision = thumbnailRevisions[block.ThumbnailId];
++                    // Only what was asked for: an answer for another revision is not taken for one of these.
++                    if (!thumbnailRevisions.TryGetValue(block.RevisionId, out var revision) || !processedThumbnailIds.Add(block.RevisionId))
++                    {
++                        continue;
++                    }
+ 
+                     if (!client.ThumbnailDownloadQueue.TryEnqueueBlock())
+                     {
+@@ -110,12 +115,11 @@ internal static class FileOperations
+ 
+                 foreach (var error in response.Errors)
+                 {
+-                    if (!thumbnailRevisions.TryGetValue(error.ThumbnailId, out var revision))
++                    if (!thumbnailRevisions.TryGetValue(error.RevisionId, out var revision) || !processedThumbnailIds.Add(error.RevisionId))
+                     {
+                         continue;
+                     }
+ 
+-                    processedThumbnailIds.Add(error.ThumbnailId);
+                     yield return new FileThumbnail(revision.Uid.NodeUid, new ProtonDriveError(error.Error));
+                 }
+ 
+@@ -136,7 +140,7 @@ internal static class FileOperations
+     private static async Task<FileThumbnail> DownloadThumbnailAsync(
+         ProtonDriveClient client,
+         RevisionUid revisionUid,
+-        ThumbnailBlock block,
++        RevisionThumbnailBlock block,
+         CancellationToken cancellationToken)
+     {
+         const int initialBufferLength = 64 * 1024;
+diff --git a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
+index 1d140e45..1416d0e3 100644
+--- a/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
++++ b/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.VerifiedThumbnail.cs
+@@ -130,8 +130,11 @@ public sealed partial class ProtonDriveClient
+             return null;
+         }
+ 
+-        var response = await Api.Files.GetThumbnailBlocksAsync(uid.VolumeId, [chosen.Id], cancellationToken).ConfigureAwait(false);
+-        if (response.Blocks is not { Count: 1 } || response.Blocks[0].ThumbnailId != chosen.Id)
++        // By the revision and the thumbnail's type, the request Proton's API keeps (the one by thumbnail ID is deprecated).
++        var revisionId = revision.RevisionId.ToString();
++        var response = await Api.Files.GetRevisionThumbnailBlocksAsync(uid.VolumeId, [revisionId], ApiThumbnailType.Thumbnail, cancellationToken)
++            .ConfigureAwait(false);
++        if (response.Blocks is not { Count: 1 } || response.Blocks[0].RevisionId != revisionId)
+         {
+             return null;
+         }
+diff --git a/client/cs/src/Proton.Drive.Sdk/Serialization/DriveApiSerializerContext.cs b/client/cs/src/Proton.Drive.Sdk/Serialization/DriveApiSerializerContext.cs
+index 3bb60a10..bb1a8d43 100644
+--- a/client/cs/src/Proton.Drive.Sdk/Serialization/DriveApiSerializerContext.cs
++++ b/client/cs/src/Proton.Drive.Sdk/Serialization/DriveApiSerializerContext.cs
+@@ -57,9 +57,9 @@ namespace Proton.Drive.Sdk.Serialization;
+ [JsonSerializable(typeof(RevisionUpdateRequest))]
+ [JsonSerializable(typeof(BlockVerificationInputResponse))]
+ [JsonSerializable(typeof(RevisionResponse))]
+-[JsonSerializable(typeof(ThumbnailBlockListRequest))]
+-[JsonSerializable(typeof(ThumbnailBlockListResponse))]
+-[JsonSerializable(typeof(ThumbnailBlockError))]
++[JsonSerializable(typeof(RevisionThumbnailListRequest))]
++[JsonSerializable(typeof(RevisionThumbnailListResponse))]
++[JsonSerializable(typeof(RevisionThumbnailError))]
+ [JsonSerializable(typeof(MoveMultipleLinksRequest))]
+ [JsonSerializable(typeof(RenameLinkRequest))]
+ [JsonSerializable(typeof(MultipleLinksNullaryRequest))]

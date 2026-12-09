@@ -91,10 +91,14 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
         }
     }
 
+    /// <summary>How many items one page of the trash's listing is asked for: the page size Proton's API uses elsewhere.</summary>
+    internal const int TrashPageSize = 150;
+
     /// <summary>
-    /// The IDs of the items in the trash, each once, page by page. It ends at an empty page, as Proton's own client
-    /// does, and also at a page that brings nothing new: a server that does not page (or says the same again and again)
-    /// ends the listing, and does not keep it going for ever.
+    /// The IDs of the items in the trash, each once, page by page, with the listing Proton's API keeps (the volume's,
+    /// `v2/volumes/{id}/trash`: the one by share it replaces is deprecated, Proton's API schema of 2 December 2026). It
+    /// ends at an empty page, as Proton's own client does, and also at a page that brings nothing new: a server that
+    /// does not page (or says the same again and again) ends the listing, and does not keep it going for ever.
     /// </summary>
     private async IAsyncEnumerable<string> EnumerateIdsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -102,7 +106,7 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var page = 0; page < MostPages; page++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"volumes/{Uri.EscapeDataString(volumeId)}/trash?Page={page}");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"v2/volumes/{Uri.EscapeDataString(volumeId)}/trash?Page={page}&PageSize={TrashPageSize}");
 
             // As Proton's own requests are marked: the session is filled in further down the chain.
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer");
@@ -117,25 +121,17 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
             using var limited = new LimitedMemoryStream(8 * 1024 * 1024, () => new InvalidDataException("A page of the trash is larger than any real one"));
             await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
             using var json = JsonDocument.Parse(limited.ToArray());
-            if (!json.RootElement.TryGetProperty("Trash", out var shares) || shares.ValueKind != JsonValueKind.Array)
+            if (!json.RootElement.TryGetProperty("TrashedLinkIDs", out var links) || links.ValueKind != JsonValueKind.Array)
             {
                 throw new InvalidDataException("Proton's answer holds no list of what is in the trash");
             }
 
             var fresh = new List<string>();
-            foreach (var share in shares.EnumerateArray())
+            foreach (var link in links.EnumerateArray())
             {
-                if (share.ValueKind != JsonValueKind.Object || !share.TryGetProperty("LinkIDs", out var links) || links.ValueKind != JsonValueKind.Array)
+                if (link.ValueKind == JsonValueKind.String && link.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
                 {
-                    continue;
-                }
-
-                foreach (var link in links.EnumerateArray())
-                {
-                    if (link.ValueKind == JsonValueKind.String && link.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
-                    {
-                        fresh.Add(id);
-                    }
+                    fresh.Add(id);
                 }
             }
 

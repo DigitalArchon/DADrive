@@ -220,7 +220,8 @@ internal sealed partial class FakeDrive
             ("POST", ["drive", "volumes"]) => CreateVolume(json!),
 
             // The Windows client's own API.
-            ("POST", ["drive", "volumes", VolumeId, "thumbnails"]) => ThumbnailTargets(json!),
+            // Only the request by revision: the one by thumbnail ID is deprecated, and nothing of DA Drive's may send it.
+            ("POST", ["drive", "volumes", VolumeId, "revisions", "thumbnails"]) => RevisionThumbnailTargets(json!),
             ("GET", ["drive", "shares", ShareId]) => Ok(ShareAnswer(ShareId, Share ?? throw new InvalidOperationException("No volume yet"))),
             ("GET", ["drive", "shares", var other]) when OtherShares.TryGetValue(other, out var share) => Ok(ShareAnswer(other, share)),
             ("GET", ["drive", "shares", ShareId, "links", var id]) => Get(id, n => Ok(new JsonObject { ["Link"] = LegacyLink(n) })),
@@ -253,7 +254,8 @@ internal sealed partial class FakeDrive
             ("POST", ["drive", "v2", "volumes", VolumeId, "delete_multiple"]) => DeleteDrafts(json!),
 
             // The trash, as Proton's own apps ask for it.
-            ("GET", ["drive", "volumes", VolumeId, "trash"]) => TrashList(query),
+            // Only the volume's listing (v2): the one by share is deprecated, and nothing of DA Drive's may send it.
+            ("GET", ["drive", "v2", "volumes", VolumeId, "trash"]) => TrashList(query),
             ("PUT", ["drive", "v2", "volumes", VolumeId, "trash", "restore_multiple"]) => RestoreFromTrash(json!),
             ("POST", ["drive", "v2", "volumes", VolumeId, "trash", "delete_multiple"]) => DeleteFromTrash(json!),
 
@@ -442,6 +444,17 @@ internal sealed partial class FakeDrive
 
     // ---- The Windows client's shape.
 
+    /// <summary>The object with the item's <see cref="Node.Extra"/> fields added (those it has already are kept).</summary>
+    private static JsonObject WithExtra(JsonObject json, Node n)
+    {
+        foreach (var (name, value) in n.Extra ?? [])
+        {
+            json.TryAdd(name, value?.DeepClone());
+        }
+
+        return json;
+    }
+
     private JsonObject LegacyLink(Node n)
     {
         var active = n.Active;
@@ -469,7 +482,7 @@ internal sealed partial class FakeDrive
 
         if (n.Type == LinkType.Folder)
         {
-            link["FolderProperties"] = new JsonObject { ["NodeHashKey"] = n.NodeHashKey };
+            link["FolderProperties"] = WithExtra(new JsonObject { ["NodeHashKey"] = n.NodeHashKey }, n);
         }
         else
         {
@@ -497,7 +510,7 @@ internal sealed partial class FakeDrive
             link["FileProperties"] = file;
         }
 
-        return link;
+        return WithExtra(link, n);
     }
 
     private HttpResponseMessage LegacyChildren(string id, Dictionary<string, string> query)
@@ -658,25 +671,17 @@ internal sealed partial class FakeDrive
     /// <summary>The items in the trash that were moved there themselves: what is in a trashed folder goes with it.</summary>
     private HttpResponseMessage TrashList(Dictionary<string, string> query)
     {
-        // As the real servers page: by "Page" alone, written so. Anything else in the query is not looked at (Proton's
-        // C# SDK asks with "page" and "pageSize", and is answered with the first page every time).
+        // As the real servers page: by "Page" and "PageSize", written so (a page size bigger than the server's is not
+        // given more than it).
         var page = int.Parse(query.GetValueOrDefault("Page", "0"), CultureInfo.InvariantCulture);
-        var size = TrashPageSize;
+        var size = Math.Min(TrashPageSize, int.Parse(query.GetValueOrDefault("PageSize", "50"), CultureInfo.InvariantCulture));
         var trashed = _order
             .Where(n => (n.State == LinkState.Trashed || SaidTrashed.Contains(n.Id)) && n.ParentId is not null)
             .Skip(TrashNeverPages ? 0 : page * size)
             .Take(size)
             .ToList();
 
-        return Ok(new JsonObject
-        {
-            ["Trash"] = new JsonArray(new JsonObject
-            {
-                ["ShareID"] = ShareId,
-                ["LinkIDs"] = new JsonArray([.. trashed.Select(n => (JsonNode)n.Id)]),
-                ["ParentIDs"] = new JsonArray([.. trashed.Select(n => (JsonNode)n.ParentId!)]),
-            }),
-        });
+        return Ok(new JsonObject { ["TrashedLinkIDs"] = new JsonArray([.. trashed.Select(n => (JsonNode)n.Id)]) });
     }
 
     private HttpResponseMessage RestoreFromTrash(JsonObject json) => EachLink(json, node =>
@@ -766,7 +771,7 @@ internal sealed partial class FakeDrive
 
         return new JsonObject
         {
-            ["Link"] = new JsonObject
+            ["Link"] = WithExtra(new JsonObject
             {
                 ["LinkID"] = n.Id,
                 ["Type"] = (int)n.Type,
@@ -785,7 +790,7 @@ internal sealed partial class FakeDrive
                 ["OwnedBy"] = null,
                 ["ThirdParty"] = false,
                 ["Sdk"] = true,
-            },
+            }, n),
             ["File"] = n.Type != LinkType.File ? null : new JsonObject
             {
                 ["MediaType"] = n.MediaType ?? "application/octet-stream",
@@ -812,7 +817,7 @@ internal sealed partial class FakeDrive
                     })]),
                 },
             },
-            ["Folder"] = n.Type != LinkType.Folder ? null : new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr },
+            ["Folder"] = n.Type != LinkType.Folder ? null : WithExtra(new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr }, n),
             ["Photo"] = null,
             ["Album"] = null,
             ["Sharing"] = SharingOf(n.Id) ?? ((n.SharedAs ?? (n.Id == RootId ? ShareId : null)) is { } sharedAs ? new JsonObject { ["ShareID"] = sharedAs, ["ShareURLID"] = null } : null),
@@ -1049,18 +1054,26 @@ internal sealed partial class FakeDrive
         })]),
     }));
 
-    private HttpResponseMessage ThumbnailTargets(JsonObject body)
+    /// <summary>The thumbnails of revisions, by revision ID and type, as Proton's API gives them: one answer or one error each.</summary>
+    private HttpResponseMessage RevisionThumbnailTargets(JsonObject body)
     {
-        var ids = body["ThumbnailIDs"]!.AsArray().Select(id => id!.GetValue<string>()).ToHashSet();
-        var thumbnails = All.SelectMany(node => node.Revisions).SelectMany(revision => revision.Thumbnails.Values).Where(t => ids.Contains(t.Id));
-        return Ok(new JsonObject
+        var type = body["Type"]!.GetValue<int>();
+        var found = new JsonArray();
+        var errors = new JsonArray();
+        foreach (var revisionId in body["RevisionIDs"]!.AsArray().Select(id => id!.GetValue<string>()).Distinct())
         {
-            ["Thumbnails"] = new JsonArray([.. thumbnails.Select(t => (JsonNode)new JsonObject
+            var revision = All.SelectMany(node => node.Revisions).FirstOrDefault(r => r.Id == revisionId && r.State != RevisionState.Draft);
+            if (revision?.Thumbnails.Values.FirstOrDefault(t => t.Type == type && t.BlobId is not null) is { } thumbnail)
             {
-                ["ThumbnailID"] = t.Id, ["BareURL"] = $"https://{StorageHost}/storage/blobs/{t.BlobId}", ["Token"] = $"download-{t.BlobId}",
-            })]),
-            ["Errors"] = new JsonArray(),
-        });
+                found.Add(new JsonObject { ["RevisionID"] = revisionId, ["BareURL"] = $"https://{StorageHost}/storage/blobs/{thumbnail.BlobId}", ["Token"] = $"download-{thumbnail.BlobId}" });
+            }
+            else
+            {
+                errors.Add(new JsonObject { ["RevisionID"] = revisionId, ["Error"] = "Thumbnail not found", ["Code"] = 2501 });
+            }
+        }
+
+        return Ok(new JsonObject { ["Thumbnails"] = found, ["Errors"] = errors });
     }
 
     private HttpResponseMessage RevisionAnswer(string id, string revisionId, Dictionary<string, string> query) => Get(id, file =>
@@ -1223,6 +1236,12 @@ internal sealed partial class FakeDrive
         public long? TrashTime { get; set; }
 
         public string? NodeHashKey { get; set; }
+
+        /// <summary>
+        /// Fields of the item beyond what this client knows of, as Proton's API may give them (its new encryption: a
+        /// folder's hybrid key, an item's crypto version): sent with the item, in each shape of it, and in its folder's part.
+        /// </summary>
+        public JsonObject? Extra { get; set; }
 
         public string? FolderXAttr { get; set; }
 
