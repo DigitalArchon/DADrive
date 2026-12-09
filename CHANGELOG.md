@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder download stopped before anything arrived could leave its empty `Name.part` folder
+  behind for good, and say so, if the files it had started ended an instant after the first
+  try to remove it. The folder is now tried again whenever something was still running at the
+  first try.
+
 ## [1.0.0-beta.1] - 2026-12-09
 
 The first public beta. Proton is told `external-drive-dadrive@1.0.0-beta+1`.

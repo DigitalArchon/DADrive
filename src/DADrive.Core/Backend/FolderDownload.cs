@@ -144,6 +144,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>For tests: called with the download's own folder once it has made it, before the folders in it.</summary>
     internal Action<string>? AfterMakingItsFolder { get; set; }
 
+    /// <summary>
+    /// For tests: called once the empty folders of a download that brought nothing have been tried the first time, and
+    /// not removed, with the end of the downloads that were still running then.
+    /// </summary>
+    internal Func<Task, Task>? AfterFirstRemoval { get; set; }
+
     /// <summary>The name the folder has on this computer while it is being downloaded, and keeps if it does not all arrive.</summary>
     internal static string WorkingName(string name)
     {
@@ -353,8 +359,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // go, once the files' downloads let go of have ended and taken their temporaries with them.
             if (Volatile.Read(ref _arrived) == 0 && earlier is null)
             {
-                _workingLeft = !await RemoveEmptyAsync(made, working).ConfigureAwait(false);
-                if (!_workingLeft)
+                if (await RemoveEmptyAsync(made, working).ConfigureAwait(false))
                 {
                     record?.Forget();
                 }
@@ -1176,8 +1181,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     /// <summary>
     /// Removes the folders this download made, once the files' downloads let go of have ended (briefly waited for);
-    /// whether the download's own folder is gone. Never on the caller's thread, which may be the one that pressed
-    /// Stop, and never waited for long: on a share that no longer answers neither the downloads nor the removing ends.
+    /// whether the download's own folder is gone, which it also notes. Never on the caller's thread, which may be the
+    /// one that pressed Stop, and never waited for long: on a share that no longer answers neither the downloads nor
+    /// the removing ends.
     /// </summary>
     private async Task<bool> RemoveEmptyAsync(List<(string Path, long Id)> made, string working)
     {
@@ -1198,12 +1204,21 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         await Task.WhenAny(removing, Task.Delay(RemoveWait)).ConfigureAwait(false);
         var gone = removing.IsCompletedSuccessfully && removing.Result;
 
-        // Downloads that took longer to end (a disk that is slow just now) still had their temporaries in the folders:
-        // the folders are removed once those have ended, not left for good. One stuck for good (a share that has gone)
-        // never ends, and holds nothing: the folders then stay, as said.
-        if (!gone && !ended.IsCompleted)
+        // Noted here, before a later removal can take it back: noted after, by the caller, it could stand over that.
+        _workingLeft = !gone;
+        if (!gone && AfterFirstRemoval is { } after)
         {
-            _ = ended.ContinueWith(
+            await after(ended).ConfigureAwait(false);
+        }
+
+        // Downloads that took longer to end (a disk that is slow just now) still had their temporaries in the folders,
+        // or the removing itself took longer: the folders are tried again once both have ended, not left for good. That
+        // holds when they ended an instant after the first try, before this line: the try comes at once then. Asked
+        // only when something was still running: with nothing running, what stopped the first try is still there. One
+        // stuck for good (a share that has gone) never ends, and holds nothing: the folders then stay, as said.
+        if (!gone && (downloads.Length > 0 || !removing.IsCompleted))
+        {
+            _ = Task.WhenAll(ended, removing).ContinueWith(
                 _ =>
                 {
                     if (RemoveEmpty(made, working))
