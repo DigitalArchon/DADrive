@@ -58,6 +58,12 @@ internal sealed record ProtonApiSettings
     /// proportion: left at ten seconds, every change on the Drive would reach them up to ten seconds late.
     /// </summary>
     public TimeSpan? EventsShareWindow { get; init; }
+
+    /// <summary>
+    /// How far apart two looks through the user's shares for editors are at least (<see cref="TrustedAddressKeys"/>); a
+    /// minute if not given. Tests of a second look shorten it, rather than wait a minute.
+    /// </summary>
+    public TimeSpan? EditorLooksApart { get; init; }
 }
 
 /// <summary>
@@ -213,7 +219,10 @@ internal sealed class ProtonApi : IAsyncDisposable
             ActivatorUtilities.CreateInstance<AddressKeyProvider>(provider),
             provider.GetRequiredService<IAddressApiClient>(),
             provider.GetRequiredService<IKeyApiClient>(),
-            pins));
+            pins)
+        {
+            ProofsApart = settings.EditorLooksApart ?? TimeSpan.FromMinutes(1),
+        });
 
         // One request to Proton's change feed answers every sync folder's engine that asks the same at once.
         services.AddSingleton<IVolumeEventClient>(provider => new SharedVolumeEventClient(

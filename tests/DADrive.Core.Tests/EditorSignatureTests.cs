@@ -135,6 +135,112 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
     }
 
     [Fact]
+    public async Task A_real_editors_proof_shown_under_another_address_does_not_make_a_key_the_server_lists_there_trusted()
+    {
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+
+        // An address the user never met, for which the server lists the friend's real key and one of its own.
+        using var serverKey = ServerCrypto.NewKey(Stranger);
+        var friend = ServerCrypto.ArmoredPublicKey(_friendKey);
+        var both = friend + ServerCrypto.ArmoredPublicKey(serverKey);
+        Drive.Proton.KeysDirectory = email =>
+            string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) ? friend
+            : string.Equals(email, Stranger, StringComparison.OrdinalIgnoreCase) ? both
+            : null;
+
+        // The friend's real membership, every signature in it genuine, shown under that address.
+        Accepted(folder, _friendKey, member => member["Email"] = Stranger);
+
+        var planted = ServerCrypto.PlantFile(Server, folder, "planted.txt", "x"u8.ToArray(), serverKey, Stranger);
+        Assert.True((await ListedAsync(service, folder, planted.Id)).Held);
+    }
+
+    [Fact]
+    public async Task A_real_editor_is_still_read_with_their_own_key_when_the_server_lists_another_beside_it()
+    {
+        // Listed from the first meeting on: the friend's key and one of the server's.
+        using var serverKey = ServerCrypto.NewKey(Friend);
+        var both = ServerCrypto.ArmoredPublicKey(_friendKey) + ServerCrypto.ArmoredPublicKey(serverKey);
+        Drive.Proton.KeysDirectory = email => string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) ? both : null;
+
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+        Accepted(folder, _friendKey);
+
+        // What the friend signed reads; what the other key signed in the friend's name does not, though it is pinned
+        // for the address just the same: it was not what the user's invitation went to, nor did it accept.
+        var real = ServerCrypto.PlantFile(Server, folder, "real.txt", "x"u8.ToArray(), _friendKey, Friend);
+        var planted = ServerCrypto.PlantFile(Server, folder, "planted.txt", "x"u8.ToArray(), serverKey, Friend);
+        Assert.False((await ListedAsync(service, folder, real.Id)).Held);
+        Assert.True((await ListedAsync(service, folder, planted.Id)).Held);
+    }
+
+    [Fact]
+    public async Task An_editor_whose_keys_could_not_be_had_at_the_first_look_is_proven_by_a_later_one()
+    {
+        Drive.EditorLooksApart = TimeSpan.FromMilliseconds(200);
+        var (service, folder) = await SharedFolderAsync();
+        Accepted(folder, _friendKey);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+
+        // DA Drive starts again (what the directory listed is asked for anew), and the directory gives no answer for
+        // the friend's address while the shares are first looked through.
+        var directory = Drive.Proton.KeysDirectory;
+        Drive.Proton.KeysDirectory = _ => null;
+        await using var again = await RestartAsync(service);
+        Assert.True((await ListedAsync(again, folder, file.Id)).Held);
+
+        // It answers again: a later look proves the friend, without DA Drive being started once more.
+        Drive.Proton.KeysDirectory = directory;
+        await Drive.WaitUntilAsync(async () => !(await ListedAsync(again, folder, file.Id)).Held, "the editor proven by a later look");
+    }
+
+    [Fact]
+    public async Task The_key_directory_is_not_asked_again_for_each_signature_in_a_folder_an_editor_filled()
+    {
+        var (service, folder) = await SharedFolderAsync();
+        Accepted(folder, _friendKey);
+        for (var i = 0; i < 20; i++)
+        {
+            ServerCrypto.PlantFile(Server, folder, $"file {i}.txt", "x"u8.ToArray(), _friendKey, Friend);
+        }
+
+        // Started again, so that nothing is known of the friend's keys but what is pinned.
+        await using var again = await RestartAsync(service);
+        int Asked() => Drive.Proton.Requests.Count(r => r.Uri.AbsolutePath.EndsWith("/keys/all", StringComparison.Ordinal));
+        var before = Asked();
+        var listed = await again.ListDriveAsync(folder, Ct);
+
+        // Each file has eight signatures in the friend's name: 161 requests, before the answer was kept.
+        Assert.Equal((20, 0), (listed.Count, listed.Count(i => i.Held)));
+        Assert.InRange(Asked() - before, 1, 2);
+    }
+
+    [Fact]
+    public async Task A_proven_editors_new_key_counts_once_the_user_says_it_is_theirs()
+    {
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+        Accepted(folder, _friendKey);
+        var before = ServerCrypto.PlantFile(Server, folder, "before.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.False((await ListedAsync(service, folder, before.Id)).Held);
+
+        // The friend makes a new key; Proton lists both. What the new one signs is held: nothing proves it theirs.
+        using var newKey = ServerCrypto.NewKey(Friend);
+        var both = ServerCrypto.ArmoredPublicKey(_friendKey) + ServerCrypto.ArmoredPublicKey(newKey);
+        Drive.Proton.KeysDirectory = email => string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) ? both : null;
+        await using var again = await RestartAsync(service);
+        var after = ServerCrypto.PlantFile(Server, folder, "after.txt", "x"u8.ToArray(), newKey, Friend);
+        Assert.True((await ListedAsync(again, folder, after.Id)).Held);
+        Assert.False((await ListedAsync(again, folder, before.Id)).Held);
+
+        // The user's word that the new key is the friend's: it counts as an editor's too.
+        await again.TrustChangedKeysAsync(Friend, Ct);
+        await Drive.WaitUntilAsync(async () => !(await ListedAsync(again, folder, after.Id)).Held, "what the new key signed read");
+    }
+
+    [Fact]
     public async Task A_member_whose_acceptance_is_not_signed_with_their_pinned_key_is_not_trusted()
     {
         var (service, folder) = await SharedFolderAsync();

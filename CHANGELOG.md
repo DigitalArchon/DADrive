@@ -8,6 +8,25 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Security
+
+- **A server could have a key of its own count as an editor's in your Drive.** Since 1.0.0-beta.2, DA Drive takes what
+  an editor signs in a folder you share once the editor is proven one. It proved the editor's key, but then trusted
+  every key Proton listed for the editor's address when DA Drive first met it. A server could show a real member's
+  signatures under an address you never met, list that member's key and one of its own for it, and have what its own
+  key signed read as that address's, anywhere in your Drive. Only the key that the invitation went to and that signed
+  the acceptance counts now. A key an editor makes later counts once you say it is theirs, as before. Editors proven
+  by beta.2 are proven again the first time something of theirs is read; one you took off a share since is not, and
+  what they made is held until you invite them again.
+
+### Fixed
+
+- **An editor whose check failed once stays unchecked no longer.** If Proton's key directory did not answer while
+  DA Drive first checked an editor, or their keys were waiting for your word, DA Drive did not check them again until
+  it was started again, and their work stayed held.
+- **A folder an editor filled no longer asks Proton's key directory for every signature.** Listing 20 files an editor
+  made asked it 161 times. The answer is now kept for ten minutes.
+
 ## [1.0.0-beta.2] - 2026-12-10
 
 The second public beta. Proton is told `external-drive-dadrive@1.0.0-beta+2`.

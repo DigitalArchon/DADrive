@@ -54,6 +54,9 @@ internal sealed class ProtonDriveHarness : IDisposable
     /// <summary>Changes the service's options for a test (a start limit, a disk that does not answer).</summary>
     public Func<FolderSyncOptions, FolderSyncOptions>? Options { get; set; }
 
+    /// <summary>How far apart two looks for editors of the user's shares are, for a test of a second look; a minute if not set.</summary>
+    public TimeSpan? EditorLooksApart { get; set; }
+
     /// <summary>The change records' timings; the service's own by default.</summary>
     public Sync.RecordsTimings? Records { get; set; }
 
@@ -236,5 +239,7 @@ internal sealed class ProtonDriveHarness : IDisposable
 
         // Proton's client waits at least 20 seconds between two looks at the change feed.
         TestConfiguration = new Dictionary<string, string?> { ["DriveApi:EventsThrottleInterval"] = "00:00:00.1" },
+
+        EditorLooksApart = EditorLooksApart,
     };
 }

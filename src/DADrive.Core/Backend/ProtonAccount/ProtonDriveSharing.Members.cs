@@ -22,11 +22,20 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <item>the key packet that gave the editor the share's key was signed by the user, in the inviter's context, and is
 /// encrypted to a key pinned for the editor's address (so a server cannot pair the user's signature on one person's
 /// invitation with an address of its choosing);</item>
-/// <item>the editor signed the share's session key with that pinned key, in the member's context, when they accepted.</item>
+/// <item>the editor signed the share's session key with that same pinned key, in the member's context, when they accepted.</item>
 /// </list>
 /// <para>
-/// A viewer is not taken: a viewer makes nothing. Someone proven stays proven after they are taken off the share
-/// (<see cref="PinnedKeys"/>); only addresses whose keys are pinned can be, so a key swapped in later never counts.
+/// What is proven is that key, and only it is then trusted in the user's Drive: not the address, whose other pinned
+/// keys are whatever the server listed when the address was first met. (Until the review of 10 December the address
+/// was taken: a server that listed a real editor's key and one of its own for an address of its choosing, and showed
+/// that editor's signatures under it, had its own key count.) One key must both be what the user's invitation was
+/// encrypted to and have signed the acceptance; a signing key cannot be put under another's key, as a subkey that
+/// signs must itself sign its binding, which Proton's library checks.
+/// </para>
+/// <para>
+/// A viewer is not taken: a viewer makes nothing. Whether a member is an editor or a viewer is the server's word,
+/// though: nothing signed says which. Someone proven stays proven after they are taken off the share
+/// (<see cref="PinnedKeys"/>); a key swapped in later counts only on the user's word that it is the person's.
 /// </para>
 /// </remarks>
 internal sealed partial class ProtonDriveSharing
@@ -34,8 +43,17 @@ internal sealed partial class ProtonDriveSharing
     /// <summary>Read and write, as Proton numbers a member's permissions: an editor (6) or an administrator (22).</summary>
     private const int WritePermission = 2;
 
-    /// <summary>Members of the user's shares looked at in one look already, proven or not: not looked at again until the next.</summary>
-    private readonly HashSet<string> _membersSeen = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Members of the user's shares whose signatures are settled, by what was signed: proven, or not invited by the user
+    /// at all (which the same signatures never will show). Not looked at again. One not proven for a reason that may
+    /// pass (the key directory gave no answer, their keys wait for the user's word) is looked at again by the next look:
+    /// remembered too, an editor stayed unproven, and their work held, until DA Drive was started again (review of 10
+    /// December).
+    /// </summary>
+    private readonly HashSet<string> _membersSettled = new(StringComparer.Ordinal);
+
+    /// <summary>How many are remembered at most; beyond that, all are looked at again.</summary>
+    private const int MostSettled = 10_000;
 
     /// <summary>
     /// Looks through the items the user shares for editors not proven yet, and pins each that is proven (see above).
@@ -75,7 +93,6 @@ internal sealed partial class ProtonDriveSharing
             foreach (var member in ListOf(members.RootElement, "Members"))
             {
                 if (Text(member, "Email") is not { Length: > 0 and <= 320 } email
-                    || api.Pins.IsMember(email)
                     || Number(member, "Permissions") is not { } permissions || (permissions & WritePermission) == 0
                     || Text(member, "InviterEmail") is not { Length: > 0 } inviter
                     || Bytes(member, "KeyPacket") is not { Length: > 0 } keyPacket
@@ -86,9 +103,9 @@ internal sealed partial class ProtonDriveSharing
                 }
 
                 var seen = string.Join("\n", shareId, email.ToLowerInvariant(), Convert.ToBase64String(keyPacket), Convert.ToBase64String(keyPacketSignature), Convert.ToBase64String(sessionKeySignature));
-                lock (_membersSeen)
+                lock (_membersSettled)
                 {
-                    if (!_membersSeen.Add(seen))
+                    if (_membersSettled.Contains(seen))
                     {
                         continue;
                     }
@@ -113,23 +130,43 @@ internal sealed partial class ProtonDriveSharing
         {
             try
             {
-                if (await IsProvenAsync(editor.Email, editor.Inviter, editor.KeyPacket, editor.KeyPacketSignature, editor.SessionKeySignature, exported, keys, cancellationToken).ConfigureAwait(false))
+                var theirs = await ProvenKeysAsync(editor.Email, editor.Inviter, editor.KeyPacket, editor.KeyPacketSignature, editor.SessionKeySignature, exported, keys, cancellationToken).ConfigureAwait(false);
+                if (theirs is { Count: 0 })
                 {
-                    api.Pins.MarkMember(editor.Email);
+                    // Not now: looked at again by the next look.
+                    continue;
+                }
+
+                if (theirs is not null && api.Pins.MarkMember(editor.Email, theirs))
+                {
                     proven++;
+                }
+
+                lock (_membersSettled)
+                {
+                    if (_membersSettled.Count >= MostSettled)
+                    {
+                        _membersSettled.Clear();
+                    }
+
+                    _membersSettled.Add(editor.Key);
                 }
             }
             catch (Exception ex) when (ex is PgpException or InvalidDataException or FormatException)
             {
-                // Not proven.
+                // Not proven, this time.
             }
         }
 
         return proven;
     }
 
-    /// <summary>Whether a member of one of the user's shares is proven by what they and the user signed (see above).</summary>
-    internal static async Task<bool> IsProvenAsync(
+    /// <summary>
+    /// The keys of a member of one of the user's shares that are proven theirs by what they and the user signed (see
+    /// above), by fingerprint. None if none is for now (their keys are not to be had, or not trusted yet); null if the
+    /// user did not invite them, which nothing changes.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>?> ProvenKeysAsync(
         string email,
         string inviter,
         byte[] keyPacket,
@@ -142,35 +179,43 @@ internal sealed partial class ProtonDriveSharing
         // Invited by the user: by one of the user's own addresses, signed with a key of it that counts.
         if (await keys.OwnAddressAsync(inviter, cancellationToken).ConfigureAwait(false) is null)
         {
-            return false;
+            return null;
         }
 
         var mine = await keys.GetPublicKeysForEmailAddressAsync(inviter, cancellationToken).ConfigureAwait(false);
+        if (mine.Count == 0)
+        {
+            return [];
+        }
+
         using (var context = PgpVerificationContext.Create(InviterContext))
         {
-            if (mine.Count == 0 || PgpVerifier.Verify(keyPacket, keyPacketSignature, new PgpKeyRing([.. mine]), PgpEncoding.None, context).Status != PgpVerificationStatus.Ok)
+            if (PgpVerifier.Verify(keyPacket, keyPacketSignature, new PgpKeyRing([.. mine]), PgpEncoding.None, context).Status != PgpVerificationStatus.Ok)
             {
-                return false;
+                return null;
             }
         }
 
-        // To the editor's address: encrypted to a key pinned for it, and nothing else.
-        var theirs = (await keys.OthersKeysAsync(email, cancellationToken).ConfigureAwait(false)).Select(k => k.Key).ToList();
-        if (theirs.Count == 0)
+        // One key pinned for the editor's address that the invitation is encrypted to, and nothing else, and that signed
+        // the acceptance: each key on its own, so that one key's part does not stand in for another's.
+        var recipients = OpenPgpPackets.RecipientKeyIds(keyPacket);
+        var proven = new List<string>();
+        foreach (var (key, _) in await keys.OthersKeysAsync(email, cancellationToken).ConfigureAwait(false))
         {
-            return false;
+            var ids = OpenPgpPackets.KeyIds(key);
+            if (!recipients.All(ids.Contains))
+            {
+                continue;
+            }
+
+            using var memberContext = PgpVerificationContext.Create(MemberContext);
+            if (PgpVerifier.Verify(sessionKey, sessionKeySignature, new PgpKeyRing([key]), PgpEncoding.None, memberContext).Status == PgpVerificationStatus.Ok)
+            {
+                proven.Add(OpenPgpPackets.Fingerprint(key));
+            }
         }
 
-        var theirIds = theirs.SelectMany(OpenPgpPackets.KeyIds).ToHashSet();
-        if (!OpenPgpPackets.RecipientKeyIds(keyPacket).All(theirIds.Contains))
-        {
-            return false;
-        }
-
-        // Accepted by the editor, with that key.
-        using var memberContext = PgpVerificationContext.Create(MemberContext);
-
-        return PgpVerifier.Verify(sessionKey, sessionKeySignature, new PgpKeyRing(theirs), PgpEncoding.None, memberContext).Status == PgpVerificationStatus.Ok;
+        return proven;
     }
 
     private ILogger Logger() => (ILogger?)api.Services.GetService<ILoggerFactory>()?.CreateLogger<ProtonDriveSharing>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;

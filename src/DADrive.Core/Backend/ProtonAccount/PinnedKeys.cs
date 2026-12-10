@@ -47,13 +47,17 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         public bool Met { get; set; }
 
         /// <summary>
-        /// Proven an editor of one of the user's own shares: the user's key signed what invited it, to a key pinned for
-        /// it, and that key signed the acceptance. Its keys are then trusted for what it signs in the user's Drive,
-        /// anywhere in it (a file it made, moved out of the shared folder, still reads). Kept once proven, also after
-        /// it is taken off the share: what it made while it was an editor stays readable (the owner's choice, 9
-        /// December 2026; Proton does not change a share's keys when someone is removed, so they could still read it).
+        /// The keys of the address proven an editor's of one of the user's own shares, by fingerprint: the user's key
+        /// signed what invited it, to this key, and this key signed the acceptance. Only these are trusted for what the
+        /// address signs in the user's Drive, anywhere in it (a file it made, moved out of the shared folder, still
+        /// reads): another key pinned for the address proves nothing, as a server chooses what it lists the first time
+        /// an address is met (review of 10 December: with a real editor's key and one of its own listed for an address
+        /// of its choosing, and that editor's signatures shown under it, its own key counted). Kept once proven, also
+        /// after the address is taken off the share: what it made while it was an editor stays readable (the owner's
+        /// choice, 9 December 2026; Proton does not change a share's keys when someone is removed, so they could still
+        /// read it). A record of 1.0.0-beta.2 said only that the address was proven: it is proven again.
         /// </summary>
-        public bool Member { get; set; }
+        public List<string> MemberKeys { get; init; } = [];
     }
 
     private sealed class Stored
@@ -149,46 +153,71 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         }
     }
 
-    /// <summary>Whether the address is proven an editor of one of the user's own shares (<see cref="Entry.Member"/>).</summary>
-    public bool IsMember(string email)
+    /// <summary>Whether a key of the address is proven an editor's of one of the user's own shares (<see cref="Entry.MemberKeys"/>).</summary>
+    public bool IsMember(string email) => MemberKeys(email).Count > 0;
+
+    /// <summary>The fingerprints of the address's keys proven an editor's of one of the user's own shares.</summary>
+    public IReadOnlyCollection<string> MemberKeys(string email)
     {
         lock (_lock)
         {
-            return Loaded().TryGetValue(Normalized(email), out var entry) && entry.Member;
+            return Loaded().TryGetValue(Normalized(email), out var entry) ? [.. entry.MemberKeys] : [];
         }
     }
 
-    /// <summary>Notes that an address whose keys are pinned already is proven an editor of one of the user's own shares.</summary>
-    public void MarkMember(string email)
+    /// <summary>
+    /// Notes keys of an address, pinned for it already, as proven an editor's of one of the user's own shares. Whether
+    /// any was newly noted.
+    /// </summary>
+    public bool MarkMember(string email, IReadOnlyCollection<string> fingerprints)
     {
         lock (_lock)
         {
             var known = Loaded();
-            if (!known.TryGetValue(Normalized(email), out var entry) || entry.Member)
+            if (!known.TryGetValue(Normalized(email), out var entry))
             {
-                return;
+                return false;
             }
 
-            entry.Member = true;
+            var proven = fingerprints.Where(f => entry.Pinned.Contains(f, StringComparer.Ordinal) && !entry.MemberKeys.Contains(f, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToList();
+            if (proven.Count == 0)
+            {
+                return false;
+            }
+
+            entry.MemberKeys.AddRange(proven);
             Save(known);
         }
 
-        logger.LogInformation("An address was proven an editor of one of the user's shares: its signatures are trusted in the user's Drive");
+        logger.LogInformation("A key of an address was proven an editor's of one of the user's shares: its signatures are trusted in the user's Drive");
         MembersChanged?.Invoke(this, EventArgs.Empty);
+
+        return true;
     }
 
-    /// <summary>Said when an address is newly proven an editor of one of the user's shares: items it signed may be read now.</summary>
+    /// <summary>Said when a key is newly trusted as an editor's of one of the user's shares: items it signed may be read now.</summary>
     public event EventHandler? MembersChanged;
 
-    /// <summary>The user's word that an address's changed keys are the person's: they are pinned, and trusted from now on.</summary>
+    /// <summary>
+    /// The user's word that an address's changed keys are the person's: they are pinned, and trusted from now on. If the
+    /// person is proven an editor of one of the user's shares, as an editor's too: the user says these are the same
+    /// person's, and nothing an editor signed when accepting could prove a key they made afterwards.
+    /// </summary>
     public bool TrustChanged(string email)
     {
+        bool member;
         lock (_lock)
         {
             var known = Loaded();
             if (!known.TryGetValue(Normalized(email), out var entry) || entry.Changed.Count == 0)
             {
                 return false;
+            }
+
+            member = entry.MemberKeys.Count > 0;
+            if (member)
+            {
+                entry.MemberKeys.AddRange(entry.Changed.Except(entry.MemberKeys, StringComparer.Ordinal).ToList());
             }
 
             entry.Pinned.AddRange(entry.Changed);
@@ -198,6 +227,10 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
 
         logger.LogInformation("Changed keys of an address were trusted on the user's word");
         Changed?.Invoke(this, EventArgs.Empty);
+        if (member)
+        {
+            MembersChanged?.Invoke(this, EventArgs.Empty);
+        }
 
         return true;
     }

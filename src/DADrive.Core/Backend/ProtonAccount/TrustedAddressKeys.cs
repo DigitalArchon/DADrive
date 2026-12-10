@@ -27,9 +27,10 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// reach its key directory);</item>
 /// <item>someone else's keys only for what they share with the user (read within <see cref="ForSharedContent"/>),
 /// and only those DA Drive pinned when it first met the address (<see cref="PinnedKeys"/>); in the user's own Drive
-/// only those of someone proven an editor of one of the user's shares (<see cref="ProveMembers"/>): otherwise a server
-/// could make an item in it look signed by a key it lists for some address of its choosing (review of 6 December,
-/// finding 3; Proton's Windows client takes the listed keys everywhere);</item>
+/// only the keys proven an editor's of one of the user's shares (<see cref="ProveMembers"/>; the key, not every key
+/// pinned for the editor's address): otherwise a server could make an item in it look signed by a key it lists for
+/// some address of its choosing (review of 6 December, finding 3; Proton's Windows client takes the listed keys
+/// everywhere);</item>
 /// <item>a key you marked compromised is never used to check a signature (anyone who stole it could sign), and the
 /// primary key, which new things are encrypted to and signed with, is one marked neither compromised nor obsolete
 /// where there is one.</item>
@@ -76,7 +77,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     private static readonly AsyncLocal<bool> Proving = new();
 
     /// <summary>At most one look through the user's shares a minute, whatever a server plants signed in others' names.</summary>
-    private static readonly TimeSpan ProofsApart = TimeSpan.FromMinutes(1);
+    public TimeSpan ProofsApart { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// How long a read of an item waits for a look through the user's shares that it started. The look goes on after
@@ -125,11 +126,21 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         var ids = own.Addresses.Where(a => string.Equals(a.Email, emailAddress, StringComparison.OrdinalIgnoreCase)).Select(a => a.Id).ToList();
         if (ids.Count == 0)
         {
-            // Someone else's address: only in what they share with the user, or in the user's own Drive if they are proven
-            // an editor of one of the user's shares; and only the keys pinned for it.
-            return SharedContent.Value || await IsMemberAsync(emailAddress, cancellationToken).ConfigureAwait(false)
-                ? [.. (await OthersKeysAsync(emailAddress, cancellationToken).ConfigureAwait(false)).Select(k => k.Key)]
-                : [];
+            // Someone else's address: in what they share with the user, the keys pinned for it; in the user's own Drive,
+            // only those of them proven an editor's of one of the user's shares.
+            if (SharedContent.Value)
+            {
+                return [.. (await OthersKeysAsync(emailAddress, cancellationToken, kept: true).ConfigureAwait(false)).Select(k => k.Key)];
+            }
+
+            if (!await IsMemberAsync(emailAddress, cancellationToken).ConfigureAwait(false))
+            {
+                return [];
+            }
+
+            var proven = pins!.MemberKeys(emailAddress);
+
+            return [.. (await OthersKeysAsync(emailAddress, cancellationToken, kept: true).ConfigureAwait(false)).Select(k => k.Key).Where(k => proven.Contains(OpenPgpPackets.Fingerprint(k), StringComparer.Ordinal))];
         }
 
         var keys = await GetAddressKeysAsync(ids, cancellationToken).ConfigureAwait(false);
@@ -142,7 +153,12 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     /// of another provider's, unverified) and not compromised, and pinned for it (<see cref="PinnedKeys"/>); each with
     /// whether things may be encrypted to it (not obsolete). None for one of the user's own addresses.
     /// </summary>
-    public async Task<IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>> OthersKeysAsync(string email, CancellationToken cancellationToken)
+    /// <param name="kept">
+    /// What the key directory listed in the last ten minutes will do (a signature being read: there are eight to a
+    /// file). Otherwise it is asked now: before anything is written, shared or shown as checked, a change of keys is
+    /// to be seen at once.
+    /// </param>
+    public async Task<IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>> OthersKeysAsync(string email, CancellationToken cancellationToken, bool kept = false)
     {
         if (directory is null || pins is null)
         {
@@ -155,38 +171,87 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
             return [];
         }
 
-        PublicKeyListResponse listed;
-        try
-        {
-            listed = await directory.GetActivePublicKeysAsync(email, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        if (await ListedAsync(email, kept, cancellationToken).ConfigureAwait(false) is not { } entries)
         {
             // Not an address Proton knows (its answer: 33102), or no answer: no keys, so nothing is taken as theirs.
             return [];
         }
 
-        var entries = new List<(PgpPublicKey Key, bool ForEncryption)>();
-        foreach (var entry in listed.Address?.Keys ?? [])
-        {
-            if (((int)entry.Flags & NotCompromised) == 0 || string.IsNullOrEmpty(entry.PublicKey))
-            {
-                continue;
-            }
-
-            try
-            {
-                entries.Add((PgpPublicKey.Import(System.Text.Encoding.ASCII.GetBytes(entry.PublicKey), PgpEncoding.AsciiArmor), ((int)entry.Flags & NotObsolete) != 0));
-            }
-            catch (PgpException)
-            {
-                // Not a key: left out.
-            }
-        }
-
         var trusted = pins.Trusted(email, [.. entries.Select(e => e.Key)]);
 
         return [.. entries.Where(e => trusted.Contains(e.Key))];
+    }
+
+    /// <summary>How long what Proton's key directory listed for an address is used again without asking.</summary>
+    private static readonly TimeSpan ListedFor = TimeSpan.FromMinutes(10);
+
+    /// <summary>Addresses whose listed keys are kept at most; beyond that, all are asked for anew.</summary>
+    private const int MostListed = 1000;
+
+    private readonly SemaphoreSlim _asking = new(1, 1);
+    private readonly Dictionary<string, (long AtMs, IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)> Keys)> _listed = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The keys Proton's key directory lists for an address as its own, not marked compromised; null if it gave no
+    /// answer. An answer is kept for ten minutes for the signatures read in that time (Proton's own provider keeps it
+    /// for the session): each asks here, eight times for one file, so a folder an editor filled asked the directory
+    /// thousands of times (review of 10 December). What is trusted of the answer is decided each time (the pins may
+    /// have changed); no answer is not kept, and takes away one that was.
+    /// </summary>
+    private async Task<IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>?> ListedAsync(string email, bool kept, CancellationToken cancellationToken)
+    {
+        var key = email.Trim().ToLowerInvariant();
+        await _asking.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (kept && _listed.TryGetValue(key, out var known) && Environment.TickCount64 - known.AtMs < ListedFor.TotalMilliseconds)
+            {
+                return known.Keys;
+            }
+
+            PublicKeyListResponse listed;
+            try
+            {
+                listed = await directory!.GetActivePublicKeysAsync(email, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _listed.Remove(key);
+
+                return null;
+            }
+
+            var entries = new List<(PgpPublicKey Key, bool ForEncryption)>();
+            foreach (var entry in listed.Address?.Keys ?? [])
+            {
+                if (((int)entry.Flags & NotCompromised) == 0 || string.IsNullOrEmpty(entry.PublicKey))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    entries.Add((PgpPublicKey.Import(System.Text.Encoding.ASCII.GetBytes(entry.PublicKey), PgpEncoding.AsciiArmor), ((int)entry.Flags & NotObsolete) != 0));
+                }
+                catch (PgpException)
+                {
+                    // Not a key: left out.
+                }
+            }
+
+            if (_listed.Count >= MostListed)
+            {
+                _listed.Clear();
+            }
+
+            _listed[key] = (Environment.TickCount64, entries);
+
+            return entries;
+        }
+        finally
+        {
+            _asking.Release();
+        }
     }
 
     /// <summary>
