@@ -280,8 +280,9 @@ public sealed record ServiceState(
 /// the history saw since: putting back can give them the oldest it still keeps instead (<see cref="RestoreStartRequest.OldestIfGone"/>).
 /// </param>
 /// <param name="VersionsUnforeseen">
-/// Files for which whether the version from then is still kept cannot be told ahead (Proton did not say its limits, say):
-/// found out as each is put back, so the user's word for those found gone is asked too.
+/// The other files given a version back: their version from then is not foreseen gone, but whether it is still kept is
+/// found out for sure only as each is put back (Proton did not say its limits, or the history saw fewer versions than
+/// were made), so the user's word for those found gone is asked too.
 /// </param>
 /// <param name="NothingToPutBack">The look found nothing to put back: there is nothing to start.</param>
 public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false);

@@ -7,7 +7,7 @@ namespace DADrive.Core.Tests;
 
 /// <summary>
 /// Putting versions back, run after run (review of beta.3): which version is "the oldest Proton keeps" when a copy put
-/// back before is among those kept.
+/// back before is among those kept, and a version found gone only while putting back.
 /// </summary>
 public sealed class RestoreVersionRunTests : RestoreVersionBase
 {
@@ -62,5 +62,45 @@ public sealed class RestoreVersionRunTests : RestoreVersionBase
         Assert.Contains("1 file whose version from then is gone left as it is", third.Text, StringComparison.Ordinal);
         Assert.Equal(given, file.ActiveRevisionId);
         Assert.Equal("second", await File.ReadAllTextAsync(copy, Ct));
+    }
+
+    /// <summary>
+    /// Review of beta.3: the choice to give the oldest kept version is offered whenever the look gives a file a version
+    /// back, also with Proton's limits read and nothing foreseen gone (it was not, and a file whose version turned out
+    /// gone while putting back could never be given the oldest: each look said the same). Here a version is deleted on
+    /// Proton's website, which the history cannot know.
+    /// </summary>
+    [Fact]
+    public async Task A_version_found_gone_only_while_putting_back_can_be_given_the_oldest_kept()
+    {
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "first"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var copy = Path.Combine(local, "a.txt");
+        var file = await SaveVersionsAsync(service, remote, local, "a.txt", "second", "third");
+
+        // The version from then, deleted for good by hand: by Proton's limits and the history, it is kept.
+        Assert.NotNull(await service.VersionLimitsAsync(Ct));
+        file.Revisions.RemoveAt(0);
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+        Assert.Equal((0, 1, false), (looked.VersionsGone, looked.VersionsUnforeseen, looked.NothingToPutBack));
+        Assert.DoesNotContain("likely", looked.Text, StringComparison.Ordinal);
+        Assert.Contains("Whether Proton still keeps each version from then is known for sure only as it is put back", looked.Text, StringComparison.Ordinal);
+        Assert.Contains("A file whose version from then turns out to be gone is left as it is, or given the oldest version Proton still keeps if you choose that.", looked.Text, StringComparison.Ordinal);
+
+        // Without the user's word, it is left as it is; and the next look offers the choice again.
+        service.StartRestore(folderId);
+        var failed = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done");
+        Assert.Contains("a.txt: the version it had then is no longer kept by the Drive", failed.Details);
+        Assert.Equal("third", await File.ReadAllTextAsync(copy, Ct));
+        var again = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+        Assert.Equal(1, again.VersionsUnforeseen);
+
+        // With it, the oldest Proton keeps.
+        service.StartRestore(folderId, oldestIfGone: true);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Contains("1 file given the oldest version Proton still keeps, as the one from then is gone", done.Text, StringComparison.Ordinal);
+        await _drive.WaitUntilAsync(async () => await File.ReadAllTextAsync(copy, Ct) == "second", "the oldest kept version here");
     }
 }

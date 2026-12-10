@@ -62,7 +62,7 @@ public sealed partial class DADriveService
         /// <summary>Files whose version from then the Drive is likely no longer to keep (see <see cref="RestorePlanner.LikelyGone"/>).</summary>
         public int VersionsGone { get; set; }
 
-        /// <summary>Files for which that cannot be told ahead (see <see cref="RestorePlanner.Unforeseen"/>): found out as they are put back.</summary>
+        /// <summary>The other files given a version back: theirs is not foreseen gone; whether it is still kept is found out for sure as each is put back.</summary>
         public int VersionsUnforeseen { get; set; }
 
         /// <summary>The look found nothing to put back.</summary>
@@ -857,8 +857,8 @@ public sealed partial class DADriveService
     /// <param name="now">What is in the folder on the Drive now.</param>
     /// <param name="limits">How long, and how many, old versions the Drive keeps for the account; null if not known.</param>
     /// <returns>
-    /// With how many files' version from then the Drive likely no longer keeps, for how many that cannot be told ahead,
-    /// and whether there is nothing to put back.
+    /// With how many files' version from then the Drive likely no longer keeps, how many other files are given a version
+    /// back (whether theirs is kept is found out for sure as it is put back), and whether there is nothing to put back.
     /// </returns>
     private static (string Text, List<string> Details, int VersionsGone, int VersionsUnforeseen, bool Nothing) DescribePlan(
         DateTime moment, RestorePlan plan, RestorePlan? rest, JournalView view, Dictionary<string, DriveNow> now, string rootId, VersionLimits? limits, DateTime nowUtc)
@@ -880,7 +880,10 @@ public sealed partial class DADriveService
         var versionSteps = shown.Steps.Where(s => s.Kind == RestoreStepKind.PutBackVersion).ToList();
         var gone = versionSteps.Where(s => RestorePlanner.LikelyGone(view, s.Id, s.RevisionId!, limits, nowUtc)).ToList();
         var goneIds = gone.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-        var unforeseen = versionSteps.Count(s => !goneIds.Contains(s.Id) && RestorePlanner.Unforeseen(view, s.Id, s.RevisionId!, limits));
+
+        // The rest: not foreseen gone, which is not kept for sure. The history may have seen fewer versions of a file
+        // than were made, so any of them may turn out gone as it is put back (see RestorePlanner.LikelyGone).
+        var unforeseen = versionSteps.Count - gone.Count;
         Add(versionSteps.Count - gone.Count, "file", "files", "given back the version they had then", "Version from then:");
         if (gone.Count > 0)
         {
@@ -905,14 +908,23 @@ public sealed partial class DADriveService
             warnings.Add($"Look carefully: this moves {going:N0} of the {now.Count:N0} items in the folder now to the Drive's trash. On {Shown(moment)} the folder held {(then == 0 ? "nothing" : Items(then))}, as far as the Drive history knows. If that is not the moment you meant, choose a later one.");
         }
 
+        // What is done for a file whose version turns out gone only as it is put back: the user's choice too, at every
+        // look that gives a file a version back.
+        const string foundGone = "A file whose version from then turns out to be gone is left as it is, or given the oldest version Proton still keeps if you choose that.";
+        string? foundOut = null;
         if (gone.Count > 0)
         {
-            warnings.Add($"For {gone.Count:N0} {(gone.Count == 1 ? "file" : "files")}, the version from then is likely no longer kept by Proton ({DescribeLimits(limits!)}). You can have {(gone.Count == 1 ? "it" : "them")} given the oldest version Proton still keeps instead, or left as {(gone.Count == 1 ? "it is" : "they are")}.");
+            warnings.Add($"For {gone.Count:N0} {(gone.Count == 1 ? "file" : "files")}, the version from then is likely no longer kept by Proton ({DescribeLimits(limits!)}). You can have {(gone.Count == 1 ? "it" : "them")} given the oldest version Proton still keeps instead, or left as {(gone.Count == 1 ? "it is" : "they are")}.{(unforeseen > 0 ? " The same is done for any other file whose version from then turns out to be gone as it is put back." : string.Empty)}");
             details.AddRange(gone.Take(10).Select(s => $"Version from then likely gone: {s.Path}"));
         }
-        else if (limits is null && plan.Count(RestoreStepKind.PutBackVersion) > 0)
+        else if (limits is null && unforeseen > 0)
         {
-            warnings.Add("Proton did not say how long it keeps old versions for your account, so whether each version from then is still kept is found out only as it is put back.");
+            warnings.Add("Proton did not say how long it keeps old versions for your account, so whether each version from then is still kept is found out only as it is put back. " + foundGone);
+        }
+        else if (unforeseen > 0)
+        {
+            // Not a warning: nothing is foreseen gone. Said after what is done.
+            foundOut = "Whether Proton still keeps each version from then is known for sure only as it is put back (the Drive history may have seen fewer of a file's versions than were made). " + foundGone;
         }
 
         var text = parts.Count == 0
@@ -945,6 +957,11 @@ public sealed partial class DADriveService
         if (view.GapsAfter.Count > 0)
         {
             notes.Add("Changes may have been missed since then (DA Drive could not follow every change at times), so the history may not know of everything that changed.");
+        }
+
+        if (foundOut is not null)
+        {
+            notes.Add(foundOut);
         }
 
         if (parts.Count > 0)

@@ -299,8 +299,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     }
 
     /// <summary>
-    /// Some files' version from then is likely gone, or whether it is cannot be told ahead (found out as it is put back):
-    /// the oldest kept can be put back instead of one found gone.
+    /// The look gives at least one file a version back: likely gone, or found gone only as it is put back (which may be
+    /// so for any of them), the oldest kept can be put back instead. Offered at every such look (review of beta.3: with
+    /// Proton's limits read and nothing foreseen gone it was not, and a file found gone could never be given the oldest).
     /// </summary>
     public bool OffersOldest => Restore is { Stage: "ready", NothingToPutBack: false } ready && (ready.VersionsGone > 0 || ready.VersionsUnforeseen > 0);
 

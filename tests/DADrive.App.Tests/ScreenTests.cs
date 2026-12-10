@@ -1362,12 +1362,23 @@ public sealed class ScreenTests
         // A new look: the tick given for the last one is not taken for it (P6). Where Proton did not say its limits,
         // whether a version from then is gone is found out as it is put back: the choice is offered all the same (P5).
         service.Set(busy with { Settings = history });
-        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "ready", "Proton did not say how long it keeps old versions for your account, so whether each version from then is still kept is found out only as it is put back. Putting the folder back as it was on 1 Dec 2026, 09:30: 1 file given back the version they had then.", ["Version from then: report.odt"], null, VersionsUnforeseen: 1) });
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "ready", "Proton did not say how long it keeps old versions for your account, so whether each version from then is still kept is found out only as it is put back. A file whose version from then turns out to be gone is left as it is, or given the oldest version Proton still keeps if you choose that. Putting the folder back as it was on 1 Dec 2026, 09:30: 1 file given back the version they had then.", ["Version from then: report.odt"], null, VersionsUnforeseen: 1) });
         card = model.Folders.Folders[0];
         Assert.True(card.OffersOldest);
         Assert.False(card.OldestIfGone);
         await card.StartRestoreCommand.ExecuteAsync(null);
         Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: false)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
+
+        // Review of beta.3: with Proton's limits read and no version foreseen gone, one may still turn out gone as it is
+        // put back (the service counts every file given a version back that is not foreseen gone): offered then too.
+        service.Set(busy with { Settings = history });
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "ready", "Putting the folder back as it was on 1 Dec 2026, 09:30: 1 file given back the version they had then. Your folder here then follows, as it follows any change on the Drive. Whether Proton still keeps each version from then is known for sure only as it is put back (the Drive history may have seen fewer of a file's versions than were made). A file whose version from then turns out to be gone is left as it is, or given the oldest version Proton still keeps if you choose that.", ["Version from then: report.odt"], null, VersionsUnforeseen: 1) });
+        card = model.Folders.Folders[0];
+        Assert.True(card.OffersOldest);
+        Assert.False(card.OldestIfGone);
+        card.OldestIfGone = true;
+        await card.StartRestoreCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: true)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
 
         // Nothing to put back: nothing to start, nor to choose.
         service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "ready", "The folder on the Drive is as it was on 1 Dec 2026, 09:30, as far as the Drive history knows: there is nothing to put back.", [], null, NothingToPutBack: true) });

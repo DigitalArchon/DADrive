@@ -137,8 +137,12 @@ internal static class RestorePlanner
     /// made; seen on a real account on 9 December 2026: with a limit of 10, a file of 12 versions kept its newest 11); or the version was replaced
     /// longer ago than old versions are kept (the history saw the newer one no earlier than it came, so the version was
     /// no longer the newest by then, and made before it). Not known (false): a version the history never saw, or no
-    /// limits from the Drive. A version that is kept may still be gone (two versions made between two looks at the
-    /// Drive's changes are seen as one); putting back finds that out, and does as the user said for it.
+    /// limits from the Drive. A version not said gone here may still be gone: the history sees no more versions than
+    /// were made, and may have seen fewer (two made between two looks at the Drive's changes are seen as one, several made
+    /// while this computer was off as the last of them), and one may have been deleted by hand on Proton's website.
+    /// Putting back finds that out, for any file, and does as the user said for it: so the user's word on it is asked at
+    /// every look that gives files a version back (review of beta.3: it was asked only where Proton did not say its
+    /// limits, and a file found gone otherwise could never be given the oldest kept).
     /// </summary>
     /// <remarks>
     /// A version noted as holding what the one from then held (an earlier put-back's copy) is as good as it: the version
@@ -169,13 +173,6 @@ internal static class RestorePlanner
                 || (limits.Days is { } days && since.ReplacedBy is { } replaced && replaced < nowUtc - TimeSpan.FromDays(days));
         }
     }
-
-    /// <summary>
-    /// Whether it cannot be told ahead at all if a file's version is still kept: Proton did not say its limits, or the
-    /// history never saw the version (nor a copy of it put back since). Putting back finds out.
-    /// </summary>
-    public static bool Unforeseen(JournalView view, string fileId, string revisionId, Backend.VersionLimits? limits) =>
-        limits is null || (limits.Days != 0 && view.Since(fileId, revisionId) is null && !SameSeen(view, fileId, revisionId).Any());
 
     /// <summary>The versions of a file the history saw that are noted as holding what <paramref name="revisionId"/> held, besides it.</summary>
     private static IEnumerable<string> SameSeen(JournalView view, string fileId, string revisionId) =>
