@@ -108,16 +108,21 @@ about editors: see the first item under Security.
 - **A page of the trash from Proton is not taken past the size asked for.** If a page ever holds more, DA Drive lists
   what it took and says that not all of the trash could be read, instead of showing it as the whole trash; putting a
   folder back, which must know the whole trash, stops with the same message.
-- **Putting a folder back again with "give the oldest version" no longer moves a file to a later version each time.**
-  A file that already has the oldest version Proton keeps, or an older one, is left as it is.
+- **Putting a folder back again with "give the oldest version" no longer moves a file to a later version each time**,
+  also when the file was saved in between. Which version is the oldest goes by what it holds, not by its date: a copy
+  put back before counts as old as the version it was made from. A file that already has that, or an older one, is
+  left as it is, and the look says so where the Drive history can tell.
 - **A copy of the version from then, put back by an earlier run and still kept by Proton, is used** instead of being
-  passed over for the oldest version.
+  passed over for the oldest version. A second copy of the same version counts as one too, and so does a version
+  restored from a file's versions on the Drive page.
 - **A file saved from elsewhere while a folder is being put back is left as it is** and listed, instead of being put
   back over.
 - **After Stop, or when putting back fails part-way, the files given the oldest version are listed and counted as
   such.**
-- **The choice to give the oldest version is offered also when Proton did not say its version limits.** It is no
-  longer silently unticked when the folder's status changes, nor carried over to a new look.
+- **The choice to give the oldest version is offered at every look that gives a file a version back**: also when
+  Proton did not say its version limits, and when no version is foreseen gone (one can turn out to be gone only while
+  putting back, and such a file could then never be given the oldest). It is no longer silently unticked when the
+  folder's status changes, nor by another folder's card, nor carried over to a new look.
 - **Each file given the oldest version is listed with that version's date**, first, so that many failures cannot crowd
   those lines out.
 - **The look no longer counts files whose version is likely gone as "given back the version they had then"**, and says
@@ -125,7 +130,13 @@ about editors: see the first item under Security.
 - **When Proton answers about version limits but says nothing, "Proton did not say" is shown**; limits from an earlier
   read are no longer shown after a failed one.
 - **"Put back" is no longer offered when there is nothing to put back.**
-- **Uploading a version back gives up after some minutes without progress**, instead of waiting until Stop.
+- **Putting a version up to the Drive gives up after five minutes without progress**, instead of waiting until Stop;
+  but not while it waits its turn behind other uploads that are moving, such as a large file syncing up.
+- **Stop while a version is being made on the Drive no longer leaves a copy that nothing knows of.** The request under
+  way is let finish and the copy noted in the Drive history, without keeping Stop waiting. Before, the next run put
+  another copy up or, with "give the oldest version", moved the file one version on.
+- **A file whose current version Proton's list of versions does not show is said to be that**, and left as it is. It
+  was said to have been saved from elsewhere.
 - **If Proton gives no date for some versions of a file, the oldest is not guessed**: the file is left as it is.
 - **The day to put back is shown as "1 Dec 2026"**, as dates are everywhere else.
 - **Reading the Drive history of a file saved many times is faster.**
