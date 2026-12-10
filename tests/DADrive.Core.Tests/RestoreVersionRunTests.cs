@@ -6,8 +6,9 @@ using DADrive.Ipc;
 namespace DADrive.Core.Tests;
 
 /// <summary>
-/// Putting versions back, run after run (review of beta.3): which version is "the oldest Proton keeps" when a copy put
-/// back before is among those kept, and a version found gone only while putting back.
+/// Putting versions back, run after run and against a Drive that changes meanwhile (review of beta.3): which version
+/// is "the oldest Proton keeps" when a put-back copy is among those kept, a version found gone only while putting
+/// back, and a file saved from elsewhere between the look at its versions and its upload.
 /// </summary>
 public sealed class RestoreVersionRunTests : RestoreVersionBase
 {
@@ -102,5 +103,66 @@ public sealed class RestoreVersionRunTests : RestoreVersionBase
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
         Assert.Contains("1 file given the oldest version Proton still keeps, as the one from then is gone", done.Text, StringComparison.Ordinal);
         await _drive.WaitUntilAsync(async () => await File.ReadAllTextAsync(copy, Ct) == "second", "the oldest kept version here");
+    }
+
+    /// <summary>
+    /// Review of beta.3: a file saved from elsewhere after its own versions were listed (which is where a save made
+    /// before that is caught) and before its version goes up is not put back over: the upload itself is made over the
+    /// version the file had when the Drive was read, and refuses another. The save is kept, and the file listed.
+    /// </summary>
+    [Fact]
+    public async Task A_file_saved_elsewhere_between_the_look_at_its_versions_and_its_upload_is_not_put_back_over()
+    {
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var a = await SaveVersionsAsync(service, remote, local, "a.txt", "a since");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+
+        // While the version from then comes down (its versions were listed just before), the file is saved from elsewhere.
+        var other = await _drive.SignInAsync();
+        var newer = _drive.Folder.Combine("newer.txt");
+        await File.WriteAllTextAsync(newer, "a saved elsewhere", Ct);
+        var listed = 0;
+        var held = 0;
+        string? saved = null;
+        _drive.Proton.HoldAnswer = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method != HttpMethod.Get)
+            {
+                return null;
+            }
+
+            if (path.EndsWith($"/files/{a.Id}/revisions", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref listed);
+
+                return null;
+            }
+
+            return path.Contains($"/files/{a.Id}/revisions/", StringComparison.Ordinal) && Volatile.Read(ref listed) > 0 && Interlocked.Exchange(ref held, 1) == 0
+                ? Task.Run(async () => saved = await other.Browser.UploadNewVersionAsync(a.Id, newer, null, Ct))
+                : null;
+        };
+        RestoreInfo failed;
+        try
+        {
+            service.StartRestore(folderId);
+            failed = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+        }
+
+        Assert.Equal(1, held);
+        Assert.True(failed.Stage == "failed", failed.Text + " | " + string.Join("; ", failed.Details));
+        Assert.Contains($"a.txt: {IDriveBrowser.ChangedSince}", failed.Details);
+        Assert.DoesNotContain("given back the version from then", failed.Text, StringComparison.Ordinal);
+        Assert.NotNull(saved);
+        Assert.Equal(saved, a.ActiveRevisionId);
+        await _drive.WaitUntilAsync(async () => await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct) == "a saved elsewhere", "the file as saved elsewhere, here too");
+        Assert.Equal(saved, a.ActiveRevisionId);
     }
 }
