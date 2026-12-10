@@ -35,6 +35,27 @@ then is listed under it.
 - **One item of a kind DA Drive does not know no longer stops syncing around it.** An item of a new kind (were Proton
   to add one), or a file without its file properties, stopped DA Drive reading the Drive's changes for everything else
   in the folder, as an item of Proton's coming encryption did before beta.2. It is held now, as any unreadable item is.
+- **Putting a folder back again with "give the oldest version" no longer moves a file to a later version each time.**
+  A file that already has the oldest version Proton keeps, or an older one, is left as it is.
+- **A copy of the version from then, put back by an earlier run and still kept by Proton, is used** instead of being
+  passed over for the oldest version.
+- **A file saved from elsewhere while a folder is being put back is left as it is** and listed, instead of being put
+  back over.
+- **After Stop, or when putting back fails part-way, the files given the oldest version are listed and counted as
+  such.**
+- **The choice to give the oldest version is offered also when Proton did not say its version limits.** It is no
+  longer silently unticked when the folder's status changes, nor carried over to a new look.
+- **Each file given the oldest version is listed with that version's date**, first, so that many failures cannot crowd
+  those lines out.
+- **The look no longer counts files whose version is likely gone as "given back the version they had then"**, and says
+  that where Proton keeps only so many versions of a file, the version put back pushes its oldest out for good.
+- **When Proton answers about version limits but says nothing, "Proton did not say" is shown**; limits from an earlier
+  read are no longer shown after a failed one.
+- **"Put back" is no longer offered when there is nothing to put back.**
+- **Uploading a version back gives up after some minutes without progress**, instead of waiting until Stop.
+- **If Proton gives no date for some versions of a file, the oldest is not guessed**: the file is left as it is.
+- **The day to put back is shown as "1 Dec 2026"**, as dates are everywhere else.
+- **Reading the Drive history of a file saved many times is faster.**
 - **An editor whose check failed once stays unchecked no longer.** If Proton's key directory did not answer while
   DA Drive first checked an editor, or their keys were waiting for your word, DA Drive did not check them again until
   it was started again, and their work stayed held.
