@@ -185,6 +185,7 @@ internal sealed partial class FakeDrive
     /// <summary>What the account's plan allows of old versions, as Proton's entitlements say it: days, and versions of one file.</summary>
     public int MaxRevisionDays { get; set; } = 3650;
 
+    /// <summary>At most this many old versions of a file are kept besides its current one: the oldest go at a new one.</summary>
     public int MaxRevisionCount { get; set; } = 1000;
 
     /// <summary>The account's own setting for how long old versions are kept (null: none chosen), and the default.</summary>
@@ -1053,6 +1054,13 @@ internal sealed partial class FakeDrive
         file.ActiveRevisionId = revision.Id;
         file.State = LinkState.Active;
         file.ModifyTime = Now();
+
+        // As Proton does: at most so many old versions of a file are kept besides its current one, and the oldest go.
+        while (file.Revisions.Count(r => r.State == RevisionState.Obsolete) > MaxRevisionCount)
+        {
+            file.Revisions.Remove(file.Revisions.First(r => r.State == RevisionState.Obsolete));
+        }
+
         Changed(file, first ? EventType.Create : EventType.Update);
 
         return Ok([]);

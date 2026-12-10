@@ -337,11 +337,18 @@ internal sealed class ProtonDriveBrowser(
         progress?.Report(1);
     }
 
-    public async Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, string? over = null)
     {
+        // Not checked against over: that is for putting a sync folder back, and sync folders are on the user's own Drive.
         if (IsSharedWithMe(fileId)) return await Sharing().UploadSharedAsync(fileId, localFilePath, Path.GetFileName(localFilePath), true, progress, cancellationToken).ConfigureAwait(false);
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
         var current = await CurrentAsync(client, fileId, cancellationToken).ConfigureAwait(false);
+
+        // Checked against the file as it is read here; Proton's client refuses if it changes after that.
+        if (over is not null && current.RevisionId != over)
+        {
+            throw new DADrive.Ipc.ServiceException(IDriveBrowser.ChangedSince);
+        }
         var file = new FileInfo(localFilePath);
         var checksum = new FileContentChecksum { Sha1 = await Sha1Async(localFilePath, cancellationToken).ConfigureAwait(false) };
         await using var content = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);

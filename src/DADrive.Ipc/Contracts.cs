@@ -275,7 +275,12 @@ public sealed record ServiceState(
 /// Files whose version from then the Drive is likely no longer to keep, by its limits for the account and the versions
 /// the history saw since: putting back can give them the oldest it still keeps instead (<see cref="RestoreStartRequest.OldestIfGone"/>).
 /// </param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0);
+/// <param name="VersionsUnforeseen">
+/// Files for which whether the version from then is still kept cannot be told ahead (Proton did not say its limits, say):
+/// found out as each is put back, so the user's word for those found gone is asked too.
+/// </param>
+/// <param name="NothingToPutBack">The look found nothing to put back: there is nothing to start.</param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false);
 
 /// <summary>Putting a folder back as was looked at.</summary>
 /// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>

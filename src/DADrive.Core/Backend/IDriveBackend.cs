@@ -116,6 +116,9 @@ public sealed record VersionLimits(int? Days, int? MaxVersions);
 
 public interface IDriveBrowser
 {
+    /// <summary>Why a new version was not put up over a file that has another than the one it was to have (see <see cref="UploadNewVersionAsync"/>).</summary>
+    const string ChangedSince = "it changed on the Drive since it was looked at (saved from elsewhere), so it was left as it is";
+
     /// <summary>How long, and how many, old versions the Drive keeps for this account; null where it cannot say.</summary>
     Task<VersionLimits?> VersionLimitsAsync(CancellationToken cancellationToken) => Task.FromResult<VersionLimits?>(null);
 
@@ -130,8 +133,12 @@ public interface IDriveBrowser
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>Makes a local file's content the file's newest version on the Drive (a new version: the ones before stay).</summary>
+    /// <param name="over">
+    /// The version the file is to have now: if it has another (saved since from elsewhere), nothing is uploaded, and a
+    /// <see cref="DADrive.Ipc.ServiceException"/> says so. Null to upload over whatever it has.
+    /// </param>
     /// <returns>The ID of the version made, as the upload's own answer gives it; null if this Drive does not say.</returns>
-    Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
+    Task<string?> UploadNewVersionAsync(string fileId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, string? over = null) =>
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>The authenticated preview of a file, when its uploader supplied one.</summary>

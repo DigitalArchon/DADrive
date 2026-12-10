@@ -39,6 +39,23 @@ public sealed class RestoreVersionTests : IDisposable
         return (service, local, remote, folderId);
     }
 
+    /// <summary>Saves each of <paramref name="contents"/> in turn as a new version of a synced file, and waits for the Drive and the history to have it.</summary>
+    private async Task<FakeDrive.Node> SaveVersionsAsync(DADriveService service, string remote, string local, string name, params string[] contents)
+    {
+        var copy = Path.Combine(local, name);
+        var file = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == name).Id)!;
+        foreach (var content in contents)
+        {
+            var active = file.ActiveRevisionId;
+            await ProtonDriveHarness.WriteOldAsync(copy, content);
+            await _drive.WaitUntilAsync(() => file.ActiveRevisionId != active && service.GetState().Status == OverallStatus.UpToDate, "the new version uploaded");
+            var made = file.ActiveRevisionId;
+            await _drive.WaitUntilAsync(async () => await service.HistoryHasArrivedAsync(file.Id, Ct) && await service.HistoryHasSeenVersionAsync(file.Id, made!, Ct), "the history to know the new version");
+        }
+
+        return file;
+    }
+
     [Fact]
     public async Task A_version_from_then_Proton_keeps_no_more_is_said_ahead_and_given_the_oldest_kept_only_on_the_users_word()
     {
@@ -47,22 +64,22 @@ public sealed class RestoreVersionTests : IDisposable
         await using var _ = service;
         var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
         var copy = Path.Combine(local, "a.txt");
-        var file = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single().Id)!;
-        foreach (var content in (string[])["second", "third"])
-        {
-            var versions = file.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft);
-            await ProtonDriveHarness.WriteOldAsync(copy, content);
-            await _drive.WaitUntilAsync(() => file.Revisions.Count(r => r.State != FakeDrive.RevisionState.Draft) > versions && service.GetState().Status == OverallStatus.UpToDate, "the new version uploaded");
-            await _drive.WaitUntilAsync(async () => await service.HistoryHasArrivedAsync(file.Id, Ct), "the history to know the file");
-        }
 
-        // Proton keeps one old version of a file besides its current one: the first, the one from then, is gone.
-        file.Revisions.Remove(file.Revisions.First(r => r.State == FakeDrive.RevisionState.Obsolete));
+        // Proton keeps one old version of a file besides its current one: the first, the one from then, goes.
+        var file = await SaveVersionsAsync(service, remote, local, "a.txt", "second", "third");
 
-        // Said ahead, from the history and the account's limits, without asking for each file's versions.
+        // Said ahead, from the history and the account's limits, without asking for each file's versions; and not
+        // counted as given back the version it had then.
         var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1);
         Assert.Contains("For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 3,650 days, at most 1 old version of a file)", looked.Text, StringComparison.Ordinal);
         Assert.Contains("Version from then likely gone: a.txt", looked.Details);
+        Assert.DoesNotContain("Version from then: a.txt", looked.Details);
+        Assert.DoesNotContain("given back the version they had then", looked.Text, StringComparison.Ordinal);
+        Assert.Contains("1 file whose version from then is likely gone given the oldest version Proton still keeps, if you choose that", looked.Text, StringComparison.Ordinal);
+
+        // Not "nothing is deleted for good": the version put back pushes the file's oldest out.
+        Assert.DoesNotContain("Nothing is deleted for good", looked.Text, StringComparison.Ordinal);
+        Assert.Contains("Proton keeps at most 1 old version of a file, so for a file that has that many, the version put back pushes its oldest out for good.", looked.Text, StringComparison.Ordinal);
 
         // Without the user's word, the file is left as it is.
         service.StartRestore(folderId);
@@ -71,12 +88,170 @@ public sealed class RestoreVersionTests : IDisposable
         Assert.Equal("third", await File.ReadAllTextAsync(copy, Ct));
 
         // With it, the oldest version Proton keeps.
+        var second = file.Revisions.Single(r => r.State == FakeDrive.RevisionState.Obsolete);
+        var secondMade = DateTimeOffset.FromUnixTimeSeconds(second.CreateTime).LocalDateTime.ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture);
         await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1);
         service.StartRestore(folderId, oldestIfGone: true);
         var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done");
         Assert.Contains("1 file given the oldest version Proton still keeps, as the one from then is gone", done.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("given back the version from then", done.Text, StringComparison.Ordinal);
+
+        // Which version that is: its date, as the Drive gives it.
+        Assert.Contains($"a.txt: the version from then is no longer kept by the Drive; given the oldest it keeps (of {secondMade})", done.Details);
         await _drive.WaitUntilAsync(async () => await File.ReadAllTextAsync(copy, Ct) == "second", "the oldest kept version here");
+
+        // Review of beta.2, P1: done again (after a Stop, or some files failed), the file is not given the oldest kept
+        // again. The one it has pushed "second" out: the oldest kept now is "third", one further from then each time.
+        var given = file.ActiveRevisionId;
+        await _drive.WaitUntilAsync(async () => await service.HistoryHasSeenVersionAsync(file.Id, given!, Ct), "the history to know the version put back");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1);
+        service.StartRestore(folderId, oldestIfGone: true);
+        var again = await RestoreSteps.RestoreReachesAsync(_drive, service, "done");
+        Assert.Contains("1 file whose version from then is gone left as it is, as it already has the oldest version Proton still keeps, or an older one", again.Text, StringComparison.Ordinal);
+        Assert.Contains("a.txt: the version from then is no longer kept by the Drive, and the file already has one older than any it keeps (put back before); left as it is", again.Details);
+        Assert.Equal(given, file.ActiveRevisionId);
+        Assert.Equal("second", await File.ReadAllTextAsync(copy, Ct));
+    }
+
+    /// <summary>
+    /// Review of beta.2, P4: stopped after a file was given the oldest version Proton keeps, the summary and the lines
+    /// say so, as they do when all is done (they said it was given the version from then).
+    /// </summary>
+    [Fact]
+    public async Task Stopped_after_a_file_was_given_the_oldest_kept_version_it_is_said()
+    {
+        _drive.Proton.Drive.MaxRevisionCount = 1;
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"), ("b.txt", "b then"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        await SaveVersionsAsync(service, remote, local, "a.txt", "a second", "a third");
+        var b = await SaveVersionsAsync(service, remote, local, "b.txt", "b second");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1 && r.Text.Contains("1 file given back", StringComparison.Ordinal));
+
+        // Stopped while the second file's versions are asked for.
+        var never = new TaskCompletionSource();
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (request.Method != HttpMethod.Get || !request.RequestUri!.AbsolutePath.EndsWith($"/files/{b.Id}/revisions", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            service.StopRestore();
+
+            return never.Task;
+        };
+        try
+        {
+            service.StartRestore(folderId, oldestIfGone: true);
+            var stopped = await RestoreSteps.RestoreReachesAsync(_drive, service, "stopped", "done", "failed");
+            Assert.True(stopped.Stage == "stopped", stopped.Text + " | " + string.Join("; ", stopped.Details));
+            Assert.Contains("1 file given the oldest version Proton still keeps, as the one from then is gone", stopped.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("given back the version from then", stopped.Text, StringComparison.Ordinal);
+            Assert.Contains(stopped.Details, d => d.StartsWith("a.txt: the version from then is no longer kept by the Drive; given the oldest it keeps (of ", StringComparison.Ordinal));
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            never.SetResult();
+        }
+    }
+
+    /// <summary>
+    /// Review of beta.2, P3: a file saved from elsewhere after the Drive was read again at the start of putting back, and
+    /// before its own step, is left as it is (it was put back over, unseen by the look), and said so.
+    /// </summary>
+    [Fact]
+    public async Task A_file_saved_elsewhere_during_putting_back_is_left_as_it_is()
+    {
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"), ("b.txt", "b then"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var a = await SaveVersionsAsync(service, remote, local, "a.txt", "a since");
+        var b = await SaveVersionsAsync(service, remote, local, "b.txt", "b since");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("2 files given back", StringComparison.Ordinal));
+
+        // While the first file is put back, the second is saved from elsewhere.
+        var other = await _drive.SignInAsync();
+        var newer = _drive.Folder.Combine("newer.txt");
+        await File.WriteAllTextAsync(newer, "b saved elsewhere", Ct);
+        var held = 0;
+        _drive.Proton.HoldAnswer = request =>
+            request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith($"/files/{a.Id}/revisions", StringComparison.Ordinal) && Interlocked.Exchange(ref held, 1) == 0
+                ? Task.Run(() => other.Browser.UploadNewVersionAsync(b.Id, newer, null, Ct))
+                : null;
+        RestoreInfo failed;
+        try
+        {
+            service.StartRestore(folderId);
+            failed = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+        }
+
+        Assert.Equal(1, held);
+        Assert.True(failed.Stage == "failed", failed.Text + " | " + string.Join("; ", failed.Details));
+        Assert.Contains($"b.txt: {IDriveBrowser.ChangedSince}", failed.Details);
+        Assert.Contains("1 file given back the version from then", failed.Text, StringComparison.Ordinal);
+        await _drive.WaitUntilAsync(async () => await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct) == "a then" && await File.ReadAllTextAsync(Path.Combine(local, "b.txt"), Ct) == "b saved elsewhere", "a put back, and b as saved elsewhere");
+    }
+
+    /// <summary>
+    /// Putting a version back up to the Drive is given up when nothing goes up for the stall limit, as its download is
+    /// (it was waited for without a limit, until Stop).
+    /// </summary>
+    [Fact]
+    public async Task Putting_a_version_back_up_that_makes_no_progress_is_given_up()
+    {
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var a = await SaveVersionsAsync(service, remote, local, "a.txt", "a since");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+
+        var never = new TaskCompletionSource();
+        _drive.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath == "/storage/blocks" ? never.Task : null;
+        service.UploadStallLimit = TimeSpan.FromSeconds(2);
+        try
+        {
+            var active = a.ActiveRevisionId;
+            service.StartRestore(folderId);
+            var failed = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
+            Assert.True(failed.Stage == "failed", failed.Text + " | " + string.Join("; ", failed.Details));
+            Assert.Contains("a.txt: putting the version up to the Drive made no progress for some minutes, so it was given up. Try again", failed.Details);
+            Assert.Equal(active, a.ActiveRevisionId);
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            never.SetResult();
+        }
+    }
+
+    /// <summary>
+    /// Limits Proton answers with but says nothing in are as not said: the look says Proton did not say, and that a
+    /// version from then is found out only as it is put back, so the user's word on the oldest is asked (review of
+    /// beta.2: they showed as nothing, with no note, and with no way to choose the oldest).
+    /// </summary>
+    [Fact]
+    public async Task Limits_that_say_nothing_are_as_not_said_and_the_oldest_is_offered()
+    {
+        _drive.Proton.AnswerWith = request => request.RequestUri!.AbsolutePath is "/drive/entitlements" or "/drive/me/settings"
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"Code\":1000}", System.Text.Encoding.UTF8, "application/json") }
+            : null;
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"));
+        await using var _ = service;
+        Assert.Null(await service.VersionLimitsAsync(Ct));
+
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var nothing = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("there is nothing to put back", StringComparison.Ordinal));
+        Assert.True(nothing.NothingToPutBack);
+        await SaveVersionsAsync(service, remote, local, "a.txt", "a since");
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+        Assert.Contains("Proton did not say how long it keeps old versions for your account", looked.Text, StringComparison.Ordinal);
+        Assert.Equal((0, 1, false), (looked.VersionsGone, looked.VersionsUnforeseen, looked.NothingToPutBack));
     }
 
     [Fact]
@@ -134,7 +309,56 @@ public sealed class RestoreVersionTests : IDisposable
         Assert.True(RestorePlanner.LikelyGone(view, "f", "v0", new VersionLimits(7, 1), now));
     }
 
-    private static JournalView View(DateTime now, List<(string, DateTime)> seen) =>
-        new(now, now.AddDays(-200), new Dictionary<string, JournalNode>(), new HashSet<string>(), new Dictionary<string, (DateTime, string?)>(), [], null,
+    /// <summary>
+    /// Review of beta.2, P2: a version kept that is noted as holding what the one from then held (an earlier put-back's
+    /// copy) is as good as it: not said likely gone, and put back as the version from then, not passed over for the
+    /// oldest kept.
+    /// </summary>
+    [Fact]
+    public void A_kept_copy_of_the_version_from_then_is_taken_for_it()
+    {
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        var seen = new List<(string, DateTime)> { ("then", now.AddDays(-10)), ("v1", now.AddDays(-9)), ("copy", now.AddDays(-8)), ("v3", now.AddDays(-7)) };
+        var view = View(now, seen, new Dictionary<string, string> { ["copy"] = "then" });
+        Assert.False(RestorePlanner.LikelyGone(view, "f", "then", new VersionLimits(null, 2), now));
+        Assert.True(RestorePlanner.LikelyGone(view, "f", "then", new VersionLimits(null, 0), now));
+
+        var kept = Versions(now, ("v3", -7, true), ("copy", -8, false), ("v1", -9, false));
+        Assert.Equal(new ChosenVersion(VersionChoice.Then, "copy", now.AddDays(-8)), RestorePlanner.ChooseVersion(view, "then", "v3", kept, oldestIfGone: true));
+        Assert.Equal(VersionChoice.Then, RestorePlanner.ChooseVersion(view, "then", "v3", kept, oldestIfGone: false).Choice);
+    }
+
+    /// <summary>
+    /// Review of beta.2, P1: a file whose version from then is gone, that already holds the oldest kept version's content
+    /// or an older one (put back before), is left as it is; otherwise it gets the oldest kept, by the Drive's times.
+    /// With no time for some kept version, which is oldest cannot be told, and nothing is chosen (the first listed was).
+    /// A file with another version than when the Drive was read is left as it is (P3).
+    /// </summary>
+    [Fact]
+    public void Which_version_is_put_back_where_the_one_from_then_is_gone()
+    {
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        var kept = Versions(now, ("current", -1, true), ("newer", -3, false), ("oldest", -5, false));
+        var plain = View(now, [], null);
+        Assert.Equal(new ChosenVersion(VersionChoice.Oldest, "oldest", now.AddDays(-5)), RestorePlanner.ChooseVersion(plain, "then", "current", kept, oldestIfGone: true));
+        Assert.Equal(VersionChoice.Gone, RestorePlanner.ChooseVersion(plain, "then", "current", kept, oldestIfGone: false).Choice);
+        Assert.Equal(VersionChoice.Changed, RestorePlanner.ChooseVersion(plain, "then", "saved before", kept, oldestIfGone: true).Choice);
+        Assert.Equal(VersionChoice.NoneOlder, RestorePlanner.ChooseVersion(plain, "then", "current", Versions(now, ("current", -1, true)), oldestIfGone: true).Choice);
+
+        // Already the oldest kept's content, or an older one's since pushed out.
+        Assert.Equal(new ChosenVersion(VersionChoice.HasOldest, "oldest", now.AddDays(-5)), RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "oldest" }), "then", "current", kept, oldestIfGone: true));
+        Assert.Equal(VersionChoice.HasOlder, RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "pushed out" }), "then", "current", kept, oldestIfGone: true).Choice);
+        Assert.Equal(VersionChoice.Oldest, RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "newer" }), "then", "current", kept, oldestIfGone: true).Choice);
+
+        // No time given for one: refused, not the first listed.
+        var untimed = new List<DriveVersion>(kept) { new("untimed", null, 1, false) };
+        Assert.Equal(VersionChoice.NoTimes, RestorePlanner.ChooseVersion(plain, "then", "current", untimed, oldestIfGone: true).Choice);
+    }
+
+    private static List<DriveVersion> Versions(DateTime now, params (string Id, int Days, bool Current)[] versions) =>
+        [.. versions.Select(v => new DriveVersion(v.Id, now.AddDays(v.Days), 1, v.Current))];
+
+    private static JournalView View(DateTime now, List<(string, DateTime)> seen, IReadOnlyDictionary<string, string>? same = null) =>
+        new(now, now.AddDays(-200), new Dictionary<string, JournalNode>(), new HashSet<string>(), new Dictionary<string, (DateTime, string?)>(), [], same,
             new Dictionary<string, IReadOnlyList<(string, DateTime)>> { ["f"] = seen });
 }

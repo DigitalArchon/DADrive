@@ -15,8 +15,8 @@ internal interface IDriveVersions
     /// <param name="currentVersionId">The version the file has now, as the Drive's signed word for the file gives it; null if not known.</param>
     Task<IReadOnlyList<DriveVersion>> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken);
 
-    /// <summary>How long, and how many, old versions the Drive keeps for the account.</summary>
-    Task<VersionLimits> LimitsAsync(CancellationToken cancellationToken);
+    /// <summary>How long, and how many, old versions the Drive keeps for the account; null if it says neither.</summary>
+    Task<VersionLimits?> LimitsAsync(CancellationToken cancellationToken);
 
     /// <summary>Writes one version's content to the stream, as Proton stores it for the file (for an encrypted folder: still DA Drive's encryption).</summary>
     Task DownloadAsync(string fileId, string versionId, Stream destination, IProgress<double>? progress, CancellationToken cancellationToken);
@@ -56,7 +56,7 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
     /// none; a free account always has the default), as Proton's web app reads them for its version history setting.
     /// The server's word: used only to say ahead what a restore may not find, never to decide what is kept.
     /// </summary>
-    public async Task<VersionLimits> LimitsAsync(CancellationToken cancellationToken)
+    public async Task<VersionLimits?> LimitsAsync(CancellationToken cancellationToken)
     {
         using var entitlements = await GetAsync("entitlements", "the account's entitlements", cancellationToken).ConfigureAwait(false);
         using var settings = await GetAsync("me/settings", "the account's settings", cancellationToken).ConfigureAwait(false);
@@ -71,7 +71,8 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
             days = most;
         }
 
-        return new VersionLimits(days, maxVersions is > 0 ? maxVersions : null);
+        // Neither said: as not read at all, so that the look says Proton did not say.
+        return days is null && maxVersions is not > 0 ? null : new VersionLimits(days, maxVersions is > 0 ? maxVersions : null);
 
         static int? Count(JsonElement element, string name) =>
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number is >= 0 and <= 100_000 ? number : null;

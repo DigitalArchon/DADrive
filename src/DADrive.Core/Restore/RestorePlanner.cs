@@ -44,7 +44,43 @@ internal enum RestoreStepKind
 /// <param name="ParentId">Where it goes (an ID then, as above); null for steps that do not move.</param>
 /// <param name="Name">The name it gets; null for steps that do not name.</param>
 /// <param name="Path">The item, as it was then in the sync folder (or as it is now, for what was not there), for saying.</param>
-internal sealed record RestoreStep(RestoreStepKind Kind, string Id, string? ParentId, string? Name, string? RevisionId, string Path);
+/// <param name="RevisionNow">
+/// For <see cref="RestoreStepKind.PutBackVersion"/>: the version the file had when the Drive was read for the plan. A file
+/// that has another by its step was saved since, and is left as it is (review of beta.2, P3).
+/// </param>
+internal sealed record RestoreStep(RestoreStepKind Kind, string Id, string? ParentId, string? Name, string? RevisionId, string Path, string? RevisionNow = null);
+
+/// <summary>What is done for a file whose version from then is to be put back (see <see cref="RestorePlanner.ChooseVersion"/>).</summary>
+internal enum VersionChoice
+{
+    /// <summary>The version from then is put back, or a kept one noted as holding what it held.</summary>
+    Then,
+
+    /// <summary>The version from then is gone: the oldest kept is put back, on the user's word.</summary>
+    Oldest,
+
+    /// <summary>The version from then is gone, and the file already holds the oldest kept version's content: left as it is.</summary>
+    HasOldest,
+
+    /// <summary>The version from then is gone, and the file already holds content older than any kept (put back before): left as it is.</summary>
+    HasOlder,
+
+    /// <summary>The file has another version than when the Drive was read for the plan (saved since): left as it is.</summary>
+    Changed,
+
+    /// <summary>The version from then is gone, and the user did not say to give the oldest kept: left as it is.</summary>
+    Gone,
+
+    /// <summary>The version from then is gone, and the Drive keeps none older than the one the file has: left as it is.</summary>
+    NoneOlder,
+
+    /// <summary>The version from then is gone, and the Drive gives no time for some kept versions, so which is oldest cannot be told.</summary>
+    NoTimes,
+}
+
+/// <param name="RevisionId">The version put back (for <see cref="VersionChoice.Then"/> and <see cref="VersionChoice.Oldest"/>), or the oldest kept (for <see cref="VersionChoice.HasOldest"/>).</param>
+/// <param name="MadeUtc">When the Drive says that version was made (its word, for saying).</param>
+internal sealed record ChosenVersion(VersionChoice Choice, string? RevisionId = null, DateTime? MadeUtc = null);
 
 /// <summary>What putting a sync folder back as it was at a moment comes to.</summary>
 /// <param name="Steps">In the order they are taken.</param>
@@ -100,6 +136,10 @@ internal static class RestorePlanner
     /// limits from the Drive. A version that is kept may still be gone (two versions made between two looks at the
     /// Drive's changes are seen as one); putting back finds that out, and does as the user said for it.
     /// </summary>
+    /// <remarks>
+    /// A version noted as holding what the one from then held (an earlier put-back's copy) is as good as it: the version
+    /// from then is likely gone only if each of those is too (review of beta.2, P2).
+    /// </remarks>
     public static bool LikelyGone(JournalView view, string fileId, string revisionId, Backend.VersionLimits? limits, DateTime nowUtc)
     {
         if (limits is null)
@@ -112,13 +152,93 @@ internal static class RestorePlanner
             return true;
         }
 
-        if (view.Since(fileId, revisionId) is not { } since)
+        return Gone(revisionId) && SameSeen(view, fileId, revisionId).All(Gone);
+
+        bool Gone(string version)
         {
-            return false;
+            if (view.Since(fileId, version) is not { } since)
+            {
+                return false;
+            }
+
+            return (limits.MaxVersions is { } most && since.Newer > most)
+                || (limits.Days is { } days && since.ReplacedBy is { } replaced && replaced < nowUtc - TimeSpan.FromDays(days));
+        }
+    }
+
+    /// <summary>
+    /// Whether it cannot be told ahead at all if a file's version is still kept: Proton did not say its limits, or the
+    /// history never saw the version (nor a copy of it put back since). Putting back finds out.
+    /// </summary>
+    public static bool Unforeseen(JournalView view, string fileId, string revisionId, Backend.VersionLimits? limits) =>
+        limits is null || (limits.Days != 0 && view.Since(fileId, revisionId) is null && !SameSeen(view, fileId, revisionId).Any());
+
+    /// <summary>The versions of a file the history saw that are noted as holding what <paramref name="revisionId"/> held, besides it.</summary>
+    private static IEnumerable<string> SameSeen(JournalView view, string fileId, string revisionId) =>
+        (view.Versions?.GetValueOrDefault(fileId) ?? []).Select(v => v.RevisionId).Where(v => v != revisionId && view.IsSameVersion(v, revisionId));
+
+    /// <summary>
+    /// Which version to put back for a file, from the versions the Drive keeps of it now: the one from then, or a kept one
+    /// noted as holding what it held (an earlier put-back's copy); where both are gone and the user said so, the oldest
+    /// kept, by the times the Drive gives (its word, unsigned). A file whose version is not the one it had when the
+    /// Drive was read for the plan was saved since, and is left as it is.
+    /// </summary>
+    /// <remarks>
+    /// A file that already holds the oldest kept version's content, or content older still (a put-back of a version
+    /// since pushed out, which goes from the oldest), is left as it is: given the oldest kept again, it would be given a
+    /// later version each time it was put back (review of beta.2, P1: at the count limit, each put-back pushes the
+    /// oldest out).
+    /// </remarks>
+    /// <param name="revisionNow">The version the file had when the Drive was read for the plan.</param>
+    /// <param name="versions">The versions the Drive keeps of the file now, its current one marked; null if it lists none.</param>
+    public static ChosenVersion ChooseVersion(JournalView view, string revisionThen, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
+    {
+        var current = versions?.FirstOrDefault(v => v.Current);
+        if (revisionNow is not null && versions is not null && current?.Id != revisionNow)
+        {
+            return new ChosenVersion(VersionChoice.Changed);
         }
 
-        return (limits.MaxVersions is { } most && since.Newer > most)
-            || (limits.Days is { } days && since.ReplacedBy is { } replaced && replaced < nowUtc - TimeSpan.FromDays(days));
+        var old = versions?.Where(v => !v.Current).ToList() ?? [];
+        if ((old.FirstOrDefault(v => v.Id == revisionThen) ?? old.FirstOrDefault(v => view.IsSameVersion(v.Id, revisionThen))) is { } then)
+        {
+            return new ChosenVersion(VersionChoice.Then, then.Id, then.CreatedUtc);
+        }
+
+        if (!oldestIfGone)
+        {
+            return new ChosenVersion(VersionChoice.Gone);
+        }
+
+        if (old.Count == 0)
+        {
+            return new ChosenVersion(VersionChoice.NoneOlder);
+        }
+
+        if (old.Any(v => v.CreatedUtc is null))
+        {
+            return new ChosenVersion(VersionChoice.NoTimes);
+        }
+
+        var oldest = old.MinBy(v => v.CreatedUtc!.Value)!;
+        if (current is not null)
+        {
+            var kept = versions!.Select(v => v.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var held in view.SameAs(current.Id))
+            {
+                if (held == oldest.Id)
+                {
+                    return new ChosenVersion(VersionChoice.HasOldest, oldest.Id, oldest.CreatedUtc);
+                }
+
+                if (!kept.Contains(held))
+                {
+                    return new ChosenVersion(VersionChoice.HasOlder);
+                }
+            }
+        }
+
+        return new ChosenVersion(VersionChoice.Oldest, oldest.Id, oldest.CreatedUtc);
     }
 
     /// <summary>The name of the file that marks an encrypted folder: never moved, made or put back by a restore.</summary>
@@ -303,7 +423,7 @@ internal static class RestorePlanner
             if (!node.IsFolder && now.TryGetValue(node.Id, out var item) && !item.Held && node.Name != HeaderName
                 && node.RevisionId is { Length: > 0 } revision && !view.IsSameVersion(item.RevisionId, revision))
             {
-                steps.Add(new RestoreStep(RestoreStepKind.PutBackVersion, node.Id, null, null, revision, path));
+                steps.Add(new RestoreStep(RestoreStepKind.PutBackVersion, node.Id, null, null, revision, path, item.RevisionId));
             }
         }
 
