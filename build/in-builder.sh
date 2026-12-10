@@ -47,7 +47,7 @@ command -v podman >/dev/null || { echo "error: DA Drive is built in a container,
 podman_for "$root"
 podman_runroot
 
-pins=(BUILDER_IMAGE BUILDER_SNAPSHOT RUST_URL RUST_SHA256 DOTNET_URL DOTNET_SHA512 DOTNET_SDK_VERSION DOTNET_FILES_SHA256)
+pins=(BUILDER_IMAGE BUILDER_SNAPSHOT BUILDER_PACKAGES_SHA256 RUST_URL RUST_SHA256 DOTNET_URL DOTNET_SHA512 DOTNET_SDK_VERSION DOTNET_FILES_SHA256)
 build_args=()
 for pin in "${pins[@]}"; do
     [ -n "${!pin:-}" ] || { echo "error: $pin is not pinned in build/toolchain.lock" >&2; exit 1; }
@@ -87,7 +87,7 @@ if [ -z "$image" ]; then
         "$root/build/retry.sh" 5 600 "${podman[@]}" pull -q "$BUILDER_IMAGE" >/dev/null
     fi
     if ! "${podman[@]}" build --no-cache --pull=never --security-opt label=disable -t "$tag" "${build_args[@]}" "$context" >&2; then
-        echo "error: the builder image could not be made (Ubuntu's snapshot, Rust's or .NET's download, or a checksum)" >&2
+        echo "error: the builder image could not be made (Ubuntu's snapshot or the packages it gave, Rust's or .NET's download, or a checksum)" >&2
         exit 1
     fi
     image=$("${podman[@]}" image inspect --format '{{.Id}}' "$tag")

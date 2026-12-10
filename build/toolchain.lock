@@ -21,6 +21,9 @@ microsoft.aspnetcore.app.runtime.linux-x64/10.0.15=OY9hawrAFEnh1F0lbKMAcXRATMTPO
 # packages as Debian's archive had them on this date (snapshot.debian.org), each at the version given.
 DOLPHIN_IMAGE=docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 DOLPHIN_SNAPSHOT=20261201T000000Z
+# Every package the image then has, those above, what they bring with them and the base image's own: the SHA-256 of
+# the sorted list of `dpkg-query -W -f='${Package} ${Version} ${Architecture}\n'`. The image is made only with that set.
+DOLPHIN_PACKAGES_SHA256=74f7726a052d1c4f598ba4a78dc774a542b5c9b5b2477835de54da09841c6713
 DOLPHIN_PACKAGES="
 g++=4:14.2.0-1
 g++-14=14.2.0-19
@@ -35,9 +38,11 @@ python3=3.13.5-1
 # by digest (the one Digital Archon's other apps build in), its packages as Ubuntu's archive had them at this moment
 # (snapshot.ubuntu.com: the C compiler and library the crypto library is linked with, and mksquashfs 4.6.1 with its
 # zstd), and Rust and the .NET SDK as their makers publish them, by checksum. The .NET SDK unpacked must then have
-# DOTNET_FILES_SHA256 above.
+# DOTNET_FILES_SHA256 above, and the packages installed, each with its version (the list as for the Dolphin plugin's
+# image), BUILDER_PACKAGES_SHA256: a snapshot that gave any other set (a list missing as it was fetched) makes no image.
 BUILDER_IMAGE=docker.io/library/ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
 BUILDER_SNAPSHOT=20261201T000000Z
+BUILDER_PACKAGES_SHA256=cb7c497ec954344a0725734556962a3eaac9b0d58de5a753b88cb34d5e571127
 RUST_URL=https://static.rust-lang.org/dist/rust-1.99.0-x86_64-unknown-linux-gnu.tar.xz
 RUST_SHA256=891c6366d7100feda0bca4c03ce63f3c9ac827cbebbc283e7433061d42c6a376
 DOTNET_URL=https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-x64.tar.gz

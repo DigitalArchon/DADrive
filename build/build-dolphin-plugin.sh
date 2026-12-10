@@ -10,8 +10,9 @@
 #
 # In a container (podman), with everything pinned in build/toolchain.lock: the base image by digest, and Debian's
 # packages by a date of snapshot.debian.org, fetched over HTTPS only. A builder image is made from those once per pin
-# (with network), and run by the ID recorded when it was made (an image of another ID is made again); the plugin is then
-# built and tested in it without network. Podman keeps its own store under build/cache, not the user's.
+# (with network), and only if the packages then installed, each with its version, are those pinned by one hash
+# (DOLPHIN_PACKAGES_SHA256); it is run by the ID recorded when it was made (an image of another ID is made again); the
+# plugin is then built and tested in it without network. Podman keeps its own store under build/cache, not the user's.
 
 set -euo pipefail
 
@@ -41,17 +42,26 @@ done
 [ -n "$ca" ] || { echo "error: no CA certificate bundle found for the builder's HTTPS" >&2; exit 1; }
 
 # Each download with a hard limit and a fixed number of attempts (build/retry.sh, mounted for it): apt downloads first,
-# then installs without the network.
+# then installs without the network. apt-get update must have every list (Error-Mode=any: left to itself it only warns
+# when one could not be fetched), and the packages installed must be exactly those pinned.
+[ -n "${DOLPHIN_PACKAGES_SHA256:-}" ] || { echo "error: DOLPHIN_PACKAGES_SHA256 is not pinned in build/toolchain.lock" >&2; exit 1; }
 setup='set -euo pipefail
 rm -f /etc/apt/sources.list.d/debian.sources
 echo "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/'"$DOLPHIN_SNAPSHOT"'/ trixie main" > /etc/apt/sources.list
 printf "%s\n" "Acquire::https::CaInfo \"/etc/ssl/certs/dadrive-ca.crt\";" "Acquire::Retries \"3\";" "Acquire::https::Timeout \"60\";" "APT::Install-Recommends \"false\";" > /etc/apt/apt.conf.d/90dadrive
-/retry.sh 5 600 apt-get update -qq
+/retry.sh 5 600 apt-get -o APT::Update::Error-Mode=any update -qq
 packages="'"$(printf '%s ' $DOLPHIN_PACKAGES)"'"
 DEBIAN_FRONTEND=noninteractive /retry.sh 5 900 apt-get install -y -qq --download-only $packages >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-download $packages >/dev/null
 apt-get clean
-rm -rf /var/lib/apt/lists/*'
+rm -rf /var/lib/apt/lists/*
+list() { dpkg-query -W -f "\${Package} \${Version} \${Architecture}\n" | LC_ALL=C sort; }
+installed=$(list | sha256sum | cut -d" " -f1)
+if [ "$installed" != "'"$DOLPHIN_PACKAGES_SHA256"'" ]; then
+    echo "the packages installed are not those pinned (DOLPHIN_PACKAGES_SHA256 in build/toolchain.lock); they are, with the hash $installed:" >&2
+    list >&2
+    exit 1
+fi'
 
 # Named after what it is made from, the script that makes it (and retry.sh) included.
 builder="localhost/dadrive-dolphin-builder:$( { printf '%s\n' "$DOLPHIN_IMAGE" "$setup"; cat "$root/build/retry.sh"; } | sha256sum | cut -c1-16)"
