@@ -914,8 +914,11 @@ would do now, for you to put back again.
 
 - **A file with another version since** is given the version it had then, as a new version,
   made and signed now. The versions since stay in its history on the Drive, so this too can be
-  undone. (Not by making the old version current again, as Proton's web app does: DA Drive and
-  your other computers would take that for a server rolling the file back, and hold it.)
+  undone, within Proton's limits: the version put back is one more, so for a file that already
+  has as many old versions as Proton keeps, its oldest goes for good. (Not by making the old
+  version current again, as Proton's web app does: DA Drive and your other computers would take
+  that for a server rolling the file back, and hold it.) A file saved again from elsewhere while
+  the folder is being put back is left as it is, and listed.
 - **An item moved or renamed since** is moved and renamed back. An item that has its place now
   is renamed first, with "(put aside)" in its name.
 - **An item trashed since** is brought back from Proton's trash, with what was in it.
@@ -923,7 +926,7 @@ would do now, for you to put back again.
   is moved back into it. A file deleted for good cannot be put back: it is listed.
 - **Anything made since** goes to Proton's trash, from where you can bring it back.
 
-Nothing is deleted for good. Everything is done on the Drive, as the Drive page does it, and
+Nothing else is deleted for good. Everything is done on the Drive, as the Drive page does it, and
 your folder here follows as it follows any change on the Drive: files given their old version
 are downloaded, what went to the trash is removed here (to the desktop Trash, and held for
 your answer if there are many, as any large removal is). Put a folder back while it syncs: if
@@ -947,10 +950,16 @@ What it acts on is only what the history knows:
   days, on a paid plan, by your own setting in Proton's web app); DA Drive asks Proton for
   both. The look then says which files' version from then is gone, without asking for each
   file's versions: from the history, which knows how many newer versions each file has had,
-  and when its version from then was replaced. You choose whether those files get **the oldest
-  version Proton still keeps** instead, or are left as they are. A file found to be gone only
-  while putting back (two saves close together look like one to the history) is treated the
-  same way. A file saved again and again does not use up its versions as fast as its saves:
+  and when its version from then was replaced. A copy of that version put back by DA Drive
+  before, if Proton still keeps it, is as good as the version itself. You choose whether those
+  files get **the oldest version Proton still keeps** instead (each is listed with that
+  version's date, as Proton gives it), or are left as they are. The choice is also offered
+  where it cannot be told ahead (Proton did not say its limits): a file found to be gone only
+  while putting back (two saves close together look like one to the history, too) is treated
+  as you chose. A file that already has the oldest version Proton keeps, or an older one from
+  an earlier put-back, is left as it is: putting the folder back again does not move it on to
+  a later version. If Proton gives no date for some of a file's versions, which is oldest
+  cannot be told, and the file is left as it is. A file saved again and again does not use up its versions as fast as its saves:
   Proton's sync engine, which DA Drive runs as it is, spaces a file's new versions out, a
   little more each time it is saved soon after the last, up to eight minutes apart, so the
   saves in between go up together as one version.
