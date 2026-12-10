@@ -8,8 +8,11 @@
 #   --clean        build DA Drive's own projects from nothing (their bin/ and obj/ are removed first)
 #   --image-only   stop at the file system image, without the AppImage runtime in front of it
 #
-# Only a build from clean (--clean) of a committed tree gives a file named as a release, with its .sha256 beside it;
-# any other is named DADrive-<version>-trial-x86_64.AppImage, and has none.
+# Only a build from clean (--clean) of a committed tree, with the packages its lock files pin, gives a file named as a
+# release, with its .sha256 beside it; any other (of uncommitted changes with DADRIVE_ALLOW_DIRTY=1, or with
+# DADRIVE_UPDATE_LOCKS=1, which builds with the network and writes Proton's lock files again) is named
+# DADrive-<version>-trial-x86_64.AppImage, and has none. The result is moved into the output folder at the end: the
+# builder does not have that folder.
 #
 # How it stays reproducible:
 #   - every tool is pinned: the .NET SDK (global.json), NuGet packages (lock files: DA Drive's beside its projects,
@@ -85,8 +88,15 @@ fi
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 AVALONIA_TELEMETRY_OPTOUT=1
 export TZ=UTC LC_ALL=C
+# Git without the settings of the machine or the user (the builder has none anyway), and not following replaced objects.
+# shellcheck source=git-plain.sh
+. "$root/build/git-plain.sh"
+plain_git
 SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
+
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
 
 # Proton's sources must be exactly the pinned commits with this project's patches: never build a security fix's absence.
 "$root/build/check-upstream.sh"
@@ -95,14 +105,24 @@ export SOURCE_DATE_EPOCH
 source_digest=$(cat "$root/build/upstream.lock" "$root"/build/patches/*.patch "$root/build/proton-crypto-ffi.Cargo.lock" | sha256sum | cut -c1-16)
 
 # The result must be that of a commit: what is changed or added and not committed is refused, not built with a note.
-# (DADRIVE_ALLOW_DIRTY=1 builds anyway, for trying a change out; such a file is not a release.) Git in the builder
-# reads none of the machine's settings, and core.autocrlf not even from the clone: a file that such a setting changed
-# as it was checked out shows as changed.
+# (DADRIVE_ALLOW_DIRTY=1 builds anyway, for trying a change out; such a file is not a release.) Compared as
+# check-upstream.sh compares Proton's checkouts (build/git-plain.sh): the tree of the files as they are on disk, each
+# read again, against the commit's, through a new repository that has nothing of the clone's but its objects. Not
+# `git status`, which goes by the clone's index and settings: it passed a changed file marked skip-worktree or
+# assume-unchanged, an added file with status.showUntrackedFiles=no, and its own failure. Any step failing stops the
+# build. (Ignored files are not compared: build/in-builder.sh hides them, or they are outputs.)
 release=$clean
-if [ -n "$(git -C "$root" -c core.autocrlf=false status --porcelain)" ]; then
+# A build that writes Proton's lock files again has the network on and takes what NuGet resolves now: never a release.
+[ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || release=false
+mkdir "$work/compare"
+compare_setup "$root" "$work/compare"
+head=$(git -C "$root" rev-parse --verify HEAD)
+head_tree=$(compare_git actual rev-parse --verify "$head^{tree}")
+actual_tree=$(compare_tree "$head")
+if [ "$actual_tree" != "$head_tree" ]; then
     if [ "${DADRIVE_ALLOW_DIRTY:-}" != 1 ]; then
-        echo "error: the working tree has uncommitted or untracked files; commit them, or set DADRIVE_ALLOW_DIRTY=1 for a trial build:" >&2
-        git -C "$root" status --short >&2
+        echo "error: the working tree is not the commit's: files are changed, removed or added (below; A added, M changed, D removed). Commit them, or set DADRIVE_ALLOW_DIRTY=1 for a trial build:" >&2
+        compare_git actual diff-tree -r --name-status "$head_tree" "$actual_tree" | head -n 40 >&2
         exit 1
     fi
     [ "${DADRIVE_STEP:-}" = fetch ] || echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
@@ -144,7 +164,13 @@ pinned_packs=$(printf '%s\n' "$RUNTIME_PACKS" | sed -n 's/^\([^=]*\)=.*/\1/p' | 
 # those of Proton's engine, which is compiled with it; the runtime packs; the AppImage runtime (checked against its
 # hash on every build, below).
 if [ "${DADRIVE_STEP:-}" = fetch ]; then
-    mapfile -d '' locks < <(find "$root/src" "$root/build/nuget-locks/windows-drive" -name packages.lock.json -print0 2>/dev/null | LC_ALL=C sort -z)
+    # The lock files of the tree just compared (the commit's; with DADRIVE_ALLOW_DIRTY=1, an added one too): never one
+    # found lying in a bin/ or obj/, which builds write, and whose packages no commit names.
+    compare_git actual ls-files -z -- ':(glob)src/**/packages.lock.json' \
+        ':(glob)build/nuget-locks/windows-drive/**/packages.lock.json' > "$work/locks"
+    mapfile -d '' locks < "$work/locks"
+    [ "${#locks[@]}" -gt 0 ] || { echo "error: no lock files found in src and build/nuget-locks/windows-drive" >&2; exit 1; }
+    locks=("${locks[@]/#/$root/}")
     # shellcheck disable=SC2086 # one pack per word
     "$root/build/fetch-packages.sh" "${locks[@]}" --also $pinned_packs
     if ! $image_only && [ ! -f "$runtime" ]; then
@@ -158,9 +184,6 @@ if [ "${DADRIVE_STEP:-}" = fetch ]; then
     fi
     exit
 fi
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 if $clean; then
     # DA Drive's projects, and the third-party sources built with them (the passphrase estimator and Argon2id). What is

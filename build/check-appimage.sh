@@ -22,6 +22,8 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=podman.sh
 . "$root/build/podman.sh"
+# shellcheck source=git-plain.sh
+. "$root/build/git-plain.sh"
 
 # Both builds are of the commit as it is: a trial build of uncommitted changes is never compared, nor kept as verified.
 unset DADRIVE_ALLOW_DIRTY DADRIVE_UPDATE_LOCKS
@@ -59,9 +61,14 @@ else
     clone="$elsewhere/another place/DADrive"
     home="$elsewhere/home"
     mkdir -p "$home"
-    # Without this machine's git settings, some of which change files as they are checked out (core.autocrlf).
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git clone --quiet --no-local "$root" "$clone"
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
+    # Without this machine's git settings or the user's attributes file (build/git-plain.sh), some of which change
+    # files as they are checked out (core.autocrlf, a line-end rule in ~/.config/git/attributes).
+    commit=$(git -C "$root" rev-parse --verify HEAD)
+    (
+        plain_git
+        git clone --quiet --no-local "$root" "$clone"
+        git -C "$clone" checkout --quiet --detach "$commit"
+    )
     # The AppImage runtime already downloaded (checked against its pin all the same); not podman's store, so that the
     # Dolphin plugin's builder is made again from its pins.
     mkdir -p "$clone/build/cache"
