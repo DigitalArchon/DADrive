@@ -786,12 +786,93 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// long for the app to read, which cut it off from the service, and read as a message of its own in the
     /// notification (review of 10 December).
     /// </summary>
-    internal static string AddressOrNone(string? text) =>
-        text is { Length: > 2 and <= 320 }
-        && text.Count(c => c == '@') == 1 && text[0] != '@' && text[^1] != '@'
-        && !text.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.PrivateUse or System.Globalization.UnicodeCategory.OtherNotAssigned)
-            ? text
-            : string.Empty;
+    /// <remarks>
+    /// Looked at character by character, not by half of one (a character outside the first 65,536 is two
+    /// <see cref="char"/>s, and each half alone passed every check: the invisible tag characters did). Refused: a
+    /// control or format character, half a character, one of private use or not assigned, any separator (a space of any
+    /// kind: the words of a sentence need one), a character that shows as nothing though it counts as a letter or a
+    /// sign (<see cref="ShowsAsNothing"/>), and more than two combining marks in a row (a letter of an Indic script
+    /// takes one or two; a pile of them is drawn over the lines around it). Found by the second review of 10 December:
+    /// "Your session ended." and "Sign in at evil.example/@x" with a Hangul filler (U+3164) between them, which shows
+    /// as a space, passed.
+    /// </remarks>
+    internal static string AddressOrNone(string? text)
+    {
+        if (text is not { Length: > 2 and <= 320 } || text[0] == '@' || text[^1] == '@')
+        {
+            return string.Empty;
+        }
+
+        var ats = 0;
+        var marks = 0;
+        for (var at = 0; at < text.Length;)
+        {
+            if (Rune.DecodeFromUtf16(text.AsSpan(at), out var rune, out var taken) != System.Buffers.OperationStatus.Done)
+            {
+                // Half a character, alone.
+                return string.Empty;
+            }
+
+            at += taken;
+            var category = Rune.GetUnicodeCategory(rune);
+            if (category is System.Globalization.UnicodeCategory.Control
+                    or System.Globalization.UnicodeCategory.Format
+                    or System.Globalization.UnicodeCategory.Surrogate
+                    or System.Globalization.UnicodeCategory.PrivateUse
+                    or System.Globalization.UnicodeCategory.OtherNotAssigned
+                    or System.Globalization.UnicodeCategory.SpaceSeparator
+                    or System.Globalization.UnicodeCategory.LineSeparator
+                    or System.Globalization.UnicodeCategory.ParagraphSeparator
+                || ShowsAsNothing(rune.Value))
+            {
+                return string.Empty;
+            }
+
+            var mark = category is System.Globalization.UnicodeCategory.NonSpacingMark
+                or System.Globalization.UnicodeCategory.SpacingCombiningMark
+                or System.Globalization.UnicodeCategory.EnclosingMark;
+            marks = mark ? marks + 1 : 0;
+            if (marks > MarksInARow)
+            {
+                return string.Empty;
+            }
+
+            if (rune.Value == '@')
+            {
+                ats++;
+            }
+        }
+
+        return ats == 1 ? text : string.Empty;
+    }
+
+    /// <summary>The most combining marks in a row an address may hold (<see cref="AddressOrNone"/>).</summary>
+    private const int MarksInARow = 2;
+
+    /// <summary>
+    /// A character that is drawn as nothing, or as a blank, though Unicode counts it a letter, a mark or a sign, so that
+    /// its category does not tell: the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the blank Braille pattern
+    /// (U+2800), the combining grapheme joiner (U+034F), the variation selectors (U+FE00 to U+FE0F, U+E0100 to
+    /// U+E01EF, and Mongolian's, U+180B to U+180F), Khmer's unseen vowels (U+17B4, U+17B5), and the rest of what
+    /// Unicode lists as ignorable when shown (its Default_Ignorable_Code_Point), most of which are format characters
+    /// and refused as such.
+    /// </summary>
+    private static bool ShowsAsNothing(int character) => character
+        is 0x00AD or 0x034F or 0x061C
+        or 0x115F or 0x1160
+        or 0x17B4 or 0x17B5
+        or (>= 0x180B and <= 0x180F)
+        or (>= 0x200B and <= 0x200F)
+        or (>= 0x202A and <= 0x202E)
+        or (>= 0x2060 and <= 0x206F)
+        or 0x2800
+        or 0x3164
+        or (>= 0xFE00 and <= 0xFE0F)
+        or 0xFEFF or 0xFFA0
+        or (>= 0xFFF0 and <= 0xFFF8)
+        or (>= 0x1BCA0 and <= 0x1BCA3)
+        or (>= 0x1D173 and <= 0x1D17A)
+        or (>= 0xE0000 and <= 0xE0FFF);
 
     private static DrivePerson? Person(JsonElement element, bool pending)
     {
