@@ -120,8 +120,9 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
-    /// How long putting a version back up to the Drive may go without progress before it is given up, as its download
-    /// is (<see cref="DownloadStallLimit"/>).
+    /// How long putting a version back up to the Drive may go without progress, once the first of it has gone up, before
+    /// it is given up, as its download is (<see cref="DownloadStallLimit"/>); and before that, how long nothing at all
+    /// may go up to the Drive from this service (see <see cref="UploadWatchedAsync"/>).
     /// </summary>
     internal TimeSpan UploadStallLimit { get; set; } = TimeSpan.FromMinutes(5);
 
@@ -811,25 +812,116 @@ public sealed partial class DADriveService
     /// <summary>
     /// A version put up as the file's newest, over the version it had when the Drive was read for the plan (one saved
     /// since is not put over): given up, as its download is, when nothing has gone up for <see cref="UploadStallLimit"/>.
-    /// It is let go of then, not waited for (Stop too is not kept waiting by an upload that does not take notice of it):
-    /// it was told to stop, and what it does later is not noted.
+    /// It is let go of then, not waited for (Stop too is not kept waiting by an upload that does not take notice of it).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The limit runs from the upload's first progress, not from when it is asked for: until then it may be waiting its
+    /// turn. Every upload of the service goes through the one upload queue of Proton's library, sync's own too
+    /// (Proton.Drive.Sdk, <c>TransferQueue</c>: a file is let in only while there is room for a block of it, and one
+    /// file at a time queues its blocks, so a file behind a large one sends nothing until nearly all of that one has
+    /// gone up). Counted from the start, the limit gave every put-back upload up that waited behind a large file of
+    /// sync's for longer than it, as having "made no progress", and again at each new try (review of beta.3).
+    /// </para>
+    /// <para>
+    /// While it waits for its turn, it is given up only if nothing at all went up for the limit: neither any of this
+    /// file, nor any of another upload of the service (<see cref="UploadMoved"/>), whose moving shows that the queue
+    /// ahead of it is moving. That is a sign of progress, not a longer limit; Proton's queue is first come, first
+    /// served, so the turn comes. Stop ends the wait at once, in either part.
+    /// </para>
+    /// </remarks>
     private async Task<string?> UploadWatchedAsync(IDriveBrowser browser, RestoreStep step, string fetched, CancellationToken cancellationToken)
     {
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = UploadStallLimit;
-        stalled.CancelAfter(limit);
-        var watch = new StallWatch(stalled, limit, limit, static _ => { });
+        var watch = new UploadWatch(stalled, limit, UploadMoved);
         try
         {
             var uploading = browser.UploadNewVersionAsync(step.Id, fetched, watch, stalled.Token, over: step.RevisionNow);
             _ = uploading.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
+            // Its turn first: one limit after another, for as long as something went up in each.
+            var moved = Interlocked.Read(ref _uploadsMoved);
+            while (!uploading.IsCompleted && !watch.Started.IsCompleted)
+            {
+                using var window = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var lapsed = Task.Delay(limit, window.Token);
+                var first = await Task.WhenAny(uploading, watch.Started, lapsed).ConfigureAwait(false);
+                await window.CancelAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (first != lapsed)
+                {
+                    break;
+                }
+
+                var now = Interlocked.Read(ref _uploadsMoved);
+                if (now == moved)
+                {
+                    await stalled.CancelAsync().ConfigureAwait(false);
+                    break;
+                }
+
+                moved = now;
+            }
+
             return await uploading.WaitAsync(stalled.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stalled.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // The limit, and nothing else: only then is this what happened.
+            throw new ServiceException("putting the version up to the Drive made no progress for some minutes, so it was given up. Try again");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ServiceException("putting the version up to the Drive made no progress for some minutes, so it was given up. Try again");
+            // Not Stop, and not the limit: broken off by whatever sent it (a request of Proton's library that ran out of
+            // time, say). It said "made no progress for some minutes" for this too, whatever had happened.
+            throw new ServiceException("putting the version up to the Drive was broken off before the Drive answered. Try again");
+        }
+    }
+
+    /// <summary>How many signs there have been that an upload of the service to the Drive moved (see <see cref="UploadMoved"/>).</summary>
+    private long _uploadsMoved;
+
+    /// <summary>The same, for tests to wait on.</summary>
+    internal long UploadsMoved => Interlocked.Read(ref _uploadsMoved);
+
+    /// <summary>
+    /// An upload to the Drive moved: more of a file went up, or a file was done. Told by sync (each folder's engine says
+    /// how far each of its uploads is), by the Drive page's transfers and by a put-back's own uploads. An upload waiting
+    /// its turn behind them takes it as the sign that its turn is coming (see <see cref="UploadWatchedAsync"/>).
+    /// </summary>
+    private void UploadMoved() => Interlocked.Increment(ref _uploadsMoved);
+
+    /// <summary>
+    /// A put-back upload's progress: says when the first of it has gone up (its turn has come), puts the stall limit off
+    /// each time more has, and counts as an upload moving.
+    /// </summary>
+    private sealed class UploadWatch(CancellationTokenSource limit, TimeSpan stallLimit, Action moved) : IProgress<double>
+    {
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes when some of the file has gone up.</summary>
+        public Task Started => _started.Task;
+
+        public void Report(double value)
+        {
+            // Nothing gone up yet says nothing of its turn.
+            if (value <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                limit.CancelAfter(stallLimit);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Over already.
+            }
+
+            moved();
+            _started.TrySetResult();
         }
     }
 

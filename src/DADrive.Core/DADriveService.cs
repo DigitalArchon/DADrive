@@ -2856,7 +2856,18 @@ public sealed partial class DADriveService : IAsyncDisposable
 
         OnChanged();
 
-        var progress = new Progress<double>(value => UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value } : t));
+        var progress = new Progress<double>(value =>
+        {
+            // The Drive page's uploads wait in the same queue of Proton's library as a put-back's (see UploadMoved). For a
+            // transfer that brings a file down first and then puts it up, the part coming down counts too: no harm, it
+            // only keeps an upload waiting behind it from being given up meanwhile.
+            if (direction == TransferDirection.Upload && value > 0)
+            {
+                UploadMoved();
+            }
+
+            UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress ? t with { Progress = value } : t);
+        });
         _ = Task.Run(async () =>
         {
             var hasSlot = false;
@@ -6265,13 +6276,23 @@ public sealed partial class DADriveService : IAsyncDisposable
             }
 
             // One line per item: an update replaces the line it updates.
+            ActivityInfo? replaced = null;
             for (var node = _activity.First; node is not null; node = node.Next)
             {
                 if (node.Value.FolderId == folderId && node.Value.Name == info.Name && node.Value.Folder == info.Folder && node.Value.Direction == info.Direction)
                 {
+                    replaced = node.Value;
                     _activity.Remove(node);
                     break;
                 }
+            }
+
+            // A file of sync's going up that got further, or is up: uploads waiting behind it are moving (see UploadMoved).
+            // Not the same said again: that is no sign of anything moving.
+            if (toDrive == true && !info.IsFolder && ((info.Status == ActivityStatus.InProgress && info.Progress > 0) || info.Status == ActivityStatus.Done)
+                && (replaced is null || replaced.Status != info.Status || replaced.Progress != info.Progress))
+            {
+                UploadMoved();
             }
 
             _activity.AddFirst(info);
