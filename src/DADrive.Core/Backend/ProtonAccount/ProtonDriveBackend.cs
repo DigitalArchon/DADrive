@@ -200,6 +200,21 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public bool TrustChangedKeys(string email) => _api.Pins.TrustChanged(email);
 
+    public bool CheckEditorRoles
+    {
+        get => _api.Pins.CheckRoles;
+        set
+        {
+            // Turned on: editors proven before are looked at again at once, to be asked about.
+            (_api.Services.GetService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() as TrustedAddressKeys)?.LookAgainSoon();
+            _api.Pins.CheckRoles = value;
+        }
+    }
+
+    public IReadOnlyList<string> EditorsToConfirm => _api.Pins.EditorsToConfirm;
+
+    public bool AnswerAboutEditor(string email, bool editor) => _api.Pins.AnswerAboutEditor(email, editor);
+
     public event EventHandler? ChangedKeysChanged
     {
         add => _api.Pins.Changed += value;

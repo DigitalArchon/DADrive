@@ -491,6 +491,33 @@ public sealed partial class DriveViewModel : PageViewModel
     public string ChangedKeysText => ChangedKeys.Count == 0 ? string.Empty
         : $"The keys Proton lists for {string.Join(", ", ChangedKeys.Select(DisplayText.Safe))} are not those DA Drive first saw for {(ChangedKeys.Count == 1 ? "that address" : "those addresses")}. Until you say they are theirs, what is signed with the new keys is not taken for theirs, and nothing is shared with them. Check with them (in person, or another way than Proton) that they changed their keys, then trust the new ones.";
 
+    /// <summary>
+    /// With roles checked (Settings): addresses Proton says are editors of what the user shares, though DA Drive did not
+    /// make them so. What they make is held until the user says whether they are.
+    /// </summary>
+    public ObservableCollection<string> EditorsToConfirm { get; } = [];
+
+    public bool HasEditorsToConfirm => EditorsToConfirm.Count > 0;
+
+    public string EditorsToConfirmText => EditorsToConfirm.Count == 0 ? string.Empty
+        : $"Proton says {string.Join(", ", EditorsToConfirm.Select(DisplayText.Safe))} can edit something you share, but DA Drive did not make {(EditorsToConfirm.Count == 1 ? "them an editor" : "them editors")}, and nothing signed says who is one. Until you say, what {(EditorsToConfirm.Count == 1 ? "they make" : "each makes")} in your Drive is held. Say they are an editor only if you made them one, on Proton's website or in another app.";
+
+    [RelayCommand]
+    private Task ConfirmEditorAsync(string? email) => AnswerAboutEditorAsync(email, editor: true);
+
+    [RelayCommand]
+    private Task NotAnEditorAsync(string? email) => AnswerAboutEditorAsync(email, editor: false);
+
+    private async Task AnswerAboutEditorAsync(string? email, bool editor)
+    {
+        if (email is { Length: > 0 } && await TryAsync(() => Service.CallAsync(Methods.AnswerAboutEditor, new EditorAnswer(email, editor), ChangeLimit)))
+        {
+            Report(editor
+                ? $"What {DisplayText.Safe(email)} makes in what you share is read from now on."
+                : $"What {DisplayText.Safe(email)} makes in what you share stays held. You will not be asked again.");
+        }
+    }
+
     [RelayCommand]
     private async Task TrustChangedKeysAsync(string? email)
     {
@@ -1454,6 +1481,19 @@ public sealed partial class DriveViewModel : PageViewModel
 
             OnPropertyChanged(nameof(HasChangedKeys));
             OnPropertyChanged(nameof(ChangedKeysText));
+        }
+
+        var editorsToConfirm = state.EditorsToConfirm ?? [];
+        if (!editorsToConfirm.SequenceEqual(EditorsToConfirm, StringComparer.Ordinal))
+        {
+            EditorsToConfirm.Clear();
+            foreach (var email in editorsToConfirm)
+            {
+                EditorsToConfirm.Add(email);
+            }
+
+            OnPropertyChanged(nameof(HasEditorsToConfirm));
+            OnPropertyChanged(nameof(EditorsToConfirmText));
         }
 
         if (!state.Account.SignedIn)

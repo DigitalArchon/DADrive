@@ -34,7 +34,8 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// </para>
 /// <para>
 /// A viewer is not taken: a viewer makes nothing. Whether a member is an editor or a viewer is the server's word,
-/// though: nothing signed says which. Someone proven stays proven after they are taken off the share
+/// though: nothing signed says which. With the user's setting on (<see cref="PinnedKeys.CheckRoles"/>), a proven
+/// editor counts only where DA Drive made them one, or the user says so when asked. Someone proven stays proven after they are taken off the share
 /// (<see cref="PinnedKeys"/>); a key swapped in later counts only on the user's word that it is the person's.
 /// </para>
 /// </remarks>
@@ -102,7 +103,8 @@ internal sealed partial class ProtonDriveSharing
                     continue;
                 }
 
-                var seen = string.Join("\n", shareId, email.ToLowerInvariant(), Convert.ToBase64String(keyPacket), Convert.ToBase64String(keyPacketSignature), Convert.ToBase64String(sessionKeySignature));
+                // With whether roles are checked: turned on, those settled before are looked at again, to be asked about.
+                var seen = string.Join("\n", api.Pins.CheckRoles ? "roles" : "proof", shareId, email.ToLowerInvariant(), Convert.ToBase64String(keyPacket), Convert.ToBase64String(keyPacketSignature), Convert.ToBase64String(sessionKeySignature));
                 lock (_membersSettled)
                 {
                     if (_membersSettled.Contains(seen))
@@ -137,9 +139,14 @@ internal sealed partial class ProtonDriveSharing
                     continue;
                 }
 
-                if (theirs is not null && api.Pins.MarkMember(editor.Email, theirs))
+                // Kept as proven either way; with roles checked, counted only on the user's word (asked about if not yet).
+                if (theirs is not null)
                 {
-                    proven++;
+                    var newly = api.Pins.MarkMember(editor.Email, theirs);
+                    if (api.Pins.EditorOnUsersWord(editor.Email, shareId) && newly)
+                    {
+                        proven++;
+                    }
                 }
 
                 lock (_membersSettled)

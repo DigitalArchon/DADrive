@@ -359,6 +359,22 @@ public interface IDriveBackend : IAsyncDisposable
     /// <summary>The user's word that an address's changed keys are the person's. False if none had changed.</summary>
     bool TrustChangedKeys(string email) => false;
 
+    /// <summary>
+    /// The user's setting: someone proven an editor of one of the user's shares counts as one only where DA Drive made
+    /// them one, or the user says so (<see cref="EditorsToConfirm"/>).
+    /// </summary>
+    bool CheckEditorRoles
+    {
+        get => false;
+        set { }
+    }
+
+    /// <summary>Addresses Proton says are editors of the user's shares, though DA Drive did not make them so: waiting for the user's word.</summary>
+    IReadOnlyList<string> EditorsToConfirm => [];
+
+    /// <summary>The user's answer about one of <see cref="EditorsToConfirm"/>; false if it was not asked about.</summary>
+    bool AnswerAboutEditor(string email, bool editor) => false;
+
     /// <summary><see cref="ChangedKeys"/> changed.</summary>
     event EventHandler? ChangedKeysChanged
     {

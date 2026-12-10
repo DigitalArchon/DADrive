@@ -90,7 +90,15 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     private static readonly TimeSpan LookLimit = TimeSpan.FromMinutes(5);
 
     private readonly SemaphoreSlim _proving = new(1, 1);
-    private DateTime _provedUtc = DateTime.MinValue;
+
+    /// <summary>When the last look started (<see cref="Environment.TickCount64"/>), or none yet.</summary>
+    private long _provedMs = long.MinValue / 2;
+
+    /// <summary>
+    /// The next look may start at once, not a minute after the last: the user changed what counts (made someone an editor,
+    /// turned the checking of roles on), and the held items are about to be read again.
+    /// </summary>
+    public void LookAgainSoon() => Interlocked.Exchange(ref _provedMs, long.MinValue / 2);
 
     /// <summary>
     /// Looks through the user's own shares for who is proven an editor of one, and pins it (<see cref="PinnedKeys.MarkMember"/>);
@@ -279,14 +287,14 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         Task look;
         try
         {
-            if (DateTime.UtcNow - _provedUtc < ProofsApart)
+            if (Environment.TickCount64 - Interlocked.Read(ref _provedMs) < ProofsApart.TotalMilliseconds)
             {
                 _proving.Release();
 
                 return false;
             }
 
-            _provedUtc = DateTime.UtcNow;
+            Interlocked.Exchange(ref _provedMs, Environment.TickCount64);
             Proving.Value = true;
             look = LookAsync(prove);
         }

@@ -338,6 +338,23 @@ public sealed partial class DADriveService
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// The user's answer about someone Proton says is an editor of what they share, though DA Drive did not make them one:
+    /// what they made reads from now on if they are, and stays held if not (not asked again).
+    /// </summary>
+    public Task AnswerAboutEditorAsync(string email, bool editor, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_backend is not { } backend || !backend.AnswerAboutEditor(email ?? string.Empty, editor))
+        {
+            throw new ServiceException("Nothing waits for your word about that address.");
+        }
+
+        OnChanged();
+
+        return Task.CompletedTask;
+    }
+
     /// <summary>What others share with the user: opened on the Drive page as any folder is, and downloaded as any file is.</summary>
     public async Task<IReadOnlyList<DriveItemInfo>> ListSharedWithMeAsync(CancellationToken cancellationToken)
     {

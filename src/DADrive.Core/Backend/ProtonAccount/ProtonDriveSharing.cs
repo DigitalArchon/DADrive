@@ -260,6 +260,10 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
             };
             using var answer = await SendAsync(HttpMethod.Post, $"v2/shares/{Escape(shareId)}/invitations", body, cancellationToken).ConfigureAwait(false);
             api.Pins.MarkMet(email);
+            if (editor)
+            {
+                api.Pins.GrantEditor(email, shareId);
+            }
 
             return answer.RootElement.TryGetProperty("Invitation", out var made) && Person(made, pending: true) is { } person
                 ? person
@@ -326,11 +330,32 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         }
 
         await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
+        var email = person.Email;
+        if (editor && email.Length == 0)
+        {
+            // Whose role it is, as the list the user chose from says.
+            using var listed = await SendAsync(HttpMethod.Get, $"v2/shares/{Escape(shareId)}/{(person.Pending ? "invitations" : "members")}", null, cancellationToken).ConfigureAwait(false);
+            email = ListOf(listed.RootElement, person.Pending ? "Invitations" : "Members").Select(m => Person(m, person.Pending)).FirstOrDefault(p => p?.Id == person.Id)?.Email ?? string.Empty;
+        }
+
+        if (editor && email.Length > 0)
+        {
+            // Pinned first, if the address was never met here (invited on Proton's website): the grant is kept with its keys.
+            await Keys().OthersKeysAsync(email, cancellationToken).ConfigureAwait(false);
+        }
+
         using var _ = await SendAsync(
             HttpMethod.Put,
             $"v2/shares/{Escape(shareId)}/{(person.Pending ? "invitations" : "members")}/{Escape(person.Id)}",
             new JsonObject { ["Permissions"] = editor ? EditorPermissions : ViewerPermissions },
             cancellationToken).ConfigureAwait(false);
+
+        // Made an editor by the user, here: their word (made a viewer, what was granted stays, as a removed editor's does).
+        if (editor && email.Length > 0)
+        {
+            Keys().LookAgainSoon();
+            api.Pins.GrantEditor(email, shareId);
+        }
     }
 
     /// <summary>Has Proton send the email of an invitation not accepted yet once more (it says only that something is shared).</summary>

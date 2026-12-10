@@ -97,6 +97,11 @@
             <TextBlock Classes="wrap small error" Text="{Binding ThresholdWarning}" IsVisible="{Binding ThresholdWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
             <TextBlock Classes="wrap small muted"
                        Text="Separately, a folder that is found missing, rather than seen being deleted, is never removed from your Drive without asking, however small." />
+            <StackPanel Spacing="3">
+              <CheckBox Content="Ask me about editors DA Drive did not make" IsChecked="{Binding CheckEditorRoles}" />
+              <TextBlock Classes="desc"
+                         Text="What someone you share a folder with makes in it reads once their signatures prove them a member. Whether they are an editor or a viewer is Proton's word, though: nothing signed says which. With this on, someone counts as an editor only where you made them one in DA Drive, or you say so when asked; until then what they make is held. Leave it off if you manage sharing on Proton's website or in other apps and do not want to be asked." />
+            </StackPanel>
           </StackPanel>
         </Border>
 

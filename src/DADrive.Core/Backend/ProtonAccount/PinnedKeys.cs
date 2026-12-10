@@ -58,6 +58,17 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         /// read it). A record of 1.0.0-beta.2 said only that the address was proven: it is proven again.
         /// </summary>
         public List<string> MemberKeys { get; init; } = [];
+
+        /// <summary>
+        /// The user's shares (by ID) the address may edit on the user's word: DA Drive made it an editor of them (invited
+        /// it as one, or made it one), or the user said so when asked. Whether a member is an editor is otherwise the
+        /// server's word: nothing signed says which. Heeded only with <see cref="CheckRoles"/> on; kept either way, so
+        /// that it can be turned on later. Never taken away (as a proven editor stays proven after removal).
+        /// </summary>
+        public List<string> EditorOf { get; init; } = [];
+
+        /// <summary>The user's shares the user said the address is not an editor of, when asked: not asked again.</summary>
+        public List<string> NotEditorOf { get; init; } = [];
     }
 
     private sealed class Stored
@@ -69,6 +80,55 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
 
     private readonly Lock _lock = new();
     private Dictionary<string, Entry>? _byEmail;
+
+    /// <summary>
+    /// The user's setting (off unless turned on): someone proven an editor counts as one only where DA Drive made them
+    /// one, or the user said so (<see cref="Entry.EditorOf"/>). Otherwise the server could have a viewer the user
+    /// invited, working with it, taken for an editor.
+    /// </summary>
+    public bool CheckRoles
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _checkRoles;
+            }
+        }
+
+        set
+        {
+            lock (_lock)
+            {
+                if (_checkRoles == value)
+                {
+                    return;
+                }
+
+                _checkRoles = value;
+            }
+
+            MembersChanged?.Invoke(this, EventArgs.Empty);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private bool _checkRoles;
+
+    /// <summary>Addresses proven to have signed as editors where DA Drive did not make them one, with the shares, waiting for the user's word.</summary>
+    private readonly Dictionary<string, HashSet<string>> _askAbout = new(StringComparer.Ordinal);
+
+    /// <summary>The addresses to ask the user about (<see cref="AskAboutEditor"/>), while <see cref="CheckRoles"/> is on.</summary>
+    public IReadOnlyList<string> EditorsToConfirm
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _checkRoles ? [.. _askAbout.Keys.Order(StringComparer.Ordinal)] : [];
+            }
+        }
+    }
 
     /// <summary>Said when an address's keys are found changed, or trusted again.</summary>
     public event EventHandler? Changed;
@@ -156,13 +216,120 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
     /// <summary>Whether a key of the address is proven an editor's of one of the user's own shares (<see cref="Entry.MemberKeys"/>).</summary>
     public bool IsMember(string email) => MemberKeys(email).Count > 0;
 
-    /// <summary>The fingerprints of the address's keys proven an editor's of one of the user's own shares.</summary>
+    /// <summary>
+    /// The fingerprints of the address's keys proven an editor's of one of the user's own shares; with
+    /// <see cref="CheckRoles"/> on, only if the user's word makes it an editor of one (<see cref="Entry.EditorOf"/>).
+    /// </summary>
     public IReadOnlyCollection<string> MemberKeys(string email)
     {
         lock (_lock)
         {
-            return Loaded().TryGetValue(Normalized(email), out var entry) ? [.. entry.MemberKeys] : [];
+            return Loaded().TryGetValue(Normalized(email), out var entry) && (!_checkRoles || entry.EditorOf.Count > 0) ? [.. entry.MemberKeys] : [];
         }
+    }
+
+    /// <summary>
+    /// Whether the user's word makes the address an editor of the share (or of any of theirs: a proven editor's keys
+    /// count Drive-wide); if not, and the user has not said otherwise, it is asked about. Always true with
+    /// <see cref="CheckRoles"/> off.
+    /// </summary>
+    public bool EditorOnUsersWord(string email, string shareId)
+    {
+        bool ask;
+        lock (_lock)
+        {
+            if (!_checkRoles)
+            {
+                return true;
+            }
+
+            var key = Normalized(email);
+            if (Loaded().TryGetValue(key, out var entry) && entry.EditorOf.Count > 0)
+            {
+                return true;
+            }
+
+            if (entry?.NotEditorOf.Contains(shareId, StringComparer.Ordinal) == true)
+            {
+                return false;
+            }
+
+            if (!_askAbout.TryGetValue(key, out var shares))
+            {
+                _askAbout[key] = shares = new HashSet<string>(StringComparer.Ordinal);
+            }
+
+            ask = shares.Add(shareId);
+        }
+
+        if (ask)
+        {
+            logger.LogInformation("Someone Proton says is an editor of one of the user's shares, which DA Drive did not make them, is asked about");
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        return false;
+    }
+
+    /// <summary>Notes that DA Drive made the address an editor of the share (it invited it as one, or made it one).</summary>
+    public void GrantEditor(string email, string shareId)
+    {
+        bool asked;
+        lock (_lock)
+        {
+            var known = Loaded();
+            var key = Normalized(email);
+            if (!known.TryGetValue(key, out var entry))
+            {
+                return;
+            }
+
+            asked = _askAbout.Remove(key);
+            if (entry.EditorOf.Contains(shareId, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            entry.EditorOf.Add(shareId);
+            entry.NotEditorOf.Remove(shareId);
+            Save(known);
+        }
+
+        MembersChanged?.Invoke(this, EventArgs.Empty);
+        if (asked)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// The user's answer about an address asked about (<see cref="EditorsToConfirm"/>): an editor of the shares Proton
+    /// said, or not (not asked again for them). False if it was not asked about.
+    /// </summary>
+    public bool AnswerAboutEditor(string email, bool editor)
+    {
+        lock (_lock)
+        {
+            var known = Loaded();
+            var key = Normalized(email);
+            if (!_askAbout.Remove(key, out var shares) || !known.TryGetValue(key, out var entry))
+            {
+                return false;
+            }
+
+            var into = editor ? entry.EditorOf : entry.NotEditorOf;
+            into.AddRange(shares.Where(s => !into.Contains(s, StringComparer.Ordinal)).Order(StringComparer.Ordinal));
+            Save(known);
+        }
+
+        logger.LogInformation(editor ? "The user said someone is an editor of what they share" : "The user said someone is not an editor of what they share");
+        Changed?.Invoke(this, EventArgs.Empty);
+        if (editor)
+        {
+            MembersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        return true;
     }
 
     /// <summary>

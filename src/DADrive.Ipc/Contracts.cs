@@ -209,7 +209,8 @@ public sealed record SettingsInfo(
     bool DetailedLog = false,
     string? DetailedLogPath = null,
     int DamageCheckDays = 30,
-    bool FasterDamageCheck = false);
+    bool FasterDamageCheck = false,
+    bool CheckEditorRoles = false);
 
 /// <summary>A synced file found damaged on disk: its content changed without it being edited, or the disk cannot read it.</summary>
 /// <param name="Path">Where it is, in full.</param>
@@ -249,7 +250,8 @@ public sealed record ServiceState(
     ProtonChangeInfo? ProtonChange = null,
     RestoreInfo? Restore = null,
     IReadOnlyList<string>? ChangedKeys = null,
-    IReadOnlyList<InvitationNoticeInfo>? Invitations = null)
+    IReadOnlyList<InvitationNoticeInfo>? Invitations = null,
+    IReadOnlyList<string>? EditorsToConfirm = null)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -342,6 +344,9 @@ public sealed record InvitationAnswer(string Id, string Token);
 
 /// <summary>Someone's Proton address.</summary>
 public sealed record AddressRequest(string Email);
+
+/// <summary>Whether someone asked about (<see cref="ServiceState.EditorsToConfirm"/>) is an editor of what the user shares, on the user's word.</summary>
+public sealed record EditorAnswer(string Email, bool Editor);
 
 /// <summary>A sync folder and a moment to put it back to.</summary>
 public sealed record RestoreRequest(int FolderId, DateTime MomentUtc);
@@ -706,6 +711,12 @@ public static class Methods
     /// one of <see cref="ServiceState.ChangedKeys"/>.
     /// </summary>
     public const string TrustChangedKeys = "trustChangedKeys";
+
+    /// <summary>
+    /// The user's answer about someone Proton says is an editor of what they share, though DA Drive did not make them one
+    /// (<see cref="EditorAnswer"/>): one of <see cref="ServiceState.EditorsToConfirm"/>.
+    /// </summary>
+    public const string AnswerAboutEditor = "answerAboutEditor";
 
     /// <summary>Declines an invitation (<see cref="RemoteIdRequest"/>, the invitation's ID).</summary>
     public const string DeclineInvitation = "declineInvitation";

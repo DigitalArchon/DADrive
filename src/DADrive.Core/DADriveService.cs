@@ -911,7 +911,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _settings.DetailedLog,
                     _detailedLog?.Location,
                     _settings.DamageCheckDays,
-                    _settings.FasterDamageCheck),
+                    _settings.FasterDamageCheck,
+                    _settings.CheckEditorRoles),
                 problem,
                 damaged,
                 heldItems,
@@ -926,7 +927,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DescribeProtonChange(),
                 DescribeRestore(),
                 [.. (_backend?.ChangedKeys ?? []).Take(ServiceState.ListedAtMost)],
-                _invitations);
+                _invitations,
+                [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)]);
         }
     }
 
@@ -1787,6 +1789,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DetailedLog = requested.DetailedLog,
                 DamageCheckDays = requested.DamageCheckDays,
                 FasterDamageCheck = requested.FasterDamageCheck,
+                CheckEditorRoles = requested.CheckEditorRoles,
             }.Validated();
 
             JsonFile.Write(_paths.SettingsFile, settings);
@@ -1795,6 +1798,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             _settings = settings;
             Gate.SetBrakeOptions(BrakeOptions(settings));
             _detailedLog?.Set(settings.DetailedLog);
+            if (_backend is { } signedIn)
+            {
+                signedIn.CheckEditorRoles = settings.CheckEditorRoles;
+            }
 
             if (journalWasOn && !settings.JournalEnabled && _journal is not null)
             {
@@ -3038,6 +3045,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         backend.ChangedKeysChanged += OnChangedKeysChanged;
         backend.EditorsProven += OnEditorsProven;
         backend.Ended += OnBackendEnded;
+        backend.CheckEditorRoles = _settings.CheckEditorRoles;
 
         var ready = backend.WaitUntilReadyAsync(_stopping.Token);
 

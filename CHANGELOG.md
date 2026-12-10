@@ -8,6 +8,13 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Added
+
+- **A setting to be asked about editors DA Drive did not make.** Whether someone you invited may edit or only view is
+  Proton's word: nothing signed says which. With **Ask me about editors DA Drive did not make** on (Settings, off by
+  default), someone counts as an editor only where you made them one in DA Drive, or you say so when asked on the
+  Drive page; until then what they make is held.
+
 ### Security
 
 - **A server could have a key of its own count as an editor's in your Drive.** Since 1.0.0-beta.2, DA Drive takes what
@@ -25,6 +32,9 @@ then is listed under it.
 
 ### Fixed
 
+- **One item of a kind DA Drive does not know no longer stops syncing around it.** An item of a new kind (were Proton
+  to add one), or a file without its file properties, stopped DA Drive reading the Drive's changes for everything else
+  in the folder, as an item of Proton's coming encryption did before beta.2. It is held now, as any unreadable item is.
 - **An editor whose check failed once stays unchecked no longer.** If Proton's key directory did not answer while
   DA Drive first checked an editor, or their keys were waiting for your word, DA Drive did not check them again until
   it was started again, and their work stayed held.

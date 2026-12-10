@@ -312,4 +312,87 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         await Drive.WaitUntilAsync(async () => File.Exists(copy) && await File.ReadAllTextAsync(copy, Ct) == "the friend's notes", "the editor's file downloaded");
         Assert.Empty(service.GetState().HeldDriveItems ?? []);
     }
+
+    // --- With the setting that checks roles: an editor counts only where DA Drive made them one, or the user says so.
+
+    private async Task CheckRolesAsync(DADriveService service, bool on) =>
+        await service.UpdateSettingsAsync(service.GetState().Settings with { CheckEditorRoles = on }, Ct);
+
+    [Fact]
+    public async Task With_roles_checked_an_editor_DA_Drive_made_one_reads()
+    {
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        Accepted(folder, _friendKey);
+
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task With_roles_checked_a_viewer_the_server_says_is_an_editor_is_held_and_asked_about(bool editor)
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        Accepted(folder, _friendKey, member => member["Permissions"] = 6);
+
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.True((await ListedAsync(service, folder, file.Id)).Held);
+        await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend");
+
+        await service.AnswerAboutEditorAsync(Friend, editor, Ct);
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+        if (editor)
+        {
+            await Drive.WaitUntilAsync(async () => !(await ListedAsync(service, folder, file.Id)).Held, "what the friend made read");
+        }
+        else
+        {
+            // Not asked again, after DA Drive starts again too.
+            await using var again = await RestartAsync(service);
+            await CheckRolesAsync(again, on: true);
+            Assert.True((await ListedAsync(again, folder, file.Id)).Held);
+            Assert.Empty(again.GetState().EditorsToConfirm!);
+        }
+    }
+
+    [Fact]
+    public async Task Roles_checked_later_take_back_an_editor_DA_Drive_did_not_make_until_the_user_says()
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        Accepted(folder, _friendKey, member => member["Permissions"] = 6);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+
+        await CheckRolesAsync(service, on: true);
+        Assert.True((await ListedAsync(service, folder, file.Id)).Held);
+        await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend");
+
+        // Off again: as before.
+        await CheckRolesAsync(service, on: false);
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+    }
+
+    [Fact]
+    public async Task With_roles_checked_making_a_viewer_an_editor_in_DA_Drive_is_the_users_word()
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        var member = Accepted(folder, _friendKey);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.True((await ListedAsync(service, folder, file.Id)).Held);
+
+        var person = (await service.ListPeopleAsync(folder, Ct)).Single(p => p.Email == Friend);
+        await service.ChangeRoleAsync(folder, person.Id, person.Pending, editor: true, Ct);
+        Assert.Equal(6, Server.ItemShares.Values.Single(s => s.RootLinkId == folder).Members[member["MemberID"]!.GetValue<string>()]["Permissions"]!.GetValue<int>());
+        await Drive.WaitUntilAsync(async () => !(await ListedAsync(service, folder, file.Id)).Held, "what the friend made read");
+    }
 }

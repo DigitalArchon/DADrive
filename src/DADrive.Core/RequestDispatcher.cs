@@ -279,6 +279,13 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
             }
 
+            case Methods.AnswerAboutEditor:
+            {
+                var answer = Params<EditorAnswer>();
+                await service.AnswerAboutEditorAsync(answer.Email, answer.Editor, ct);
+                return null;
+            }
+
             case Methods.TrustChangedKeys:
                 await service.TrustChangedKeysAsync(Params<AddressRequest>().Email, ct);
                 return null;

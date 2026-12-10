@@ -444,8 +444,16 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   their acceptance. Only that key then counts, not another listed for their address. It checks
   the first time something of theirs is read. A server cannot make those signatures up, so
   anything else signed in someone else's name in your Drive is held, as before. Whether someone
-  you invited is an editor or a viewer is Proton's word, though: nothing signed says which.
-  Someone you take off a share stays
+  you invited is an editor or a viewer is Proton's word, though: nothing signed says which. So a
+  server, working with someone you made a viewer, could have their changes taken for an
+  editor's. To close that, turn on **Ask me about editors DA Drive did not make** in Settings:
+  someone then counts as an editor only where you made them one in DA Drive (inviting them as
+  an editor, or **Make editor**), or where you say so when asked. DA Drive asks on the Drive
+  page, once for each address: **… is an editor** reads what they made from then on, **Not an
+  editor** keeps it held and is not asked again. DA Drive notes whom it made an editor from
+  1.0.0-beta.3 on, with the setting on or off; someone made an editor before, or on Proton's
+  website, is asked about. Leave it off if you manage sharing on Proton's website or in other
+  apps and do not want to be asked. Someone you take off a share, or make a viewer, stays
   trusted for what they made: Proton does not change a folder's keys when someone is removed,
   so they could still read it anyway.
 - **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
@@ -759,6 +767,8 @@ Each asks the running DA Drive and gives up after a few seconds if it does not a
   within how many minutes, before DA Drive holds the rest back and asks (default: more than
   100 files within 10 minutes). Ten times that number within a day is asked about too, however
   spread out. A very high number turns this protection off in practice.
+- **Ask me about editors DA Drive did not make** (off by default): see
+  [the Drive page](#the-drive-page), on what an editor makes in what you share.
 - **Drive history** (off by default): see [the Drive history](#the-drive-history).
 - **Detailed log** (off by default): see [Logs](#logs).
 

@@ -634,6 +634,10 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     public partial bool FasterDamageCheck { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial bool CheckEditorRoles { get; set; }
+
+    [ObservableProperty]
     public partial bool ConfirmingDamageWipe { get; set; }
 
     [RelayCommand]
@@ -682,6 +686,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             DetailedLog = state.Settings.DetailedLog;
             DamageCheckDays = state.Settings.DamageCheckDays;
             FasterDamageCheck = state.Settings.FasterDamageCheck;
+            CheckEditorRoles = state.Settings.CheckEditorRoles;
         }
 
         OnPropertyChanged(nameof(IsChanged));
@@ -702,6 +707,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             DetailedLog = saved.DetailedLog;
             DamageCheckDays = saved.DamageCheckDays;
             FasterDamageCheck = saved.FasterDamageCheck;
+            CheckEditorRoles = saved.CheckEditorRoles;
         }
     }
 
@@ -729,5 +735,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         DetailedLog,
         _saved?.DetailedLogPath,
         (int)DamageCheckDays,
-        FasterDamageCheck);
+        FasterDamageCheck,
+        CheckEditorRoles);
 }

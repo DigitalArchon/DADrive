@@ -24,6 +24,12 @@ public sealed record AppSettings
     public int DamageCheckDays { get; init; } = 30;
     public bool FasterDamageCheck { get; init; }
 
+    /// <summary>
+    /// Whether someone Proton says is an editor of what the user shares counts as one only where DA Drive made them one,
+    /// or the user says so. Off unless the user turns it on: nothing signed says who is an editor.
+    /// </summary>
+    public bool CheckEditorRoles { get; init; }
+
     public AppSettings Validated() => this with
     {
         DamageCheckDays = Math.Clamp(DamageCheckDays, 1, 365),

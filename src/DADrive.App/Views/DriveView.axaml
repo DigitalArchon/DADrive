@@ -111,6 +111,24 @@
           </ItemsControl>
         </StackPanel>
       </Border>
+      <!-- With roles checked: someone Proton says is an editor, though DA Drive did not make them one. -->
+      <Border Classes="attention" IsVisible="{Binding HasEditorsToConfirm}">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="wrap" Text="{Binding EditorsToConfirmText, Converter={x:Static services:DisplayText.Converter}}" />
+          <ItemsControl ItemsSource="{Binding EditorsToConfirm}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <WrapPanel Margin="0,0,0,4">
+                  <Button Margin="0,0,8,0" Content="{Binding StringFormat='{}{0} is an editor', Converter={x:Static services:DisplayText.Converter}}"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).ConfirmEditorCommand}" CommandParameter="{Binding}" />
+                  <Button Content="Not an editor"
+                          Command="{Binding $parent[ItemsControl].((vm:DriveViewModel)DataContext).NotAnEditorCommand}" CommandParameter="{Binding}" />
+                </WrapPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
       <TextBlock Classes="wrap small error" Text="{Binding InvitationsProblem}" IsVisible="{Binding InvitationsProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
       <Border Classes="notice" IsVisible="{Binding HasInvitations}">
         <StackPanel Spacing="8">

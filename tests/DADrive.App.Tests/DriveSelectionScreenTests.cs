@@ -298,6 +298,28 @@ public sealed class DriveSelectionScreenTests
     }
 
     [Fact]
+    public Task Someone_Proton_says_is_an_editor_but_DA_Drive_did_not_make_one_is_asked_about() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() with { EditorsToConfirm = ["friend@proton.me"] } };
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        Headless.Settle();
+
+        Assert.True(drive.HasEditorsToConfirm);
+        Assert.StartsWith("Proton says friend@proton.me can edit something you share", drive.EditorsToConfirmText, StringComparison.Ordinal);
+        Headless.Screenshot(window, "10q-drive-editor-to-confirm");
+
+        await drive.ConfirmEditorCommand.ExecuteAsync("friend@proton.me");
+        await drive.NotAnEditorCommand.ExecuteAsync("friend@proton.me");
+        Assert.Equal([new EditorAnswer("friend@proton.me", true), new EditorAnswer("friend@proton.me", false)], Sent(service, Methods.AnswerAboutEditor));
+
+        service.Set(FakeService.Busy());
+        Assert.False(drive.HasEditorsToConfirm);
+    });
+
+    [Fact]
     public Task An_item_is_shared_with_people_from_its_share_box_and_what_others_share_is_read_from_Shared_with_me() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() with { ChangedKeys = ["friend@proton.me"] } };
