@@ -197,7 +197,8 @@
                         <TextBlock Classes="wrap small muted" Text="{Binding HistoryBeginsText}" IsVisible="{Binding HistoryBeginsText, Converter={x:Static ObjectConverters.IsNotNull}}" />
                         <TextBlock Classes="wrap small muted" Text="{Binding VersionLimitsText}" IsVisible="{Binding VersionLimitsText, Converter={x:Static ObjectConverters.IsNotNull}}" />
                         <WrapPanel Orientation="Horizontal">
-                          <CalendarDatePicker SelectedDate="{Binding RestoreDate}" DisplayDateStart="{Binding EarliestDate}" Margin="0,0,8,8" />
+                          <!-- As dates are written everywhere else in DA Drive ("1 Dec 2026"), not in the system's short form. -->
+                          <CalendarDatePicker SelectedDate="{Binding RestoreDate}" DisplayDateStart="{Binding EarliestDate}" SelectedDateFormat="Custom" CustomDateFormatString="d MMM yyyy" Margin="0,0,8,8" />
                           <TimePicker SelectedTime="{Binding RestoreTime}" ClockIdentifier="24HourClock" Margin="0,0,8,8" />
                         </WrapPanel>
                         <TextBlock Classes="wrap small" Text="{Binding MomentWarning}" IsVisible="{Binding MomentWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -227,7 +228,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                           <Button Content="Stop" Command="{Binding StopRestoreCommand}" IsVisible="{Binding IsRestoreBusy}" />
                           <Button Content="Cancel" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
-                          <Button Classes="accent" Content="Put back" Command="{Binding StartRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
+                          <Button Classes="accent" Content="Put back" Command="{Binding StartRestoreCommand}" IsVisible="{Binding CanStartRestore}" />
                           <Button Content="OK" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreFinished}" />
                         </StackPanel>
                       </StackPanel>

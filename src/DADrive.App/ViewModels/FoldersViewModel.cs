@@ -257,7 +257,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>The restore the service says is for this folder (looked at, running or done), or null.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest))]
+    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest), nameof(OldestIfGone), nameof(CanStartRestore))]
     public partial RestoreInfo? Restore { get; set; }
 
     public bool HasRestore => Restore is not null;
@@ -298,12 +298,28 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         }
     }
 
-    /// <summary>Some files' version from then is likely gone: the oldest kept can be put back instead.</summary>
-    public bool OffersOldest => Restore is { Stage: "ready", VersionsGone: > 0 };
+    /// <summary>
+    /// Some files' version from then is likely gone, or whether it is cannot be told ahead (found out as it is put back):
+    /// the oldest kept can be put back instead of one found gone.
+    /// </summary>
+    public bool OffersOldest => Restore is { Stage: "ready", NothingToPutBack: false } ready && (ready.VersionsGone > 0 || ready.VersionsUnforeseen > 0);
 
-    /// <summary>The user's word: a file whose version from then is gone gets the oldest Proton still keeps.</summary>
-    [ObservableProperty]
-    public partial bool OldestIfGone { get; set; }
+    /// <summary>
+    /// The user's word: a file whose version from then is gone gets the oldest Proton still keeps. Kept by the page, for
+    /// the look it was given for: the card is made again when the folder's status changes (review of beta.2, P6).
+    /// </summary>
+    public bool OldestIfGone
+    {
+        get => owner.OldestIfGone(Info.Id, Restore);
+        set
+        {
+            owner.SetOldestIfGone(Info.Id, Restore, value);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>The look found something to put back.</summary>
+    public bool CanStartRestore => Restore is { Stage: "ready", NothingToPutBack: false };
 
     public string RestoreText => Restore?.Text ?? string.Empty;
 
@@ -543,6 +559,12 @@ public sealed partial class FoldersViewModel : PageViewModel
             Folders[i].SetProgress(state.Folders[i].ItemsLeft, state.Folders[i].ItemsToSync);
         }
 
+        // The user's word on the oldest kept is for the look it was given for: not for a new one.
+        if (_oldestIfGone is { } ticked && (state.Restore is not { Stage: "ready" } ready || LookOf(ready) != ticked))
+        {
+            _oldestIfGone = null;
+        }
+
         foreach (var card in Folders)
         {
             card.SetRestore(state.Settings.JournalEnabled, state.Restore is { } restore && restore.FolderId == card.Info.Id ? restore : null);
@@ -612,6 +634,20 @@ public sealed partial class FoldersViewModel : PageViewModel
 
     internal TimeSpan? RestoreTime { get; set; }
 
+    /// <summary>
+    /// The look the user ticked "give the oldest" for, if any: by folder, moment and what it says. Here, not on the card,
+    /// which is made again when the folder's status changes; let go of as soon as the look is no longer the one shown.
+    /// </summary>
+    private (int FolderId, DateTime MomentUtc, string Text)? _oldestIfGone;
+
+    private static (int, DateTime, string) LookOf(RestoreInfo restore) => (restore.FolderId, restore.MomentUtc, restore.Text);
+
+    internal bool OldestIfGone(int folderId, RestoreInfo? restore) =>
+        restore is { Stage: "ready" } && restore.FolderId == folderId && _oldestIfGone == LookOf(restore);
+
+    internal void SetOldestIfGone(int folderId, RestoreInfo? restore, bool value) =>
+        _oldestIfGone = value && restore is { Stage: "ready" } && restore.FolderId == folderId ? LookOf(restore) : null;
+
     internal async Task PickMomentAsync(int folderId)
     {
         PickingFor = folderId;
@@ -620,6 +656,9 @@ public sealed partial class FoldersViewModel : PageViewModel
         RestoreTime = new TimeSpan(now.Hour, now.Minute, 0);
         HistoryBeginsText = null;
         HistoryBeginsDate = null;
+
+        // Read again: what was said last time is not said if it cannot be now.
+        VersionLimits = null;
         TellPicking();
         await TryAsync(async () =>
         {

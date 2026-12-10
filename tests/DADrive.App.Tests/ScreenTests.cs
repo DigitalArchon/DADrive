@@ -1310,6 +1310,9 @@ public sealed class ScreenTests
         card.RestoreTime = new TimeSpan(9, 30, 0);
         Headless.Settle();
         Headless.Screenshot(window, "06c-folder-put-back-moment");
+
+        // The day as DA Drive writes dates everywhere else, not the system's short form (12/1/2026).
+        Assert.Equal("1 Dec 2026", window.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.IsEffectivelyVisible).Text);
         await card.LookCommand.ExecuteAsync(null);
         var asked = Assert.IsType<RestoreRequest>(service.Calls[^1].Parameters);
         Assert.Equal((Methods.LookForRestore, 1, new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Local).ToUniversalTime()), (service.Calls[^1].Method, asked.FolderId, asked.MomentUtc));
@@ -1327,9 +1330,17 @@ public sealed class ScreenTests
         Assert.True(card.IsRestoreReady);
         Assert.True(card.OffersOldest);
         Assert.False(model.Folders.Folders[1].HasRestore);
+        Assert.True(card.CanStartRestore);
         card.OldestIfGone = true;
         Headless.Settle();
         Headless.Screenshot(window, "06d-folder-put-back-look");
+
+        // Review of beta.2, P6: the card is made again when the folder's status changes; the tick stays.
+        var looked = service.State!;
+        service.Set(looked with { Folders = [looked.Folders[0] with { Status = FolderStatus.UpToDate }, .. looked.Folders.Skip(1)] });
+        Assert.NotSame(card, model.Folders.Folders[0]);
+        card = model.Folders.Folders[0];
+        Assert.True(card.OldestIfGone);
         await card.StartRestoreCommand.ExecuteAsync(null);
         Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: true)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
 
@@ -1344,6 +1355,31 @@ public sealed class ScreenTests
         Assert.True(card.IsRestoreFinished);
         await card.DismissRestoreCommand.ExecuteAsync(null);
         Assert.Equal(Methods.DismissRestore, service.Calls[^1].Method);
+
+        // A new look: the tick given for the last one is not taken for it (P6). Where Proton did not say its limits,
+        // whether a version from then is gone is found out as it is put back: the choice is offered all the same (P5).
+        service.Set(busy with { Settings = history });
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "ready", "Proton did not say how long it keeps old versions for your account, so whether each version from then is still kept is found out only as it is put back. Putting the folder back as it was on 1 Dec 2026, 09:30: 1 file given back the version they had then.", ["Version from then: report.odt"], null, VersionsUnforeseen: 1) });
+        card = model.Folders.Folders[0];
+        Assert.True(card.OffersOldest);
+        Assert.False(card.OldestIfGone);
+        await card.StartRestoreCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: false)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
+
+        // Nothing to put back: nothing to start, nor to choose.
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "ready", "The folder on the Drive is as it was on 1 Dec 2026, 09:30, as far as the Drive history knows: there is nothing to put back.", [], null, NothingToPutBack: true) });
+        card = model.Folders.Folders[0];
+        Assert.True(card.IsRestoreReady);
+        Assert.False(card.CanStartRestore);
+        Assert.False(card.OffersOldest);
+
+        // Proton's limits not read this time: what was said last time is not said again.
+        service.Set(busy with { Settings = history });
+        card = model.Folders.Folders[0];
+        service.FailsAfter[Methods.VersionLimits] = (0, "The sync service did not answer in time");
+        await card.PickMomentCommand.ExecuteAsync(null);
+        Assert.Null(card.VersionLimitsText);
+        Assert.Null(card.MomentWarning);
     });
 
     [Fact]
