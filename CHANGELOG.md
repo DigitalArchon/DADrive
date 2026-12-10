@@ -60,11 +60,6 @@ about editors: see the first item under Security.
   window drop its connection to the service. The window is now told "There is more of it than the sync service can hand
   to the app at once", shows that, and stays connected. This holds for every list whose length Proton sets: invitations,
   what is shared with you, what you share, and the people of an item.
-- **A click on another application's notification can no longer open DA Drive.** DA Drive remembers the numbers the
-  desktop gives its notifications, to know which one was clicked. It kept a number after the notification had closed,
-  and after the desktop's notification service was started again, which numbers from the start: a click on another
-  application's notification with the same number opened DA Drive at Shared with me. A number is now forgotten when its
-  notification closes, and all of them when the notification service changes.
 - **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
   one of its keys proves it a member, and one invitation proves under one address only.
 - **A spelling of your own address is your address.** Someone you invited, shown by the server under your own address
@@ -93,14 +88,6 @@ about editors: see the first item under Security.
   cannot be read: it is left out, and read at the next check.
 - **The check for new invitations every ten minutes no longer reads every pending invitation again**, one that cannot be
   read included, and stops at its time limit instead of going on in the background.
-- **A desktop that does not answer no longer silences DA Drive's later notifications.** If connecting to the desktop's
-  message bus never finished, every later notification was dropped until DA Drive was started again. Connecting now has
-  a time limit of its own, and the next notification connects anew.
-- **Every notification is sent on the connection DA Drive keeps to the desktop**, not on one closed straight after:
-  a desktop may take a notification away when the program that sent it disconnects (GNOME does, for an application it
-  knows).
-- **The file that remembers which invitations were announced is read only if it is an ordinary file**, and no more than
-  its first 64 KiB.
 - **A folder download stopped before anything arrived no longer says its empty folder was left behind** once that folder
   has been removed, nor offers Resume for it; a Resume pressed just then is no longer undone.
 - **A picture waiting behind two slow ones still gets its thumbnail**, and a thumbnail program that cannot be ended no
