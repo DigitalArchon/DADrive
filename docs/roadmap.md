@@ -1,6 +1,6 @@
 # Roadmap
 
-As of `1.0.0-beta.2`, 10 December 2026: what DA Drive does not do yet and is still to come, what
+As of `1.0.0-beta.3`, 10 December 2026: what DA Drive does not do yet and is still to come, what
 was decided against, and how the one large piece left is to be built.
 
 The rules every item keeps, as everything before it did: nothing is lost or replaced without
@@ -39,6 +39,21 @@ Part 1 of [plan-after-beta.md](plan-after-beta.md), and what the check of Proton
 - the requests Proton has deprecated (the trash listing and thumbnails) replaced, and an item
   in Proton's coming encryption held instead of stopping the change feed;
 - thumbnails made with glycin's thumbnailer on the systems that no longer have GDK-Pixbuf's.
+
+## Built for the third beta
+
+A review of beta.2, the day it was published; the [release history](../CHANGELOG.md) has each:
+
+- an editor proven by the key the invitation went to, not by their address: beta.2 trusted
+  every key Proton listed for a proven editor's address, which a server could have used;
+- a setting to be asked about editors DA Drive did not make, since whether someone may edit
+  or only view is Proton's word alone;
+- notices of what is shared with you said once across restarts, opening Shared with me when
+  clicked, and able to be turned off;
+- putting a folder back keeping to the version from then where Proton still has it, also
+  when it is done again;
+- the build: every package pinned by hash, Proton's included, compiled without the network,
+  and every download given a time limit.
 
 ## Still to come
 
