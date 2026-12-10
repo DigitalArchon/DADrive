@@ -1338,6 +1338,11 @@ public sealed class ScreenTests
         Headless.Settle();
         Headless.Screenshot(window, "06d-folder-put-back-look");
 
+        // Review of beta.3: "not ticked" from another folder's card (every card has the box, shown or not) does not take
+        // this folder's tick away.
+        model.Folders.Folders[1].OldestIfGone = false;
+        Assert.True(card.OldestIfGone);
+
         // Review of beta.2, P6: the card is made again when the folder's status changes; the tick stays.
         var looked = service.State!;
         service.Set(looked with { Folders = [looked.Folders[0] with { Status = FolderStatus.UpToDate }, .. looked.Folders.Skip(1)] });

@@ -8,7 +8,8 @@ namespace DADrive.Core.Tests;
 /// <summary>
 /// Putting versions back, run after run and against a Drive that changes meanwhile (review of beta.3): which version
 /// is "the oldest Proton keeps" when a put-back copy is among those kept, a version found gone only while putting
-/// back, and a file saved from elsewhere between the look at its versions and its upload.
+/// back, a file saved from elsewhere between the look at its versions and its upload, and a version restored on the
+/// Drive page.
 /// </summary>
 public sealed class RestoreVersionRunTests : RestoreVersionBase
 {
@@ -168,5 +169,31 @@ public sealed class RestoreVersionRunTests : RestoreVersionBase
         Assert.Equal(saved, a.ActiveRevisionId);
         await _drive.WaitUntilAsync(async () => await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct) == "a saved elsewhere", "the file as saved elsewhere, here too");
         Assert.Equal(saved, a.ActiveRevisionId);
+    }
+
+    /// <summary>
+    /// Review of beta.3: a version restored on the Drive page is noted in the Drive history as holding what that version
+    /// held, as a put-back's own are. It was not: putting the folder back to a moment the file had that version put
+    /// another copy of it up.
+    /// </summary>
+    [Fact]
+    public async Task A_version_restored_on_the_Drive_page_is_known_to_hold_what_it_held()
+    {
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var a = await SaveVersionsAsync(service, remote, local, "a.txt", "a since");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+        service.DismissRestore();
+
+        var then = a.Revisions.Single(r => r.State == FakeDrive.RevisionState.Obsolete).Id;
+        var restored = service.StartRestoreVersion(a.Id, then, "a.txt");
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Any(t => t.Id == restored && t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "restored");
+        Assert.Equal(ActivityStatus.Done, service.GetState().Transfers.Single(t => t.Id == restored).Status);
+        var made = a.ActiveRevisionId!;
+        await _drive.WaitUntilAsync(async () => await service.HistoryHasSeenVersionAsync(a.Id, made, Ct) && await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct) == "a then", "the version restored here, and known to the history");
+
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.NothingToPutBack);
+        Assert.Contains("there is nothing to put back", looked.Text, StringComparison.Ordinal);
     }
 }

@@ -2367,7 +2367,11 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 // Watched as any download is: a block that stalls gave up nothing, and the row said "Uploading" until Stop.
                 await WatchedAsync(new Progress<double>(p => progress.Report(p / 2)), ct, (watched, limited) => browser.DownloadVersionAsync(id, versionId, fetched, watched, limited), restoring: true).ConfigureAwait(false);
-                await browser.UploadNewVersionAsync(id, fetched, new Progress<double>(p => progress.Report(0.5 + (p / 2))), ct).ConfigureAwait(false);
+
+                // For the note below: which versions there are before this one is made.
+                var listed = _journal is null ? null : await ListedBeforeAsync(browser, id, ct).ConfigureAwait(false);
+                var made = await browser.UploadNewVersionAsync(id, fetched, new Progress<double>(p => progress.Report(0.5 + (p / 2))), ct).ConfigureAwait(false);
+                NoteVersionRestored(id, made, versionId, listed);
             }
             finally
             {
@@ -2381,6 +2385,43 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
             }
         });
+    }
+
+    /// <summary>The versions the Drive lists of a file, for telling the one a restore makes from those there before; null if they cannot be listed.</summary>
+    private static async Task<IReadOnlyList<DriveVersion>?> ListedBeforeAsync(IDriveBrowser browser, string id, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await browser.ListVersionsAsync(id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Notes in the Drive history, where it is on, that the version a restore on the Drive page made holds what the
+    /// version restored held, as putting a folder back notes it for its own (review of beta.3: it was not, so a later
+    /// put-back of the folder to a moment the file had that version put another copy of it up). The version is the one
+    /// the upload's answer names, the server's word: not noted if it names the version restored, or one that was listed
+    /// before the upload, or if the versions could not be listed.
+    /// </summary>
+    private void NoteVersionRestored(string id, string? made, string from, IReadOnlyList<DriveVersion>? listedBefore)
+    {
+        if (_journal is not { } journal || made is null)
+        {
+            return;
+        }
+
+        if (listedBefore is null || made == from || listedBefore.Any(v => v.Id == made))
+        {
+            _logger.LogInformation("A version restored on the Drive page was not noted in the Drive history: which version was made could not be told from those there before");
+
+            return;
+        }
+
+        journal.RecordSameVersion(id, made, from);
     }
 
     private static RemovalBrakeOptions BrakeOptions(AppSettings settings) => new()

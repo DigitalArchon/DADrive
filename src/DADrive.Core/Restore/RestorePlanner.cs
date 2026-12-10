@@ -68,7 +68,16 @@ internal enum VersionChoice
     /// <summary>The file has another version than when the Drive was read for the plan (saved since): left as it is.</summary>
     Changed,
 
-    /// <summary>The version from then is gone, and the user did not say to give the oldest kept: left as it is.</summary>
+    /// <summary>
+    /// The Drive's list of the file's versions does not hold the one it has now (the server left it out, or it lies past
+    /// the most listed), so whether it was saved since, and which listed version is an old one, cannot be told: left as it is.
+    /// </summary>
+    CurrentNotListed,
+
+    /// <summary>
+    /// The version from then is gone, and the user did not say to give the oldest kept: left as it is. (Not for a file
+    /// that has the oldest kept already, or an older one: that is said of it with or without the user's word.)
+    /// </summary>
     Gone,
 
     /// <summary>The version from then is gone, and the Drive keeps none older than the one the file has: left as it is.</summary>
@@ -162,16 +171,41 @@ internal static class RestorePlanner
 
         return Gone(revisionId) && SameSeen(view, fileId, revisionId).All(Gone);
 
-        bool Gone(string version)
-        {
-            if (view.Since(fileId, version) is not { } since)
-            {
-                return false;
-            }
+        bool Gone(string version) => GoneItself(view, fileId, version, limits, nowUtc);
+    }
 
-            return (limits.MaxVersions is { } most && since.Newer > most)
-                || (limits.Days is { } days && since.ReplacedBy is { } replaced && replaced < nowUtc - TimeSpan.FromDays(days));
+    /// <summary>Whether one version is gone by the Drive's limits and what the history saw since it, copies of it apart.</summary>
+    private static bool GoneItself(JournalView view, string fileId, string version, Backend.VersionLimits limits, DateTime nowUtc)
+    {
+        if (view.Since(fileId, version) is not { } since)
+        {
+            return false;
         }
+
+        return (limits.MaxVersions is { } most && since.Newer > most)
+            || (limits.Days is { } days && since.ReplacedBy is { } replaced && replaced < nowUtc - TimeSpan.FromDays(days));
+    }
+
+    /// <summary>
+    /// Whether a file whose version from then is likely gone is likely to be left as it is whatever the user chooses: the
+    /// version it has now is a copy DA Drive put back before, of a version that is itself gone by the Drive's limits, so
+    /// it holds content older than any the Drive keeps beside it (see <see cref="ChooseVersion"/>, which decides when it
+    /// is put back, by the versions the Drive lists). Told from the history alone, as <see cref="LikelyGone"/> is.
+    /// </summary>
+    /// <remarks>
+    /// Not told ahead: a file that already holds what the oldest kept version holds. Which versions are kept is known
+    /// for sure only from the Drive's list of them, file by file.
+    /// </remarks>
+    public static bool LikelyHasOlder(JournalView view, string fileId, string? revisionNow, Backend.VersionLimits? limits, DateTime nowUtc)
+    {
+        if (limits is null || revisionNow is null)
+        {
+            return false;
+        }
+
+        var origin = view.OriginOf(revisionNow);
+
+        return origin != revisionNow && (limits.Days == 0 || GoneItself(view, fileId, origin, limits, nowUtc));
     }
 
     /// <summary>The versions of a file the history saw that are noted as holding what <paramref name="revisionId"/> held, besides it.</summary>
@@ -205,7 +239,14 @@ internal static class RestorePlanner
     public static ChosenVersion ChooseVersion(JournalView view, string fileId, string revisionThen, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
     {
         var current = versions?.FirstOrDefault(v => v.Current);
-        if (revisionNow is not null && versions is not null && current?.Id != revisionNow)
+        if (versions is not null && current is null)
+        {
+            // Not "saved since": that is not known (it was said, review of beta.3). Nor is any listed version known to
+            // be an old one: the one the file has may be among them, unmarked.
+            return new ChosenVersion(VersionChoice.CurrentNotListed);
+        }
+
+        if (revisionNow is not null && current is not null && current.Id != revisionNow)
         {
             return new ChosenVersion(VersionChoice.Changed);
         }
@@ -216,19 +257,17 @@ internal static class RestorePlanner
             return new ChosenVersion(VersionChoice.Then, then.Id, then.CreatedUtc);
         }
 
-        if (!oldestIfGone)
-        {
-            return new ChosenVersion(VersionChoice.Gone);
-        }
-
+        // Without the user's word for the oldest kept, the file is left as it is whatever is found; but where it has that
+        // already, or an older one, that is what is said of it, as the look said (review of beta.3: it was listed as
+        // not put back, "no longer kept by the Drive", and the run as failed).
         if (old.Count == 0)
         {
-            return new ChosenVersion(VersionChoice.NoneOlder);
+            return new ChosenVersion(oldestIfGone ? VersionChoice.NoneOlder : VersionChoice.Gone);
         }
 
         if (old.Any(v => v.CreatedUtc is null))
         {
-            return new ChosenVersion(VersionChoice.NoTimes);
+            return new ChosenVersion(oldestIfGone ? VersionChoice.NoTimes : VersionChoice.Gone);
         }
 
         var contents = new Contents(view, fileId, versions!);
@@ -251,7 +290,7 @@ internal static class RestorePlanner
             }
         }
 
-        return new ChosenVersion(VersionChoice.Oldest, give.Id, give.CreatedUtc, given.Copy);
+        return oldestIfGone ? new ChosenVersion(VersionChoice.Oldest, give.Id, give.CreatedUtc, given.Copy) : new ChosenVersion(VersionChoice.Gone);
     }
 
     /// <summary>What each kept version of a file holds, as far as the Drive's list and the history can tell.</summary>

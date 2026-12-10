@@ -281,6 +281,19 @@ public sealed partial class DADriveService
         OnChanged();
     }
 
+    /// <summary>
+    /// Has the history write what it was told so far, before it is read for a look or for putting back: the versions
+    /// sync has seen, and the notes of versions put back. If it has not within its limit, that is logged (it was not):
+    /// what is read then may be short of them, and a version put back just before is offered again.
+    /// </summary>
+    private async Task FlushHistoryAsync(ChangeJournal journal, CancellationToken cancellationToken)
+    {
+        if (!await journal.FlushAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false))
+        {
+            _logger.LogWarning("The Drive history had not written all it was told within ten seconds: what it is read as now may be short of the last changes and of versions put back just before");
+        }
+    }
+
     private async Task LookAsync(RestoreJob job, SyncFolder folder)
     {
         try
@@ -289,7 +302,7 @@ public sealed partial class DADriveService
             var journal = _journal ?? throw new ServiceException("The Drive history is off.");
 
             // What syncing has seen up to now goes into the history first.
-            await journal.FlushAsync(TimeSpan.FromSeconds(10), job.Cancel.Token).ConfigureAwait(false);
+            await FlushHistoryAsync(journal, job.Cancel.Token).ConfigureAwait(false);
             var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
             if (view.Begins is not { } begins || begins > job.MomentUtc)
             {
@@ -575,7 +588,7 @@ public sealed partial class DADriveService
 
             // All of it read again, the history too: it may have learned of more since it was looked at, and the
             // Drive may have changed.
-            await journal.FlushAsync(TimeSpan.FromSeconds(10), job.Cancel.Token).ConfigureAwait(false);
+            await FlushHistoryAsync(journal, job.Cancel.Token).ConfigureAwait(false);
             var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
             var (now, trashNow) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
             var first = PlanRestore(view, folder, now, trashNow, backend);
@@ -756,6 +769,8 @@ public sealed partial class DADriveService
         {
             case VersionChoice.Changed:
                 throw new ServiceException(IDriveBrowser.ChangedSince);
+            case VersionChoice.CurrentNotListed:
+                throw new ServiceException("the Drive's list of its versions does not hold the version it has now, so which of them are old ones, and whether it was saved since it was looked at, cannot be told; left as it is");
             case VersionChoice.Gone:
                 throw new ServiceException("the version it had then is no longer kept by the Drive");
             case VersionChoice.NoneOlder:
@@ -976,10 +991,21 @@ public sealed partial class DADriveService
         // The rest: not foreseen gone, which is not kept for sure. The history may have seen fewer versions of a file
         // than were made, so any of them may turn out gone as it is put back (see RestorePlanner.LikelyGone).
         var unforeseen = versionSteps.Count - gone.Count;
+        // Of those, the files that are left as they are whatever is chosen, as far as the history can tell: what they
+        // have now was put back before, from a version that is gone too (it said "given the oldest, if you choose that"
+        // of them; review of beta.3).
+        var hasOlder = gone.Where(s => RestorePlanner.LikelyHasOlder(view, s.Id, s.RevisionNow, limits, nowUtc)).ToList();
+        var hasOlderIds = hasOlder.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var toOldest = gone.Count - hasOlder.Count;
         Add(versionSteps.Count - gone.Count, "file", "files", "given back the version they had then", "Version from then:");
-        if (gone.Count > 0)
+        if (toOldest > 0)
         {
-            parts.Add($"{gone.Count:N0} {(gone.Count == 1 ? "file" : "files")} whose version from then is likely gone given the oldest version Proton still keeps, if you choose that");
+            parts.Add($"{toOldest:N0} {(toOldest == 1 ? "file" : "files")} whose version from then is likely gone given the oldest version Proton still keeps, if you choose that");
+        }
+
+        if (hasOlder.Count > 0)
+        {
+            parts.Add($"{hasOlder.Count:N0} {(hasOlder.Count == 1 ? "file" : "files")} whose version from then is likely gone left as {(hasOlder.Count == 1 ? "it is: it already has" : "they are: they already have")} an older version than any Proton still keeps, put back before");
         }
         Add(shown.Count(RestoreStepKind.Move, RestoreStepKind.Rename), "item", "items", "moved or renamed back", "Moved or renamed back:");
         Add(shown.Count(RestoreStepKind.MakeFolder), "folder deleted for good", "folders deleted for good", "made again (without what was in them, unless that is still on the Drive)", "Made again:");
@@ -1006,8 +1032,13 @@ public sealed partial class DADriveService
         string? foundOut = null;
         if (gone.Count > 0)
         {
-            warnings.Add($"For {gone.Count:N0} {(gone.Count == 1 ? "file" : "files")}, the version from then is likely no longer kept by Proton ({DescribeLimits(limits!)}). You can have {(gone.Count == 1 ? "it" : "them")} given the oldest version Proton still keeps instead, or left as {(gone.Count == 1 ? "it is" : "they are")}.{(unforeseen > 0 ? " The same is done for any other file whose version from then turns out to be gone as it is put back." : string.Empty)}");
-            details.AddRange(gone.Take(10).Select(s => $"Version from then likely gone: {s.Path}"));
+            var choice = toOldest == 0
+                ? $" {(gone.Count == 1 ? "It already has" : "They already have")} an older version, put back before, and {(gone.Count == 1 ? "is left as it is" : "are left as they are")}."
+                : $" You can have {(toOldest == 1 && gone.Count == 1 ? "it" : "them")} given the oldest version Proton still keeps instead, or left as {(toOldest == 1 && gone.Count == 1 ? "it is" : "they are")}."
+                    + (hasOlder.Count > 0 ? $" {hasOlder.Count:N0} of them already {(hasOlder.Count == 1 ? "has" : "have")} an older version, put back before, and {(hasOlder.Count == 1 ? "is left as it is" : "are left as they are")} either way." : string.Empty);
+            warnings.Add($"For {gone.Count:N0} {(gone.Count == 1 ? "file" : "files")}, the version from then is likely no longer kept by Proton ({DescribeLimits(limits!)}).{choice}{(unforeseen > 0 ? $" {(toOldest == 0 ? "A" : "Any other")} file whose version from then turns out to be gone as it is put back is left as it is, or given the oldest version Proton still keeps if you choose that." : string.Empty)}");
+            details.AddRange(gone.Where(s => !hasOlderIds.Contains(s.Id)).Take(10).Select(s => $"Version from then likely gone: {s.Path}"));
+            details.AddRange(hasOlder.Take(10).Select(s => $"Version from then likely gone, left with the older one it has: {s.Path}"));
         }
         else if (limits is null && unforeseen > 0)
         {

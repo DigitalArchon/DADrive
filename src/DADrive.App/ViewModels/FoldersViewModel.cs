@@ -646,8 +646,21 @@ public sealed partial class FoldersViewModel : PageViewModel
     internal bool OldestIfGone(int folderId, RestoreInfo? restore) =>
         restore is { Stage: "ready" } && restore.FolderId == folderId && _oldestIfGone == LookOf(restore);
 
-    internal void SetOldestIfGone(int folderId, RestoreInfo? restore, bool value) =>
-        _oldestIfGone = value && restore is { Stage: "ready" } && restore.FolderId == folderId ? LookOf(restore) : null;
+    /// <remarks>
+    /// Unticked from a card, only that card's folder's tick goes: every card has the tick box, shown or not, and "not
+    /// ticked" from any of them took the tick away whichever folder's look it was given for (review of beta.3).
+    /// </remarks>
+    internal void SetOldestIfGone(int folderId, RestoreInfo? restore, bool value)
+    {
+        if (value && restore is { Stage: "ready" } && restore.FolderId == folderId)
+        {
+            _oldestIfGone = LookOf(restore);
+        }
+        else if (_oldestIfGone is { } ticked && ticked.FolderId == folderId)
+        {
+            _oldestIfGone = null;
+        }
+    }
 
     internal async Task PickMomentAsync(int folderId)
     {
