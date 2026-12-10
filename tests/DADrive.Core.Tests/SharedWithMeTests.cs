@@ -759,4 +759,86 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Equal((string.Empty, false), (listed.From, listed.Verified));
         Assert.Equal(string.Empty, Assert.Single(service.GetState().Invitations!).From);
     }
+
+    [Fact]
+    public async Task An_invitation_whose_items_name_is_longer_than_a_name_can_be_is_listed_as_one_that_cannot_be_read()
+    {
+        // Found by the second review of 10 December: the name is decrypted with keys the server gives, so it is the
+        // server's to choose, at any length; a few of megabytes made the list longer than the app reads.
+        await using var service = await _drive.StartServiceAsync();
+        var longest = FriendSharesFolder(new string('\u20AC', ProtonDriveSharing.InvitationNameLongest), [("notes.txt", "from the friend")]);
+        var tooLong = FriendSharesFolder(new string('n', ProtonDriveSharing.InvitationNameLongest + 1), [("notes.txt", "from the friend")]);
+        var megabytes = FriendSharesFolder(new string('n', 2_000_000), [("notes.txt", "from the friend")]);
+
+        var listed = (await service.ListInvitationsAsync(Ct)).ToDictionary(i => i.Id);
+        Assert.Equal((true, ProtonDriveSharing.InvitationNameLongest), (listed[longest].Readable, listed[longest].Name.Length));
+        Assert.Equal((false, string.Empty), (listed[tooLong].Readable, listed[tooLong].Name));
+        Assert.Equal((false, string.Empty), (listed[megabytes].Readable, listed[megabytes].Name));
+
+        // As any that cannot be read: not accepted, and declined.
+        Assert.Contains("cannot be read here", (await Assert.ThrowsAsync<ServiceException>(() => service.AcceptInvitationAsync(tooLong, listed[tooLong].Token, Ct))).Message, StringComparison.Ordinal);
+        await service.DeclineInvitationAsync(megabytes, Ct);
+        Assert.Equal("rejected", _drive.Proton.Drive.IncomingInvitations[megabytes].Answer);
+    }
+
+    [Fact]
+    public async Task Of_an_invitation_read_neither_its_items_name_nor_what_acceptance_is_bound_to_is_kept_for_the_next_look()
+    {
+        // They were kept, for as long as the server listed the invitation (second review of 10 December).
+        var waiting = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        await using var service = await _drive.StartServiceAsync();
+        await _drive.WaitUntilAsync(() => service.GetState().InvitationsLooked >= 1, "the look for invitations at sign-in");
+        var kept = Assert.Single(service.InvitationsKept);
+        Assert.Equal((waiting, Friend, string.Empty, string.Empty), (kept.Id, kept.From, kept.Name, kept.Token));
+
+        // The Drive page is given both, and still none is kept.
+        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
+        Assert.Equal(("Holiday", 64), (listed.Name, listed.Token.Length));
+        kept = Assert.Single(service.InvitationsKept);
+        Assert.Equal((string.Empty, string.Empty), (kept.Name, kept.Token));
+    }
+
+    [Fact]
+    public async Task No_more_invitations_are_taken_than_the_most_listed_however_many_one_page_holds_and_each_once()
+    {
+        // Found by the second review of 10 December: the limit was looked at after a whole page, and a page holds as
+        // many as the server puts in one answer.
+        await using var service = await _drive.StartServiceAsync();
+
+        // The look at sign-in is over: what is counted below is asked for the Drive page's list alone.
+        await _drive.WaitUntilAsync(() => service.GetState().InvitationsLooked >= 1, "the look for invitations at sign-in");
+        var said = ProtonDriveSharing.InvitationsAtMost + 500;
+        var detailsAsked = 0;
+        _drive.Proton.AnswerWith = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/shares/invitations", StringComparison.Ordinal))
+            {
+                // The first, said five times over, then the rest: more than are taken, on one page.
+                var ids = Enumerable.Repeat(0, 5).Concat(Enumerable.Range(0, said)).Select(i => (JsonNode)new JsonObject { ["InvitationID"] = $"made-up-{i}" });
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(new JsonObject { ["Code"] = 1000, ["Invitations"] = new JsonArray([.. ids]), ["More"] = false }.ToJsonString(), Encoding.UTF8, "application/json"),
+                };
+            }
+
+            if (path.Contains("/shares/invitations/made-up-", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref detailsAsked);
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+                {
+                    Content = new StringContent(new JsonObject { ["Code"] = 2501, ["Error"] = "No such invitation" }.ToJsonString(), Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return null;
+        };
+
+        var listed = await service.ListInvitationsAsync(Ct);
+        Assert.Equal(ProtonDriveSharing.InvitationsAtMost, listed.Count);
+        Assert.Equal(ProtonDriveSharing.InvitationsAtMost, listed.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(ProtonDriveSharing.InvitationsAtMost, Volatile.Read(ref detailsAsked));
+    }
 }

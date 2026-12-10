@@ -29,6 +29,15 @@ public static class Protocol
     /// <summary>The longest line either end accepts. The state with a full activity list is well under this.</summary>
     public const int MaxLineBytes = 8 * 1024 * 1024;
 
+    /// <summary>
+    /// What the app is answered in place of an answer longer than <see cref="MaxLineBytes"/>: sent, such a line would
+    /// have the app drop its connection to the service.
+    /// </summary>
+    public const string AnswerTooLongText = "There is more of it than the sync service can hand to the app at once.";
+
+    /// <summary>Whether a line as <see cref="Encode"/> makes it (its line break included) is one the other end reads.</summary>
+    public static bool Fits(byte[] line) => line.Length - 1 <= MaxLineBytes;
+
     public const string StateEvent = "state";
 
     /// <summary>

@@ -346,7 +346,16 @@ public sealed partial class IpcServer : IAsyncDisposable
                 reply = new JsonObject { ["id"] = id, ["error"] = "Something went wrong in the sync service; details are in its log" };
             }
 
-            await SendAsync(Protocol.Encode(reply)).ConfigureAwait(false);
+            // An answer longer than the app reads is not sent: the app would drop the connection over it, and every
+            // request it has out with it. It is told so instead, and goes on (second review of 10 December).
+            var line = Protocol.Encode(reply);
+            if (!Protocol.Fits(line))
+            {
+                server._logger.LogWarning("The answer to {Method} is {Length} bytes, longer than a line may be: not sent", method, line.Length);
+                line = Protocol.Encode(new JsonObject { ["id"] = id?.DeepClone(), ["error"] = Protocol.AnswerTooLongText });
+            }
+
+            await SendAsync(line).ConfigureAwait(false);
         }
     }
 }

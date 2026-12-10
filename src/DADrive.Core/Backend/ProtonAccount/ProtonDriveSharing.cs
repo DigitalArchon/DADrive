@@ -378,23 +378,43 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// regular look for new invitations asked for every one's details, and their senders' keys, every ten minutes
     /// (review of 10 December). The Drive page reads each again.
     /// </param>
+    /// <summary>The most invitations taken from Proton's list of them: far more than anyone has waiting.</summary>
+    internal const int InvitationsAtMost = 1000;
+
+    /// <summary>
+    /// The longest name an invitation's item may have, in characters: Proton's names are 255 at most, and this leaves
+    /// room. A longer one is not a name: the invitation is listed as one that cannot be read. The name is decrypted with
+    /// keys the server gives, so it is the server's to choose, megabytes of it if it likes: a few such went to the app
+    /// in one answer longer than it reads, and cut it off from the service each time Shared with me was opened (second
+    /// review of 10 December).
+    /// </summary>
+    internal const int InvitationNameLongest = 1024;
+
     public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken, IReadOnlyDictionary<string, DriveInvitation>? known = null)
     {
+        // Each once, and no more than the most taken: counted as they are taken, not after a whole page, which holds as
+        // many as the server likes to put in one answer (second review of 10 December).
         var ids = new List<string>();
+        var taken = new HashSet<string>(StringComparer.Ordinal);
         string? anchor = null;
-        for (var page = 0; page < 50; page++)
+        for (var page = 0; page < 50 && ids.Count < InvitationsAtMost; page++)
         {
             using var listed = await SendAsync(HttpMethod.Get, $"v2/shares/invitations?ShareTargetTypes[]=0&ShareTargetTypes[]=1&ShareTargetTypes[]=2{(anchor is null ? string.Empty : "&AnchorID=" + Escape(anchor))}", null, cancellationToken).ConfigureAwait(false);
             foreach (var invitation in ListOf(listed.RootElement, "Invitations"))
             {
-                if (Text(invitation, "InvitationID") is { Length: > 0 and <= LongestId } invitationId)
+                if (ids.Count >= InvitationsAtMost)
+                {
+                    break;
+                }
+
+                if (Text(invitation, "InvitationID") is { Length: > 0 and <= LongestId } invitationId && taken.Add(invitationId))
                 {
                     ids.Add(invitationId);
                 }
             }
 
             anchor = listed.RootElement.TryGetProperty("More", out var more) && more.ValueKind == JsonValueKind.True ? Text(listed.RootElement, "AnchorID") : null;
-            if (anchor is null || ids.Count >= 1000)
+            if (anchor is null)
             {
                 break;
             }
@@ -761,7 +781,10 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
                 var passphraseMessage = OpenPgpPackets.Dearmor(Text(share, "Passphrase") ?? throw new InvalidDataException("No passphrase"));
                 var passphrase = PgpDecrypter.Decrypt(passphraseMessage.AsSpan(OpenPgpPackets.KeyPacketsLength(passphraseMessage)), sessionKey);
                 using var shareKey = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(Text(share, "ShareKey") ?? throw new InvalidDataException("No share key")), passphrase, PgpEncoding.AsciiArmor);
-                name = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(Text(link, "Name") ?? throw new InvalidDataException("No name")), new PgpPrivateKeyRing([shareKey])));
+                var nameBytes = PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(Text(link, "Name") ?? throw new InvalidDataException("No name")), new PgpPrivateKeyRing([shareKey]));
+
+                // No longer than a name can be (a character is four bytes at most): otherwise not a name, and not read.
+                name = nameBytes.Count <= InvitationNameLongest * 4 && Encoding.UTF8.GetString(nameBytes) is { Length: <= InvitationNameLongest } read ? read : null;
             }
             catch (PgpException)
             {

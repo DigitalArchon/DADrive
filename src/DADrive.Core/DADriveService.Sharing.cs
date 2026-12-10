@@ -246,6 +246,18 @@ public sealed partial class DADriveService
     /// </summary>
     private (IDriveBackend Backend, IReadOnlyDictionary<string, DriveInvitation> Invitations)? _invitationsRead;
 
+    /// <summary>What is kept of the invitations read (<see cref="_invitationsRead"/>): for tests, to see that it is no more than the look needs.</summary>
+    internal IReadOnlyList<DriveInvitation> InvitationsKept
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _invitationsRead?.Invitations.Values ?? []];
+            }
+        }
+    }
+
     /// <summary>How many times invitations were looked for since the service started (<see cref="ServiceState.InvitationsLooked"/>).</summary>
     private int _invitationsLooked;
 
@@ -313,9 +325,11 @@ public sealed partial class DADriveService
 
             _invitations = [.. found.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified, i.Readable))];
             var read = new Dictionary<string, DriveInvitation>(StringComparer.Ordinal);
+            // Without its name, or what acceptance is bound to: the look needs neither, and they need not be kept for as
+            // long as the server lists the invitation.
             foreach (var invitation in found.Where(i => i.Readable))
             {
-                read.TryAdd(invitation.Id, invitation);
+                read.TryAdd(invitation.Id, invitation with { Name = string.Empty, Token = string.Empty });
             }
 
             _invitationsRead = (backend, read);
