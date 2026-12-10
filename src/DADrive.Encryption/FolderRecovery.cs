@@ -411,8 +411,9 @@ public static partial class FolderRecovery
     /// is opened without waiting (opening a named pipe for reading otherwise waits for a writer, for ever: review of
     /// rc.12), its type taken from what was opened, and only then is it read as usual.
     /// </summary>
+    /// <remarks>Used by the app as well, for a small file of its own that it reads at start.</remarks>
     /// <exception cref="IOException">It is not a plain file, or could not be opened.</exception>
-    internal static FileStream OpenRegularFile(string path)
+    public static FileStream OpenRegularFile(string path)
     {
         var fd = OpenFile(path, O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0)

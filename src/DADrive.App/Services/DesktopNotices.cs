@@ -32,6 +32,15 @@ internal sealed class DesktopNotices
     /// <summary>The look for invitations last seen (<see cref="ServiceState.InvitationsLooked"/>).</summary>
     private int? _looked;
 
+    /// <summary>Invitations being said just now: the desktop has not answered yet, and they are not said a second time meanwhile. Under <see cref="_gate"/>.</summary>
+    private readonly HashSet<string> _saying = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Invitations the desktop did not take the notice of, each with the look it was tried at: tried again at the next
+    /// look, not at every state in between (there are several a second while syncing). Under <see cref="_gate"/>.
+    /// </summary>
+    private readonly Dictionary<string, int> _triedAt = new(StringComparer.Ordinal);
+
     /// <summary>The most invitations said one by one at once; more than that are said together.</summary>
     internal const int SaidOneByOne = 3;
 
@@ -46,9 +55,10 @@ internal sealed class DesktopNotices
 
     /// <summary>
     /// How an invitation is said on the desktop, in place of the notice given to <see cref="Update"/>: one that opens
-    /// DA Drive on Shared with me when clicked. None in tests.
+    /// DA Drive on Shared with me when clicked, and tells whether the desktop took it. None in most tests: the notice
+    /// given to <see cref="Update"/> is then used, and taken as shown once it returns.
     /// </summary>
-    internal Func<string, string, Task>? SayShared { get; set; }
+    internal Func<string, string, Task<bool>>? SayShared { get; set; }
 
     /// <param name="file">Where the invitations said are kept, across starts of the app; none, in memory only.</param>
     internal DesktopNotices(string? file = null)
@@ -88,23 +98,41 @@ internal sealed class DesktopNotices
 
         if (state.Invitations is { } invitations)
         {
-            SayInvitations(invitations, state.InvitationsLooked, state.Settings.InvitationNotices, notify is null ? null : SayShared ?? notify);
+            SayInvitations(invitations, state.InvitationsLooked, state.Settings.InvitationNotices, notify is null ? null : SayShared ?? (async (summary, body) =>
+            {
+                await notify(summary, body).ConfigureAwait(false);
+
+                return true;
+            }));
         }
     }
 
     /// <summary>
     /// Says on the desktop, once each, that something was shared with the user. An invitation answered, or withdrawn, is
     /// forgotten once it has been missing for a few looks, so the list of those said stays short. The sender's address
-    /// is the server's word unless it was checked, and goes in the body, which is never read as markup. With the notice
-    /// turned off, invitations are taken as said: turned on again, it does not say those that were waiting all along.
+    /// is the server's word unless it was checked, and goes in the body, which is never read as markup.
     /// </summary>
-    private void SayInvitations(IReadOnlyList<InvitationNoticeInfo> invitations, int looked, bool on, Func<string, string, Task>? notify)
+    /// <remarks>
+    /// <para>
+    /// An invitation is remembered as said (and kept as such across starts) only once the desktop has taken its notice:
+    /// it was remembered first, so one that could not be shown (no notification service at that moment, or none that
+    /// answered in time) was never said, also not after the app started again (second review of 10 December). One not
+    /// taken is tried again at the next look.
+    /// </para>
+    /// <para>
+    /// One the Drive page's own list found (<see cref="InvitationNoticeInfo.Listed"/>) is before the user in the
+    /// window: it is taken as said, and not said. So is every one the service knows of while the notice is turned off:
+    /// turned on again, it does not say those. (The service does not look for invitations while it is off: one that
+    /// came meanwhile, and was not listed in the window, is said by the first look after it is turned on.)
+    /// </para>
+    /// </remarks>
+    private void SayInvitations(IReadOnlyList<InvitationNoticeInfo> invitations, int looked, bool on, Func<string, string, Task<bool>>? say)
     {
-        List<InvitationNoticeInfo> fresh;
+        var fresh = new List<(string Hash, InvitationNoticeInfo Invitation)>();
         lock (_gate)
         {
             var listed = invitations.Select(i => Short(i.Id)).ToHashSet(StringComparer.Ordinal);
-            var forgotten = false;
+            var changed = false;
 
             // A list cut at its length says nothing of what is missing from it.
             if (_looked != looked && invitations.Count < ServiceState.ListedAtMost)
@@ -118,28 +146,42 @@ internal sealed class DesktopNotices
                     else if ((_missing[said] = _missing.GetValueOrDefault(said) + 1) >= ForgottenAfter)
                     {
                         Forget(said);
-                        forgotten = true;
+                        changed = true;
                     }
                 }
             }
 
             _looked = looked;
-            fresh = [.. invitations.Where(i => !_invitationsSaid.Contains(Short(i.Id))).DistinctBy(i => Short(i.Id))];
-            if (notify is not null)
+            foreach (var gone in _triedAt.Keys.Where(tried => !listed.Contains(tried)).ToList())
             {
-                foreach (var invitation in fresh)
+                _triedAt.Remove(gone);
+            }
+
+            foreach (var invitation in invitations)
+            {
+                var hash = Short(invitation.Id);
+                if (_invitationsSaid.Contains(hash))
                 {
-                    Remember(Short(invitation.Id));
+                    continue;
+                }
+
+                if (invitation.Listed || (say is not null && !on))
+                {
+                    changed |= Remember(hash);
+                }
+                else if (say is not null && !(_triedAt.TryGetValue(hash, out var tried) && tried == looked) && _saying.Add(hash))
+                {
+                    fresh.Add((hash, invitation));
                 }
             }
 
-            if (forgotten || (fresh.Count > 0 && notify is not null))
+            if (changed)
             {
                 Save();
             }
         }
 
-        if (fresh.Count == 0 || notify is null || !on)
+        if (fresh.Count == 0 || say is null)
         {
             return;
         }
@@ -149,19 +191,73 @@ internal sealed class DesktopNotices
         {
             // The list is cut at its length: there may be more than it holds.
             var more = invitations.Count >= ServiceState.ListedAtMost ? " or more" : string.Empty;
-            _ = notify("DA Drive: shared with you", $"{fresh.Count}{more} items were shared with you. Accept or decline them in DA Drive, on the Drive page, under Shared with me.");
+            Say(say, [.. fresh.Select(f => f.Hash)], looked, $"{fresh.Count}{more} items were shared with you. Accept or decline them in DA Drive, on the Drive page, under Shared with me.");
 
             return;
         }
 
-        foreach (var invitation in fresh)
+        foreach (var (hash, invitation) in fresh)
         {
             var who = invitation.From is { Length: > 0 } from
                 ? invitation.Verified ? from : $"Someone giving the address {from} (not checked)"
                 : "Someone";
-            _ = notify("DA Drive: shared with you", invitation.Readable
+            Say(say, [hash], looked, invitation.Readable
                 ? $"{who} shared {(invitation.IsFolder ? "a folder" : "a file")} with you. {Where}"
                 : $"{who} shared something with you that cannot be read here: whether it is a file or a folder is not known. It can only be declined, in DA Drive, on the Drive page, under Shared with me.");
+        }
+    }
+
+    /// <summary>
+    /// Sends one notice for the invitations given, and remembers them as said once the desktop has taken it; not
+    /// taken, they are tried again at the next look. Never waited for here: the desktop answers when it does.
+    /// </summary>
+    private void Say(Func<string, string, Task<bool>> say, IReadOnlyList<string> hashes, int looked, string body)
+    {
+        Task<bool> saying;
+        try
+        {
+            saying = say("DA Drive: shared with you", body);
+        }
+        catch (Exception ex)
+        {
+            saying = Task.FromException<bool>(ex);
+        }
+
+        if (saying.IsCompleted)
+        {
+            Said(saying, hashes, looked);
+        }
+        else
+        {
+            _ = saying.ContinueWith(done => Said(done, hashes, looked), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+    }
+
+    private void Said(Task<bool> saying, IReadOnlyList<string> hashes, int looked)
+    {
+        var taken = saying.IsCompletedSuccessfully && saying.Result;
+        _ = saying.Exception;
+        lock (_gate)
+        {
+            var added = false;
+            foreach (var hash in hashes)
+            {
+                _saying.Remove(hash);
+                if (taken)
+                {
+                    _triedAt.Remove(hash);
+                    added |= Remember(hash);
+                }
+                else
+                {
+                    _triedAt[hash] = looked;
+                }
+            }
+
+            if (added)
+            {
+                Save();
+            }
         }
     }
 
@@ -264,7 +360,7 @@ internal sealed class DesktopNotices
         string[]? lines = null;
         try
         {
-            var reading = Task.Run(() => File.ReadAllLines(file));
+            var reading = Task.Run(() => ReadKept(file));
             _ = reading.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             if (reading.Wait(readLimit))
             {
@@ -284,6 +380,22 @@ internal sealed class DesktopNotices
                 Remember(hash);
             }
         }
+    }
+
+    /// <summary>The most that is read of the file: several times what the most invitations kept come to.</summary>
+    internal const int ReadAtMost = 64 * 1024;
+
+    /// <summary>
+    /// The lines of the file, as far as <see cref="ReadAtMost"/>, and only if it is a plain file: it was read whole,
+    /// whatever its length, and whatever stood in its place (a pipe never ends, and a link leads anywhere).
+    /// </summary>
+    private static string[] ReadKept(string file)
+    {
+        using var stream = DADrive.Encryption.FolderRecovery.OpenRegularFile(file);
+        var buffer = new byte[ReadAtMost];
+        var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+
+        return Encoding.ASCII.GetString(buffer, 0, read).Split('\n');
     }
 
     private int _writing;

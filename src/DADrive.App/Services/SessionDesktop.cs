@@ -67,24 +67,13 @@ public static class SessionDesktop
     /// it is: where the desktop reads it as markup (most do), it is escaped, as it may hold what came from the Drive's
     /// server (a reason it gave), which must never become a link, or an image fetched from somewhere.
     /// </summary>
-    public static async Task NotifyAsync(string summary, string body)
-    {
-        try
-        {
-            await Task.Run(async () =>
-            {
-                using var connection = await ConnectAsync().ConfigureAwait(false);
-                var markup = await connection.CallMethodAsync(
-                    CapabilitiesMessage(connection),
-                    static (message, _) => message.GetBodyReader().ReadArrayOfString().Contains("body-markup", StringComparer.Ordinal)).ConfigureAwait(false);
-                await connection.CallMethodAsync(NotifyMessage(connection, summary, markup ? EscapeMarkup(body) : body)).ConfigureAwait(false);
-            }).WaitAsync(CallLimit).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // No notifications here: nothing more can be done.
-        }
-    }
+    /// <remarks>
+    /// Sent on the connection kept for notifications (<see cref="ClickableNotices"/>), not on one closed as soon as it
+    /// was sent: GNOME Shell takes a notification away when its sender leaves the bus, if it can tell which
+    /// application it is of, and every notification names DA Drive's (<see cref="DesktopEntry"/>).
+    /// </remarks>
+    public static async Task NotifyAsync(string summary, string body) =>
+        await ClickableNotices.Session.NotifyAsync(summary, body).ConfigureAwait(false);
 
     private static async Task<bool> IsHostRegisteredAsync()
     {

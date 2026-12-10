@@ -142,7 +142,7 @@ internal sealed class FakeService : IServiceClient
             Methods.GetDriveLink => Links.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
             Methods.ListPeople => People.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? [],
             Methods.ShareWith => Invite((ShareWithRequest)parameters!),
-            Methods.ListInvitations => Invitations,
+            Methods.ListInvitations => ListInvitations(),
             Methods.ListSharedWithMe => SharedWithMe,
             Methods.ListShared => SharedByMe,
             Methods.TopFolderQuestion => TopQuestions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id),
@@ -191,6 +191,25 @@ internal sealed class FakeService : IServiceClient
     public Dictionary<string, List<DrivePersonInfo>> People { get; } = new(StringComparer.Ordinal);
 
     public List<InvitationInfo> Invitations { get; } = [];
+
+    /// <summary>
+    /// The invitations, for the Drive page's list. As the service does, what the list is given goes into the state,
+    /// marked as listed there, and the state is sent: it reaches the app before the page has the rest of what it shows
+    /// (the items shared with the user are asked for next).
+    /// </summary>
+    private List<InvitationInfo> ListInvitations()
+    {
+        if (State is { } state)
+        {
+            Set(state with
+            {
+                Invitations = [.. Invitations.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified, i.Readable, Listed: true))],
+                InvitationsLooked = state.InvitationsLooked + 1,
+            });
+        }
+
+        return Invitations;
+    }
 
     /// <summary>A link changed as the service changes it: what is to be kept is kept.</summary>
     private static DriveLinkInfo LinkChanged(DriveLinkInfo link, DriveLinkRequest request) => link with
