@@ -20,8 +20,8 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <list type="bullet">
 /// <item>the share is the item's own, and was made by the user (its passphrase signed by the user's key);</item>
 /// <item>the key packet that gave the editor the share's key was signed by the user, in the inviter's context, and is
-/// encrypted to a key pinned for the editor's address (so a server cannot pair the user's signature on one person's
-/// invitation with an address of its choosing);</item>
+/// encrypted to a key pinned for the editor's address (so a server can pair the user's signature on one person's
+/// invitation only with an address that person's own key is pinned for: see below on what that leaves);</item>
 /// <item>the editor signed the share's session key with that same pinned key, in the member's context, when they accepted.</item>
 /// </list>
 /// <para>
@@ -31,6 +31,14 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// that editor's signatures under it, had its own key count.) One key must both be what the user's invitation was
 /// encrypted to and have signed the acceptance; a signing key cannot be put under another's key, as a subkey that
 /// signs must itself sign its binding, which Proton's library checks.
+/// </para>
+/// <para>
+/// What the user signed is the invitation's key packet, not whom it was for. The address comes in only through the
+/// pins, and the first time an address is met its keys are the server's word; so a server working with someone the
+/// user invited can show that person's invitation and acceptance under another address it lists that person's key
+/// for, if DA Drive never met that address (invited elsewhere) or met it with that key already planted. The key
+/// that then counts is that invitee's, never one the server made alone. An invitation proves under one address while
+/// DA Drive runs; tying each invitation DA Drive makes to the address it was made for, for good, is still to come.
 /// </para>
 /// <para>
 /// A viewer is not taken: a viewer makes nothing. Whether a member is an editor or a viewer is the server's word,
