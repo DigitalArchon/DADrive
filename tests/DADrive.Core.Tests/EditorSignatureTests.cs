@@ -584,4 +584,22 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         release.SetResult();
         await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend by the look that was under way");
     }
+
+    /// <summary>
+    /// Found by the lab run of the review of 1.0.0-beta.3: the look that turning the setting on starts counted as the
+    /// look of that minute, so someone who accepted just afterwards was not looked for when their first file was read.
+    /// </summary>
+    [Fact]
+    public async Task Someone_who_accepts_just_after_roles_were_turned_on_is_asked_about_when_their_first_file_is_read()
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        await Drive.WaitUntilAsync(() => Drive.Log.Lines.Any(l => l.Contains("Looked through the shared items for editors", StringComparison.Ordinal)), "the look that turning the setting on starts, over");
+
+        Accepted(folder, _friendKey, member => member["Permissions"] = 6);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.True((await ListedAsync(service, folder, file.Id)).Held);
+        await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend");
+    }
 }
