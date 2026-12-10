@@ -8,12 +8,15 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-beta.2] - 2026-12-10
+
+The second public beta. Proton is told `external-drive-dadrive@1.0.0-beta+2`.
+
 ### Added
 
 - A desktop notification when someone shares something with you. DA Drive looks for
   invitations when you sign in and every ten minutes, and says each one once, also while it is
   in the tray. Accept or decline it on the Drive page, under Shared with me.
-
 - Putting a folder back as it was says ahead which files' version from then Proton no longer
   keeps, from your account's limits (days, and versions of one file, which DA Drive now asks
   Proton for) and the versions the Drive history saw since, and can give those files the

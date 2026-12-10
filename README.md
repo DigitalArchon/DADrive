@@ -6,7 +6,7 @@
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
 
-> **Status: public beta (1.0.0-beta.1).** It runs, its tests pass on six Linux machines, and
+> **Status: public beta (1.0.0-beta.2).** It runs, its tests pass on six Linux machines, and
 > it has synced two real Proton accounts on three of them, but it has no track record yet.
 > Use it with files you also keep elsewhere, and not yet with an account that holds data you
 > cannot afford to lose.
@@ -20,7 +20,7 @@ be on ext4 or btrfs. In the folder holding both files, run the following in a te
 only if the checksum command prints `OK`.
 
 ```sh
-image=DADrive-1.0.0-beta.1-x86_64.AppImage
+image=DADrive-1.0.0-beta.2-x86_64.AppImage
 sha256sum --check "$image.sha256" &&
     chmod +x "$image" &&
     DADRIVE_BACKEND=test "./$image"
@@ -219,7 +219,7 @@ records how to port these patches across Proton releases and verify the resultin
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
 `x-pm-appversion: external-drive-dadrive@<version>-<channel>+<build>` in the form Proton gives:
-1.0.0-beta.1 sends `external-drive-dadrive@1.0.0-beta+1`, and a stable release
+1.0.0-beta.2 sends `external-drive-dadrive@1.0.0-beta+2`, and a stable release
 `external-drive-dadrive@<version>-stable`. Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.
