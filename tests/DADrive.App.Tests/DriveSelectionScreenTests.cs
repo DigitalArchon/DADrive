@@ -347,7 +347,8 @@ public sealed class DriveSelectionScreenTests
 
         // Made a viewer instead, and the invitation's email sent once more.
         await drive.ChangeRoleCommand.ExecuteAsync(drive.People[0]);
-        Assert.Equal(new RoleRequest(drive.Selected!.Info.Id, drive.People[0].Info.Id, true, false), Sent(service, Methods.ChangeRole).Single());
+        // With the address the user was shown: whom they made an editor is noted under it, not asked of the server again.
+        Assert.Equal(new RoleRequest(drive.Selected!.Info.Id, drive.People[0].Info.Id, true, false, "colleague@proton.me"), Sent(service, Methods.ChangeRole).Single());
         Assert.Equal([("colleague@proton.me", "Can view, invited")], drive.People.Select(p => (p.Email, p.What)));
         Assert.True(drive.People[0].CanResend);
         await drive.ResendInvitationCommand.ExecuteAsync(drive.People[0]);

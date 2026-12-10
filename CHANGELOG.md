@@ -18,7 +18,8 @@ about editors: see the first item under Security.
 - **A setting to be asked about editors DA Drive did not make.** Whether someone you invited may edit or only view is
   Proton's word: nothing signed says which. With **Ask me about editors DA Drive did not make** on (Settings, off by
   default), someone counts as an editor only where you made them one in DA Drive, or you say so when asked on the
-  Drive page; until then what they make is held.
+  Drive page; until then what they make is held. It narrows what a server working with someone you invited can do;
+  the manual says what it does not close (people invited outside DA Drive, above all).
 - **A setting to turn off the desktop notice that something was shared with you**: "Say on the desktop when something
   is shared with me" (on by default). Turned off, DA Drive no longer looks for invitations by itself; the Drive page
   still lists them.
@@ -49,7 +50,10 @@ about editors: see the first item under Security.
   until sign-out; a sentence in its place read as a message of its own in the desktop notification. An address is
   now taken only if it has the shape of one.
 - **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
-  one of its keys proves it a member.
+  one of its keys proves it a member, and one invitation proves under one address only.
+- **A spelling of your own address is your address.** Someone you invited, shown by the server under your own address
+  with a space after it (or a letter that only becomes one of its letters in lower case), was kept as an editor under
+  your address. Your addresses and other people's are now told apart the one way everywhere.
 - **Every package the build uses is now pinned by hash**, Proton's engine, SDK and crypto library included, with the
   code analyzers and test packages they are built with. Before, Proton's own projects named their packages by version
   alone, with no hash to check them against. A package that differs from the pinned one now stops the build.

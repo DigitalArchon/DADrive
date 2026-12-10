@@ -449,14 +449,25 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   anything else signed in someone else's name in your Drive is held, as before. Whether someone
   you invited is an editor or a viewer is Proton's word, though: nothing signed says which. So a
   server, working with someone you made a viewer, could have their changes taken for an
-  editor's. To close that, turn on **Ask me about editors DA Drive did not make** in Settings:
+  editor's. To narrow that, turn on **Ask me about editors DA Drive did not make** in Settings:
   someone then counts as an editor only where you made them one in DA Drive (inviting them as
   an editor, or **Make editor**), or where you say so when asked. DA Drive asks on the Drive
   page, once for each address: **… is an editor** reads what they made from then on, **Not an
-  editor** keeps it held and is not asked again. DA Drive notes whom it made an editor from
-  1.0.0-beta.3 on, with the setting on or off; someone made an editor before, or on Proton's
-  website, is asked about. Leave it off if you manage sharing on Proton's website or in other
-  apps and do not want to be asked. Someone you take off a share, or make a viewer, stays
+  editor** keeps it held and is not asked again (to change your mind, make them a viewer and
+  then an editor in DA Drive). DA Drive notes whom it made an editor from 1.0.0-beta.3 on,
+  with the setting on or off; someone made an editor before, or on Proton's website, is asked
+  about. Leave it off if you manage sharing on Proton's website or in other apps and do not
+  want to be asked.
+  What the setting does not close: which address an invitation was for is Proton's word too
+  (your signature covers the invitation's key, not the address), and so are the keys listed
+  for an address the first time DA Drive meets it. For someone you invited from DA Drive, it
+  met their address then and keeps to the keys it saw. For someone invited on Proton's website
+  or in another app, a server working with another person you invited could show that
+  person's invitation under their name, and you would be asked about the name you know. Say
+  **… is an editor** only for people you made editors yourself, and prefer inviting from DA
+  Drive. If someone accepted with another key than the one your invitation went to (they
+  changed keys in between), DA Drive cannot prove them an editor: take them off and invite
+  them again. Someone you take off a share, or make a viewer, stays
   trusted for what they made: Proton does not change a folder's keys when someone is removed,
   so they could still read it anyway.
 - **Stop sharing…** (asked once more) removes the link and everyone the item is shared with.
