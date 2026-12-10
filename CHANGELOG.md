@@ -33,6 +33,8 @@ then is listed under it.
   text in its place made what the service sends the app too long to read, which cut the app off from the service
   until sign-out; a sentence in its place read as a message of its own in the desktop notification. An address is
   now taken only if it has the shape of one.
+- **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
+  one of its keys proves it a member.
 
 ### Fixed
 
@@ -71,14 +73,12 @@ then is listed under it.
 - **If Proton gives no date for some versions of a file, the oldest is not guessed**: the file is left as it is.
 - **The day to put back is shown as "1 Dec 2026"**, as dates are everywhere else.
 - **Reading the Drive history of a file saved many times is faster.**
-- **An editor whose check failed once stays unchecked no longer.** If Proton's key directory did not answer while
+- **An editor whose first check failed is checked again.** If Proton's key directory did not answer while
   DA Drive first checked an editor, or their keys were waiting for your word, DA Drive did not check them again until
   it was started again, and their work stayed held.
 - **An item signed in a name DA Drive cannot prove no longer has your shares looked through every minute.** Each
   look costs two requests to Proton for every item you share. An address a look did not prove now waits longer each
   time, up to an hour, until you change something about sharing.
-- **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
-  one of its keys proves it a member.
 - **A folder an editor filled no longer asks Proton's key directory for every signature.** Listing 20 files an editor
   made asked it 161 times. The answer is now kept for ten minutes.
 
