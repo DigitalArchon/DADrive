@@ -684,6 +684,9 @@ internal sealed partial class FakeDrive
     /// </summary>
     public bool ThumbnailsAsBlocks { get; set; }
 
+    /// <summary>As a server can: each item of a page of the trash's listing said this many times over, past the page size asked for.</summary>
+    public int TrashSaidTimes { get; set; } = 1;
+
     /// <summary>As a server can: items listed as being in the trash that are not (they are there, in use).</summary>
     public HashSet<string> SaidTrashed { get; } = [];
 
@@ -700,7 +703,7 @@ internal sealed partial class FakeDrive
             .Take(size)
             .ToList();
 
-        return Ok(new JsonObject { ["TrashedLinkIDs"] = new JsonArray([.. trashed.Select(n => (JsonNode)n.Id)]) });
+        return Ok(new JsonObject { ["TrashedLinkIDs"] = new JsonArray([.. trashed.SelectMany(n => Enumerable.Repeat(n.Id, TrashSaidTimes)).Select(id => (JsonNode)id)]) });
     }
 
     private HttpResponseMessage RestoreFromTrash(JsonObject json) => EachLink(json, node =>

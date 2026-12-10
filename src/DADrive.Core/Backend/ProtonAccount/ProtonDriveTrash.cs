@@ -126,9 +126,16 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
                 throw new InvalidDataException("Proton's answer holds no list of what is in the trash");
             }
 
+            // No more of a page is taken than was asked for: a server that sends more is not given the room.
             var fresh = new List<string>();
+            var taken = 0;
             foreach (var link in links.EnumerateArray())
             {
+                if (++taken > TrashPageSize)
+                {
+                    break;
+                }
+
                 if (link.ValueKind == JsonValueKind.String && link.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
                 {
                     fresh.Add(id);

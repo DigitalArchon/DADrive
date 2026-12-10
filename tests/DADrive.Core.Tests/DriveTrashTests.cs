@@ -317,6 +317,24 @@ public sealed class DriveTrashTests : IDisposable
     }
 
     [Fact]
+    public async Task No_more_of_a_page_of_the_trash_is_taken_than_was_asked_for()
+    {
+        // A server can send a page of any length its answer's limit allows: its first item, said again and again past the
+        // page size, takes the whole page, and the items after it are not taken from it (review of 10 December).
+        var (service, _, remote) = await SyncedAsync("a.txt", "b.txt");
+        await using var __ = service;
+        foreach (var item in await service.ListDriveAsync(remote, Ct))
+        {
+            await service.TrashDriveItemAsync(item.Id, Ct);
+        }
+
+        _drive.Proton.Drive.TrashNeverPages = true;
+        _drive.Proton.Drive.TrashSaidTimes = Backend.ProtonAccount.ProtonDriveTrash.TrashPageSize + 1;
+        Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
     public async Task An_item_in_the_trash_that_does_not_check_out_is_listed_without_a_name_and_the_rest_are_as_they_are()
     {
         var (service, _, remote) = await SyncedAsync("good.txt", "bad.txt");
