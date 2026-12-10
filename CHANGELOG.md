@@ -14,6 +14,10 @@ then is listed under it.
   Proton's word: nothing signed says which. With **Ask me about editors DA Drive did not make** on (Settings, off by
   default), someone counts as an editor only where you made them one in DA Drive, or you say so when asked on the
   Drive page; until then what they make is held.
+- **A setting to turn off the desktop notice that something was shared with you**: "Say on the desktop when something
+  is shared with me" (on by default). Turned off, DA Drive no longer looks for invitations by itself; the Drive page
+  still lists them.
+- **Clicking the notice that something was shared with you opens the Drive page at Shared with me.**
 
 ### Security
 
@@ -35,6 +39,17 @@ then is listed under it.
 - **One item of a kind DA Drive does not know no longer stops syncing around it.** An item of a new kind (were Proton
   to add one), or a file without its file properties, stopped DA Drive reading the Drive's changes for everything else
   in the folder, as an item of Proton's coming encryption did before beta.2. It is held now, as any unreadable item is.
+- **Each invitation is announced once, also across restarts of DA Drive.** One answer that comes back empty no longer
+  has every invitation announced again, and an invitation already listed in the window is not announced.
+- **An invitation that cannot be read is announced as one you can only decline**, and a long list says "or more" when
+  there may be more.
+- **The check for new invitations every ten minutes no longer reads every pending invitation again**, and stops at its
+  time limit instead of going on in the background.
+- **A folder download stopped before anything arrived no longer says its empty folder was left behind** once that folder
+  has been removed, nor offers Resume for it; a Resume pressed just then is no longer undone.
+- **A picture waiting behind two slow ones still gets its thumbnail**, and a thumbnail program that cannot be ended no
+  longer fails the upload.
+- **A page of the trash from Proton is not taken past the size asked for.**
 - **Putting a folder back again with "give the oldest version" no longer moves a file to a later version each time.**
   A file that already has the oldest version Proton keeps, or an older one, is left as it is.
 - **A copy of the version from then, put back by an earlier run and still kept by Proton, is used** instead of being
