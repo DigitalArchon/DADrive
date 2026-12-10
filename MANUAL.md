@@ -363,7 +363,9 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
 - If some files could not be fetched (each is tried twice), or you press **Cancel**, what did
   arrive stays in `Name.part`, and the transfer's line says so and names the first file that
   is missing. After ten failures in a row the download gives up instead of asking for every
-  remaining file.
+  remaining file. One stopped before anything arrived removes the empty folders it made, once
+  the files on their way have ended; if they end only later, the folders go then, and the
+  transfer's line stops saying `Name.part` was left behind.
 - **Resume** on that line (or downloading the same folder into the same place again, after a
   restart too) goes on from there: only what is missing, or changed since, is fetched, so a
   disk with room for one copy of the folder is enough. DA Drive keeps a record of each file
@@ -404,7 +406,8 @@ Photos and videos can show a thumbnail beside their name. DA Drive checks the up
 signature before showing one. Plain uploads use the desktop image or video thumbnailer
 through bubblewrap when those tools are available: for pictures GDK-Pixbuf's
 (`gdk-pixbuf-thumbnailer`) or, on systems that have moved on from it, glycin's
-(`glycin-thumbnailer`); for videos `ffmpegthumbnailer`. An encrypted folder always keeps its
+(`glycin-thumbnailer`); for videos `ffmpegthumbnailer`. Two thumbnails are made at a time, and
+each has eight seconds from when its turn comes. An encrypted folder always keeps its
 pictures and videos inside its second layer of encryption. A missing preview leaves the file icon.
 
 **Sharing.** With one item of your own selected, **Share…** opens its share box. Items in an
@@ -463,7 +466,14 @@ names and content they cannot read, as Proton has them (share a copy from outsid
 - **Shared with me**, at the top of the Drive page, shows invitations from others, to
   **Accept** or **Decline**. DA Drive looks for new ones when you sign in and every ten
   minutes, and says once on the desktop, with a notification, when someone has shared
-  something with you (also with the window closed, while DA Drive is in the tray). The
+  something with you (also with the window closed, while DA Drive is in the tray). Clicking
+  the notification opens the Drive page at Shared with me. Each invitation is said once, also
+  across restarts of DA Drive (it keeps a short hash of each invitation's ID in
+  `~/.local/state/dadrive/invitations-said`, nothing else); one already listed in the window
+  is not said, and one that cannot be read here is said to be one you can only decline.
+  Turn the notifications off in Settings: DA Drive then does not look for invitations by
+  itself, and the Drive page still lists them. The look every ten minutes reads only the
+  invitations it has not read before; the Drive page reads them all each time. The
   notification names the sender only as their address; if their signature could not be
   checked, it says so. On the Drive page too, an invitation whose signature is not that of
   the address it says it is from (by the keys DA Drive keeps for it) says so. An invitation to another address of
@@ -770,6 +780,8 @@ Each asks the running DA Drive and gives up after a few seconds if it does not a
 - **Ask me about editors DA Drive did not make** (off by default): see
   [the Drive page](#the-drive-page), on what an editor makes in what you share.
 - **Drive history** (off by default): see [the Drive history](#the-drive-history).
+- **Say on the desktop when something is shared with me** (on by default): see
+  **Shared with me** under [the Drive page](#the-drive-page).
 - **Detailed log** (off by default): see [Logs](#logs).
 
 ## Keeping your files safe
