@@ -476,20 +476,31 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   **Download…** fetches it, and a folder opens where it is in My files.
 - **Shared with me**, at the top of the Drive page, shows invitations from others, to
   **Accept** or **Decline**. DA Drive looks for new ones when you sign in and every ten
-  minutes, and says once on the desktop, with a notification, when someone has shared
-  something with you (also with the window closed, while DA Drive is in the tray). Clicking
-  the notification opens the Drive page at Shared with me. Each invitation is said once, also
+  minutes, and says once on the desktop, with a notification, when someone has shared something
+  with you (also with the window closed, while DA Drive is in the tray). Clicking the
+  notification opens the Drive page at Shared with me. Each invitation is said once, also
   across restarts of DA Drive (it keeps a short hash of each invitation's ID in
-  `~/.local/state/dadrive/invitations-said`, nothing else); one already listed in the window
-  is not said, and one that cannot be read here is said to be one you can only decline.
-  Turn the notifications off in Settings: DA Drive then does not look for invitations by
-  itself, and the Drive page still lists them. The look every ten minutes reads only the
-  invitations it has not read before; the Drive page reads them all each time. The
-  notification names the sender only as their address; if their signature could not be
-  checked, it says so. On the Drive page too, an invitation whose signature is not that of
-  the address it says it is from (by the keys DA Drive keeps for it) says so. An invitation to another address of
-  yours is read with that address's keys; one that cannot be read here is listed, to be
-  declined. **Accept** accepts the invitation as it was shown: if it changed since (what it
+  `~/.local/state/dadrive/invitations-said`, nothing else). It counts as said once the desktop
+  has taken the notification: if the desktop shows none at that moment, DA Drive tries again at
+  its next look. An invitation the Drive page has listed in the window is not said, and one
+  that cannot be read here is said to be one you can only decline. Turn the notifications off
+  in Settings: DA Drive then does not look for invitations by itself, and the Drive page still
+  lists them. Turned on again, it says what came meanwhile, unless the Drive page listed it.
+  The look every ten minutes reads only the invitations it has not read before; the Drive page
+  reads them all each time. If Proton does not give an invitation just then (it is busy, being
+  worked on, or refuses for a reason of its own), the invitation is left out for now and read
+  at the next look, or when the page is next opened: it is not listed as one that cannot be
+  read. The notification names the sender only as their address; if their signature could not
+  be checked, it says so. A sender's address is shown only if it has the shape of one, with
+  nothing in it that is not seen. On the Drive page too, an invitation whose signature is not
+  that of the address it says it is from (by the keys DA Drive keeps for it) says so. An
+  invitation to another address of yours is read with that address's keys. One that cannot be
+  read here is listed, to be declined: what it holds cannot be made out, Proton says the
+  request for it is wrong, or the name of what it shares is longer than a name can be (over
+  1,024 characters; Proton's are 255 at most). DA Drive reads at most 1,000 invitations. If a
+  list is longer than the sync service can hand to the window at once, the page says so and
+  shows none of it.
+  **Accept** accepts the invitation as it was shown: if it changed since (what it
   gives, or whom it is from), you are asked to look at it again. Below them is what others
   share with you: open folders and download files and folders as anywhere on the Drive page
   (each file is checked as any download is, against its owner's keys as DA Drive keeps them).
@@ -548,7 +559,9 @@ deleted for good. **Open the trash** shows it, what went there last first: each 
 name, its size and the day it went. Select an item and DA Drive says which folder it was in.
 What is inside a folder in the trash is not listed on its own: it is in the trash with the
 folder. A trash of thousands of items takes a minute or two to read; the items show as they
-come, and the reading can be stopped.
+come, and the reading can be stopped. If Proton ever lists more of the trash at once than
+DA Drive asked for, DA Drive shows what it read and says that not all of it could be read,
+rather than show a trash that looks whole.
 - **Restore** puts the selected item back where it was. Nothing is lost by that, so nothing
   is asked. In a sync folder it then comes back to your computers like any new item. If
   something of the same name is in that folder by now, or the folder itself is gone (or in the

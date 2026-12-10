@@ -46,9 +46,25 @@ about editors: see the first item under Security.
   by beta.2 are proven again the first time something of theirs is read; one you took off a share since is not, and
   what they made is held until you invite them again.
 - **A sender's address that is no address is not shown.** An invitation's sender comes from the server. Megabytes of
-  text in its place made what the service sends the app too long to read, which cut the app off from the service
-  until sign-out; a sentence in its place read as a message of its own in the desktop notification. An address is
-  now taken only if it has the shape of one.
+  text in its place made what the service sends the app too long to read, which cut the app off from the service until
+  sign-out; a sentence in its place read as a message of its own in the desktop notification. An address is now taken
+  only if it has the shape of one: short, one "@", no space of any kind, and nothing in it that is not seen (blank
+  characters that count as letters, invisible tags, variation selectors) or that piles accents on a letter. Addresses in
+  other scripts are shown as before.
+- **The name of what an invitation shares is not taken at any length.** It is read with keys the server gives, so the
+  server chooses it. A few invitations with names of megabytes made the list of invitations longer than the app can
+  take, which cut the window off from the service each time Shared with me was opened, where clicking the new
+  notification leads. A name longer than 1,024 characters (Proton's are 255 at most) now makes the invitation one that
+  cannot be read, to be declined. No more than 1,000 invitations are read, however many Proton puts on one page.
+- **The sync service no longer sends the window an answer the window cannot take.** An answer longer than 8 MiB had the
+  window drop its connection to the service. The window is now told "There is more of it than the sync service can hand
+  to the app at once", shows that, and stays connected. This holds for every list whose length Proton sets: invitations,
+  what is shared with you, what you share, and the people of an item.
+- **A click on another application's notification can no longer open DA Drive.** DA Drive remembers the numbers the
+  desktop gives its notifications, to know which one was clicked. It kept a number after the notification had closed,
+  and after the desktop's notification service was started again, which numbers from the start: a click on another
+  application's notification with the same number opened DA Drive at Shared with me. A number is now forgotten when its
+  notification closes, and all of them when the notification service changes.
 - **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
   one of its keys proves it a member, and one invitation proves under one address only.
 - **A spelling of your own address is your address.** Someone you invited, shown by the server under your own address
@@ -67,16 +83,31 @@ about editors: see the first item under Security.
   to add one), or a file without its file properties, stopped DA Drive reading the Drive's changes for everything else
   in the folder, as an item of Proton's coming encryption did before beta.2. It is held now, as any unreadable item is.
 - **Each invitation is announced once, also across restarts of DA Drive.** One answer that comes back empty no longer
-  has every invitation announced again, and an invitation already listed in the window is not announced.
+  has every invitation announced again. An invitation counts as announced once the desktop has taken its notification:
+  if none can be shown at that moment, DA Drive tries again at its next check.
+- **An invitation the Drive page lists is not announced as well**, also when it came just before Shared with me was
+  opened.
 - **An invitation that cannot be read is announced as one you can only decline**, and a long list says "or more" when
-  there may be more.
-- **The check for new invitations every ten minutes no longer reads every pending invitation again**, and stops at its
-  time limit instead of going on in the background.
+  there may be more. An invitation Proton does not give just then, for a reason of its own (it wants a check that a
+  person is there, it is being worked on, it no longer accepts this version of DA Drive), is not taken for one that
+  cannot be read: it is left out, and read at the next check.
+- **The check for new invitations every ten minutes no longer reads every pending invitation again**, one that cannot be
+  read included, and stops at its time limit instead of going on in the background.
+- **A desktop that does not answer no longer silences DA Drive's later notifications.** If connecting to the desktop's
+  message bus never finished, every later notification was dropped until DA Drive was started again. Connecting now has
+  a time limit of its own, and the next notification connects anew.
+- **Every notification is sent on the connection DA Drive keeps to the desktop**, not on one closed straight after:
+  a desktop may take a notification away when the program that sent it disconnects (GNOME does, for an application it
+  knows).
+- **The file that remembers which invitations were announced is read only if it is an ordinary file**, and no more than
+  its first 64 KiB.
 - **A folder download stopped before anything arrived no longer says its empty folder was left behind** once that folder
   has been removed, nor offers Resume for it; a Resume pressed just then is no longer undone.
 - **A picture waiting behind two slow ones still gets its thumbnail**, and a thumbnail program that cannot be ended no
   longer fails the upload.
-- **A page of the trash from Proton is not taken past the size asked for.**
+- **A page of the trash from Proton is not taken past the size asked for.** If a page ever holds more, DA Drive lists
+  what it took and says that not all of the trash could be read, instead of showing it as the whole trash; putting a
+  folder back, which must know the whole trash, stops with the same message.
 - **Putting a folder back again with "give the oldest version" no longer moves a file to a later version each time.**
   A file that already has the oldest version Proton keeps, or an older one, is left as it is.
 - **A copy of the version from then, put back by an earlier run and still kept by Proton, is used** instead of being
