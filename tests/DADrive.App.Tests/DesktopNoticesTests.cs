@@ -19,7 +19,30 @@ public sealed class DesktopNoticesTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public void Dispose() => Directory.Delete(_folder, recursive: true);
+    /// <summary>The notices that keep what they said in a file of this test's folder.</summary>
+    private readonly List<DesktopNotices> _kept = [];
+
+    private DesktopNotices Kept(DesktopNotices notices)
+    {
+        _kept.Add(notices);
+
+        return notices;
+    }
+
+    public void Dispose()
+    {
+        // The file is written off the caller's thread: the folder is removed once the writes started have ended (removed
+        // while one was under way, the removal failed with "Directory not empty", once in a lab run).
+        foreach (var notices in _kept)
+        {
+            for (var writing = notices.Writing; !writing.IsCompleted || !ReferenceEquals(writing, notices.Writing); writing = notices.Writing)
+            {
+                Assert.True(writing.Wait(TimeSpan.FromSeconds(30)), "a write of the invitations said did not end");
+            }
+        }
+
+        Directory.Delete(_folder, recursive: true);
+    }
 
     private Task Notify(string summary, string body)
     {
@@ -40,7 +63,7 @@ public sealed class DesktopNoticesTests : IDisposable
     public async Task An_invitation_said_is_not_said_again_when_the_app_starts_again()
     {
         var file = Path.Combine(_folder, "state", "dadrive", "invitations-said");
-        var first = new DesktopNotices(file);
+        var first = Kept(new DesktopNotices(file));
         first.Update(Looked(1, Invitation("inv-1")), Notify, Notify);
         Assert.Single(_said);
 
@@ -56,7 +79,7 @@ public sealed class DesktopNoticesTests : IDisposable
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
 
         // The app started again: the invitation still waiting is not said again; a new one is.
-        var again = new DesktopNotices(file);
+        var again = Kept(new DesktopNotices(file));
         again.Update(Looked(1, Invitation("inv-1")), Notify, Notify);
         Assert.Single(_said);
         again.Update(Looked(2, Invitation("inv-1"), Invitation("inv-2")), Notify, Notify);
@@ -225,6 +248,7 @@ public sealed class DesktopNoticesTests : IDisposable
                 return Task.FromResult(taken);
             },
         };
+        _kept.Add(notices);
         notices.Update(Looked(1, Invitation("inv-1")), Notify, Notify);
         Assert.Equal(1, asked);
 
@@ -239,7 +263,7 @@ public sealed class DesktopNoticesTests : IDisposable
         // Not kept: something that is kept after it shows what the file holds, and the app started again says it.
         notices.Seen(["seen-in-the-window"]);
         Assert.Equal([Kept("seen-in-the-window")], await KeptInAsync(file, 1));
-        new DesktopNotices(file).Update(Looked(1, Invitation("inv-1")), Notify, Notify);
+        Kept(new DesktopNotices(file)).Update(Looked(1, Invitation("inv-1")), Notify, Notify);
         Assert.Single(_said);
 
         // The next look tries again; the desktop takes it now, and it is kept and not said any more.
@@ -249,7 +273,7 @@ public sealed class DesktopNoticesTests : IDisposable
         Assert.Contains(Kept("inv-1"), await KeptInAsync(file, 2));
         notices.Update(Looked(3, Invitation("inv-1")), Notify, Notify);
         Assert.Equal(2, asked);
-        new DesktopNotices(file).Update(Looked(3, Invitation("inv-1")), Notify, Notify);
+        Kept(new DesktopNotices(file)).Update(Looked(3, Invitation("inv-1")), Notify, Notify);
         Assert.Single(_said);
     }
 
@@ -335,7 +359,7 @@ public sealed class DesktopNoticesTests : IDisposable
         Assert.True(new FileInfo(file).Length > 4 * DesktopNotices.ReadAtMost);
         var read = DesktopNotices.ReadAtMost / 17;
 
-        var notices = new DesktopNotices(file);
+        var notices = Kept(new DesktopNotices(file));
         notices.Update(Looked(1, Invitation($"inv-{read - 1}"), Invitation("inv-19999")), Notify, Notify);
 
         // The last one within what is read was taken as said; the file's last line was never read, so that one is said.
@@ -353,7 +377,7 @@ public sealed class DesktopNoticesTests : IDisposable
         File.WriteAllText(real, Kept("inv-1") + "\n");
         var link = Path.Combine(_folder, "invitations-said");
         File.CreateSymbolicLink(link, real);
-        new DesktopNotices(link).Update(Looked(1, Invitation("inv-1")), Notify, Notify);
+        Kept(new DesktopNotices(link)).Update(Looked(1, Invitation("inv-1")), Notify, Notify);
         Assert.Single(_said);
 
         // What is kept from then on is a file of the app's own in the link's place (written off this thread: waited for).

@@ -412,9 +412,12 @@ internal sealed class DesktopNotices
         _toWrite = true;
         if (Interlocked.Exchange(ref _writing, 1) == 0)
         {
-            _ = Task.Run(Write);
+            Writing = Task.Run(Write);
         }
     }
+
+    /// <summary>The write to the file last started, if any: for a test to wait for before it removes the folder.</summary>
+    internal Task Writing { get; private set; } = Task.CompletedTask;
 
     private void Write()
     {
