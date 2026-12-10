@@ -440,12 +440,14 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
             {
                 found.Add((await InvitationAsync(invitationId, cancellationToken).ConfigureAwait(false)).Invitation);
             }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && MayPass(ex))
+            catch (Exception ex) when (MayPass(ex) && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
                 // Not read this time, for a reason that is not the invitation's and may pass: it is left out, and read
                 // the next time. Listed as one that cannot be read, it was said on the desktop to be one that can only
                 // be declined, once and for good, though a later look read it (second review of 10 December). Nothing
-                // more is asked this time: what Proton refuses for now, it refuses for the next invitation too.
+                // more is asked this time: what Proton refuses for now, it refuses for the next invitation too. (Being
+                // stopped by whoever asked is not caught here, nor below: it ends the reading as it always did. A
+                // refusal that comes just as the reading is stopped is one that may pass all the same.)
                 noMoreNow = true;
             }
             catch (Exception ex) when (ex is InvalidDataException or ServiceException or FormatException or JsonException or PgpException)
