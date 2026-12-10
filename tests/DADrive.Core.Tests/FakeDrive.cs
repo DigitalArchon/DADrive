@@ -452,6 +452,24 @@ internal sealed partial class FakeDrive
             json.TryAdd(name, value?.DeepClone());
         }
 
+        // Fields the item is given in place of its own, where the item has them (a null takes one away).
+        foreach (var (name, value) in n.Replaced ?? [])
+        {
+            if (!json.ContainsKey(name))
+            {
+                continue;
+            }
+
+            if (value is null)
+            {
+                json.Remove(name);
+            }
+            else
+            {
+                json[name] = value.DeepClone();
+            }
+        }
+
         return json;
     }
 
@@ -1242,6 +1260,9 @@ internal sealed partial class FakeDrive
         /// folder's hybrid key, an item's crypto version): sent with the item, in each shape of it, and in its folder's part.
         /// </summary>
         public JsonObject? Extra { get; set; }
+
+        /// <summary>Fields of the item given otherwise than it has them, or (null) left out: a server's doing, or an API not known yet.</summary>
+        public JsonObject? Replaced { get; set; }
 
         public string? FolderXAttr { get; set; }
 

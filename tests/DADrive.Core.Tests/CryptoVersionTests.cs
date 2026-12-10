@@ -76,6 +76,30 @@ public sealed class CryptoVersionTests : HostileServerTestsBase
         Assert.Equal(["later.txt", "plan.txt"], Directory.GetFiles(local).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// An item of a kind this client does not know (Proton adding one), or a file without its file properties: held, and
+    /// the rest of the folder syncs on. Before, each stopped its page of the change feed, as an item without a passphrase
+    /// signature did before patch 0034 (review of 10 December).
+    /// </summary>
+    [Theory]
+    [InlineData("Type", 4)]
+    [InlineData("FileProperties", null)]
+    public async Task An_item_of_a_kind_not_known_or_a_file_without_its_properties_is_held_while_the_rest_syncs_on(string field, int? value)
+    {
+        var (service, local, remote, fileId, content, time) = await SyncedFileAsync("plan.txt");
+        var copy = Path.Combine(local, "plan.txt");
+
+        var file = Server.Find(fileId)!;
+        file.Replaced = new JsonObject { [field] = value };
+        Server.Changed(file, FakeDrive.EventType.UpdateMetadata);
+        await Drive.WaitUntilAsync(() => service.GetState().HeldDriveItems?.Any(i => i.Id == fileId) == true, "the file held");
+
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "later.txt"), "written after");
+        await Drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Any(i => i.Name == "later.txt"), "a later file uploaded");
+        await KeptAsync(service, copy, content, time);
+        await service.DisposeAsync();
+    }
+
     [Fact]
     public async Task A_hybrid_folder_syncs_on_and_a_new_encryption_item_in_it_is_held_not_made_here()
     {
