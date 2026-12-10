@@ -1,6 +1,6 @@
 # Roadmap
 
-As of `1.0.0-beta.1`, 8 December 2026: what DA Drive does not do yet and is still to come, what
+As of `1.0.0-beta.2`, 10 December 2026: what DA Drive does not do yet and is still to come, what
 was decided against, and how the one large piece left is to be built.
 
 The rules every item keeps, as everything before it did: nothing is lost or replaced without
@@ -24,6 +24,21 @@ The plan this page replaces had seven phases. These are done, and described in t
 - previews on the Drive page, and thumbnails uploaded for plain folders (never for encrypted
   ones: a thumbnail is a small copy of the picture, readable with Proton's keys);
 - editing what others share with you, on the Drive page.
+
+## Built for the second beta
+
+Part 1 of [plan-after-beta.md](plan-after-beta.md), and what the check of Proton's sources on
+9 December asked for; the [release history](../CHANGELOG.md) has each:
+
+- a desktop notification when someone shares something with you;
+- putting a folder back as it was, tried on a real account, and told ahead which files'
+  versions from then Proton no longer keeps, with the oldest it keeps offered instead;
+- what an editor of a folder you share makes in it reads in your Drive, once they are proven
+  one (found in the live check between two real accounts, which is now done);
+- the AppImage built in a pinned container, the same byte for byte on Mint, CachyOS and Fedora;
+- the requests Proton has deprecated (the trash listing and thumbnails) replaced, and an item
+  in Proton's coming encryption held instead of stopping the change feed;
+- thumbnails made with glycin's thumbnailer on the systems that no longer have GDK-Pixbuf's.
 
 ## Still to come
 
@@ -53,30 +68,18 @@ Still open in the design: whether the helper is written in Rust (it would need `
 whether anything is ever freed automatically (nothing at first), and how video is told apart
 and checked before it is whole.
 
-### Editing what others share, on demand and on real accounts (medium)
+### Shared folders with files on demand (medium)
 
-Editing in a folder someone shares with you works on the Drive page: uploads, renames and new
-files, made with the share's keys and signed with your own address key, as Proton's apps do;
-refused where you are a viewer, and never into an encrypted folder. Two things remain:
-
-- **A live check between two real accounts.** Invitations and downloads were tried both ways
-  on real accounts; that an edit DA Drive makes in someone else's share shows as it should in
-  Proton's own apps (a rename included, which DA Drive sends as a move within the same folder)
-  is tested only against the stand-in server so far.
-- **Shared folders with files on demand,** which comes with the drive above.
+Editing in a folder someone shares with you works on the Drive page, and was checked between
+two real accounts on 9 December 2026. Shared folders with files on demand come with the drive
+above.
 
 ### Keeping up with Proton
 
-Proton expects to change the service's cryptography, and its SDK moves on meanwhile.
+Proton expects to change the service's cryptography, and its SDK moves on meanwhile. Its
+sources are checked by hand, with no tool for it.
 [upstream-maintenance-plan.md](upstream-maintenance-plan.md) says what DA Drive is built on now,
 when a move to a newer SDK starts, and what each of the patches needs then.
-
-### A build that does not depend on the distribution
-
-The AppImage builds byte for byte the same on one distribution release (Linux Mint 22.3). Two
-parts still come from the system that builds: the C compiler and library that link Proton's
-crypto library, and the zstd library mksquashfs compresses with. A pinned build container would
-close this.
 
 ## Decided against
 
