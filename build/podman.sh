@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Sourced by build/in-builder.sh, build/build-dolphin-plugin.sh and build/check-appimage.sh: podman as the builds use
-# it, with a store of the clone's own and a record of the images made in it.
+# it, with a store of the clone's own and a record of the images made in it, and containers and image builds that an
+# interrupt ends.
 
 # Sets store, runroot and podman (the command, as an array) for the clone at $1. The store is under build/cache, not the
 # user's, and is hidden from every build (build/in-builder.sh). Podman refuses a long run folder, and its store
@@ -47,4 +48,94 @@ recorded_image() {
         have=""
     fi
     printf '%s' "$have"
+}
+
+# Runs a container to its end: podman run --rm with the arguments given, and returns its exit status. An interrupt
+# (Ctrl-C), a TERM or a hang-up ends the container and then the script, with the signal's usual status (130, 143, 129).
+# Podman alone passes such a signal to the container's first process, which as that process does not get it, or
+# (a shell waiting for a compiler) notes it and goes on: the container ran to its end, and the script that started it
+# went on to its next step. So the container is killed here, by name, with a fixed limit on every wait: some ten
+# seconds for podman to know the container and kill it, ten for podman to go, ten to remove what is left.
+podman_run() {
+    podman_container="dadrive-$$-$RANDOM"
+    podman_attached run --rm --name "$podman_container" "$@"
+}
+
+# The same for any podman command that stays attached to the container named in podman_container until it ends
+# (start -a, for a container made before).
+podman_attached() {
+    local status=0
+    podman_client=
+    trap 'podman_stopped 130' INT
+    trap 'podman_stopped 143' TERM
+    trap 'podman_stopped 129' HUP
+    "${podman[@]}" "$@" &
+    podman_client=$!
+    wait "$podman_client" || status=$?
+    podman_client=
+    trap - INT TERM HUP
+    return "$status"
+}
+
+podman_stopped() {
+    trap '' INT TERM HUP
+    local i
+    if [ -n "$podman_client" ]; then
+        local deadline=$((SECONDS + 10))
+        until timeout --kill-after=2 5 "${podman[@]}" kill "$podman_container" >/dev/null 2>&1; do
+            kill -0 "$podman_client" 2>/dev/null || break
+            [ "$SECONDS" -lt "$deadline" ] || break
+            sleep 0.5
+        done
+        for ((i = 0; i < 20; i++)); do
+            kill -0 "$podman_client" 2>/dev/null || break
+            sleep 0.5
+        done
+        kill "$podman_client" 2>/dev/null || true
+        timeout --kill-after=2 10 "${podman[@]}" rm -f "$podman_container" >/dev/null 2>&1 || true
+    fi
+    echo "stopped: the container was ended" >&2
+    exit "$1"
+}
+
+# Makes an image to its end: podman build with the arguments given, and returns its exit status. An interrupt, a TERM
+# or a hang-up ends it and then the script, as above. Podman build itself ends at once on such a signal and leaves
+# the step it was running (a download, with hours as its limit) going on in the background: so it runs in a session
+# of its own, where a Ctrl-C at the terminal does not reach it first, and at a signal everything started under it is
+# killed with it.
+podman_build() {
+    local status=0
+    podman_client=
+    trap 'podman_build_stopped 130' INT
+    trap 'podman_build_stopped 143' TERM
+    trap 'podman_build_stopped 129' HUP
+    setsid --wait "${podman[@]}" build "$@" &
+    podman_client=$!
+    wait "$podman_client" || status=$?
+    podman_client=
+    trap - INT TERM HUP
+    return "$status"
+}
+
+podman_build_stopped() {
+    trap '' INT TERM HUP
+    if [ -n "$podman_client" ]; then
+        local pids
+        pids="$podman_client $(process_tree "$podman_client")"
+        # (Let go of first: the shell then says nothing of its end. Killed, not waited for.)
+        disown "$podman_client" 2>/dev/null || true
+        # shellcheck disable=SC2086 # one process per word
+        kill -KILL $pids 2>/dev/null || true
+    fi
+    echo "stopped: the making of the image was ended" >&2
+    exit "$1"
+}
+
+# Prints the processes started under process $1, and under those.
+process_tree() {
+    local child
+    for child in $(pgrep -P "$1"); do
+        printf '%s ' "$child"
+        process_tree "$child"
+    done
 }

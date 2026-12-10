@@ -10,20 +10,30 @@
 # Run build/fetch-upstream.sh first. Runs itself in the builder (build/in-builder.sh: podman), which has the pinned
 # Rust, .NET SDK and C compiler: the crypto library goes into a package the lock files pin by hash, so it must be the
 # same wherever it is built. Twice: first with the network, to download what the lock files pin (Rust's crates by
-# build/proton-crypto-ffi.Cargo.lock, NuGet's packages by build/nuget-locks), then without it, to build from that alone.
+# build/proton-crypto-ffi.Cargo.lock, NuGet's packages by build/nuget-locks), with nothing of the project to write but
+# build/cache; then without it, to build from that alone.
 #
 # DADRIVE_UPDATE_LOCKS=1 writes the lock files of Proton's projects in build/nuget-locks again, from what they restore
 # now (after a new pin or a patch that changes their packages; review the change before committing it). That build has
-# the network throughout.
+# the network throughout, and a hard limit of two hours.
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# In the builder only where build/in-builder.sh says so and it is so (see build/build-appimage.sh).
+if [ -n "${DADRIVE_IN_BUILDER:-}" ] && { [ "$root" != /dadrive ] || [ ! -f /etc/dadrive-builder ]; }; then
+    echo "error: DADRIVE_IN_BUILDER is set, but this is not DA Drive's builder (build/in-builder.sh sets it, there); unset it" >&2
+    exit 1
+fi
 if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
-    offline=(--offline)
-    [ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || offline=()
-    "$root/build/in-builder.sh" env DADRIVE_STEP=fetch build/build-upstream.sh
-    exec "$root/build/in-builder.sh" "${offline[@]}" env DADRIVE_STEP=build build/build-upstream.sh
+    # With DADRIVE_UPDATE_LOCKS=1 the build step's restores download what they will: the step as a whole then has a
+    # hard limit (one attempt), as every download has.
+    build_step=("$root/build/in-builder.sh" --offline)
+    [ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || build_step=("$root/build/retry.sh" 1 7200 "$root/build/in-builder.sh")
+    "$root/build/in-builder.sh" --fetch env DADRIVE_STEP=fetch build/build-upstream.sh
+    # (FRESH=1 has made the builder image again in the step before: once per build.)
+    FRESH=0 "${build_step[@]}" env DADRIVE_STEP=build build/build-upstream.sh
+    exit
 fi
 
 up="$root/upstream"

@@ -6,8 +6,9 @@
 # Lists each project's vulnerable packages, those it takes through others included, and exits 1 if there are any.
 #
 # The release builds do not look (NuGetAudit=false), so that an advisory published after a release cannot stop anyone
-# rebuilding it to compare; this is where they are looked for. Runs in the builder, with the network, and changes
-# nothing: a package with an advisory is replaced by a change to its pin, as any other.
+# rebuilding it to compare; this is where they are looked for. Runs in the builder, with the network and nothing of
+# the project to write, and changes nothing: a package with an advisory is replaced by a change to its pin, as any
+# other.
 #
 #   build/audit-packages.sh
 
@@ -15,7 +16,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
-    exec "$root/build/in-builder.sh" build/audit-packages.sh "$@"
+    exec "$root/build/in-builder.sh" --fetch build/audit-packages.sh "$@"
 fi
 
 dotnet="${DADRIVE_DOTNET:-$root/.dotnet/dotnet}"

@@ -24,7 +24,8 @@
 # (build/in-builder.sh: Ubuntu 24.04 by digest, its packages from a dated snapshot, Rust and .NET by checksum), so that
 # it does not depend on the distribution it is started on; the Dolphin plugin first, in its own pinned container
 # (build/build-dolphin-plugin.sh). In the builder twice: first with the network, to download the packages the lock
-# files pin and the AppImage runtime; then without it, to build from those alone.
+# files pin and the AppImage runtime, with nothing of the project to write but build/cache; then without it, to build
+# from those alone.
 
 set -euo pipefail
 
@@ -45,22 +46,40 @@ for arg in "$@"; do
     esac
 done
 
+# In the builder only where build/in-builder.sh says so and it is so: the project at /dadrive, in the image that has
+# the builder's mark. With the variable set on another machine, this script would build with that machine's tools.
+if [ -n "${DADRIVE_IN_BUILDER:-}" ] && { [ "$root" != /dadrive ] || [ ! -f /etc/dadrive-builder ]; }; then
+    echo "error: DADRIVE_IN_BUILDER is set, but this is not DA Drive's builder (build/in-builder.sh sets it, there); unset it" >&2
+    exit 1
+fi
+
 # Started outside the builder: the Dolphin plugin is built in its own container, then this script runs in the builder,
-# with the output folder and the plugin given to it.
+# with the plugin given to it and a new, empty folder for the result. Not the output folder itself: the builder would
+# have all of it to write (the home folder, with "--clean ~").
 if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
     mkdir -p "$out"
     out=$(cd "$out" && pwd)
     dolphin=$(mktemp -d)
-    trap 'rm -rf "$dolphin"' EXIT
+    staged=$(mktemp -d)
+    trap 'rm -rf "${dolphin:?}" "${staged:?}"' EXIT
     "$root/build/build-dolphin-plugin.sh" "$dolphin" >&2
     options=()
     $clean && options+=(--clean)
     $image_only && options+=(--image-only)
-    offline=(--offline)
-    [ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || offline=()
-    "$root/build/in-builder.sh" -- env DADRIVE_STEP=fetch build/build-appimage.sh "${options[@]}" /out
-    "$root/build/in-builder.sh" "${offline[@]}" --mount "$out:/out" --mount "$dolphin:/dolphin:ro" -- \
+    # With DADRIVE_UPDATE_LOCKS=1 the build step has the network, and its restores download what they will: the step
+    # as a whole then has a hard limit (two hours, one attempt), as every download has.
+    build_step=("$root/build/in-builder.sh" --offline)
+    [ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || build_step=("$root/build/retry.sh" 1 7200 "$root/build/in-builder.sh")
+    "$root/build/in-builder.sh" --fetch -- env DADRIVE_STEP=fetch build/build-appimage.sh "${options[@]}" /out
+    # (FRESH=1 has made the builder image again in the step before: once per build.)
+    FRESH=0 "${build_step[@]}" --mount "$staged:/out" --mount "$dolphin:/dolphin:ro" -- \
         env DADRIVE_STEP=build DADRIVE_DOLPHIN_BUILT=/dolphin build/build-appimage.sh "${options[@]}" /out
+    # Only now, the builder's run over without complaint, does the result get its place: copied beside it, then renamed.
+    for file in "$staged"/*; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        cp -p -- "$file" "$out/$(basename "$file").part"
+        mv -- "$out/$(basename "$file").part" "$out/$(basename "$file")"
+    done
     exit
 fi
 
@@ -130,7 +149,9 @@ if [ "${DADRIVE_STEP:-}" = fetch ]; then
     "$root/build/fetch-packages.sh" "${locks[@]}" --also $pinned_packs
     if ! $image_only && [ ! -f "$runtime" ]; then
         mkdir -p "$root/build/cache"
-        # With a hard limit and a fixed number of attempts (build/retry.sh), and cut off if it stalls.
+        # With a hard limit and a fixed number of attempts (build/retry.sh), and cut off if it stalls (a minute under
+        # 10 KB/s; at just that speed the runtime, under 1 MB, takes a minute and a half, so the limit never ends a
+        # download that works).
         "$root/build/retry.sh" 5 600 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
             --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$runtime.part" "$RUNTIME_URL"
         mv "$runtime.part" "$runtime"
@@ -255,11 +276,20 @@ search() {
 # The project and home folders of the machine it was started on, and the builder's home (where NuGet and cargo are).
 # The project is at /dadrive in the builder, which is also what the build's paths are mapped to: not looked for.
 host_root=${DADRIVE_HOST_ROOT:-$root} host_home=${DADRIVE_HOST_HOME:-$HOME}
-search -F -e "$host_home/" -e "$host_root" -e "$HOME/"
-search -P "(?:$(utf16 "$host_home/"))|(?:$(utf16 "$host_root"))|(?:$(utf16 "$HOME/"))"
+looked_for=("$host_home/" "$HOME/")
+[ "$host_root" = "$root" ] || looked_for+=("$host_root")
+fixed=()
+pattern=""
+for text in "${looked_for[@]}"; do
+    fixed+=(-e "$text")
+    pattern+="${pattern:+|}(?:$(utf16 "$text"))"
+done
+search -F "${fixed[@]}"
+search -P "$pattern"
 if [ "${#leaks[@]}" -gt 0 ]; then
-    echo "error: these files hold the builder's home or project path:" >&2
+    echo "error: these files hold the home folder or the project's path of the machine the build was started on, or the builder's home folder (looked for: ${looked_for[*]}):" >&2
     printf '%s\n' "${leaks[@]}" | sort -u | sed "s|$appdir/||" >&2
+    echo "If one of those is a short path that programs name anyway (a clone in /opt or /usr, a home folder of /root), files are found though nothing leaked: build from a clone at a path of its own, as a user with a home folder of their own." >&2
     exit 1
 fi
 

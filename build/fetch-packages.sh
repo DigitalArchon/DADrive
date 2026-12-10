@@ -15,7 +15,10 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dotnet="${DADRIVE_DOTNET:-$root/.dotnet/dotnet}"
-[ -n "${DADRIVE_IN_BUILDER:-}" ] || { echo "error: build/fetch-packages.sh runs in the builder (build/in-builder.sh)" >&2; exit 1; }
+if [ -z "${DADRIVE_IN_BUILDER:-}" ] || [ "$root" != /dadrive ] || [ ! -f /etc/dadrive-builder ]; then
+    echo "error: build/fetch-packages.sh runs in the builder (build/in-builder.sh)" >&2
+    exit 1
+fi
 
 locks=()
 also=()

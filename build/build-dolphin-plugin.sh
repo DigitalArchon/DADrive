@@ -73,9 +73,11 @@ if [ -z "$image" ]; then
     # relabelled for it.
     container=$("${podman[@]}" create --pull=never --security-opt label=disable -v "$ca:/etc/ssl/certs/dadrive-ca.crt:ro" \
         -v "$root/build/retry.sh:/retry.sh:ro" "$DOLPHIN_IMAGE" bash -c "$setup")
-    if ! "${podman[@]}" start -a "$container"; then
+    # (podman_attached: an interrupt ends the container, removes it, and ends this script.)
+    podman_container=$container
+    if ! podman_attached start -a "$container"; then
         "${podman[@]}" rm -f "$container" >/dev/null
-        echo "error: the Dolphin plugin's builder could not be made (Debian's snapshot, or the pinned packages)" >&2
+        echo "error: the Dolphin plugin's builder could not be made (Debian's snapshot, or the packages it gave)" >&2
         exit 1
     fi
     "${podman[@]}" commit -q "$container" "$builder" >/dev/null
@@ -84,7 +86,8 @@ if [ -z "$image" ]; then
     printf '%s\n' "$image" > "$record"
 fi
 
-"${podman[@]}" run --rm --pull=never --network=none --security-opt label=disable \
+# (podman_run: an interrupt ends the container, and this script.)
+podman_run --pull=never --network=none --security-opt label=disable \
     -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -v "$root/src/DADrive.Dolphin:/src:ro" \
     -v "$root/tests/DADrive.App.Tests/Desktop:/standin:ro" \

@@ -16,6 +16,8 @@
 # goes on with the rest, and the compiler would then come from another pocket of the archive. And the packages
 # installed, each with its version, must be exactly those build/toolchain.lock pins by one hash
 # (BUILDER_PACKAGES_SHA256): an image with any other set is not made.
+#
+# /etc/dadrive-builder marks the image: the build scripts take themselves to be in the builder only where it is.
 ARG BUILDER_IMAGE
 FROM ${BUILDER_IMAGE}
 ARG BUILDER_SNAPSHOT
@@ -45,18 +47,22 @@ RUN set -eu; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; printf '%s\n
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* \
  && installed=$(dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1) \
- && { [ "$installed" = "$BUILDER_PACKAGES_SHA256" ] || { echo "the packages installed are not those pinned (BUILDER_PACKAGES_SHA256 in build/toolchain.lock); they are, with the hash $installed:" >&2; dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort >&2; exit 1; }; }
+ && { [ "$installed" = "$BUILDER_PACKAGES_SHA256" ] || { echo "the packages installed are not those pinned (BUILDER_PACKAGES_SHA256 in build/toolchain.lock); they are, with the hash $installed:" >&2; dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' | LC_ALL=C sort >&2; exit 1; }; } \
+ && mkdir -p /home/builder && touch /etc/dadrive-builder
 # Rust, as the Rust project publishes it, installed without rustup: only the compiler, cargo and the standard library.
+# A download that stalls is cut off within a minute (under 10 KB/s) and tried again. The hard limit of an attempt is
+# eight hours: more than these archives (210 and 243 MB) take at just that speed, so that a slow link that works is
+# never cut off and begun again from nothing.
 RUN set -eu; cd /tmp \
- && dadrive-retry 5 1200 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+ && dadrive-retry 5 28800 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
       --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o rust.tar.xz "$RUST_URL" \
  && echo "$RUST_SHA256  rust.tar.xz" | sha256sum --check --quiet \
  && mkdir rust && tar -xJf rust.tar.xz -C rust --strip-components=1 \
  && rust/install.sh --prefix=/opt/rust --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig >/dev/null \
  && rm -rf rust rust.tar.xz
-# The .NET SDK, as Microsoft publishes it; unpacked, it must have the files build/toolchain.lock pins.
+# The .NET SDK, as Microsoft publishes it; unpacked, it must have the files build/toolchain.lock pins. (The same limits.)
 RUN set -eu; cd /tmp \
- && dadrive-retry 5 1200 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+ && dadrive-retry 5 28800 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
       --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o dotnet.tar.gz "$DOTNET_URL" \
  && echo "$DOTNET_SHA512  dotnet.tar.gz" | sha512sum --check --quiet \
  && mkdir -p /opt/dotnet && tar -xzf dotnet.tar.gz -C /opt/dotnet && rm dotnet.tar.gz \
