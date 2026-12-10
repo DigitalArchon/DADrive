@@ -207,13 +207,18 @@ public sealed partial class DADriveService
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The invitations to items others share with the user.</summary>
+    /// <summary>
+    /// The invitations to items others share with the user, for the Drive page's list. What it finds goes into the
+    /// state marked as listed there (<see cref="InvitationNoticeInfo.Listed"/>): the state reaches the app before the
+    /// page has everything it shows, and the app said on the desktop what the user was about to see in the window
+    /// (second review of 10 December).
+    /// </summary>
     public async Task<IReadOnlyList<InvitationInfo>> ListInvitationsAsync(CancellationToken cancellationToken)
     {
         var backend = _backend;
         var answered = Volatile.Read(ref _invitationsAnswered);
         var invitations = await Browse(b => b.InvitationsAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
-        Found(backend, answered, invitations);
+        Found(backend, answered, invitations, listed: true);
 
         return [.. invitations.Select(i => new InvitationInfo(i.Id, i.From, i.Name, i.IsFolder, i.Editor, i.SinceUtc, i.Verified, i.Token, i.Readable))];
     }
@@ -313,10 +318,17 @@ public sealed partial class DADriveService
     private int _invitationsAnswered;
 
     /// <summary>
+    /// The invitations the Drive page's list was given, by ID, for as long as they are found, and the backend they
+    /// were found with: marked as such in the state, whichever look finds them from then on.
+    /// </summary>
+    private (IDriveBackend Backend, HashSet<string> Ids)? _invitationsListed;
+
+    /// <summary>
     /// The invitations found, for the account they were found for (not one signed in to since), unless one was answered
     /// meanwhile. Each look is counted, and said, whether or not it found anything new.
     /// </summary>
-    private void Found(IDriveBackend? backend, int answered, IReadOnlyList<DriveInvitation> found)
+    /// <param name="listed">Found for the Drive page's list: the user has them before them in the window.</param>
+    private void Found(IDriveBackend? backend, int answered, IReadOnlyList<DriveInvitation> found, bool listed = false)
     {
         lock (_lock)
         {
@@ -325,7 +337,10 @@ public sealed partial class DADriveService
                 return;
             }
 
-            _invitations = [.. found.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified, i.Readable))];
+            var before = _invitationsListed is { } kept && kept.Backend == backend ? kept.Ids : null;
+            var inWindow = found.Where(i => listed || before?.Contains(i.Id) == true).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+            _invitationsListed = (backend, inWindow);
+            _invitations = [.. found.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified, i.Readable, inWindow.Contains(i.Id)))];
             var read = new Dictionary<string, DriveInvitation>(StringComparer.Ordinal);
             // Without its name, or what acceptance is bound to: the look needs neither, and they need not be kept for as
             // long as the server lists the invitation. One that cannot be read is kept as that.

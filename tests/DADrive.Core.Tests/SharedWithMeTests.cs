@@ -592,6 +592,27 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Empty(service.GetState().Invitations!);
     }
 
+    [Fact]
+    public async Task What_the_Drive_pages_list_was_given_is_marked_as_listed_there_in_the_state_for_as_long_as_it_waits()
+    {
+        // Found by the second review of 10 December: the state with a new invitation reached the app before the page
+        // that had asked for the list showed it, and the app said on the desktop what the user was looking at.
+        var waiting = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(50));
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations is [{ Listed: false }], "the invitation found by the regular look");
+
+        // Listed for the Drive page: marked so in the state from the moment the list is given.
+        Assert.Single(await service.ListInvitationsAsync(Ct));
+        Assert.True(Assert.Single(service.GetState().Invitations!).Listed);
+
+        // The regular look goes on finding it, and it stays marked; one that comes later is not.
+        var later = FriendSharesFolder("Plans", [("plan.txt", "the plan")]);
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations?.Count == 2, "the later invitation found");
+        var looked = service.GetState().InvitationsLooked;
+        await _drive.WaitUntilAsync(() => service.GetState().InvitationsLooked >= looked + 2, "two more looks");
+        Assert.Equal([(waiting, true), (later, false)], service.GetState().Invitations!.Select(i => (i.Id, i.Listed)));
+    }
+
     /// <summary>How many times an invitation's details were asked for.</summary>
     private int DetailsAsked(string invitation) =>
         _drive.Proton.Requests.Count(r => r.Method == HttpMethod.Get && r.Uri.AbsolutePath.EndsWith("/shares/invitations/" + invitation, StringComparison.Ordinal));

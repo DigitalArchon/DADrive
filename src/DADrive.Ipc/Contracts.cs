@@ -351,7 +351,11 @@ public sealed record TopFolderAnswer(string Id, bool Encrypted);
 /// </summary>
 /// <param name="Verified">Its signature is that of the address it says it is from.</param>
 /// <param name="Readable">It could be read here: one that cannot is not known to be a file or a folder, and can only be declined.</param>
-public sealed record InvitationNoticeInfo(string Id, string From, bool IsFolder, bool Verified, bool Readable = true);
+/// <param name="Listed">
+/// The Drive page's own list found it (the app asked for the invitations, and this was among them): the user has it
+/// before them in the window, so it is not said on the desktop. It stays so for as long as the invitation waits.
+/// </param>
+public sealed record InvitationNoticeInfo(string Id, string From, bool IsFolder, bool Verified, bool Readable = true, bool Listed = false);
 
 /// <summary>An invitation to accept, as it was shown (<see cref="InvitationInfo.Token"/>).</summary>
 public sealed record InvitationAnswer(string Id, string Token);
