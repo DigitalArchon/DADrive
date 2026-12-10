@@ -177,13 +177,18 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Makes someone a viewer or an editor of an item (an invitation not accepted yet, or a member).</summary>
-    public async Task ChangeRoleAsync(string id, string personId, bool pending, bool editor, CancellationToken cancellationToken)
+    /// <param name="email">
+    /// The address the user was shown for them: whom the user made an editor is noted under it (none, or not an address:
+    /// the role is changed and nothing is noted).
+    /// </param>
+    public async Task ChangeRoleAsync(string id, string personId, bool pending, bool editor, CancellationToken cancellationToken, string? email = null)
     {
         ThrowIfBadId(id);
         ThrowIfBadId(personId);
+        var shown = ProtonDriveSharing.AddressOrNone(email?.Trim());
         await Changing(async b =>
         {
-            await b.ChangeRoleAsync(id, new DrivePerson(personId, string.Empty, editor, pending, DateTime.UtcNow), editor, cancellationToken).ConfigureAwait(false);
+            await b.ChangeRoleAsync(id, new DrivePerson(personId, shown, editor, pending, DateTime.UtcNow), editor, cancellationToken).ConfigureAwait(false);
 
             return true;
         }, cancellationToken).ConfigureAwait(false);
@@ -383,6 +388,9 @@ public sealed partial class DADriveService
 
         _logger.LogInformation("The changed keys of an address were trusted on the user's word");
         OnChanged();
+
+        // What was held for those keys is read again now (for a proven editor's, the backend says so itself).
+        RecheckHeldItems();
 
         return Task.CompletedTask;
     }

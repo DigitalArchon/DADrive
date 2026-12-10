@@ -198,18 +198,42 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     public IReadOnlyList<string> ChangedKeys => _api.Pins.WithChangedKeys;
 
-    public bool TrustChangedKeys(string email) => _api.Pins.TrustChanged(email);
+    public bool TrustChangedKeys(string email)
+    {
+        if (!_api.Pins.TrustChanged(email))
+        {
+            return false;
+        }
+
+        // Their keys are trusted now: someone a look could not prove for that is looked for again at once, not after its wait.
+        AddressKeys()?.LookAgainSoon();
+
+        return true;
+    }
+
+    public void LookForEditorsAgain() => AddressKeys()?.LookAgainSoon();
 
     public bool CheckEditorRoles
     {
         get => _api.Pins.CheckRoles;
         set
         {
-            // Turned on: editors proven before are looked at again at once, to be asked about.
-            (_api.Services.GetService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() as TrustedAddressKeys)?.LookAgainSoon();
+            var was = _api.Pins.CheckRoles;
             _api.Pins.CheckRoles = value;
+            if (value && !was)
+            {
+                // Turned on: the shares are looked through now (once the Drive is open), so that someone DA Drive did not
+                // make an editor is asked about at once, not only when something of theirs is next read.
+                AddressKeys()?.LookNow();
+            }
+            else
+            {
+                AddressKeys()?.LookAgainSoon();
+            }
         }
     }
+
+    private TrustedAddressKeys? AddressKeys() => _api.Services.GetService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() as TrustedAddressKeys;
 
     public IReadOnlyList<string> EditorsToConfirm => _api.Pins.EditorsToConfirm;
 

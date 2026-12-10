@@ -67,8 +67,20 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         /// </summary>
         public List<string> EditorOf { get; init; } = [];
 
-        /// <summary>The user's shares the user said the address is not an editor of, when asked: not asked again.</summary>
-        public List<string> NotEditorOf { get; init; } = [];
+        /// <summary>
+        /// The user said the address is not an editor, when asked: not asked again, until DA Drive makes it one. By
+        /// address, not by share: a share's ID is the server's to choose, and the same share under another ID had the
+        /// user asked again, as often as the server liked (review of 1.0.0-beta.3).
+        /// </summary>
+        public bool NotEditor { get; set; }
+
+        /// <summary>
+        /// Keys pinned on the user's word (<see cref="TrustChanged"/>), by fingerprint: the user said they are the
+        /// person's. They count as an editor's once a key of the address is proven one, whichever came first: the
+        /// word, or the proof (given before the proof, they never came to count, and what the person signed with them
+        /// stayed held; review of 1.0.0-beta.3).
+        /// </summary>
+        public List<string> Vouched { get; init; } = [];
     }
 
     private sealed class Stored
@@ -117,6 +129,12 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
 
     /// <summary>Addresses proven to have signed as editors where DA Drive did not make them one, with the shares, waiting for the user's word.</summary>
     private readonly Dictionary<string, HashSet<string>> _askAbout = new(StringComparer.Ordinal);
+
+    /// <summary>How many addresses wait for the user's word at most: a server can show one member's signatures under any number of addresses.</summary>
+    private const int MostAskedAbout = 1000;
+
+    /// <summary>How many shares are noted for one address at most (their IDs are the server's to choose; one is enough to count).</summary>
+    private const int MostSharesNoted = 16;
 
     /// <summary>The addresses to ask the user about (<see cref="AskAboutEditor"/>), while <see cref="CheckRoles"/> is on.</summary>
     public IReadOnlyList<string> EditorsToConfirm
@@ -249,17 +267,28 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
                 return true;
             }
 
-            if (entry?.NotEditorOf.Contains(shareId, StringComparer.Ordinal) == true)
+            if (entry?.NotEditor == true)
             {
                 return false;
             }
 
+            // Asked once for the address: another share of the server's naming does not ask again.
+            ask = false;
             if (!_askAbout.TryGetValue(key, out var shares))
             {
+                if (_askAbout.Count >= MostAskedAbout)
+                {
+                    return false;
+                }
+
                 _askAbout[key] = shares = new HashSet<string>(StringComparer.Ordinal);
+                ask = true;
             }
 
-            ask = shares.Add(shareId);
+            if (shares.Count < MostSharesNoted)
+            {
+                shares.Add(shareId);
+            }
         }
 
         if (ask)
@@ -275,6 +304,7 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
     public void GrantEditor(string email, string shareId)
     {
         bool asked;
+        var granted = false;
         lock (_lock)
         {
             var known = Loaded();
@@ -285,17 +315,26 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
             }
 
             asked = _askAbout.Remove(key);
-            if (entry.EditorOf.Contains(shareId, StringComparer.Ordinal))
+            if (entry.EditorOf.Count < MostSharesNoted && !entry.EditorOf.Contains(shareId, StringComparer.Ordinal))
             {
-                return;
+                entry.EditorOf.Add(shareId);
+                granted = true;
             }
 
-            entry.EditorOf.Add(shareId);
-            entry.NotEditorOf.Remove(shareId);
-            Save(known);
+            // The user's "not an editor", said when asked, ends with their making it one.
+            granted |= entry.NotEditor;
+            entry.NotEditor = false;
+            if (granted)
+            {
+                Save(known);
+            }
         }
 
-        MembersChanged?.Invoke(this, EventArgs.Empty);
+        if (granted)
+        {
+            MembersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         if (asked)
         {
             Changed?.Invoke(this, EventArgs.Empty);
@@ -304,7 +343,7 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
 
     /// <summary>
     /// The user's answer about an address asked about (<see cref="EditorsToConfirm"/>): an editor of the shares Proton
-    /// said, or not (not asked again for them). False if it was not asked about.
+    /// said, or not (not asked again, until DA Drive makes it one). False if it was not asked about.
     /// </summary>
     public bool AnswerAboutEditor(string email, bool editor)
     {
@@ -317,8 +356,12 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
                 return false;
             }
 
-            var into = editor ? entry.EditorOf : entry.NotEditorOf;
-            into.AddRange(shares.Where(s => !into.Contains(s, StringComparer.Ordinal)).Order(StringComparer.Ordinal));
+            if (editor)
+            {
+                entry.EditorOf.AddRange(shares.Where(s => !entry.EditorOf.Contains(s, StringComparer.Ordinal)).Order(StringComparer.Ordinal).Take(Math.Max(0, MostSharesNoted - entry.EditorOf.Count)));
+            }
+
+            entry.NotEditor = !editor;
             Save(known);
         }
 
@@ -350,6 +393,12 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
             if (proven.Count == 0)
             {
                 return false;
+            }
+
+            // With the first key proven, the keys the user said are the same person's (pinned on their word) count too.
+            if (entry.MemberKeys.Count == 0)
+            {
+                proven.AddRange(entry.Vouched.Where(f => entry.Pinned.Contains(f, StringComparer.Ordinal) && !proven.Contains(f, StringComparer.Ordinal)));
             }
 
             entry.MemberKeys.AddRange(proven);
@@ -387,6 +436,7 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
                 entry.MemberKeys.AddRange(entry.Changed.Except(entry.MemberKeys, StringComparer.Ordinal).ToList());
             }
 
+            entry.Vouched.AddRange(entry.Changed.Except(entry.Vouched, StringComparer.Ordinal).ToList());
             entry.Pinned.AddRange(entry.Changed);
             entry.Changed.Clear();
             Save(known);
@@ -402,7 +452,7 @@ internal sealed class PinnedKeys(SecretVault? vault, ILogger logger)
         return true;
     }
 
-    private static string Normalized(string email) => email.Trim().ToLowerInvariant();
+    private static string Normalized(string email) => AddressName.Normalized(email);
 
     private Dictionary<string, Entry> Loaded()
     {

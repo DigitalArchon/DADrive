@@ -23,8 +23,8 @@ namespace DADrive.Core.Backend.ProtonAccount;
 /// <item>your addresses' keys that unlocked (with the patched provider, that also means the key's token carried a
 /// valid signature by your user key, so a key the server made and encrypted to you does not count);</item>
 /// <item>the primary key of an address is always one of those, whichever key the server marked primary;</item>
-/// <item>emails are compared without regard to case (the server could otherwise spell yours differently and so
-/// reach its key directory);</item>
+/// <item>emails are compared trimmed and without regard to case, the one way everywhere (<see cref="AddressName"/>:
+/// the server could otherwise spell yours differently and so reach its key directory);</item>
 /// <item>someone else's keys only for what they share with the user (read within <see cref="ForSharedContent"/>),
 /// and only those DA Drive pinned when it first met the address (<see cref="PinnedKeys"/>); in the user's own Drive
 /// only the keys proven an editor's of one of the user's shares (<see cref="ProveMembers"/>; the key, not every key
@@ -98,6 +98,11 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     /// The next look may start at once, not a minute after the last: the user changed what counts (made someone an editor,
     /// turned the checking of roles on), and the held items are about to be read again.
     /// </summary>
+    /// <remarks>
+    /// Said while a look is under way, that look goes through the shares once more when it ends: it may have read the
+    /// share in question before the change, and the read that asks next would find a look taken and wait for the
+    /// hourly one (review of 1.0.0-beta.3).
+    /// </remarks>
     public void LookAgainSoon()
     {
         Interlocked.Exchange(ref _provedMs, long.MinValue / 2);
@@ -105,7 +110,48 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         {
             _unproven.Clear();
         }
+
+        if (_proving.CurrentCount == 0)
+        {
+            Volatile.Write(ref _again, true);
+        }
     }
+
+    /// <summary>Set by <see cref="LookAgainSoon"/> while a look is under way: it looks once more.</summary>
+    private bool _again;
+
+    /// <summary>
+    /// Looks through the user's shares now, in the background, whatever the wait since the last look; one under way looks
+    /// once more when it ends. Nothing before the Drive is open (<see cref="ProveMembers"/> not set yet).
+    /// </summary>
+    public void LookNow()
+    {
+        LookAgainSoon();
+        if (ProveMembers is not { } prove || !_proving.Wait(0))
+        {
+            return;
+        }
+
+        var flowed = Proving.Value;
+        try
+        {
+            Interlocked.Exchange(ref _provedMs, Environment.TickCount64);
+            Proving.Value = true;
+            _ = LookAsync(prove);
+        }
+        catch
+        {
+            _proving.Release();
+            throw;
+        }
+        finally
+        {
+            Proving.Value = flowed;
+        }
+    }
+
+    /// <summary>How many times one look goes through the shares at most, asked again while it was under way.</summary>
+    private const int MostPasses = 3;
 
     /// <summary>
     /// Addresses a look did not prove, with when one of their signatures may start another and how long it waited last:
@@ -150,7 +196,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     public async Task<IReadOnlyList<PgpPublicKey>> GetPublicKeysForEmailAddressAsync(string emailAddress, CancellationToken cancellationToken)
     {
         var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
-        var ids = own.Addresses.Where(a => string.Equals(a.Email, emailAddress, StringComparison.OrdinalIgnoreCase)).Select(a => a.Id).ToList();
+        var ids = own.Addresses.Where(a => AddressName.Same(a.Email, emailAddress)).Select(a => a.Id).ToList();
         if (ids.Count == 0)
         {
             // Someone else's address: in what they share with the user, the keys pinned for it; in the user's own Drive,
@@ -193,7 +239,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         }
 
         var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
-        if (own.Addresses.Any(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase)))
+        if (own.Addresses.Any(a => AddressName.Same(a.Email, email)))
         {
             return [];
         }
@@ -215,25 +261,39 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     /// <summary>Addresses whose listed keys are kept at most; beyond that, all are asked for anew.</summary>
     private const int MostListed = 1000;
 
+    /// <summary>How long "no answer" from the key directory stands for the signatures read meanwhile: until the next look may start (a minute).</summary>
+    private TimeSpan NoAnswerFor => ProofsApart;
+
     private readonly SemaphoreSlim _asking = new(1, 1);
-    private readonly Dictionary<string, (long AtMs, IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)> Keys)> _listed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long AtMs, IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>? Keys)> _listed = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The keys Proton's key directory lists for an address as its own, not marked compromised; null if it gave no
     /// answer. An answer is kept for ten minutes for the signatures read in that time (Proton's own provider keeps it
     /// for the session): each asks here, eight times for one file, so a folder an editor filled asked the directory
     /// thousands of times (review of 10 December). What is trusted of the answer is decided each time (the pins may
-    /// have changed); no answer is not kept, and takes away one that was.
+    /// have changed). No answer is kept too, for a minute, for those reads: an editor whose address the directory
+    /// no longer answers for, or a directory that refuses for a while, had every signature ask again, one after
+    /// another (review of 1.0.0-beta.3). A read that is not of a signature always asks, and what it gets replaces
+    /// what was kept.
     /// </summary>
     private async Task<IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>?> ListedAsync(string email, bool kept, CancellationToken cancellationToken)
     {
-        var key = email.Trim().ToLowerInvariant();
+        var key = AddressName.Normalized(email);
+
+        // What is kept is read without waiting for the directory's answer about another address.
+        if (kept && Kept(key, out var known))
+        {
+            return known;
+        }
+
         await _asking.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (kept && _listed.TryGetValue(key, out var known) && Environment.TickCount64 - known.AtMs < ListedFor.TotalMilliseconds)
+            // Asked meanwhile by the read before this one.
+            if (kept && Kept(key, out known))
             {
-                return known.Keys;
+                return known;
             }
 
             PublicKeyListResponse listed;
@@ -243,7 +303,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                _listed.Remove(key);
+                Keep(key, null);
 
                 return null;
             }
@@ -266,18 +326,45 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
                 }
             }
 
-            if (_listed.Count >= MostListed)
-            {
-                _listed.Clear();
-            }
-
-            _listed[key] = (Environment.TickCount64, entries);
+            Keep(key, entries);
 
             return entries;
         }
         finally
         {
             _asking.Release();
+        }
+    }
+
+    /// <summary>What the directory last said of an address, if that still stands: its keys, or (true, with null) no answer.</summary>
+    private bool Kept(string key, out IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>? keys)
+    {
+        lock (_listed)
+        {
+            if (_listed.TryGetValue(key, out var known)
+                && Environment.TickCount64 - known.AtMs < (known.Keys is null ? NoAnswerFor : ListedFor).TotalMilliseconds)
+            {
+                keys = known.Keys;
+
+                return true;
+            }
+        }
+
+        keys = null;
+
+        return false;
+    }
+
+    private void Keep(string key, IReadOnlyList<(PgpPublicKey Key, bool ForEncryption)>? keys)
+    {
+        lock (_listed)
+        {
+            if (_listed.Count >= MostListed)
+            {
+                _listed.Clear();
+            }
+
+            _listed[key] = (Environment.TickCount64, keys);
         }
     }
 
@@ -294,7 +381,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         }
 
         var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
-        if (own.Addresses.Any(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase)))
+        if (own.Addresses.Any(a => AddressName.Same(a.Email, email)))
         {
             return [];
         }
@@ -319,7 +406,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
             return true;
         }
 
-        var key = email.Trim().ToLowerInvariant();
+        var key = AddressName.Normalized(email);
         lock (_unproven)
         {
             if (_unproven.TryGetValue(key, out var unproven) && Environment.TickCount64 < unproven.NextMs)
@@ -395,7 +482,15 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         {
             await Task.Yield();
             using var limit = new CancellationTokenSource(LookLimit);
-            await prove(limit.Token).ConfigureAwait(false);
+            for (var pass = 0; pass < MostPasses; pass++)
+            {
+                Volatile.Write(ref _again, false);
+                await prove(limit.Token).ConfigureAwait(false);
+                if (!Volatile.Read(ref _again))
+                {
+                    break;
+                }
+            }
         }
         catch (Exception)
         {
@@ -408,7 +503,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     }
 
     /// <summary>Whether the keys listed for someone else's address changed since it was first met (and wait for the user's word).</summary>
-    public bool ChangedFor(string email) => pins?.WithChangedKeys.Contains(email.Trim().ToLowerInvariant(), StringComparer.Ordinal) == true;
+    public bool ChangedFor(string email) => pins?.WithChangedKeys.Contains(AddressName.Normalized(email), StringComparer.Ordinal) == true;
 
     /// <summary>
     /// The user's own address of that email, with its unlocked keys only and a usable primary key (as
@@ -417,7 +512,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     public async Task<Address?> OwnAddressAsync(string email, CancellationToken cancellationToken)
     {
         var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
-        var match = own.Addresses.FirstOrDefault(a => string.Equals(a.Email, email.Trim(), StringComparison.OrdinalIgnoreCase));
+        var match = own.Addresses.FirstOrDefault(a => AddressName.Same(a.Email, email));
 
         return match.Id is { } id ? await GetAddressAsync(id, cancellationToken).ConfigureAwait(false) : null;
     }

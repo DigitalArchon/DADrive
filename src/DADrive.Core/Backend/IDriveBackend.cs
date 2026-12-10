@@ -386,6 +386,14 @@ public interface IDriveBackend : IAsyncDisposable
     /// <summary>The user's answer about one of <see cref="EditorsToConfirm"/>; false if it was not asked about.</summary>
     bool AnswerAboutEditor(string email, bool editor) => false;
 
+    /// <summary>
+    /// The user asked for the held items to be checked again: someone not proven an editor so far is looked for anew
+    /// when their item is read, not only after the wait since the last look that did not prove them.
+    /// </summary>
+    void LookForEditorsAgain()
+    {
+    }
+
     /// <summary><see cref="ChangedKeys"/> changed.</summary>
     event EventHandler? ChangedKeysChanged
     {

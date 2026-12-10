@@ -324,7 +324,11 @@ public sealed record ShareWithRequest(string Id, string Email, bool Editor);
 public sealed record PersonRequest(string Id, string PersonId, bool Pending);
 
 /// <summary>Someone to make a viewer or an editor of an item.</summary>
-public sealed record RoleRequest(string Id, string PersonId, bool Pending, bool Editor);
+/// <param name="Email">
+/// The address the user was shown for that person when they chose: whom the user made an editor is noted under it. Not
+/// asked of the server again by the person's ID: the server could then name another address for it.
+/// </param>
+public sealed record RoleRequest(string Id, string PersonId, bool Pending, bool Editor, string Email = "");
 
 /// <summary>An invitation to an item someone shares with the user, not accepted yet.</summary>
 /// <param name="Verified">Its signature is that of the address it says it is from (by the keys DA Drive pinned for it).</param>

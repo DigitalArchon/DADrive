@@ -57,6 +57,15 @@ internal sealed partial class ProtonDriveSharing
     private const int MostSettled = 10_000;
 
     /// <summary>
+    /// Under which address each invitation (its key packet, by hash) proved a key, while DA Drive runs: an invitation
+    /// is one person's, so it proves under one address only. The user's signature covers the key packet, not the
+    /// address it was for; a server could show one member's invitation and acceptance under any number of addresses
+    /// that list that member's key, and have each pinned, and asked about (review of 1.0.0-beta.3). Which address
+    /// comes first is still the server's word: see the manual on what the role setting does not close.
+    /// </summary>
+    private readonly Dictionary<string, string> _invitationOf = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Looks through the items the user shares for editors not proven yet, and pins each that is proven (see above).
     /// One item that cannot be looked at does not stop the others.
     /// </summary>
@@ -93,7 +102,8 @@ internal sealed partial class ProtonDriveSharing
         {
             foreach (var member in ListOf(members.RootElement, "Members"))
             {
-                if (Text(member, "Email") is not { Length: > 0 and <= 320 } email
+                // The address must have the shape of one: it is kept, and shown to the user when they are asked about it.
+                if (AddressOrNone(Text(member, "Email")) is not { Length: > 0 } email
                     || Number(member, "Permissions") is not { } permissions || (permissions & WritePermission) == 0
                     || Text(member, "InviterEmail") is not { Length: > 0 } inviter
                     || Bytes(member, "KeyPacket") is not { Length: > 0 } keyPacket
@@ -104,7 +114,17 @@ internal sealed partial class ProtonDriveSharing
                 }
 
                 // With whether roles are checked: turned on, those settled before are looked at again, to be asked about.
-                var seen = string.Join("\n", api.Pins.CheckRoles ? "roles" : "proof", shareId, email.ToLowerInvariant(), Convert.ToBase64String(keyPacket), Convert.ToBase64String(keyPacketSignature), Convert.ToBase64String(sessionKeySignature));
+                // Kept as a hash: the fields are the server's, of any length, and thousands are remembered. With who
+                // invited, which decides it too: a record once shown with another inviter stayed settled as not the user's.
+                var seen = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join(
+                    "\n",
+                    api.Pins.CheckRoles ? "roles" : "proof",
+                    shareId,
+                    AddressName.Normalized(email),
+                    AddressName.Normalized(inviter),
+                    Convert.ToBase64String(keyPacket),
+                    Convert.ToBase64String(keyPacketSignature),
+                    Convert.ToBase64String(sessionKeySignature)))));
                 lock (_membersSettled)
                 {
                     if (_membersSettled.Contains(seen))
@@ -132,6 +152,16 @@ internal sealed partial class ProtonDriveSharing
         {
             try
             {
+                // An invitation that proved a key under another address is not looked at under this one.
+                var invitation = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(editor.KeyPacket));
+                lock (_membersSettled)
+                {
+                    if (_invitationOf.TryGetValue(invitation, out var owner) && owner != AddressName.Normalized(editor.Email))
+                    {
+                        continue;
+                    }
+                }
+
                 var theirs = await ProvenKeysAsync(editor.Email, editor.Inviter, editor.KeyPacket, editor.KeyPacketSignature, editor.SessionKeySignature, exported, keys, cancellationToken).ConfigureAwait(false);
                 if (theirs is { Count: 0 })
                 {
@@ -142,6 +172,16 @@ internal sealed partial class ProtonDriveSharing
                 // Kept as proven either way; with roles checked, counted only on the user's word (asked about if not yet).
                 if (theirs is not null)
                 {
+                    lock (_membersSettled)
+                    {
+                        if (_invitationOf.Count >= MostSettled)
+                        {
+                            _invitationOf.Clear();
+                        }
+
+                        _invitationOf.TryAdd(invitation, AddressName.Normalized(editor.Email));
+                    }
+
                     var newly = api.Pins.MarkMember(editor.Email, theirs);
                     if (api.Pins.EditorOnUsersWord(editor.Email, shareId) && newly)
                     {
@@ -183,8 +223,10 @@ internal sealed partial class ProtonDriveSharing
         TrustedAddressKeys keys,
         CancellationToken cancellationToken)
     {
-        // Invited by the user: by one of the user's own addresses, signed with a key of it that counts.
-        if (await keys.OwnAddressAsync(inviter, cancellationToken).ConfigureAwait(false) is null)
+        // Invited by the user: by one of the user's own addresses, signed with a key of it that counts. And someone
+        // else: one of the user's own addresses is no editor to prove (only the user's own keys answer for it).
+        if (await keys.OwnAddressAsync(inviter, cancellationToken).ConfigureAwait(false) is null
+            || await keys.OwnAddressAsync(email, cancellationToken).ConfigureAwait(false) is not null)
         {
             return null;
         }

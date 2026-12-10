@@ -1612,6 +1612,16 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </summary>
     public void RecheckHeldItems() => _ = RecheckHeldItemsAsync(_stopping.Token);
 
+    /// <summary>
+    /// The same, on the user's own word ("check again"): someone not proven an editor so far is looked for anew, not
+    /// only after the wait since the last look that did not prove them.
+    /// </summary>
+    public void RecheckHeldItemsOnUsersWord()
+    {
+        _backend?.LookForEditorsAgain();
+        RecheckHeldItems();
+    }
+
     private async Task RecheckHeldItemsAsync(CancellationToken cancellationToken)
     {
         var backend = _backend;

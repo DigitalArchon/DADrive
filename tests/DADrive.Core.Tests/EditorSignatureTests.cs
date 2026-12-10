@@ -438,8 +438,112 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         Assert.True((await ListedAsync(service, folder, file.Id)).Held);
 
         var person = (await service.ListPeopleAsync(folder, Ct)).Single(p => p.Email == Friend);
-        await service.ChangeRoleAsync(folder, person.Id, person.Pending, editor: true, Ct);
+        await service.ChangeRoleAsync(folder, person.Id, person.Pending, editor: true, Ct, person.Email);
         Assert.Equal(6, Server.ItemShares.Values.Single(s => s.RootLinkId == folder).Members[member["MemberID"]!.GetValue<string>()]["Permissions"]!.GetValue<int>());
         await Drive.WaitUntilAsync(async () => !(await ListedAsync(service, folder, file.Id)).Held, "what the friend made read");
+    }
+
+    /// <summary>
+    /// Review of 1.0.0-beta.3: whom the user made an editor was asked of the server again, by the person's ID, when
+    /// they clicked. A server that named another address for that ID then had that one noted as made an editor by the
+    /// user. The address the user was shown is noted, and the server is not asked.
+    /// </summary>
+    [Fact]
+    public async Task With_roles_checked_making_someone_an_editor_notes_the_address_the_user_was_shown_whatever_the_server_names_then()
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        var member = Accepted(folder, _friendKey);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        var person = (await service.ListPeopleAsync(folder, Ct)).Single(p => p.Email == Friend);
+
+        // While the user's click is under way, the server says that person is someone else.
+        member["Email"] = Stranger;
+        await service.ChangeRoleAsync(folder, person.Id, person.Pending, editor: true, Ct, person.Email);
+        member["Email"] = Friend;
+
+        await Drive.WaitUntilAsync(async () => !(await ListedAsync(service, folder, file.Id)).Held, "what the friend made read");
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+    }
+
+    /// <summary>
+    /// Review of 1.0.0-beta.3: the user's own addresses were compared as given, others' keys kept under the address
+    /// trimmed and in lower case. A member shown under the user's address with a space after it was not taken for the
+    /// user's own, and its key was kept, and asked about, under the user's own address.
+    /// (<see cref="PinnedKeysTests"/> has the spelling that needs no space.)
+    /// </summary>
+    [Fact]
+    public async Task A_member_shown_under_a_spelling_of_the_users_own_address_is_neither_proven_nor_asked_about()
+    {
+        var mine = FakeProton.Email + " ";
+        var friend = ServerCrypto.ArmoredPublicKey(_friendKey);
+        var stranger = ServerCrypto.ArmoredPublicKey(_strangerKey);
+        Drive.Proton.KeysDirectory = email =>
+            string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) || email == mine ? friend
+            : string.Equals(email, Stranger, StringComparison.OrdinalIgnoreCase) ? stranger
+            : null;
+
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        Accepted(folder, _friendKey, member =>
+        {
+            member["Email"] = mine;
+            member["Permissions"] = 6;
+        });
+
+        // Something signed in a name never proven has the shares looked through; the listing waits for that look.
+        var planted = ServerCrypto.PlantFile(Server, folder, "planted.txt", "x"u8.ToArray(), _strangerKey, Stranger);
+        Assert.True((await ListedAsync(service, folder, planted.Id)).Held);
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+
+        // And what the member's key signs under that spelling is not the user's.
+        var theirs = ServerCrypto.PlantFile(Server, folder, "theirs.txt", "x"u8.ToArray(), _friendKey, mine);
+        Assert.True((await ListedAsync(service, folder, theirs.Id)).Held);
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+    }
+
+    /// <summary>
+    /// Review of 1.0.0-beta.3: the user's signature covers an invitation's key packet, not whom it was for. One member's
+    /// invitation and acceptance, shown under another address too that lists the member's key, proved under each: each
+    /// was pinned, and asked about. An invitation proves under one address.
+    /// </summary>
+    [Fact]
+    public async Task One_invitation_shown_under_two_addresses_proves_under_one()
+    {
+        var friend = ServerCrypto.ArmoredPublicKey(_friendKey);
+        Drive.Proton.KeysDirectory = email =>
+            string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) || string.Equals(email, Stranger, StringComparison.OrdinalIgnoreCase) ? friend : null;
+
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+        await CheckRolesAsync(service, on: true);
+        var member = Accepted(folder, _friendKey);
+        var again = (JsonObject)member.DeepClone();
+        again["MemberID"] = "member-again";
+        again["Email"] = Stranger;
+        Server.ItemShares.Values.Single(s => s.RootLinkId == folder).Members["member-again"] = again;
+
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+        Assert.Empty(service.GetState().EditorsToConfirm!);
+    }
+
+    /// <summary>
+    /// Review of 1.0.0-beta.3: turning the setting on asked about someone DA Drive did not make an editor only when
+    /// something of theirs was next read. The shares are looked through when it is turned on.
+    /// </summary>
+    [Fact]
+    public async Task Turning_roles_on_asks_about_an_editor_DA_Drive_did_not_make_without_waiting_for_their_next_change()
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+        Accepted(folder, _friendKey, member => member["Permissions"] = 6);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.False((await ListedAsync(service, folder, file.Id)).Held);
+
+        await CheckRolesAsync(service, on: true);
+        await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend, nothing of theirs read since");
     }
 }

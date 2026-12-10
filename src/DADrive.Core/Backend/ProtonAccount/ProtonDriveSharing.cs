@@ -330,14 +330,10 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         }
 
         await ThrowIfNotItsShareAsync(shareId, id, cancellationToken).ConfigureAwait(false);
+        // Whose role it is: the address the user was shown when they chose. Not asked of the server again by the person's
+        // ID: it could name another address then, and have that one noted as made an editor by the user (review of
+        // 1.0.0-beta.3). Without one, the role is changed and nothing is noted.
         var email = person.Email;
-        if (editor && email.Length == 0)
-        {
-            // Whose role it is, as the list the user chose from says.
-            using var listed = await SendAsync(HttpMethod.Get, $"v2/shares/{Escape(shareId)}/{(person.Pending ? "invitations" : "members")}", null, cancellationToken).ConfigureAwait(false);
-            email = ListOf(listed.RootElement, person.Pending ? "Invitations" : "Members").Select(m => Person(m, person.Pending)).FirstOrDefault(p => p?.Id == person.Id)?.Email ?? string.Empty;
-        }
-
         if (editor && email.Length > 0)
         {
             // Pinned first, if the address was never met here (invited on Proton's website): the grant is kept with its keys.

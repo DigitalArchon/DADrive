@@ -1436,7 +1436,7 @@ public sealed partial class DriveViewModel : PageViewModel
     private async Task ChangeRoleAsync(PersonItemViewModel? person)
     {
         if (Target is { } item && person is not null
-            && await TryAsync(() => Service.CallAsync(Methods.ChangeRole, new RoleRequest(item.Info.Id, person.Info.Id, person.Info.Pending, !person.Info.Editor), ChangeLimit))
+            && await TryAsync(() => Service.CallAsync(Methods.ChangeRole, new RoleRequest(item.Info.Id, person.Info.Id, person.Info.Pending, !person.Info.Editor, person.Info.Email), ChangeLimit))
             && ReferenceEquals(Target, item))
         {
             var at = People.IndexOf(person);

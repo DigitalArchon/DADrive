@@ -123,7 +123,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return null;
 
             case Methods.RecheckHeldItems:
-                service.RecheckHeldItems();
+                service.RecheckHeldItemsOnUsersWord();
                 return null;
 
             case Methods.AcceptHeldDriveItem:
@@ -258,7 +258,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.ChangeRole:
             {
                 var request = Params<RoleRequest>();
-                await service.ChangeRoleAsync(request.Id, request.PersonId, request.Pending, request.Editor, ct);
+                await service.ChangeRoleAsync(request.Id, request.PersonId, request.Pending, request.Editor, ct, request.Email);
                 return null;
             }
 
