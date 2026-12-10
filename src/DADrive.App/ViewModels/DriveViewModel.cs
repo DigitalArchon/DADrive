@@ -453,6 +453,9 @@ public sealed partial class DriveViewModel : PageViewModel
     /// <summary>Where the page was in "My files" when "Shared with me" was opened: where "My files" leads back to.</summary>
     private List<Crumb> _ownPath = [];
 
+    /// <summary>Called with the IDs of the invitations shown: they are not said on the desktop as well.</summary>
+    public Action<IReadOnlyList<string>>? InvitationsShown { get; set; }
+
     /// <summary>Invitations to items others share with the user, shown above what they share.</summary>
     public ObservableCollection<InvitationItemViewModel> Invitations { get; } = [];
 
@@ -529,6 +532,30 @@ public sealed partial class DriveViewModel : PageViewModel
                 await LoadAsync();
             }
         }
+    }
+
+    /// <summary>Opens the page at Shared with me, from wherever it was, or from nothing yet (the window just opened).</summary>
+    public async Task ShowSharedWithMeAsync()
+    {
+        if (Path.Count == 0)
+        {
+            try
+            {
+                var root = await Service.CallAsync<string>(Methods.DriveRoot);
+                if (Path.Count == 0)
+                {
+                    Path.Add(new Crumb(root!, "My files"));
+                }
+            }
+            catch (Exception ex) when (ex is ServiceException or ServiceUnavailableException)
+            {
+                Report(ex.Message);
+
+                return;
+            }
+        }
+
+        await ShowSharedAsync();
     }
 
     [RelayCommand]
@@ -620,6 +647,8 @@ public sealed partial class DriveViewModel : PageViewModel
         {
             Invitations.Add(new InvitationItemViewModel(invitation));
         }
+
+        InvitationsShown?.Invoke([.. Invitations.Select(i => i.Info.Id)]);
 
         InvitationsProblem = invitationsProblem;
         if (sharedProblem is not null)

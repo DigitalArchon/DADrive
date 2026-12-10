@@ -12,7 +12,10 @@ namespace DADrive.App.Services;
 /// </summary>
 public static class SessionDesktop
 {
-    private static readonly TimeSpan CallLimit = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan CallLimit = TimeSpan.FromSeconds(3);
+
+    /// <summary>The app's desktop entry (<c>dadrive.desktop</c>), as notifications name it: the desktop shows them as DA Drive's.</summary>
+    internal const string DesktopEntry = "dadrive";
 
     /// <summary>
     /// Whether a tray host is running (StatusNotifierItem): KDE, Cinnamon, Xfce and others have one; stock GNOME has
@@ -129,7 +132,7 @@ public static class SessionDesktop
         text.Replace("&", "&amp;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
 
     /// <summary><c>org.freedesktop.Notifications.GetCapabilities</c>: whether the desktop reads a body as markup, among others.</summary>
-    private static MessageBuffer CapabilitiesMessage(Connection connection)
+    internal static MessageBuffer CapabilitiesMessage(Connection connection)
     {
         using var writer = connection.GetMessageWriter();
         writer.WriteMethodCallHeader("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "GetCapabilities");
@@ -137,8 +140,11 @@ public static class SessionDesktop
         return writer.CreateMessage();
     }
 
-    /// <summary><c>org.freedesktop.Notifications.Notify</c>: no actions, no hints, the desktop's own time on screen.</summary>
-    private static MessageBuffer NotifyMessage(Connection connection, string summary, string body)
+    /// <summary>
+    /// <c>org.freedesktop.Notifications.Notify</c>: the app's desktop entry as its only hint, the desktop's own time on
+    /// screen, and an action only if <paramref name="opens"/> is given: what clicking it does (the "default" action).
+    /// </summary>
+    internal static MessageBuffer NotifyMessage(Connection connection, string summary, string body, string? opens = null)
     {
         using var writer = connection.GetMessageWriter();
         writer.WriteMethodCallHeader("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", "susssasa{sv}i");
@@ -147,8 +153,19 @@ public static class SessionDesktop
         writer.WriteString("dadrive");
         writer.WriteString(summary);
         writer.WriteString(body);
-        writer.WriteArrayEnd(writer.WriteArrayStart(DBusType.String));
-        writer.WriteDictionaryEnd(writer.WriteDictionaryStart());
+        var actions = writer.WriteArrayStart(DBusType.String);
+        if (opens is not null)
+        {
+            writer.WriteString("default");
+            writer.WriteString(opens);
+        }
+
+        writer.WriteArrayEnd(actions);
+        var hints = writer.WriteDictionaryStart();
+        writer.WriteDictionaryEntryStart();
+        writer.WriteString("desktop-entry");
+        writer.WriteVariantString(DesktopEntry);
+        writer.WriteDictionaryEnd(hints);
         writer.WriteInt32(-1);
 
         return writer.CreateMessage();

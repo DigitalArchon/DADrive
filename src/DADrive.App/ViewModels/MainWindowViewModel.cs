@@ -131,6 +131,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Welcome = new WelcomeViewModel(service, ShowMessage);
         Overview = new OverviewViewModel(service, ShowMessage, page => SelectedPage = page);
         Drive = new DriveViewModel(service, ShowMessage);
+
+        // An invitation shown in the app's list is not said on the desktop as well.
+        Drive.InvitationsShown = notices.Seen;
         Folders = new FoldersViewModel(service, ShowMessage, item =>
         {
             SelectedPage = Drive;
@@ -161,6 +164,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// does not expire and asks for no password, as Proton's own "Copy link" makes it), and the link copied. The share box
     /// stays open with it, to be changed or removed.
     /// </param>
+    /// <summary>Opens the Drive page at Shared with me: where a notice that something was shared with the user leads, when clicked.</summary>
+    public async Task ShowSharedWithMeAsync()
+    {
+        SelectedPage = Drive;
+        await Drive.ShowSharedWithMeAsync();
+    }
+
     public async Task ShowLocalPathAsync(string path, bool share = false, bool copyLink = false)
     {
         DriveItemOfPathInfo? where;

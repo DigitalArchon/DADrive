@@ -121,10 +121,11 @@ public sealed class BackgroundTrayTests
         Assert.Equal(2, said.Count);
         Assert.StartsWith("Someone giving the address someone@proton.me (not checked) shared a file with you.", said[1].Body, StringComparison.Ordinal);
 
-        // Many at once are said together; one answered and then shared again is said again.
-        tray.Update(state with { Invitations = [.. Enumerable.Range(3, 5).Select(i => new InvitationNoticeInfo($"inv-{i}", "f@proton.me", true, true))] }, Notify, Notify);
+        // Many at once are said together; one answered, and shared again after it was missing from two looks, is said again.
+        tray.Update(state with { Invitations = [.. Enumerable.Range(3, 5).Select(i => new InvitationNoticeInfo($"inv-{i}", "f@proton.me", true, true))], InvitationsLooked = 1 }, Notify, Notify);
         Assert.Equal((3, "5 items were shared with you."), (said.Count, said[2].Body[..29]));
-        tray.Update(state, Notify, Notify);
+        tray.Update(state with { Invitations = [], InvitationsLooked = 2 }, Notify, Notify);
+        tray.Update(state with { InvitationsLooked = 3 }, Notify, Notify);
         Assert.Equal(4, said.Count);
     }
 

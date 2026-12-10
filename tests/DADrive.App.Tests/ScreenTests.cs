@@ -1135,6 +1135,8 @@ public sealed class ScreenTests
         model.Settings.Threshold = 250;
         model.Settings.DetailedLog = true;
         model.Settings.CheckEditorRoles = true;
+        Assert.True(model.Settings.InvitationNotices);
+        model.Settings.InvitationNotices = false;
         Assert.True(model.Settings.IsChanged);
         Headless.Screenshot(window, "12-settings");
         foreach (var scroller in window.GetVisualDescendants().OfType<ScrollViewer>())
@@ -1145,12 +1147,13 @@ public sealed class ScreenTests
         Headless.Screenshot(window, "12b-settings-detailed-log");
 
         await model.Settings.SaveCommand.ExecuteAsync(null);
-        var saved = new SettingsInfo(true, 90, 250, 10, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log", CheckEditorRoles: true);
+        var saved = new SettingsInfo(true, 90, 250, 10, DetailedLog: true, DetailedLogPath: "/home/me/.local/state/dadrive/daemon-detailed.log", CheckEditorRoles: true, InvitationNotices: false);
         Assert.Equal((Methods.UpdateSettings, (object?)saved), service.Calls[^1]);
 
         service.Set(FakeService.Busy() with { Settings = saved });
         Assert.False(model.Settings.IsChanged);
         Assert.Equal(saved.DetailedLogPath, model.Settings.DetailedLogPath);
+        Assert.False(model.Settings.InvitationNotices);
     });
 
     /// <summary>

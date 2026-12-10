@@ -633,6 +633,11 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
     [NotifyPropertyChangedFor(nameof(IsChanged))]
     public partial bool FasterDamageCheck { get; set; }
 
+    /// <summary>Whether the app says on the desktop when something is shared with the user.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsChanged))]
+    public partial bool InvitationNotices { get; set; } = true;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChanged))]
     public partial bool CheckEditorRoles { get; set; }
@@ -687,6 +692,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             DamageCheckDays = state.Settings.DamageCheckDays;
             FasterDamageCheck = state.Settings.FasterDamageCheck;
             CheckEditorRoles = state.Settings.CheckEditorRoles;
+            InvitationNotices = state.Settings.InvitationNotices;
         }
 
         OnPropertyChanged(nameof(IsChanged));
@@ -708,6 +714,7 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
             DamageCheckDays = saved.DamageCheckDays;
             FasterDamageCheck = saved.FasterDamageCheck;
             CheckEditorRoles = saved.CheckEditorRoles;
+            InvitationNotices = saved.InvitationNotices;
         }
     }
 
@@ -736,5 +743,6 @@ public sealed partial class SettingsViewModel(IServiceClient service, Action<str
         _saved?.DetailedLogPath,
         (int)DamageCheckDays,
         FasterDamageCheck,
-        CheckEditorRoles);
+        CheckEditorRoles,
+        InvitationNotices);
 }

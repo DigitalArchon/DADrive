@@ -72,6 +72,9 @@ if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) && strin
 }
 
 var trayOnly = args is ["--tray"] or ["--tray", _];
+
+// The invitations said on the desktop are kept across starts: each is said once, not at every start.
+DesktopNotices.Current.KeepIn(DesktopNotices.DefaultFile(), TimeSpan.FromSeconds(2));
 if (trayOnly && args.Length == 2)
 {
     DesktopNotices.Current.Restore(args[1]);
@@ -84,6 +87,9 @@ if (instance is null)
 {
     return 0;
 }
+
+// Clicked, a notice that something was shared with the user opens the window on Shared with me.
+DesktopNotices.Current.SayShared = (summary, body) => ClickableNotices.Session.NotifyAsync(summary, body, () => instance.Request(new(SharedWithMe: true)));
 
 try
 {

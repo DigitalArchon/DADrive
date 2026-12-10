@@ -154,6 +154,18 @@
           </StackPanel>
         </Border>
 
+        <TextBlock Classes="section" Text="NOTIFICATIONS" />
+        <Border Classes="card">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="3">
+              <TextBlock Classes="h3" Text="Say on the desktop when something is shared with me" />
+              <TextBlock Classes="desc"
+                         Text="DA Drive looks for invitations to you every ten minutes while it runs, and says once of each new one; clicking the notice opens Shared with me. Turned off, it does not look for them by itself: the Drive page still lists them under Shared with me." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding InvitationNotices}" OnContent="On" OffContent="Off" Margin="16,0,0,0" VerticalAlignment="Top" />
+          </Grid>
+        </Border>
+
         <TextBlock Classes="section" Text="TROUBLESHOOTING" />
         <Border Classes="card">
           <StackPanel Spacing="12">

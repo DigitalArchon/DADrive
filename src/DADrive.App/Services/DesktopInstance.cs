@@ -8,7 +8,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DADrive.App.Services;
 
-internal sealed record WindowRequest(string? Path = null, bool Share = false, bool CopyLink = false, bool AskToQuit = false)
+/// <param name="SharedWithMe">The Drive page, at Shared with me: where a notice that something was shared with the user leads.</param>
+internal sealed record WindowRequest(string? Path = null, bool Share = false, bool CopyLink = false, bool AskToQuit = false, bool SharedWithMe = false)
 {
     internal static WindowRequest FromArgs(string[] args)
     {
