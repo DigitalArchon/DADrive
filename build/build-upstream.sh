@@ -9,16 +9,21 @@
 #
 # Run build/fetch-upstream.sh first. Runs itself in the builder (build/in-builder.sh: podman), which has the pinned
 # Rust, .NET SDK and C compiler: the crypto library goes into a package the lock files pin by hash, so it must be the
-# same wherever it is built.
+# same wherever it is built. Twice: first with the network, to download what the lock files pin (Rust's crates by
+# build/proton-crypto-ffi.Cargo.lock, NuGet's packages by build/nuget-locks), then without it, to build from that alone.
 #
 # DADRIVE_UPDATE_LOCKS=1 writes the lock files of Proton's projects in build/nuget-locks again, from what they restore
-# now (after a new pin or a patch that changes their packages; review the change before committing it).
+# now (after a new pin or a patch that changes their packages; review the change before committing it). That build has
+# the network throughout.
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
-    exec "$root/build/in-builder.sh" build/build-upstream.sh "$@"
+    offline=(--offline)
+    [ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || offline=()
+    "$root/build/in-builder.sh" env DADRIVE_STEP=fetch build/build-upstream.sh
+    exec "$root/build/in-builder.sh" "${offline[@]}" env DADRIVE_STEP=build build/build-upstream.sh
 fi
 
 up="$root/upstream"
@@ -47,22 +52,37 @@ else
     dotnet_options+=(-p:RestoreLockedMode=true)
 fi
 
+if [ "${DADRIVE_STEP:-}" = fetch ]; then
+    echo "== Downloading the pinned crates and packages"
+    cargo fetch --locked --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml"
+    mapfile -d '' locks < <(find "$root/build/nuget-locks" -name packages.lock.json -print0 2>/dev/null | LC_ALL=C sort -z)
+    # And the runtime packs pinned in build/toolchain.lock: the engine is restored for linux-x64 (step 4), which asks
+    # for them.
+    # shellcheck source=toolchain.lock
+    . "$root/build/toolchain.lock"
+    # shellcheck disable=SC2046 # one pack per word
+    "$root/build/fetch-packages.sh" "${locks[@]}" --also $(printf '%s\n' "$RUNTIME_PACKS" | sed -n 's/^\([^=]*\)=.*/\1/p')
+    exit
+fi
+
 echo "== 1/4 Rust crypto library"
-# The toolchain is pinned (rustup picks it), and the build paths are mapped away (cargo joins these flags to the crate's
-# own): the library is shipped, and must hold neither the builder's home folder nor a compiler that differs per machine.
+# The toolchain is the builder's (build/toolchain.lock pins it by checksum), and the build paths are mapped away (cargo
+# joins these flags to the crate's own): the library is shipped, and must hold neither the builder's home folder nor a
+# compiler that differs per machine. --offline: only the crates fetched before, by the lock file's checksums.
 rust_toolchain=1.99.0
-export RUSTUP_TOOLCHAIN=$rust_toolchain
 case "$(rustc --version)" in
     "rustc $rust_toolchain "*) ;;
-    *) echo "Rust $rust_toolchain is needed (rustup toolchain install $rust_toolchain), found: $(rustc --version)" >&2; exit 1 ;;
+    *) echo "Rust $rust_toolchain is needed, found: $(rustc --version)" >&2; exit 1 ;;
 esac
+cargo_offline=(--offline)
+[ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || cargo_offline=()
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
-cargo build --release --locked --target x86_64-unknown-linux-gnu \
+cargo build --release --locked "${cargo_offline[@]}" --target x86_64-unknown-linux-gnu \
     --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml" \
     --config "build.rustflags=['--remap-path-prefix=$cargo_home/registry/src=/cargo/registry/src', '--remap-path-prefix=$root=/dadrive']"
 
 # Which crates went into it, with their licences: the AppImage's third-party notices are made from this.
-cargo metadata --format-version 1 --locked --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml" \
+cargo metadata --format-version 1 --locked "${cargo_offline[@]}" --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml" \
     --filter-platform x86_64-unknown-linux-gnu > "$up/proton-crypto-ffi.metadata.json"
 
 native="$up/dotnet-crypto/bin/runtimes/linux-x64/native"
@@ -71,7 +91,11 @@ cp "$ffi/target/x86_64-unknown-linux-gnu/release/libproton_crypto.so" \
    "$ffi/target/x86_64-unknown-linux-gnu/release/libproton_crypto.a" "$native/"
 
 echo "== 2/4 Proton.Cryptography and its tests"
-"$dotnet" test --project "$up/dotnet-crypto/tests/dotnet/Proton.Cryptography.Tests.csproj" "${dotnet_options[@]}"
+# Its results go to a folder of their own: the project is read-only in the builder.
+results=$(mktemp -d)
+"$dotnet" test --project "$up/dotnet-crypto/tests/dotnet/Proton.Cryptography.Tests.csproj" "${dotnet_options[@]}" \
+    --results-directory "$results"
+rm -rf "$results"
 "$dotnet" pack "$up/dotnet-crypto/src/dotnet/Proton.Cryptography.csproj" "${dotnet_options[@]}" \
     -c Release -p:Version=0.40.1 -p:ContinuousIntegrationBuild=true --output "$feed" -v q
 # Fixed before the SDK is packed: the SDK restores it, and the copy NuGet unpacks is the one the lock files pin.

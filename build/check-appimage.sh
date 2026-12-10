@@ -20,6 +20,11 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=podman.sh
+. "$root/build/podman.sh"
+
+# Both builds are of the commit as it is: a trial build of uncommitted changes is never compared, nor kept as verified.
+unset DADRIVE_ALLOW_DIRTY DADRIVE_UPDATE_LOCKS
 quick=false
 if [ "${1:-}" = --quick ]; then
     quick=true
@@ -39,8 +44,8 @@ cleanup() {
     # The clone's podman store (the Dolphin plugin's builder) holds files owned by the user's sub-IDs, which only
     # podman's own user namespace can remove; and its run folder is named after it (see build/build-dolphin-plugin.sh).
     if command -v podman >/dev/null; then
-        local store="$elsewhere/another place/DADrive/build/cache/podman"
-        podman unshare rm -rf "$elsewhere" "/tmp/dadrive-podrun-$(printf '%s' "$store" | sha256sum | cut -c1-12)" 2>/dev/null || true
+        podman_for "$elsewhere/another place/DADrive"
+        podman unshare rm -rf "$elsewhere" "$runroot" 2>/dev/null || true
     fi
     rm -rf "$first" "$second" "$elsewhere"
 }
@@ -54,8 +59,9 @@ else
     clone="$elsewhere/another place/DADrive"
     home="$elsewhere/home"
     mkdir -p "$home"
-    git clone --quiet --no-local "$root" "$clone"
-    git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
+    # Without this machine's git settings, some of which change files as they are checked out (core.autocrlf).
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git clone --quiet --no-local "$root" "$clone"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$clone" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
     # The AppImage runtime already downloaded (checked against its pin all the same); not podman's store, so that the
     # Dolphin plugin's builder is made again from its pins.
     mkdir -p "$clone/build/cache"
@@ -64,10 +70,11 @@ else
     (
         # Another home folder: the record of which builder image was made is kept there, so none is taken from here.
         # (Podman's own configuration is the user's, as it must be for rootless containers.)
+        # (Chained: in a subshell on the left of ||, a failing command would not stop it.)
         export HOME="$home" XDG_STATE_HOME="$home/.local/state"
-        "$clone/build/fetch-upstream.sh"
-        "$clone/build/build-upstream.sh"
-        "$clone/build/build-appimage.sh" --clean "$@" "$second"
+        "$clone/build/fetch-upstream.sh" &&
+            "$clone/build/build-upstream.sh" &&
+            "$clone/build/build-appimage.sh" --clean "$@" "$second"
     ) > "$elsewhere/second-build.log" 2>&1 || {
         echo "the second build, elsewhere, failed:" >&2
         tail -20 "$elsewhere/second-build.log" >&2

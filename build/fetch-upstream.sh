@@ -15,6 +15,10 @@
 
 set -euo pipefail
 
+# Git's settings on this machine are not read: some change files as they are checked out (core.autocrlf, a filter in
+# core.attributesFile), and so what is built. build/check-upstream.sh compares the checkouts without them too.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 lock="$root/build/upstream.lock"
 dest="$root/upstream"

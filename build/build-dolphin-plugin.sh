@@ -10,8 +10,8 @@
 #
 # In a container (podman), with everything pinned in build/toolchain.lock: the base image by digest, and Debian's
 # packages by a date of snapshot.debian.org, fetched over HTTPS only. A builder image is made from those once per pin
-# (with network); the plugin is then built and tested in it without network. Podman keeps its own store under
-# build/cache, not the user's.
+# (with network), and run by the ID recorded when it was made (an image of another ID is made again); the plugin is then
+# built and tested in it without network. Podman keeps its own store under build/cache, not the user's.
 
 set -euo pipefail
 
@@ -25,11 +25,10 @@ out=$(cd "$out" && pwd)
 
 command -v podman >/dev/null || { echo "error: the Dolphin plugin is built with podman, which is not installed" >&2; exit 1; }
 
-store="$root/build/cache/podman"
-# Podman refuses a long run folder, and its store remembers the one it was made with: a short one, the same for a store
-# every time (named after it), and another for another store (a second clone's, in build/check-appimage.sh).
-runroot="/tmp/dadrive-podrun-$(printf '%s' "$store" | sha256sum | cut -c1-12)"
-podman=(podman --root "$store" --runroot "$runroot")
+# shellcheck source=podman.sh
+. "$root/build/podman.sh"
+podman_for "$root"
+podman_runroot
 
 # The system's certificates, for apt's HTTPS in a base image that has none yet. Never fetched over plain HTTP.
 ca=""
@@ -41,9 +40,7 @@ for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle
 done
 [ -n "$ca" ] || { echo "error: no CA certificate bundle found for the builder's HTTPS" >&2; exit 1; }
 
-builder="localhost/dadrive-dolphin-builder:$(printf '%s\n' "$DOLPHIN_IMAGE" "$DOLPHIN_SNAPSHOT" "$DOLPHIN_PACKAGES" | sha256sum | cut -c1-16)"
-if ! "${podman[@]}" image exists "$builder"; then
-    setup='set -euo pipefail
+setup='set -euo pipefail
 rm -f /etc/apt/sources.list.d/debian.sources
 echo "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/'"$DOLPHIN_SNAPSHOT"'/ trixie main" > /etc/apt/sources.list
 printf "%s\n" "Acquire::https::CaInfo \"/etc/ssl/certs/dadrive-ca.crt\";" "Acquire::Retries \"3\";" "APT::Install-Recommends \"false\";" > /etc/apt/apt.conf.d/90dadrive
@@ -51,6 +48,12 @@ apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq '"$(printf '%s ' $DOLPHIN_PACKAGES)"' >/dev/null
 apt-get clean
 rm -rf /var/lib/apt/lists/*'
+
+# Named after what it is made from, the script that makes it included.
+builder="localhost/dadrive-dolphin-builder:$(printf '%s\n' "$DOLPHIN_IMAGE" "$setup" | sha256sum | cut -c1-16)"
+record=$(image_record "dolphin-${builder##*:}")
+image=$(recorded_image "$builder" "$record")
+if [ -z "$image" ]; then
     "${podman[@]}" pull -q "$DOLPHIN_IMAGE" >/dev/null
     # label=disable: on an SELinux host (Fedora) the container may not read the system's bundle otherwise, and it is not
     # relabelled for it.
@@ -62,11 +65,13 @@ rm -rf /var/lib/apt/lists/*'
     fi
     "${podman[@]}" commit -q "$container" "$builder" >/dev/null
     "${podman[@]}" rm -f "$container" >/dev/null
+    image=$("${podman[@]}" image inspect --format '{{.Id}}' "$builder")
+    printf '%s\n' "$image" > "$record"
 fi
 
-"${podman[@]}" run --rm --network=none --security-opt label=disable \
+"${podman[@]}" run --rm --pull=never --network=none --security-opt label=disable \
     -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -v "$root/src/DADrive.Dolphin:/src:ro" \
     -v "$root/tests/DADrive.App.Tests/Desktop:/standin:ro" \
     -v "$out:/out" \
-    "$builder" bash /src/build-in-container.sh
+    "$image" bash /src/build-in-container.sh

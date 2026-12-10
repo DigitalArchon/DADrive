@@ -8,11 +8,13 @@
 #   --clean        build DA Drive's own projects from nothing (their bin/ and obj/ are removed first)
 #   --image-only   stop at the file system image, without the AppImage runtime in front of it
 #
+# Only a build from clean (--clean) of a committed tree gives a file named as a release, with its .sha256 beside it;
+# any other is named DADrive-<version>-trial-x86_64.AppImage, and has none.
+#
 # How it stays reproducible:
 #   - every tool is pinned: the .NET SDK (global.json), NuGet packages (lock files: DA Drive's beside its projects,
-#     Proton's in build/nuget-locks), Proton's sources
-#     (build/upstream.lock), mksquashfs (exact version, below) and the AppImage runtime (version and SHA-256,
-#     build/appimage/runtime.lock);
+#     Proton's in build/nuget-locks), Proton's sources (build/upstream.lock), mksquashfs (exact version, below) and
+#     the AppImage runtime (version and SHA-256, build/appimage/runtime.lock);
 #   - SOURCE_DATE_EPOCH is the last commit's time; every file in the image gets it, root as owner and fixed
 #     permissions, and mksquashfs sorts the entries;
 #   - the build folder is mapped away (PathMap, ContinuousIntegrationBuild) and no debug files are shipped.
@@ -21,7 +23,8 @@
 # Needs: the upstream chain built (build/build-upstream.sh) and podman. The build runs in the builder
 # (build/in-builder.sh: Ubuntu 24.04 by digest, its packages from a dated snapshot, Rust and .NET by checksum), so that
 # it does not depend on the distribution it is started on; the Dolphin plugin first, in its own pinned container
-# (build/build-dolphin-plugin.sh).
+# (build/build-dolphin-plugin.sh). In the builder twice: first with the network, to download the packages the lock
+# files pin and the AppImage runtime; then without it, to build from those alone.
 
 set -euo pipefail
 
@@ -53,8 +56,11 @@ if [ -z "${DADRIVE_IN_BUILDER:-}" ]; then
     options=()
     $clean && options+=(--clean)
     $image_only && options+=(--image-only)
-    "$root/build/in-builder.sh" --mount "$out:/out" --mount "$dolphin:/dolphin:ro" -- \
-        env DADRIVE_DOLPHIN_BUILT=/dolphin build/build-appimage.sh "${options[@]}" /out
+    offline=(--offline)
+    [ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || offline=()
+    "$root/build/in-builder.sh" -- env DADRIVE_STEP=fetch build/build-appimage.sh "${options[@]}" /out
+    "$root/build/in-builder.sh" "${offline[@]}" --mount "$out:/out" --mount "$dolphin:/dolphin:ro" -- \
+        env DADRIVE_STEP=build DADRIVE_DOLPHIN_BUILT=/dolphin build/build-appimage.sh "${options[@]}" /out
     exit
 fi
 
@@ -70,14 +76,18 @@ export SOURCE_DATE_EPOCH
 source_digest=$(cat "$root/build/upstream.lock" "$root"/build/patches/*.patch "$root/build/proton-crypto-ffi.Cargo.lock" | sha256sum | cut -c1-16)
 
 # The result must be that of a commit: what is changed or added and not committed is refused, not built with a note.
-# (DADRIVE_ALLOW_DIRTY=1 builds anyway, for trying a change out; such a file is not a release.)
-if [ -n "$(git -C "$root" status --porcelain)" ]; then
+# (DADRIVE_ALLOW_DIRTY=1 builds anyway, for trying a change out; such a file is not a release.) Git in the builder
+# reads none of the machine's settings, and core.autocrlf not even from the clone: a file that such a setting changed
+# as it was checked out shows as changed.
+release=$clean
+if [ -n "$(git -C "$root" -c core.autocrlf=false status --porcelain)" ]; then
     if [ "${DADRIVE_ALLOW_DIRTY:-}" != 1 ]; then
         echo "error: the working tree has uncommitted or untracked files; commit them, or set DADRIVE_ALLOW_DIRTY=1 for a trial build:" >&2
         git -C "$root" status --short >&2
         exit 1
     fi
-    echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
+    [ "${DADRIVE_STEP:-}" = fetch ] || echo "note: the working tree has uncommitted changes; the result is not that of any commit" >&2
+    release=false
 fi
 
 version=$(sed -n 's|.*<Version>\([0-9][0-9A-Za-z.-]*\)</Version>.*|\1|p' "$root/src/Directory.Build.props")
@@ -106,14 +116,36 @@ if ! $image_only && { [ -z "$RUNTIME_URL" ] || [ -z "$RUNTIME_SHA256" ]; }; then
     echo "The AppImage runtime is not pinned yet (build/appimage/runtime.lock). Use --image-only, or pin it." >&2
     exit 1
 fi
+runtime="$root/build/cache/appimage-runtime-$RUNTIME_VERSION-x86_64"
+
+# The runtime packs pinned in build/toolchain.lock, as id/version.
+pinned_packs=$(printf '%s\n' "$RUNTIME_PACKS" | sed -n 's/^\([^=]*\)=.*/\1/p' | LC_ALL=C sort)
+
+# With the network: what the build needs from outside, and nothing else. The packages DA Drive's lock files pin, and
+# those of Proton's engine, which is compiled with it; the runtime packs; the AppImage runtime (checked against its
+# hash on every build, below).
+if [ "${DADRIVE_STEP:-}" = fetch ]; then
+    mapfile -d '' locks < <(find "$root/src" "$root/build/nuget-locks/windows-drive" -name packages.lock.json -print0 2>/dev/null | LC_ALL=C sort -z)
+    # shellcheck disable=SC2086 # one pack per word
+    "$root/build/fetch-packages.sh" "${locks[@]}" --also $pinned_packs
+    if ! $image_only && [ ! -f "$runtime" ]; then
+        mkdir -p "$root/build/cache"
+        curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$runtime.part" "$RUNTIME_URL"
+        mv "$runtime.part" "$runtime"
+    fi
+    exit
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 if $clean; then
-    # DA Drive's projects, and the third-party sources built with them (the passphrase estimator and Argon2id).
-    for project in "$root"/src/*/ "$root"/third-party/; do
-        rm -rf "${project}bin" "${project}obj"
+    # DA Drive's projects, and the third-party sources built with them (the passphrase estimator and Argon2id). What is
+    # in their bin/ and obj/, not the folders: in the builder, they are where the project, read-only, may be written.
+    for project in "$root"/src/*/*.csproj "$root"/third-party/*.csproj; do
+        for output in "$(dirname "$project")/bin" "$(dirname "$project")/obj"; do
+            [ ! -d "$output" ] || find "$output" -mindepth 1 -delete
+        done
     done
 
     # And the Release outputs of Proton's engine, which is compiled again with them: a build of it outside this script
@@ -142,14 +174,20 @@ publish() {
 publish DADrive.App "$lib/app"
 publish DADrive.Daemon "$lib/daemon"
 
-# Every runtime pack published must be one pinned, by the hash NuGet recorded when it downloaded it.
+# The runtime packs published must be exactly those pinned, each by the hash NuGet recorded when it downloaded it.
 packages=${NUGET_PACKAGES:-$HOME/.nuget/packages}
 # (Each is named with its version among the libraries, and without it among a library's dependencies.)
-for pack in $(command grep -ho '"runtimepack\.[^"/]*/[^"]*"' "$lib"/*/*.deps.json | tr -d '"' | sed 's/^runtimepack\.//' | tr 'A-Z' 'a-z' | sort -u); do
+published_packs=$(command grep -ho '"runtimepack\.[^"/]*/[^"]*"' "$lib"/*/*.deps.json | tr -d '"' | sed 's/^runtimepack\.//' | tr 'A-Z' 'a-z' | LC_ALL=C sort -u)
+if [ "$published_packs" != "$pinned_packs" ]; then
+    echo "error: the runtime packs published are not those pinned in build/toolchain.lock:" >&2
+    diff <(printf '%s\n' "$pinned_packs") <(printf '%s\n' "$published_packs") | sed -n 's/^</  pinned, not published:/p; s/^>/  published, not pinned:/p' >&2
+    exit 1
+fi
+for pack in $published_packs; do
     id=${pack%/*} pack_version=${pack#*/}
     recorded=$(cat "$packages/$id/$pack_version/$id.$pack_version.nupkg.sha512" 2>/dev/null || true)
     if ! printf '%s\n' "$RUNTIME_PACKS" | command grep -qxF "$pack=$recorded"; then
-        echo "error: the runtime pack $pack is not one pinned in build/toolchain.lock (or its hash differs)" >&2
+        echo "error: the runtime pack $pack does not have the hash pinned in build/toolchain.lock" >&2
         exit 1
     fi
 done
@@ -242,28 +280,26 @@ find "$appdir" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
 mksquashfs "$appdir" "$work/image.squashfs" -noappend -quiet -no-progress \
     -all-root -no-xattrs -comp zstd -Xcompression-level 19 -b 1M >/dev/null
 
+# A release's name only for a build from clean of a committed tree.
+name="DADrive-$version-x86_64"
+$release || name="DADrive-$version-trial-x86_64"
 mkdir -p "$out"
 if $image_only; then
-    target="$out/DADrive-$version-x86_64.squashfs"
+    target="$out/$name.squashfs"
     cp "$work/image.squashfs" "$target.part"
 else
     # The runtime, checked against its pinned hash on every build, not only when it is fetched.
-    runtime="$root/build/cache/appimage-runtime-$RUNTIME_VERSION-x86_64"
-    if [ ! -f "$runtime" ]; then
-        mkdir -p "$root/build/cache"
-        curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$runtime.part" "$RUNTIME_URL"
-        mv "$runtime.part" "$runtime"
-    fi
+    [ -f "$runtime" ] || { echo "error: the AppImage runtime was not fetched ($runtime)" >&2; exit 1; }
     echo "$RUNTIME_SHA256  $runtime" | sha256sum --check --quiet
 
-    target="$out/DADrive-$version-x86_64.AppImage"
+    target="$out/$name.AppImage"
     cat "$runtime" "$work/image.squashfs" > "$target.part"
     chmod 755 "$target.part"
 fi
 
 touch --date="@$SOURCE_DATE_EPOCH" "$target.part"
 mv "$target.part" "$target"
-if ! $image_only; then
+if ! $image_only && $release; then
     (cd "$out" && sha256sum -- "$(basename "$target")") > "$target.sha256.part"
     mv "$target.sha256.part" "$target.sha256"
 fi
