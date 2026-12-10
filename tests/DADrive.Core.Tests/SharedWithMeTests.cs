@@ -673,4 +673,22 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Contains("changed", (await Assert.ThrowsAsync<ServiceException>(() => service.AcceptInvitationAsync(invitation, listed.Token, Ct))).Message, StringComparison.Ordinal);
         Assert.Null(incoming.Answer);
     }
+
+    [Theory]
+    [InlineData("long")]
+    [InlineData("Your session has ended.\nSign in again at proton.example@evil.example")]
+    [InlineData("friend\u202e@proton.me")]
+    [InlineData("no address at all")]
+    public async Task A_sender_the_server_gives_that_is_no_address_is_not_shown_or_sent_to_the_app(string sender)
+    {
+        // Megabytes of it, in each invitation, made the state longer than the app reads; a sentence of it read as a
+        // message of its own in the desktop notification.
+        await using var service = await _drive.StartServiceAsync();
+        var invitation = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        _drive.Proton.Drive.IncomingInvitations[invitation].Invitation["InviterEmail"] = sender == "long" ? new string('a', 3_000_000) + "@proton.me" : sender;
+
+        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
+        Assert.Equal((string.Empty, false), (listed.From, listed.Verified));
+        Assert.Equal(string.Empty, Assert.Single(service.GetState().Invitations!).From);
+    }
 }

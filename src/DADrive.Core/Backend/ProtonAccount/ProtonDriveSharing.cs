@@ -681,8 +681,8 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         var link = root.TryGetProperty("Link", out var l) ? l : throw new InvalidDataException("No item");
         var keyPacketText = Text(invitation, "KeyPacket") ?? throw new InvalidDataException("No key packet");
         var keyPacket = Convert.FromBase64String(keyPacketText);
-        var from = Text(invitation, "InviterEmail") ?? string.Empty;
-        var to = Text(invitation, "InviteeEmail") ?? string.Empty;
+        var from = AddressOrNone(Text(invitation, "InviterEmail"));
+        var to = AddressOrNone(Text(invitation, "InviteeEmail"));
         var signatureText = Text(invitation, "KeyPacketSignature");
         var editor = Number(invitation, "Permissions") is { } permissions && (permissions & 2) != 0;
         var since = Number(invitation, "CreateTime") is { } created and > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(created).UtcDateTime : DateTime.UtcNow;
@@ -745,6 +745,20 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// <summary>The key provider every signature check gets its keys from: the user's own, and others' as pinned.</summary>
     private TrustedAddressKeys Keys() => api.Services.GetRequiredService<Proton.Drive.Sdk.Sync.Client.Cryptography.IAddressKeyProvider>() as TrustedAddressKeys
         ?? throw new InvalidOperationException("DA Drive's key provider is not the one in use");
+
+    /// <summary>
+    /// An address as the server gives it, if it has the shape of one: short, one "@", and nothing in it that is not
+    /// seen or breaks a line. Otherwise none. It is shown, in the app and in a desktop notification, and sent to the
+    /// app with every state: text of the server's choosing and length (megabytes fit in one answer) made the state too
+    /// long for the app to read, which cut it off from the service, and read as a message of its own in the
+    /// notification (review of 10 December).
+    /// </summary>
+    internal static string AddressOrNone(string? text) =>
+        text is { Length: > 2 and <= 320 }
+        && text.Count(c => c == '@') == 1 && text[0] != '@' && text[^1] != '@'
+        && !text.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.PrivateUse or System.Globalization.UnicodeCategory.OtherNotAssigned)
+            ? text
+            : string.Empty;
 
     private static DrivePerson? Person(JsonElement element, bool pending)
     {

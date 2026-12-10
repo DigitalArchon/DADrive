@@ -18,6 +18,10 @@ then is listed under it.
   the acceptance counts now. A key an editor makes later counts once you say it is theirs, as before. Editors proven
   by beta.2 are proven again the first time something of theirs is read; one you took off a share since is not, and
   what they made is held until you invite them again.
+- **A sender's address that is no address is not shown.** An invitation's sender comes from the server. Megabytes of
+  text in its place made what the service sends the app too long to read, which cut the app off from the service
+  until sign-out; a sentence in its place read as a message of its own in the desktop notification. An address is
+  now taken only if it has the shape of one.
 
 ### Fixed
 
