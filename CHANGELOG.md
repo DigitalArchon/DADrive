@@ -28,11 +28,20 @@ about editors: see the first item under Security.
 ### Changed
 
 - **Every download in the build has a time limit and is tried a fixed number of times**, so a stalled connection can no
-  longer hang it.
+  longer hang it. A download that stalls is cut off within a minute; one that is slow but working is left to finish
+  (the two large ones, Rust and .NET, have up to eight hours).
+- **Ctrl-C ends a build within seconds**, the container it runs in included. Before, an interrupt did not stop a
+  download's further attempts, nor a container, and the build went on to its next step.
 - **Rebuilding a release no longer fails when a security advisory is published later** for one of its packages.
   `build/audit-packages.sh` checks for advisories as a step of its own.
 - **Only a clean build of a committed tree is named as a release** and gets a `.sha256`; any other is named
-  `…-trial-…`.
+  `…-trial-…`. The files are compared with the commit one by one, as they are on disk, without the clone's own git
+  index or settings, which could report a changed tree as clean. A build that writes lock files again
+  (`DADRIVE_UPDATE_LOCKS=1`) is never named as a release, and nothing may lie beside Proton's checkouts in `upstream/`
+  but what the build puts there.
+- **The build's result is moved into the output folder at the end**; the build itself no longer has that folder.
+- **The build keeps its downloaded packages in `build/cache/nuget-packages` and `build/cache/cargo-registry`.** A clone
+  that was built before downloads them once more; its `build/cache/builder-home` is no longer used and can be removed.
 - **A release can be checked on any x86-64 Linux with podman.** The README says how, and what it needs.
 
 ### Security
@@ -67,10 +76,18 @@ about editors: see the first item under Security.
   your address. Your addresses and other people's are now told apart the one way everywhere.
 - **Every package the build uses is now pinned by hash**, Proton's engine, SDK and crypto library included, with the
   code analyzers and test packages they are built with. Before, Proton's own projects named their packages by version
-  alone, with no hash to check them against. A package that differs from the pinned one now stops the build.
-- **The build compiles without the network, and cannot change or read what it should not.** It first downloads only
-  what the lock files pin, then builds offline. The project is read-only to it but for its outputs, and private or
-  ignored files are hidden from it.
+  alone, with no hash to check them against. A package that differs from the pinned one when it is downloaded now
+  stops the build.
+- **The packages of the two build containers are pinned as a set.** They were pinned by the date of the archive's
+  snapshot alone, and a package list that failed to download was passed over with a warning, so the compiler could
+  have come from an older part of the archive. Every list must now arrive, and the container is made only if the
+  packages installed, each with its version, are exactly the pinned ones.
+- **The build compiles without the network, and is kept from most of the machine it runs on.** It first downloads
+  only what the lock files pin, then builds offline. The project is read-only to it but for its outputs and Proton's
+  checkouts; its home folder is new for every step, so nothing the compile step leaves there is used when a later
+  step has the network; and the contents of private or ignored files are hidden from it. It is not a full wall: the
+  compile step can still change its own outputs and the downloaded packages, and it can read the clone's git folder.
+  The README, under "The AppImage", lists what a build can and cannot reach.
 
 ### Fixed
 

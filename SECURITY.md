@@ -53,7 +53,10 @@ Anything that breaks one of DA Drive's promises, for example:
 - a crafted file, folder name, Drive listing, record file or settings file doing more than
   it should when it is read, or making DA Drive freeze or use up the disk or memory;
 - the AppImage not building byte for byte from its source, or containing something its
-  source does not.
+  source does not;
+- a build reaching the network while it compiles, taking in something that is not pinned, or
+  reading or changing on the machine that builds what the README ("The AppImage") says it
+  cannot.
 
 Not in scope, because no client can fix them (the manual says so): what Proton's servers can
 see of your Drive, the sign-in page Proton serves, a server that withholds or deletes what it

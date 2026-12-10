@@ -269,22 +269,54 @@ Both run in the builder container above; Dolphin's plugin is compiled first, in 
 container of its own (Debian, by digest and snapshot). Nothing comes from the machine it is
 started on but the source tree: the same commit gives the same file, byte for byte, on any
 distribution with podman. Each build uses the builder twice: first with the network, only to
-download what the lock files pin, then without it, to compile. In the builder, the project
-and its history are read-only but for what the build writes (its outputs and caches), and
-podman's store and the ignored files the build does not make itself (private folders, local
-secrets) are hidden.
+download what the lock files pin, then without it, to compile.
 
-Every input is pinned: the builder's base image by digest and its packages (the C compiler
-and library, mksquashfs and its zstd) by snapshot date, Rust and the .NET SDK by checksum, the
+What a build can reach in the builder, and what it cannot:
+
+- **The project is read-only but for what a step writes.** The step that downloads can write
+  only `build/cache`. The step that compiles can write only Proton's checkouts (`upstream/`),
+  the `bin/` and `obj/` folders of the projects, and the two folders of downloaded packages
+  (`build/cache/nuget-packages`, `build/cache/cargo-registry`). Neither can change a script,
+  a source file of DA Drive, or the history of the clone or of Proton's checkouts.
+- **The builder's home folder is new for every step.** Nothing a compile step leaves there
+  (a setting for MSBuild, cargo, curl or git) is there when a later step has the network.
+  Only the downloaded packages are kept from step to step and from build to build.
+- **The compile step runs code from the pinned packages** (code analyzers, build scripts,
+  Proton's tests). Without the network it can send nothing out and fetch nothing. It can
+  change what it may write: the outputs, Proton's checkouts and the downloaded packages.
+  Proton's checkouts are compared with their pinned commits before every step (build outputs
+  in them are not). A package's hash is taken when it is downloaded, and compared with its
+  lock file's (by NuGet at every restore, by cargo at the download); the unpacked files are
+  not read again, so a change made to those folders later is not noticed.
+- **Hidden from the builder** are podman's store and whatever git ignores: private folders
+  (`archive/`, `.claude/`), local secrets (`.env`, keys) and the like. Each is covered by an
+  empty folder or an empty file, so its name is still there. **Not hidden** are the clone's
+  own `.git` (read-only; it holds the remotes' addresses, with a token if one is written into
+  an address, and anything stashed), `upstream/`, `build/cache` and the projects' `bin/` and
+  `obj/`.
+- **What a build leaves in the folders it writes stays on this machine.** If it leaves a
+  `.git` there, the build fails and names it: git would take settings from it, and a setting
+  can name a program to run. Other files are not looked at. A file such as
+  `obj/<project>.csproj.<name>.props`, for one, is read by the next `dotnet build` or
+  `dotnet test` of that project on this machine, outside the builder.
+
+Every input is pinned: the builder's base image by digest, its packages (the C compiler
+and library, mksquashfs and its zstd) by snapshot date and by a hash of the list of packages
+then installed with their versions, Rust and the .NET SDK by checksum, the
 runtime packs by checksum in `build/toolchain.lock`, NuGet packages by lock file (DA Drive's
 beside its projects; those of Proton's projects, the analyzers that run in the compiler and
 the test packages included, in `build/nuget-locks`), Proton's sources by commit and Proton's
 crates by checksum, and the AppImage runtime by version and SHA-256 in
 `build/appimage/runtime.lock`. The build refuses anything else. File times come from the
 commit, and the build folder leaves no trace in the output. Only a build from clean of a
-committed tree is named as a release and gets a `.sha256`; any other is named `…-trial-…`.
+committed tree, with the packages its lock files pin, is named as a release and gets a
+`.sha256`; any other is named `…-trial-…`. The tree is compared with the commit file by
+file, as it is on disk; the clone's own index and settings are not asked.
 `build/check-appimage.sh` builds a second time from a fresh clone elsewhere, with its own
 builder made again from the pins, and compares.
+
+Every download has a hard time limit and a fixed number of attempts, and Ctrl-C ends a build
+within seconds, the container with it.
 
 To check a release, build its tag and compare the result's SHA-256 with the release's
 `.sha256`:
@@ -300,8 +332,15 @@ That needs:
 - an x86-64 Linux (the builders and the AppImage are x86-64 only) with git, bash and
   rootless podman (tested with podman 4.9);
 - a git clone, not an archive of the sources: file times come from the last commit, and only
-  a committed tree, unchanged, is built. The build reads none of the machine's own git
-  settings, and stops if one of them changed files as they were checked out (`core.autocrlf`);
+  a committed tree, unchanged, is built. Proton's sources are fetched, and they and the clone
+  compared with their commits, without the machine's or the user's git settings; the
+  comparison does not go by the clone's own either. If a setting changed files as you checked
+  them out (`core.autocrlf`, a line-end rule in `~/.config/git/attributes`), the build stops
+  and names the files;
+- a fresh clone, or one with no ignored files lying in it. The contents of ignored files are
+  hidden from the build, but their names are still there, as empty files, and some names mean
+  something to it (an ignored `X.csproj.user` beside a project stops the build). In a clone
+  used for other work, `git clean -xdn` lists them;
 - about 8 GB of disk, and the network, to services that must still have what is pinned:
   Docker Hub (the two base images), snapshot.ubuntu.com and snapshot.debian.org,
   static.rust-lang.org, builds.dotnet.microsoft.com, api.nuget.org, crates.io and Proton's
