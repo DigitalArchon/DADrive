@@ -76,7 +76,10 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     /// <summary>Set while the user's shares are being looked through for editors: what that reads does not start another look.</summary>
     private static readonly AsyncLocal<bool> Proving = new();
 
-    /// <summary>At most one look through the user's shares a minute, whatever a server plants signed in others' names.</summary>
+    /// <summary>
+    /// At most one look through the user's shares a minute, whatever a server plants signed in others' names (a look
+    /// goes through them twice at most: <see cref="MostPasses"/>).
+    /// </summary>
     public TimeSpan ProofsApart { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -111,23 +114,54 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
             _unproven.Clear();
         }
 
-        if (_proving.CurrentCount == 0)
+        lock (_passes)
         {
-            Volatile.Write(ref _again, true);
+            if (_proving.CurrentCount == 0)
+            {
+                _again = true;
+            }
         }
     }
 
-    /// <summary>Set by <see cref="LookAgainSoon"/> while a look is under way: it looks once more.</summary>
+    /// <summary>
+    /// Set while a look is under way, by <see cref="LookAgainSoon"/> or by a read that found the look taken: the look
+    /// goes through the shares once more when it ends (it may have read the share in question before what the read
+    /// is about came to be). Read and set under <see cref="_passes"/>, as the look's end is decided, so that none is
+    /// set just as the look ends and lost.
+    /// </summary>
     private bool _again;
+
+    private readonly Lock _passes = new();
+
+    /// <summary>Takes the look if none is under way; one under way is asked to go through the shares once more.</summary>
+    private bool TakeLookOrAskAgain()
+    {
+        lock (_passes)
+        {
+            if (_proving.Wait(0))
+            {
+                return true;
+            }
+
+            _again = true;
+
+            return false;
+        }
+    }
 
     /// <summary>
     /// Looks through the user's shares now, in the background, whatever the wait since the last look; one under way looks
     /// once more when it ends. Nothing before the Drive is open (<see cref="ProveMembers"/> not set yet).
     /// </summary>
+    /// <remarks>
+    /// Not counted as the look of this minute: the next read of an item signed by someone not proven may start one of
+    /// its own at once. Counted, someone who accepted just after the setting was turned on had their first file held,
+    /// with nothing to look again until the held items' hourly reading (found by the lab run of the review of beta.3).
+    /// </remarks>
     public void LookNow()
     {
         LookAgainSoon();
-        if (ProveMembers is not { } prove || !_proving.Wait(0))
+        if (ProveMembers is not { } prove || !TakeLookOrAskAgain())
         {
             return;
         }
@@ -135,7 +169,6 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         var flowed = Proving.Value;
         try
         {
-            Interlocked.Exchange(ref _provedMs, Environment.TickCount64);
             Proving.Value = true;
             _ = LookAsync(prove);
         }
@@ -151,7 +184,7 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     }
 
     /// <summary>How many times one look goes through the shares at most, asked again while it was under way.</summary>
-    private const int MostPasses = 3;
+    private const int MostPasses = 2;
 
     /// <summary>
     /// Addresses a look did not prove, with when one of their signatures may start another and how long it waited last:
@@ -415,7 +448,9 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
             }
         }
 
-        if (ProveMembers is not { } prove || Proving.Value || !await _proving.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        // (Not the look's own reads. And a read that finds a look under way asks it to go through the shares once more:
+        // the look may have passed the share this item's signer is a member of before they became one.)
+        if (ProveMembers is not { } prove || Proving.Value || !TakeLookOrAskAgain())
         {
             return false;
         }
@@ -478,17 +513,31 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     /// <summary>One look through the user's shares, on its own (not stopped with the read that started it); the next may start once it ends.</summary>
     private async Task LookAsync(Func<CancellationToken, Task> prove)
     {
+        var released = false;
         try
         {
             await Task.Yield();
             using var limit = new CancellationTokenSource(LookLimit);
-            for (var pass = 0; pass < MostPasses; pass++)
+            for (var pass = 1; ; pass++)
             {
-                Volatile.Write(ref _again, false);
-                await prove(limit.Token).ConfigureAwait(false);
-                if (!Volatile.Read(ref _again))
+                lock (_passes)
                 {
-                    break;
+                    _again = false;
+                }
+
+                await prove(limit.Token).ConfigureAwait(false);
+
+                // Whether to go through them once more is decided as the look is given up, under the one lock: a read
+                // that finds the look taken is then sure of another pass, or finds it free.
+                lock (_passes)
+                {
+                    if (!_again || pass >= MostPasses)
+                    {
+                        _proving.Release();
+                        released = true;
+
+                        return;
+                    }
                 }
             }
         }
@@ -498,7 +547,13 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         }
         finally
         {
-            _proving.Release();
+            if (!released)
+            {
+                lock (_passes)
+                {
+                    _proving.Release();
+                }
+            }
         }
     }
 

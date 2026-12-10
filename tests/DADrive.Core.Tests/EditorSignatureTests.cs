@@ -546,4 +546,42 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         await CheckRolesAsync(service, on: true);
         await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend, nothing of theirs read since");
     }
+
+    /// <summary>
+    /// Found by the lab run of the review of 1.0.0-beta.3: a read that came while the shares were being looked through
+    /// was told "not proven" and left at that. If the look had passed the share before the item's signer became a
+    /// member of it, nothing looked again until the held items' hourly reading. The look goes through once more.
+    /// </summary>
+    [Fact]
+    public async Task Someone_who_accepts_while_the_shares_are_being_looked_through_is_seen_when_that_look_ends()
+    {
+        var (service, folder) = await SharedFolderAsync(editor: false);
+        await using var _ = service;
+
+        // The look that turning the setting on starts has read who the folder is shared with (nobody yet), and waits.
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Drive.Proton.HoldAnswer = request =>
+        {
+            if (request.Method != HttpMethod.Get || !request.RequestUri!.AbsolutePath.EndsWith("/members", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            reading.TrySetResult();
+
+            return release.Task;
+        };
+        await CheckRolesAsync(service, on: true);
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        Drive.Proton.HoldAnswer = null;
+
+        // Meanwhile the friend accepts, and something of theirs is read.
+        Accepted(folder, _friendKey, member => member["Permissions"] = 6);
+        var file = ServerCrypto.PlantFile(Server, folder, "a.txt", "x"u8.ToArray(), _friendKey, Friend);
+        Assert.True((await ListedAsync(service, folder, file.Id)).Held);
+
+        release.SetResult();
+        await Drive.WaitUntilAsync(() => service.GetState().EditorsToConfirm is [Friend], "asked about the friend by the look that was under way");
+    }
 }
