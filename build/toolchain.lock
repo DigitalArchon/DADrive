@@ -1,9 +1,12 @@
 # The tools and packs the AppImage is built with that no lock file of NuGet's or cargo's covers, by checksum.
-# Sourced by build/build-appimage.sh, which refuses to build with anything else.
+# Sourced by build/in-builder.sh, build/build-dolphin-plugin.sh and build/build-appimage.sh, which refuse to build with
+# anything else.
 
-# The .NET SDK unpacked into ./.dotnet (as global.json names it): the SHA-256 of the list of its files with the
-# SHA-256 of each (the SDK, the shared runtime, the host and the packs; not what the SDK writes later, such as workload
-# manifests). See dotnet_files_sha256 in build-appimage.sh.
+# The .NET SDK (the version global.json names) as the builder has it, unpacked into /opt/dotnet: the SHA-256 of the list
+# of its files with the SHA-256 of each (the SDK, the shared runtime, the host and the packs; not what the SDK writes
+# later, such as workload manifests). The Containerfile checks it when the builder is made, and build-appimage.sh
+# (dotnet_files_sha256) before every build. ./.dotnet, which the tests and build/publish-dev.sh use outside the
+# builder, is not checked: nothing that is shipped is built with it.
 DOTNET_SDK_VERSION=10.0.404
 DOTNET_FILES_SHA256=412e79f438380419db7b54a210ab73bba1a3f8d157a6c66ed29ee14f56e58733
 
@@ -32,7 +35,7 @@ python3=3.13.5-1
 # by digest (the one Digital Archon's other apps build in), its packages as Ubuntu's archive had them at this moment
 # (snapshot.ubuntu.com: the C compiler and library the crypto library is linked with, and mksquashfs 4.6.1 with its
 # zstd), and Rust and the .NET SDK as their makers publish them, by checksum. The .NET SDK unpacked must then have
-# DOTNET_FILES_SHA256 above: the same SDK as ./.dotnet.
+# DOTNET_FILES_SHA256 above.
 BUILDER_IMAGE=docker.io/library/ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
 BUILDER_SNAPSHOT=20261201T000000Z
 RUST_URL=https://static.rust-lang.org/dist/rust-1.99.0-x86_64-unknown-linux-gnu.tar.xz

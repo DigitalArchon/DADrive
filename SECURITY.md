@@ -19,10 +19,9 @@ but reports are taken seriously and credited in the fix unless you'd rather not 
 DA Drive is a public beta. Only the latest release (or `main`) gets fixes.
 
 DA Drive is released as an AppImage only. Releases are not signed yet. The build is
-reproducible on the same release of the same distribution, so a release can be checked
-there by building the same commit and comparing the SHA-256 of the result
-([README.md](README.md), "The AppImage", says which two parts come from the system that
-builds, and on which distribution a release was built).
+reproducible, in pinned containers, on any x86-64 Linux with podman, so a release can be
+checked by building its tag and comparing the SHA-256 of the result
+([README.md](README.md), "The AppImage", says how, and what that needs).
 
 ## What's in scope
 
@@ -53,8 +52,8 @@ Anything that breaks one of DA Drive's promises, for example:
   files DA Drive keeps;
 - a crafted file, folder name, Drive listing, record file or settings file doing more than
   it should when it is read, or making DA Drive freeze or use up the disk or memory;
-- the AppImage not building byte for byte from its source on the distribution release it
-  was built on, or containing something its source does not.
+- the AppImage not building byte for byte from its source, or containing something its
+  source does not.
 
 Not in scope, because no client can fix them (the manual says so): what Proton's servers can
 see of your Drive, the sign-in page Proton serves, a server that withholds or deletes what it

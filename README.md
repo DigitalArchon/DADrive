@@ -159,9 +159,8 @@ edited it holds the file and offers to restore the good copy from your Drive.
 
 **You can check the app itself.** It is open source (GPLv3), built on Proton's own sync
 engine and SDK at pinned versions with small, documented patches, and the AppImage build is
-reproducible: the same source gives the same file, byte for byte, on the same release of the
-same distribution (see [The AppImage](#the-appimage) for the two parts that still come from
-the system that builds).
+reproducible: the same source gives the same file, byte for byte, on any x86-64 Linux with
+podman (see [The AppImage](#the-appimage) for how to check a release, and what it needs).
 
 ## Where it stands
 
@@ -269,16 +268,51 @@ build/check-appimage.sh [--quick] [--image-only]    # builds twice from clean an
 Both run in the builder container above; Dolphin's plugin is compiled first, in a pinned
 container of its own (Debian, by digest and snapshot). Nothing comes from the machine it is
 started on but the source tree: the same commit gives the same file, byte for byte, on any
-distribution with podman.
+distribution with podman. Each build uses the builder twice: first with the network, only to
+download what the lock files pin, then without it, to compile. In the builder, the project
+and its history are read-only but for what the build writes (its outputs and caches), and
+podman's store and the ignored files the build does not make itself (private folders, local
+secrets) are hidden.
 
 Every input is pinned: the builder's base image by digest and its packages (the C compiler
 and library, mksquashfs and its zstd) by snapshot date, Rust and the .NET SDK by checksum, the
-runtime packs by checksum in `build/toolchain.lock`, NuGet packages by lock file, Proton's
-sources by commit and Proton's crates by checksum, and the AppImage runtime by version and
-SHA-256 in `build/appimage/runtime.lock`. The build refuses anything else. File times come
-from the commit, and the build folder leaves no trace in the output. `build/check-appimage.sh`
-builds a second time from a fresh clone elsewhere, with its own builder made again from the
-pins, and compares. Inside the AppImage, the background service is started through the
+runtime packs by checksum in `build/toolchain.lock`, NuGet packages by lock file (DA Drive's
+beside its projects; those of Proton's projects, the analyzers that run in the compiler and
+the test packages included, in `build/nuget-locks`), Proton's sources by commit and Proton's
+crates by checksum, and the AppImage runtime by version and SHA-256 in
+`build/appimage/runtime.lock`. The build refuses anything else. File times come from the
+commit, and the build folder leaves no trace in the output. Only a build from clean of a
+committed tree is named as a release and gets a `.sha256`; any other is named `…-trial-…`.
+`build/check-appimage.sh` builds a second time from a fresh clone elsewhere, with its own
+builder made again from the pins, and compares.
+
+To check a release, build its tag and compare the result's SHA-256 with the release's
+`.sha256`:
+
+```
+git clone <this repository> DADrive && cd DADrive
+git checkout v<version>     # the release's tag
+build/fetch-upstream.sh && build/build-upstream.sh && build/build-appimage.sh --clean
+```
+
+That needs:
+
+- an x86-64 Linux (the builders and the AppImage are x86-64 only) with git, bash and
+  rootless podman (tested with podman 4.9);
+- a git clone, not an archive of the sources: file times come from the last commit, and only
+  a committed tree, unchanged, is built. The build reads none of the machine's own git
+  settings, and stops if one of them changed files as they were checked out (`core.autocrlf`);
+- about 8 GB of disk, and the network, to services that must still have what is pinned:
+  Docker Hub (the two base images), snapshot.ubuntu.com and snapshot.debian.org,
+  static.rust-lang.org, builds.dotnet.microsoft.com, api.nuget.org, crates.io and Proton's
+  crate registry, and GitHub (Proton's sources at their commits, the AppImage runtime). If one
+  no longer has a pinned file, the build stops; nothing else is taken in its place.
+
+NuGet's check for security advisories is off in these builds: an advisory published after a
+release would otherwise stop anyone rebuilding it. `build/audit-packages.sh` looks for
+advisories against the pinned packages (with the network, after a build).
+
+Inside the AppImage, the background service is started through the
 AppImage itself (`DADrive-….AppImage --daemon`), so it keeps running after the window is
 closed.
 

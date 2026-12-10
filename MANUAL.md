@@ -1936,13 +1936,14 @@ in numbers. It names no files, no folders and not your account.
 - **Tests:** the file layer, the engine on top of it, the vault, the service with the stand-in
   Drive and its attack tests, and the app's screens. Every change has to pass all of them on
   ext4 and on btrfs before it is merged.
-- **A reproducible AppImage:** every tool pinned (the Rust toolchain included), file times
-  from the commit, packages restored only as the lock files pin them, no build paths in the
-  output (the build fails if any file holds the builder's home or project folder), and only a
-  committed tree is built; building the same commit twice gives the same file, byte for byte,
-  on the same release of the same distribution (the C toolchain that links the crypto library
-  and the zstd that compresses the image come from the system that builds; the README says
-  more).
+- **A reproducible AppImage:** built in a pinned container (Ubuntu by digest and snapshot,
+  with the C toolchain that links the crypto library and the zstd that compresses the image;
+  Rust and .NET by checksum), every tool pinned, file times from the commit, packages restored
+  only as the lock files pin them (Proton's projects' included), downloaded first and then
+  compiled without the network, no build paths in the output (the build fails if any file
+  holds the builder's home or project folder), and only a committed tree is built; building
+  the same commit twice gives the same file, byte for byte, on any x86-64 Linux with podman
+  (the README says how to check a release).
   Proton's sources are checked first to be exactly the pinned commits with every patch, and
   the assemblies built from them say that DA Drive changed them.
 - **Third-party notices:** `usr/share/doc/dadrive/THIRD-PARTY-NOTICES.txt` in the AppImage lists
