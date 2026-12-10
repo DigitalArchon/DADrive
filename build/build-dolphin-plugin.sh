@@ -40,24 +40,29 @@ for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle
 done
 [ -n "$ca" ] || { echo "error: no CA certificate bundle found for the builder's HTTPS" >&2; exit 1; }
 
+# Each download with a hard limit and a fixed number of attempts (build/retry.sh, mounted for it): apt downloads first,
+# then installs without the network.
 setup='set -euo pipefail
 rm -f /etc/apt/sources.list.d/debian.sources
 echo "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/'"$DOLPHIN_SNAPSHOT"'/ trixie main" > /etc/apt/sources.list
-printf "%s\n" "Acquire::https::CaInfo \"/etc/ssl/certs/dadrive-ca.crt\";" "Acquire::Retries \"3\";" "APT::Install-Recommends \"false\";" > /etc/apt/apt.conf.d/90dadrive
-apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq '"$(printf '%s ' $DOLPHIN_PACKAGES)"' >/dev/null
+printf "%s\n" "Acquire::https::CaInfo \"/etc/ssl/certs/dadrive-ca.crt\";" "Acquire::Retries \"3\";" "Acquire::https::Timeout \"60\";" "APT::Install-Recommends \"false\";" > /etc/apt/apt.conf.d/90dadrive
+/retry.sh 5 600 apt-get update -qq
+packages="'"$(printf '%s ' $DOLPHIN_PACKAGES)"'"
+DEBIAN_FRONTEND=noninteractive /retry.sh 5 900 apt-get install -y -qq --download-only $packages >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-download $packages >/dev/null
 apt-get clean
 rm -rf /var/lib/apt/lists/*'
 
-# Named after what it is made from, the script that makes it included.
-builder="localhost/dadrive-dolphin-builder:$(printf '%s\n' "$DOLPHIN_IMAGE" "$setup" | sha256sum | cut -c1-16)"
+# Named after what it is made from, the script that makes it (and retry.sh) included.
+builder="localhost/dadrive-dolphin-builder:$( { printf '%s\n' "$DOLPHIN_IMAGE" "$setup"; cat "$root/build/retry.sh"; } | sha256sum | cut -c1-16)"
 record=$(image_record "dolphin-${builder##*:}")
 image=$(recorded_image "$builder" "$record")
 if [ -z "$image" ]; then
-    "${podman[@]}" pull -q "$DOLPHIN_IMAGE" >/dev/null
+    "${podman[@]}" image exists "$DOLPHIN_IMAGE" || "$root/build/retry.sh" 5 600 "${podman[@]}" pull -q "$DOLPHIN_IMAGE" >/dev/null
     # label=disable: on an SELinux host (Fedora) the container may not read the system's bundle otherwise, and it is not
     # relabelled for it.
-    container=$("${podman[@]}" create --security-opt label=disable -v "$ca:/etc/ssl/certs/dadrive-ca.crt:ro" "$DOLPHIN_IMAGE" bash -c "$setup")
+    container=$("${podman[@]}" create --pull=never --security-opt label=disable -v "$ca:/etc/ssl/certs/dadrive-ca.crt:ro" \
+        -v "$root/build/retry.sh:/retry.sh:ro" "$DOLPHIN_IMAGE" bash -c "$setup")
     if ! "${podman[@]}" start -a "$container"; then
         "${podman[@]}" rm -f "$container" >/dev/null
         echo "error: the Dolphin plugin's builder could not be made (Debian's snapshot, or the pinned packages)" >&2

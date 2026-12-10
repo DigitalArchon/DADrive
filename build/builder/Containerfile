@@ -7,7 +7,10 @@
 #
 # The host's CA bundle comes in as hostca.crt, a copy build/in-builder.sh puts in the build context (never a mount of
 # the system's own file), only so that apt can reach the snapshot over HTTPS until ca-certificates is installed; it is
-# removed again, and apt checks every package against the snapshot's signed lists. Everything is fetched over HTTPS.
+# removed again, and apt checks every package against the snapshot's signed lists. Everything is fetched over HTTPS,
+# each fetch with a hard limit and a fixed number of attempts (retry.sh, copied in by build/in-builder.sh): a
+# connection that stalls is ended and tried again, never waited on for ever. apt downloads first, within the limit
+# (what an attempt got is kept for the next), then installs without the network.
 ARG BUILDER_IMAGE
 FROM ${BUILDER_IMAGE}
 ARG BUILDER_SNAPSHOT
@@ -19,6 +22,7 @@ ARG DOTNET_SDK_VERSION
 ARG DOTNET_FILES_SHA256
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 TZ=UTC
 COPY hostca.crt /hostca.crt
+COPY retry.sh /usr/local/bin/dadrive-retry
 RUN set -eu; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; printf '%s\n' \
       'Types: deb' \
       "URIs: https://snapshot.ubuntu.com/ubuntu/${BUILDER_SNAPSHOT}/" \
@@ -26,21 +30,26 @@ RUN set -eu; rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; printf '%s\n
       'Components: main universe' \
       'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu.sources \
  && echo 'Acquire::https::CaInfo "/hostca.crt";' > /etc/apt/apt.conf.d/99hostca \
- && apt-get update -o Acquire::Retries=10 -o APT::Sandbox::User=root \
- && apt-get install -y --no-install-recommends -o Acquire::Retries=10 -o APT::Sandbox::User=root \
-      ca-certificates curl git gcc libc6-dev xz-utils squashfs-tools libicu74 libssl3t64 \
- && rm /etc/apt/apt.conf.d/99hostca /hostca.crt \
+ && printf '%s\n' 'Acquire::Retries "3";' 'Acquire::https::Timeout "60";' 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90dadrive \
+ && dadrive-retry 5 600 apt-get update \
+ && packages='ca-certificates curl git gcc libc6-dev xz-utils squashfs-tools libicu74 libssl3t64' \
+ && dadrive-retry 5 900 apt-get install -y --no-install-recommends --download-only $packages \
+ && apt-get install -y --no-install-recommends --no-download $packages \
+ && rm /etc/apt/apt.conf.d/99hostca /etc/apt/apt.conf.d/90dadrive /hostca.crt \
+ && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 # Rust, as the Rust project publishes it, installed without rustup: only the compiler, cargo and the standard library.
 RUN set -eu; cd /tmp \
- && curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o rust.tar.xz "$RUST_URL" \
+ && dadrive-retry 5 1200 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+      --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o rust.tar.xz "$RUST_URL" \
  && echo "$RUST_SHA256  rust.tar.xz" | sha256sum --check --quiet \
  && mkdir rust && tar -xJf rust.tar.xz -C rust --strip-components=1 \
  && rust/install.sh --prefix=/opt/rust --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig >/dev/null \
  && rm -rf rust rust.tar.xz
-# The .NET SDK, as Microsoft publishes it; unpacked, it must be the SDK ./.dotnet holds (the same files).
+# The .NET SDK, as Microsoft publishes it; unpacked, it must have the files build/toolchain.lock pins.
 RUN set -eu; cd /tmp \
- && curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o dotnet.tar.gz "$DOTNET_URL" \
+ && dadrive-retry 5 1200 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+      --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o dotnet.tar.gz "$DOTNET_URL" \
  && echo "$DOTNET_SHA512  dotnet.tar.gz" | sha512sum --check --quiet \
  && mkdir -p /opt/dotnet && tar -xzf dotnet.tar.gz -C /opt/dotnet && rm dotnet.tar.gz \
  && files=$(cd /opt/dotnet && find dotnet host shared "sdk/$DOTNET_SDK_VERSION" packs -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1) \

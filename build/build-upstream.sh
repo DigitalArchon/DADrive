@@ -54,7 +54,8 @@ fi
 
 if [ "${DADRIVE_STEP:-}" = fetch ]; then
     echo "== Downloading the pinned crates and packages"
-    cargo fetch --locked --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml"
+    # Each with a hard limit and a fixed number of attempts (build/retry.sh), as every download of the build.
+    "$root/build/retry.sh" 5 900 cargo fetch --locked --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml"
     mapfile -d '' locks < <(find "$root/build/nuget-locks" -name packages.lock.json -print0 2>/dev/null | LC_ALL=C sort -z)
     # And the runtime packs pinned in build/toolchain.lock: the engine is restored for linux-x64 (step 4), which asks
     # for them.

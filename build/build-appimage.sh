@@ -130,7 +130,9 @@ if [ "${DADRIVE_STEP:-}" = fetch ]; then
     "$root/build/fetch-packages.sh" "${locks[@]}" --also $pinned_packs
     if ! $image_only && [ ! -f "$runtime" ]; then
         mkdir -p "$root/build/cache"
-        curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$runtime.part" "$RUNTIME_URL"
+        # With a hard limit and a fixed number of attempts (build/retry.sh), and cut off if it stalls.
+        "$root/build/retry.sh" 5 600 curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+            --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$runtime.part" "$RUNTIME_URL"
         mv "$runtime.part" "$runtime"
     fi
     exit

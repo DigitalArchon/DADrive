@@ -54,8 +54,9 @@ for pin in "${pins[@]}"; do
     build_args+=(--build-arg "$pin=${!pin}")
 done
 
-# Named after what it is made from; the ID it was given is kept outside the store, and outside the project.
-tag="localhost/dadrive-builder:$( { cat "$root/build/builder/Containerfile"; for pin in "${pins[@]}"; do printf '%s=%s\n' "$pin" "${!pin}"; done; } | sha256sum | cut -c1-16)"
+# Named after what it is made from (retry.sh is copied into it); the ID it was given is kept outside the store, and
+# outside the project.
+tag="localhost/dadrive-builder:$( { cat "$root/build/builder/Containerfile" "$root/build/retry.sh"; for pin in "${pins[@]}"; do printf '%s=%s\n' "$pin" "${!pin}"; done; } | sha256sum | cut -c1-16)"
 record=$(image_record "${tag##*:}")
 if [ "${FRESH:-0}" = 1 ]; then
     "${podman[@]}" image rm -f "$tag" >/dev/null 2>&1 || true
@@ -67,6 +68,7 @@ if [ -z "$image" ]; then
     context=$(mktemp -d)
     trap 'rm -rf "$context"' EXIT
     cp "$root/build/builder/Containerfile" "$context/Containerfile"
+    cp "$root/build/retry.sh" "$context/retry.sh"
 
     # The system's certificates, copied into the build context for apt's first HTTPS request (see the Containerfile).
     ca=""
@@ -80,7 +82,11 @@ if [ -z "$image" ]; then
     install -m 0644 "$ca" "$context/hostca.crt"
 
     echo "Making the builder image (once per pin: Ubuntu's packages, Rust and .NET are downloaded and checked)…" >&2
-    if ! "${podman[@]}" build --no-cache --pull=missing --security-opt label=disable -t "$tag" "${build_args[@]}" "$context" >&2; then
+    # The base image by its digest, with a limit as every download (the Containerfile's own have theirs).
+    if ! "${podman[@]}" image exists "$BUILDER_IMAGE"; then
+        "$root/build/retry.sh" 5 600 "${podman[@]}" pull -q "$BUILDER_IMAGE" >/dev/null
+    fi
+    if ! "${podman[@]}" build --no-cache --pull=never --security-opt label=disable -t "$tag" "${build_args[@]}" "$context" >&2; then
         echo "error: the builder image could not be made (Ubuntu's snapshot, Rust's or .NET's download, or a checksum)" >&2
         exit 1
     fi

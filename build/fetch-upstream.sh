@@ -50,7 +50,9 @@ while read -r name url commit _; do
 
     if ! git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null; then
         echo "fetching $name at $commit"
-        git -C "$dir" fetch --quiet --depth 1 origin "$commit"
+        # With a hard limit and a fixed number of attempts (build/retry.sh), and cut off if it stalls for a minute.
+        "$root/build/retry.sh" 5 900 git -C "$dir" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+            fetch --quiet --depth 1 origin "$commit"
     fi
 
     # Discards a previously applied patch: changes to tracked files, and files a patch added (untracked, so a plain

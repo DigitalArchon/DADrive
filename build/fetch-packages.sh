@@ -54,5 +54,6 @@ trap 'rm -rf "$work"' EXIT
     echo '</Project>'
 } > "$work/fetch.csproj"
 
+# With a hard limit and a fixed number of attempts (build/retry.sh); what an attempt downloaded is kept for the next.
 echo "fetching $(printf '%s\n' "$wanted" | wc -l) NuGet packages"
-"$dotnet" restore "$work/fetch.csproj" --configfile "$root/nuget.config" -v q -nologo
+"$root/build/retry.sh" 5 900 "$dotnet" restore "$work/fetch.csproj" --configfile "$root/nuget.config" -v q -nologo

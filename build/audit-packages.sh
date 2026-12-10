@@ -35,7 +35,7 @@ done < <(find "$root/src" "$root/tests" "$root/third-party" "$root/upstream" -pa
 found=0
 for project in "${projects[@]}"; do
     # As restored (--no-restore: a restore here would not have the build's settings).
-    if ! report=$("$dotnet" list "$project" package --vulnerable --include-transitive --no-restore 2>&1); then
+    if ! report=$("$root/build/retry.sh" 3 600 "$dotnet" list "$project" package --vulnerable --include-transitive --no-restore 2>&1); then
         echo "error: could not look at ${project#"$root/"}:" >&2
         printf '%s\n' "$report" >&2
         exit 1
