@@ -7,6 +7,11 @@
 //
 //   dotnet run build/normalize-nupkg.cs -- <package.nupkg>...
 
+// Run as it is, not compiled ahead of time (a program run this way is by default, and would download the compiler's
+// packages, which no lock file pins); it uses no packages at all, so it restores nothing.
+#:property PublishAot=false
+#:property NuGetAudit=false
+
 using System.IO.Compression;
 
 var fixedTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);

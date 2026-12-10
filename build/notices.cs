@@ -8,6 +8,11 @@
 //
 //   dotnet run build/notices.cs -- <output> <cargo metadata JSON> <NuGet packages folder> <deps.json>...
 
+// Run as it is, not compiled ahead of time (a program run this way is by default, and would download the compiler's
+// packages, which no lock file pins); it uses no packages at all, so it restores nothing.
+#:property PublishAot=false
+#:property NuGetAudit=false
+
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;

@@ -93,5 +93,6 @@ exec "${podman[@]}" run --rm --security-opt label=disable \
     -v "$root:/dadrive" -v "$home:/home/builder" "${mounts[@]}" -w /dadrive \
     -e DADRIVE_IN_BUILDER=1 -e HOME=/home/builder -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -e DADRIVE_HOST_ROOT="$root" -e DADRIVE_HOST_HOME="$HOME" -e DADRIVE_ALLOW_DIRTY="${DADRIVE_ALLOW_DIRTY:-}" \
+    -e DADRIVE_UPDATE_LOCKS="${DADRIVE_UPDATE_LOCKS:-}" \
     -e MSBUILDDISABLENODEREUSE=1 -e DOTNET_CLI_USE_MSBUILD_SERVER=0 \
     "$tag" "$@"

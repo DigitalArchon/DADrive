@@ -10,6 +10,9 @@
 # Run build/fetch-upstream.sh first. Runs itself in the builder (build/in-builder.sh: podman), which has the pinned
 # Rust, .NET SDK and C compiler: the crypto library goes into a package the lock files pin by hash, so it must be the
 # same wherever it is built.
+#
+# DADRIVE_UPDATE_LOCKS=1 writes the lock files of Proton's projects in build/nuget-locks again, from what they restore
+# now (after a new pin or a patch that changes their packages; review the change before committing it).
 
 set -euo pipefail
 
@@ -33,6 +36,16 @@ cd "$root"
 "$root/build/check-upstream.sh"
 
 ffi="$up/dotnet-crypto/src/rust/proton-crypto-ffi"
+
+# Every restore of Proton's projects: their lock files (build/msbuild/dadrive-build.targets puts them in
+# build/nuget-locks), in locked mode, so that a package other than the one pinned by hash is refused; and NuGet's audit
+# off, as an advisory published after a release would otherwise fail its rebuild (build/audit-packages.sh looks).
+dotnet_options=(-p:NuGetAudit=false "-p:CustomAfterDirectoryBuildTargets=$root/build/msbuild/dadrive-build.targets")
+if [ "${DADRIVE_UPDATE_LOCKS:-}" = 1 ]; then
+    dotnet_options+=(-p:RestoreLockedMode=false)
+else
+    dotnet_options+=(-p:RestoreLockedMode=true)
+fi
 
 echo "== 1/4 Rust crypto library"
 # The toolchain is pinned (rustup picks it), and the build paths are mapped away (cargo joins these flags to the crate's
@@ -58,8 +71,8 @@ cp "$ffi/target/x86_64-unknown-linux-gnu/release/libproton_crypto.so" \
    "$ffi/target/x86_64-unknown-linux-gnu/release/libproton_crypto.a" "$native/"
 
 echo "== 2/4 Proton.Cryptography and its tests"
-"$dotnet" test --project "$up/dotnet-crypto/tests/dotnet/Proton.Cryptography.Tests.csproj"
-"$dotnet" pack "$up/dotnet-crypto/src/dotnet/Proton.Cryptography.csproj" \
+"$dotnet" test --project "$up/dotnet-crypto/tests/dotnet/Proton.Cryptography.Tests.csproj" "${dotnet_options[@]}"
+"$dotnet" pack "$up/dotnet-crypto/src/dotnet/Proton.Cryptography.csproj" "${dotnet_options[@]}" \
     -c Release -p:Version=0.40.1 -p:ContinuousIntegrationBuild=true --output "$feed" -v q
 # Fixed before the SDK is packed: the SDK restores it, and the copy NuGet unpacks is the one the lock files pin.
 "$dotnet" run "$root/build/normalize-nupkg.cs" -- "$feed"/Proton.Cryptography.*.nupkg
@@ -87,9 +100,8 @@ for project in \
     client/cs/src/Proton.Sdk/Proton.Sdk.csproj \
     client/cs/src/Proton.Drive.Sdk/Proton.Drive.Sdk.csproj \
     incubating/account/cs/src/Proton.Drive.Sdk.Account/Proton.Drive.Sdk.Account.csproj; do
-    "$dotnet" pack "$up/sdk/$project" \
-        -c Release -p:Version=0.32.1-rust -p:CryptoBackend=rust -p:ContinuousIntegrationBuild=true \
-        "-p:CustomAfterDirectoryBuildTargets=$root/build/msbuild/dadrive-build.targets" --output "$feed" -v q
+    "$dotnet" pack "$up/sdk/$project" "${dotnet_options[@]}" \
+        -c Release -p:Version=0.32.1-rust -p:CryptoBackend=rust -p:ContinuousIntegrationBuild=true --output "$feed" -v q
 done
 
 # The same build must give the same packages, or the lock files (which pin each package's hash) refuse them: build paths
@@ -109,6 +121,8 @@ find "$root/src" "$root/tests" -type f -path '*/bin/*' \
 "$dotnet" build-server shutdown >/dev/null
 
 echo "== 4/4 Sync engine and app logic"
-"$dotnet" build "$up/windows-drive/src/Proton.Drive.App/Proton.Drive.App.csproj" -c Debug -v q
+# For linux-x64, as build-appimage.sh publishes it: the engine's lock files hold what it restores for that runtime too.
+"$dotnet" build "$up/windows-drive/src/Proton.Drive.App/Proton.Drive.App.csproj" "${dotnet_options[@]}" \
+    -p:RuntimeIdentifiers=linux-x64 -c Debug -v q
 
 echo "upstream chain built"

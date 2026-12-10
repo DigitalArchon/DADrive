@@ -27,4 +27,24 @@
   <ItemGroup Condition="$(MSBuildProjectFullPath.Contains('/upstream/windows-drive/')) or $(MSBuildProjectFullPath.Contains('/upstream/sdk/'))">
     <AssemblyMetadata Include="Modified" Value="Changed by DA Drive: see build/patches in its sources" />
   </ItemGroup>
+
+  <!--
+    Proton's projects have no NuGet lock files, and their trees must stay the pinned commits with this project's patches
+    (build/check-upstream.sh). Their lock files are kept in build/nuget-locks instead, at the path each project has
+    under upstream/: every package they restore (the analyzers that run in the compiler and the test packages too) is
+    then pinned by hash, as DA Drive's own are, and the build scripts restore in locked mode, which refuses any other.
+  -->
+  <PropertyGroup>
+    <DADriveUpstream>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'upstream'))</DADriveUpstream>
+  </PropertyGroup>
+  <PropertyGroup Condition="$(MSBuildProjectFullPath.StartsWith('$(DADriveUpstream)'))">
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'nuget-locks', '$([MSBuild]::MakeRelative('$(DADriveUpstream)', '$(MSBuildProjectDirectory)'))', 'packages.lock.json'))</NuGetLockFilePath>
+  </PropertyGroup>
+
+  <!-- NuGet's locked mode holds nothing for a project whose lock file is missing: it restores whatever it finds. -->
+  <Target Name="DADriveRequireLockFile" BeforeTargets="_GenerateRestoreProjectSpec"
+          Condition="'$(RestoreLockedMode)' == 'true' and $(MSBuildProjectFullPath.StartsWith('$(DADriveUpstream)')) and !Exists('$(NuGetLockFilePath)')">
+    <Error Text="$(MSBuildProjectName) has no lock file ($(NuGetLockFilePath)); build/build-upstream.sh with DADRIVE_UPDATE_LOCKS=1 writes it" />
+  </Target>
 </Project>

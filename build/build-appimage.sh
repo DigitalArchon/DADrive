@@ -9,7 +9,8 @@
 #   --image-only   stop at the file system image, without the AppImage runtime in front of it
 #
 # How it stays reproducible:
-#   - every tool is pinned: the .NET SDK (global.json), NuGet packages (lock files), Proton's sources
+#   - every tool is pinned: the .NET SDK (global.json), NuGet packages (lock files: DA Drive's beside its projects,
+#     Proton's in build/nuget-locks), Proton's sources
 #     (build/upstream.lock), mksquashfs (exact version, below) and the AppImage runtime (version and SHA-256,
 #     build/appimage/runtime.lock);
 #   - SOURCE_DATE_EPOCH is the last commit's time; every file in the image gets it, root as owner and fixed
@@ -125,12 +126,17 @@ fi
 appdir="$work/AppDir"
 lib="$appdir/usr/lib/dadrive"
 
+# Restored in locked mode, DA Drive's projects and Proton's engine alike (dadrive-build.targets gives the engine its lock
+# files), and without NuGet's audit: an advisory published after a release must not stop its rebuild
+# (build/audit-packages.sh looks for them).
+locked=true
+[ "${DADRIVE_UPDATE_LOCKS:-}" != 1 ] || locked=false
 publish() {
     "$dotnet" publish "$root/src/$1/$1.csproj" -c Release -r linux-x64 --self-contained \
         -p:ContinuousIntegrationBuild=true -p:DebugType=none -p:DebugSymbols=false \
         "-p:PathMap=$root=/dadrive" "-p:SourceDigest=$source_digest" \
         "-p:CustomAfterDirectoryBuildTargets=$root/build/msbuild/dadrive-build.targets" \
-        -p:RestoreLockedMode=true -o "$2" -v q -nologo
+        -p:RestoreLockedMode=$locked -p:NuGetAudit=false -o "$2" -v q -nologo
 }
 
 publish DADrive.App "$lib/app"
