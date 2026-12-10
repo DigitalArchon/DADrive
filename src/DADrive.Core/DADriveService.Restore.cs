@@ -747,8 +747,10 @@ public sealed partial class DADriveService
     private async Task<(VersionChoice Choice, string? Line)> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, JournalView view, RestoreStep step, bool oldestIfGone, CancellationToken cancellationToken)
     {
         var versions = await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-        var chosen = RestorePlanner.ChooseVersion(view, step.RevisionId!, step.RevisionNow, versions, oldestIfGone);
-        var made = chosen.MadeUtc is { } utc ? $"of {Shown(utc)}" : "of a time the Drive did not give";
+        var chosen = RestorePlanner.ChooseVersion(view, step.Id, step.RevisionId!, step.RevisionNow, versions, oldestIfGone);
+
+        // A copy put back before holds what an older version held: its own date is when it was put back.
+        var made = chosen.MadeUtc is not { } utc ? "of a time the Drive did not give" : chosen.Copy ? $"a copy of an older version, put back on {Shown(utc)}" : $"of {Shown(utc)}";
         switch (chosen.Choice)
         {
             case VersionChoice.Changed:

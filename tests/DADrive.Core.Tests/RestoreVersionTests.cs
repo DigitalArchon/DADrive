@@ -7,21 +7,16 @@ using DADrive.Sync.Journal;
 
 namespace DADrive.Core.Tests;
 
-/// <summary>
-/// Putting a folder back to a moment whose versions Proton may no longer keep: the look says ahead which files' version
-/// from then is likely gone, by the account's limits and the versions the Drive history saw since, and on the user's
-/// word those files get the oldest version Proton still keeps. A moment that would empty most of the folder is said
-/// plainly first.
-/// </summary>
-public sealed class RestoreVersionTests : IDisposable
+/// <summary>A synced folder with the Drive history on, and a file's versions saved one after another, for tests of putting versions back.</summary>
+public abstract class RestoreVersionBase : IDisposable
 {
-    private readonly ProtonDriveHarness _drive = new();
+    private protected readonly ProtonDriveHarness _drive = new();
 
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    private protected static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public void Dispose() => _drive.Dispose();
 
-    private async Task<(DADriveService Service, string Local, string Remote, int FolderId)> SyncedWithHistoryAsync(params (string Name, string Content)[] files)
+    private protected async Task<(DADriveService Service, string Local, string Remote, int FolderId)> SyncedWithHistoryAsync(params (string Name, string Content)[] files)
     {
         var service = await _drive.StartServiceAsync();
         await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
@@ -40,7 +35,7 @@ public sealed class RestoreVersionTests : IDisposable
     }
 
     /// <summary>Saves each of <paramref name="contents"/> in turn as a new version of a synced file, and waits for the Drive and the history to have it.</summary>
-    private async Task<FakeDrive.Node> SaveVersionsAsync(DADriveService service, string remote, string local, string name, params string[] contents)
+    private protected async Task<FakeDrive.Node> SaveVersionsAsync(DADriveService service, string remote, string local, string name, params string[] contents)
     {
         var copy = Path.Combine(local, name);
         var file = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == name).Id)!;
@@ -55,7 +50,16 @@ public sealed class RestoreVersionTests : IDisposable
 
         return file;
     }
+}
 
+/// <summary>
+/// Putting a folder back to a moment whose versions Proton may no longer keep: the look says ahead which files' version
+/// from then is likely gone, by the account's limits and the versions the Drive history saw since, and on the user's
+/// word those files get the oldest version Proton still keeps. A moment that would empty most of the folder is said
+/// plainly first.
+/// </summary>
+public sealed class RestoreVersionTests : RestoreVersionBase
+{
     [Fact]
     public async Task A_version_from_then_Proton_keeps_no_more_is_said_ahead_and_given_the_oldest_kept_only_on_the_users_word()
     {
@@ -324,8 +328,8 @@ public sealed class RestoreVersionTests : IDisposable
         Assert.True(RestorePlanner.LikelyGone(view, "f", "then", new VersionLimits(null, 0), now));
 
         var kept = Versions(now, ("v3", -7, true), ("copy", -8, false), ("v1", -9, false));
-        Assert.Equal(new ChosenVersion(VersionChoice.Then, "copy", now.AddDays(-8)), RestorePlanner.ChooseVersion(view, "then", "v3", kept, oldestIfGone: true));
-        Assert.Equal(VersionChoice.Then, RestorePlanner.ChooseVersion(view, "then", "v3", kept, oldestIfGone: false).Choice);
+        Assert.Equal(new ChosenVersion(VersionChoice.Then, "copy", now.AddDays(-8)), RestorePlanner.ChooseVersion(view, "f", "then", "v3", kept, oldestIfGone: true));
+        Assert.Equal(VersionChoice.Then, RestorePlanner.ChooseVersion(view, "f", "then", "v3", kept, oldestIfGone: false).Choice);
     }
 
     /// <summary>
@@ -340,19 +344,87 @@ public sealed class RestoreVersionTests : IDisposable
         var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
         var kept = Versions(now, ("current", -1, true), ("newer", -3, false), ("oldest", -5, false));
         var plain = View(now, [], null);
-        Assert.Equal(new ChosenVersion(VersionChoice.Oldest, "oldest", now.AddDays(-5)), RestorePlanner.ChooseVersion(plain, "then", "current", kept, oldestIfGone: true));
-        Assert.Equal(VersionChoice.Gone, RestorePlanner.ChooseVersion(plain, "then", "current", kept, oldestIfGone: false).Choice);
-        Assert.Equal(VersionChoice.Changed, RestorePlanner.ChooseVersion(plain, "then", "saved before", kept, oldestIfGone: true).Choice);
-        Assert.Equal(VersionChoice.NoneOlder, RestorePlanner.ChooseVersion(plain, "then", "current", Versions(now, ("current", -1, true)), oldestIfGone: true).Choice);
+        Assert.Equal(new ChosenVersion(VersionChoice.Oldest, "oldest", now.AddDays(-5)), RestorePlanner.ChooseVersion(plain, "f", "then", "current", kept, oldestIfGone: true));
+        Assert.Equal(VersionChoice.Gone, RestorePlanner.ChooseVersion(plain, "f", "then", "current", kept, oldestIfGone: false).Choice);
+        Assert.Equal(VersionChoice.Changed, RestorePlanner.ChooseVersion(plain, "f", "then", "saved before", kept, oldestIfGone: true).Choice);
+        Assert.Equal(VersionChoice.NoneOlder, RestorePlanner.ChooseVersion(plain, "f", "then", "current", Versions(now, ("current", -1, true)), oldestIfGone: true).Choice);
 
         // Already the oldest kept's content, or an older one's since pushed out.
-        Assert.Equal(new ChosenVersion(VersionChoice.HasOldest, "oldest", now.AddDays(-5)), RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "oldest" }), "then", "current", kept, oldestIfGone: true));
-        Assert.Equal(VersionChoice.HasOlder, RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "pushed out" }), "then", "current", kept, oldestIfGone: true).Choice);
-        Assert.Equal(VersionChoice.Oldest, RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "newer" }), "then", "current", kept, oldestIfGone: true).Choice);
+        Assert.Equal(new ChosenVersion(VersionChoice.HasOldest, "oldest", now.AddDays(-5)), RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "oldest" }), "f", "then", "current", kept, oldestIfGone: true));
+        Assert.Equal(VersionChoice.HasOlder, RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "pushed out" }), "f", "then", "current", kept, oldestIfGone: true).Choice);
+        Assert.Equal(VersionChoice.Oldest, RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["current"] = "newer" }), "f", "then", "current", kept, oldestIfGone: true).Choice);
 
         // No time given for one: refused, not the first listed.
         var untimed = new List<DriveVersion>(kept) { new("untimed", null, 1, false) };
-        Assert.Equal(VersionChoice.NoTimes, RestorePlanner.ChooseVersion(plain, "then", "current", untimed, oldestIfGone: true).Choice);
+        Assert.Equal(VersionChoice.NoTimes, RestorePlanner.ChooseVersion(plain, "f", "then", "current", untimed, oldestIfGone: true).Choice);
+    }
+
+    /// <summary>
+    /// Review of beta.3: which kept version is "the oldest" goes by what each holds. A copy put back before, of a version
+    /// since pushed out, holds older content than any version a save made that is still kept, though it is newer by its
+    /// date; and what the file already has is measured against that.
+    /// </summary>
+    [Fact]
+    public void The_oldest_kept_is_the_one_holding_the_oldest_content_not_the_one_made_first()
+    {
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+
+        // "copy" was put back three days ago from "pushed out"; the file was saved since ("current").
+        var kept = Versions(now, ("current", -1, true), ("copy", -3, false), ("newer", -5, false), ("older", -7, false));
+        var view = View(now, [("pushed out", now.AddDays(-20))], new Dictionary<string, string> { ["copy"] = "pushed out" });
+        Assert.Equal(new ChosenVersion(VersionChoice.Oldest, "copy", now.AddDays(-3), Copy: true), RestorePlanner.ChooseVersion(view, "f", "then", "current", kept, oldestIfGone: true));
+
+        // The same where the history never saw the version it was put back from.
+        Assert.Equal("copy", RestorePlanner.ChooseVersion(View(now, [], new Dictionary<string, string> { ["copy"] = "pushed out" }), "f", "then", "current", kept, oldestIfGone: true).RevisionId);
+
+        // The file has that content already: as another copy of the same version, or as a copy of the copy.
+        var sibling = View(now, [], new Dictionary<string, string> { ["copy"] = "pushed out", ["current"] = "pushed out" });
+        Assert.Equal(new ChosenVersion(VersionChoice.HasOldest, "copy", now.AddDays(-3), Copy: true), RestorePlanner.ChooseVersion(sibling, "f", "then", "current", kept, oldestIfGone: true));
+        var copyOfCopy = View(now, [], new Dictionary<string, string> { ["copy"] = "pushed out", ["current"] = "copy" });
+        Assert.Equal(VersionChoice.HasOldest, RestorePlanner.ChooseVersion(copyOfCopy, "f", "then", "current", kept, oldestIfGone: true).Choice);
+
+        // Two copies kept, of two versions since pushed out: the one of the earlier content, by when the history saw each.
+        var two = Versions(now, ("current", -1, true), ("copy of later", -4, false), ("copy of earlier", -3, false), ("older", -7, false));
+        var both = new Dictionary<string, string> { ["copy of later"] = "later", ["copy of earlier"] = "earlier" };
+        var seen = new List<(string, DateTime)> { ("earlier", now.AddDays(-30)), ("later", now.AddDays(-20)) };
+        Assert.Equal("copy of earlier", RestorePlanner.ChooseVersion(View(now, seen, both), "f", "then", "current", two, oldestIfGone: true).RevisionId);
+
+        // The file holds the later of those (put back for another moment): given the earlier, not left as "older already".
+        var hasLater = new Dictionary<string, string>(both) { ["current"] = "later" };
+        Assert.Equal(new ChosenVersion(VersionChoice.Oldest, "copy of earlier", now.AddDays(-3), Copy: true), RestorePlanner.ChooseVersion(View(now, seen, hasLater), "f", "then", "current", two, oldestIfGone: true));
+
+        // It holds one older than both: left as it is.
+        var hasOlder = new Dictionary<string, string>(both) { ["current"] = "older still" };
+        Assert.Equal(VersionChoice.HasOlder, RestorePlanner.ChooseVersion(View(now, [.. seen, ("older still", now.AddDays(-40))], hasOlder), "f", "then", "current", two, oldestIfGone: true).Choice);
+
+        // A copy of a version still kept holds what that one holds: no older than it.
+        var ofKept = View(now, [], new Dictionary<string, string> { ["copy"] = "newer" });
+        Assert.Equal(new ChosenVersion(VersionChoice.Oldest, "older", now.AddDays(-7)), RestorePlanner.ChooseVersion(ofKept, "f", "then", "current", kept, oldestIfGone: true));
+    }
+
+    /// <summary>
+    /// Review of beta.3: two copies put back from one version hold the same, though neither was put back from the other
+    /// (a third copy went up for it); and a copy of a copy holds what the first held.
+    /// </summary>
+    [Fact]
+    public void Two_copies_of_one_version_hold_the_same()
+    {
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        var view = View(now, [], new Dictionary<string, string> { ["a"] = "origin", ["b"] = "origin", ["c"] = "b", ["x"] = "other" });
+        Assert.True(view.IsSameVersion("a", "b"));
+        Assert.True(view.IsSameVersion("b", "a"));
+        Assert.True(view.IsSameVersion("c", "a"));
+        Assert.True(view.IsSameVersion("origin", "c"));
+        Assert.True(view.IsSameVersion("c", "origin"));
+        Assert.False(view.IsSameVersion("a", "x"));
+        Assert.False(view.IsSameVersion("a", "other"));
+        Assert.False(view.IsSameVersion(null, "a"));
+        Assert.Equal("origin", view.OriginOf("c"));
+        Assert.Equal("unknown", view.OriginOf("unknown"));
+
+        // The version from then was itself a copy; a second copy of the same is kept: taken for it.
+        var kept = Versions(now, ("current", -1, true), ("b", -3, false), ("newer", -5, false));
+        Assert.Equal(new ChosenVersion(VersionChoice.Then, "b", now.AddDays(-3)), RestorePlanner.ChooseVersion(view, "f", "a", "current", kept, oldestIfGone: false));
     }
 
     private static List<DriveVersion> Versions(DateTime now, params (string Id, int Days, bool Current)[] versions) =>

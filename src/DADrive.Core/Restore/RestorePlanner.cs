@@ -56,10 +56,10 @@ internal enum VersionChoice
     /// <summary>The version from then is put back, or a kept one noted as holding what it held.</summary>
     Then,
 
-    /// <summary>The version from then is gone: the oldest kept is put back, on the user's word.</summary>
+    /// <summary>The version from then is gone: the kept version that holds the oldest content is put back, on the user's word.</summary>
     Oldest,
 
-    /// <summary>The version from then is gone, and the file already holds the oldest kept version's content: left as it is.</summary>
+    /// <summary>The version from then is gone, and the file already holds what the kept version of the oldest content holds: left as it is.</summary>
     HasOldest,
 
     /// <summary>The version from then is gone, and the file already holds content older than any kept (put back before): left as it is.</summary>
@@ -80,7 +80,11 @@ internal enum VersionChoice
 
 /// <param name="RevisionId">The version put back (for <see cref="VersionChoice.Then"/> and <see cref="VersionChoice.Oldest"/>), or the oldest kept (for <see cref="VersionChoice.HasOldest"/>).</param>
 /// <param name="MadeUtc">When the Drive says that version was made (its word, for saying).</param>
-internal sealed record ChosenVersion(VersionChoice Choice, string? RevisionId = null, DateTime? MadeUtc = null);
+/// <param name="Copy">
+/// For <see cref="VersionChoice.Oldest"/> and <see cref="VersionChoice.HasOldest"/>: that version is itself a copy DA
+/// Drive put back of an earlier one, so what it holds is older than <paramref name="MadeUtc"/>.
+/// </param>
+internal sealed record ChosenVersion(VersionChoice Choice, string? RevisionId = null, DateTime? MadeUtc = null, bool Copy = false);
 
 /// <summary>What putting a sync folder back as it was at a moment comes to.</summary>
 /// <param name="Steps">In the order they are taken.</param>
@@ -179,19 +183,29 @@ internal static class RestorePlanner
 
     /// <summary>
     /// Which version to put back for a file, from the versions the Drive keeps of it now: the one from then, or a kept one
-    /// noted as holding what it held (an earlier put-back's copy); where both are gone and the user said so, the oldest
-    /// kept, by the times the Drive gives (its word, unsigned). A file whose version is not the one it had when the
-    /// Drive was read for the plan was saved since, and is left as it is.
+    /// noted as holding what it held (an earlier put-back's copy); where both are gone and the user said so, the kept one
+    /// that holds the oldest content. A file whose version is not the one it had when the Drive was read for the plan was
+    /// saved since, and is left as it is.
     /// </summary>
     /// <remarks>
-    /// A file that already holds the oldest kept version's content, or content older still (a put-back of a version
-    /// since pushed out, which goes from the oldest), is left as it is: given the oldest kept again, it would be given a
-    /// later version each time it was put back (review of beta.2, P1: at the count limit, each put-back pushes the
-    /// oldest out).
+    /// <para>
+    /// Which holds the oldest content goes by what each kept version holds, not by when it was made: a kept version that
+    /// is itself a put-back copy holds what the version it was copied from held, which is older than the copy. One whose
+    /// chain of copies reaches a version no longer kept holds content older than any kept version made by a save: Proton
+    /// drops a file's oldest versions first, so everything older than that one is gone too. Ranked by when they were
+    /// made, such a copy came last, and the next oldest by date was given in its place (review of beta.3: at the count
+    /// limit, a save between two runs moved the file one version on each time, as in P1 of the review of beta.2). Not so
+    /// for a version deleted by hand on Proton's website out of the middle of a file's versions: that cannot be told
+    /// from one pushed out, and a kept copy of it is then taken for older than it is.
+    /// </para>
+    /// <para>
+    /// A file that already holds that content, or content older still (a put-back of a version since pushed out), is
+    /// left as it is.
+    /// </para>
     /// </remarks>
     /// <param name="revisionNow">The version the file had when the Drive was read for the plan.</param>
     /// <param name="versions">The versions the Drive keeps of the file now, its current one marked; null if it lists none.</param>
-    public static ChosenVersion ChooseVersion(JournalView view, string revisionThen, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
+    public static ChosenVersion ChooseVersion(JournalView view, string fileId, string revisionThen, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
     {
         var current = versions?.FirstOrDefault(v => v.Current);
         if (revisionNow is not null && versions is not null && current?.Id != revisionNow)
@@ -220,25 +234,80 @@ internal static class RestorePlanner
             return new ChosenVersion(VersionChoice.NoTimes);
         }
 
-        var oldest = old.MinBy(v => v.CreatedUtc!.Value)!;
+        var contents = new Contents(view, fileId, versions!);
+        var give = old.OrderBy(v => contents.Of(v).PushedOut ? 0 : 1).ThenBy(v => contents.Of(v).Since).ThenBy(v => v.CreatedUtc).First();
+        var given = contents.Of(give);
         if (current is not null)
         {
-            var kept = versions!.Select(v => v.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var held in view.SameAs(current.Id))
+            if (view.IsSameVersion(current.Id, give.Id))
             {
-                if (held == oldest.Id)
-                {
-                    return new ChosenVersion(VersionChoice.HasOldest, oldest.Id, oldest.CreatedUtc);
-                }
+                return new ChosenVersion(VersionChoice.HasOldest, give.Id, give.CreatedUtc, given.Copy);
+            }
 
-                if (!kept.Contains(held))
-                {
-                    return new ChosenVersion(VersionChoice.HasOlder);
-                }
+            // Older than what would be given: put back from a version since pushed out, where every kept one holds what a
+            // kept save made; or, where the one to give is such a copy too, from an earlier one. Where that cannot be
+            // told (no time for either), the file is left as it is: it is never moved on to later content on a guess.
+            var has = contents.Of(current);
+            if (has.PushedOut && (!given.PushedOut || has.Since is not { } mine || given.Since is not { } theirs || mine <= theirs))
+            {
+                return new ChosenVersion(VersionChoice.HasOlder);
             }
         }
 
-        return new ChosenVersion(VersionChoice.Oldest, oldest.Id, oldest.CreatedUtc);
+        return new ChosenVersion(VersionChoice.Oldest, give.Id, give.CreatedUtc, given.Copy);
+    }
+
+    /// <summary>What each kept version of a file holds, as far as the Drive's list and the history can tell.</summary>
+    private sealed class Contents
+    {
+        private readonly JournalView _view;
+        private readonly Dictionary<string, DateTime?> _kept = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, DateTime> _seen = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (bool Copy, bool PushedOut, DateTime? Since)> _held = new(StringComparer.Ordinal);
+
+        public Contents(JournalView view, string fileId, IReadOnlyList<Backend.DriveVersion> versions)
+        {
+            _view = view;
+            foreach (var version in versions)
+            {
+                _kept.TryAdd(version.Id, version.CreatedUtc);
+            }
+
+            foreach (var (revision, at) in view.Versions?.GetValueOrDefault(fileId) ?? [])
+            {
+                _seen.TryAdd(revision, at);
+            }
+        }
+
+        /// <summary>
+        /// What a kept version holds: whether it is a copy of an earlier one (put back by DA Drive), whether its chain of
+        /// copies reaches a version the Drive no longer keeps, and the earliest time known at which its content was there:
+        /// of the version and of each it was copied from, the Drive's time for one it keeps, and for one it does not,
+        /// when the history first saw it (never before it was made). Null if no time is known.
+        /// </summary>
+        public (bool Copy, bool PushedOut, DateTime? Since) Of(Backend.DriveVersion version)
+        {
+            if (_held.TryGetValue(version.Id, out var held))
+            {
+                return held;
+            }
+
+            var copy = false;
+            var pushedOut = false;
+            var since = version.CreatedUtc;
+            foreach (var earlier in _view.SameAs(version.Id))
+            {
+                copy = true;
+                DateTime? at = _kept.TryGetValue(earlier, out var made) ? made : _seen.TryGetValue(earlier, out var seen) ? seen : null;
+                pushedOut |= !_kept.ContainsKey(earlier);
+                if (at is { } known && (since is null || known < since))
+                {
+                    since = known;
+                }
+            }
+
+            return _held[version.Id] = (copy, pushedOut, since);
+        }
     }
 
     /// <summary>The name of the file that marks an encrypted folder: never moved, made or put back by a restore.</summary>

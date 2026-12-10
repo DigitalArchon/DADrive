@@ -100,8 +100,15 @@ public sealed record JournalView(
         return (seen.Count - index - 1, index + 1 < seen.Count ? seen[index + 1].At : null);
     }
 
-    /// <summary>Whether a version holds what another held: the same one, or put back from it (at any remove).</summary>
-    public bool IsSameVersion(string? version, string other) => version is not null && (version == other || SameAs(version).Contains(other, StringComparer.Ordinal));
+    /// <summary>
+    /// Whether a version holds what another holds: the same one, one put back from the other (at any remove), or two put
+    /// back from the same one (two copies of one version: neither is on the other's chain, and a third copy went up for
+    /// it; review of beta.3).
+    /// </summary>
+    public bool IsSameVersion(string? version, string other) => version is not null && (version == other || OriginOf(version) == OriginOf(other));
+
+    /// <summary>The version whose content a version holds: the first it was put back from, at any remove; itself if it was put back from none.</summary>
+    public string OriginOf(string version) => SameAs(version).LastOrDefault() ?? version;
 
     /// <summary>The versions a version was put back from, nearest first (at any remove): each holds what it holds.</summary>
     public IEnumerable<string> SameAs(string version)
