@@ -19,6 +19,16 @@ then is listed under it.
   still lists them.
 - **Clicking the notice that something was shared with you opens the Drive page at Shared with me.**
 
+### Changed
+
+- **Every download in the build has a time limit and is tried a fixed number of times**, so a stalled connection can no
+  longer hang it.
+- **Rebuilding a release no longer fails when a security advisory is published later** for one of its packages.
+  `build/audit-packages.sh` checks for advisories as a step of its own.
+- **Only a clean build of a committed tree is named as a release** and gets a `.sha256`; any other is named
+  `…-trial-…`.
+- **A release can be checked on any x86-64 Linux with podman.** The README says how, and what it needs.
+
 ### Security
 
 - **A server could have a key of its own count as an editor's in your Drive.** Since 1.0.0-beta.2, DA Drive takes what
@@ -35,6 +45,12 @@ then is listed under it.
   now taken only if it has the shape of one.
 - **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
   one of its keys proves it a member.
+- **Every package the build uses is now pinned by hash**, Proton's engine, SDK and crypto library included, with the
+  code analyzers and test packages they are built with. Before, Proton's own projects named their packages by version
+  alone, with no hash to check them against. A package that differs from the pinned one now stops the build.
+- **The build compiles without the network, and cannot change or read what it should not.** It first downloads only
+  what the lock files pin, then builds offline. The project is read-only to it but for its outputs, and private or
+  ignored files are hidden from it.
 
 ### Fixed
 
