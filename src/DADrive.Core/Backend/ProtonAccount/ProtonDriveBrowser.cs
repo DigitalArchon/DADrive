@@ -110,6 +110,13 @@ internal sealed class ProtonDriveBrowser(
         return sharing is null ? [] : await sharing.InvitationsAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(IReadOnlyDictionary<string, DriveInvitation> known, CancellationToken cancellationToken)
+    {
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return sharing is null ? [] : await sharing.InvitationsAsync(cancellationToken, known).ConfigureAwait(false);
+    }
+
     public async Task AcceptInvitationAsync(string invitationId, string token, CancellationToken cancellationToken)
     {
         await clientAsync(cancellationToken).ConfigureAwait(false);

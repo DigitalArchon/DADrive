@@ -208,13 +208,47 @@ public sealed partial class DADriveService
         var backend = _backend;
         var answered = Volatile.Read(ref _invitationsAnswered);
         var invitations = await Browse(b => b.InvitationsAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
-        Found(backend, answered, [.. invitations.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified))]);
+        Found(backend, answered, invitations);
 
         return [.. invitations.Select(i => new InvitationInfo(i.Id, i.From, i.Name, i.IsFolder, i.Editor, i.SinceUtc, i.Verified, i.Token, i.Readable))];
     }
 
+    /// <summary>
+    /// Looks for invitations to the user, for the desktop notice: those read before are not read again (see
+    /// <see cref="_invitationsRead"/>). Given up at the limit of a Drive page request, and then stopped: given up
+    /// only, it went on asking in the background (review of 10 December).
+    /// </summary>
+    private async Task LookForInvitationsAsync(CancellationToken cancellationToken)
+    {
+        var backend = _backend;
+        var answered = Volatile.Read(ref _invitationsAnswered);
+        IReadOnlyDictionary<string, DriveInvitation> known;
+        lock (_lock)
+        {
+            known = _invitationsRead is { } read && read.Backend == backend ? read.Invitations : new Dictionary<string, DriveInvitation>();
+        }
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(InvitationsLookLimit);
+        var invitations = await Browse(b => b.InvitationsAsync(known, limit.Token), limit.Token).ConfigureAwait(false);
+        Found(backend, answered, invitations);
+    }
+
+    /// <summary>
+    /// The invitations last read, by ID, and the backend they were read with: the regular look takes these as they
+    /// were, and reads only the new. It asked for every invitation's details, and the keys of who sent it, every time
+    /// (review of 10 December). One that could not be read is read again.
+    /// </summary>
+    private (IDriveBackend Backend, IReadOnlyDictionary<string, DriveInvitation> Invitations)? _invitationsRead;
+
+    /// <summary>How many times invitations were looked for since the service started (<see cref="ServiceState.InvitationsLooked"/>).</summary>
+    private int _invitationsLooked;
+
     /// <summary>How often Proton is asked for invitations to the user, while signed in: the app says on the desktop when one comes.</summary>
     internal TimeSpan InvitationsEvery { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long one look for invitations is given before it is stopped: as long as a request of the Drive page.</summary>
+    internal TimeSpan InvitationsLookLimit { get; set; } = BrowserCallLimit;
 
     /// <summary>The backend whose invitations are looked for, so that it is by one round only.</summary>
     private IDriveBackend? _invitationsFor;
@@ -236,7 +270,11 @@ public sealed partial class DADriveService
             {
                 try
                 {
-                    await ListInvitationsAsync(_stopping.Token).ConfigureAwait(false);
+                    // Only for the desktop notice: not asked for while the user has it off.
+                    if (_settings.InvitationNotices)
+                    {
+                        await LookForInvitationsAsync(_stopping.Token).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !_stopping.IsCancellationRequested)
                 {
@@ -255,17 +293,28 @@ public sealed partial class DADriveService
     /// <summary>How many invitations were answered here: a list read before the last answer would bring it back, and is not used.</summary>
     private int _invitationsAnswered;
 
-    /// <summary>The invitations found, for the account they were found for (not one signed in to since), unless one was answered meanwhile.</summary>
-    private void Found(IDriveBackend? backend, int answered, IReadOnlyList<InvitationNoticeInfo> invitations)
+    /// <summary>
+    /// The invitations found, for the account they were found for (not one signed in to since), unless one was answered
+    /// meanwhile. Each look is counted, and said, whether or not it found anything new.
+    /// </summary>
+    private void Found(IDriveBackend? backend, int answered, IReadOnlyList<DriveInvitation> found)
     {
         lock (_lock)
         {
-            if (backend is null || _backend != backend || answered != _invitationsAnswered || (_invitations is { } known && known.SequenceEqual(invitations)))
+            if (backend is null || _backend != backend || answered != _invitationsAnswered)
             {
                 return;
             }
 
-            _invitations = invitations;
+            _invitations = [.. found.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified, i.Readable))];
+            var read = new Dictionary<string, DriveInvitation>(StringComparer.Ordinal);
+            foreach (var invitation in found.Where(i => i.Readable))
+            {
+                read.TryAdd(invitation.Id, invitation);
+            }
+
+            _invitationsRead = (backend, read);
+            _invitationsLooked++;
         }
 
         OnChanged();

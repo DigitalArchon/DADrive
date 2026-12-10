@@ -912,7 +912,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _detailedLog?.Location,
                     _settings.DamageCheckDays,
                     _settings.FasterDamageCheck,
-                    _settings.CheckEditorRoles),
+                    _settings.CheckEditorRoles,
+                    _settings.InvitationNotices),
                 problem,
                 damaged,
                 heldItems,
@@ -928,7 +929,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DescribeRestore(),
                 [.. (_backend?.ChangedKeys ?? []).Take(ServiceState.ListedAtMost)],
                 _invitations,
-                [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)]);
+                [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)],
+                _invitationsLooked);
         }
     }
 
@@ -1146,6 +1148,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _backendReady = false;
                 _storage = null;
                 _invitations = null;
+                _invitationsRead = null;
                 _listedInTrash.Clear();
                 _headerNamedInTrash.Clear();
                 _accountNotice = null;
@@ -1790,6 +1793,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 DamageCheckDays = requested.DamageCheckDays,
                 FasterDamageCheck = requested.FasterDamageCheck,
                 CheckEditorRoles = requested.CheckEditorRoles,
+                InvitationNotices = requested.InvitationNotices,
             }.Validated();
 
             JsonFile.Write(_paths.SettingsFile, settings);
@@ -3636,6 +3640,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _backendReady = false;
                     _storage = null;
                     _invitations = null;
+                    _invitationsRead = null;
                     _listedInTrash.Clear();
                     _headerNamedInTrash.Clear();
                     _signInError = reason;

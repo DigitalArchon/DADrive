@@ -114,6 +114,9 @@ internal sealed partial class FakeProton : HttpMessageHandler
     /// </summary>
     public Func<HttpRequestMessage, Task?>? HoldAnswer { get; set; }
 
+    /// <summary>The paths of the requests whose senders stopped them while their answers were held (<see cref="HoldAnswer"/>).</summary>
+    public ConcurrentQueue<string> StoppedWhileHeld { get; } = new();
+
     /// <summary>Every request for the volume's changes: the place in the feed it asked from.</summary>
     public ConcurrentQueue<string> FeedRequests { get; } = new();
 
@@ -188,7 +191,15 @@ internal sealed partial class FakeProton : HttpMessageHandler
         response.RequestMessage = request;
         if (HoldAnswer?.Invoke(request) is { } held)
         {
-            await held.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await held.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                StoppedWhileHeld.Enqueue(path);
+                throw;
+            }
         }
 
         if (response.IsSuccessStatusCode && response.Content is { } whole && SentSlowlyFor?.Invoke(path) is { } over)

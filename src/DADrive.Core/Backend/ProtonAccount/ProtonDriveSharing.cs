@@ -377,7 +377,12 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
     /// gives. One that cannot be read here is listed as such, to be declined: it was left out, and an invitation to
     /// another of the user's addresses with it (review of 6 December, finding 6).
     /// </summary>
-    public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken)
+    /// <param name="known">
+    /// Invitations read before, by their IDs: those still listed are taken as they were, and not asked about again. The
+    /// regular look for new invitations asked for every one's details, and their senders' keys, every ten minutes
+    /// (review of 10 December). The Drive page reads each again.
+    /// </param>
+    public async Task<IReadOnlyList<DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken, IReadOnlyDictionary<string, DriveInvitation>? known = null)
     {
         var ids = new List<string>();
         string? anchor = null;
@@ -402,6 +407,13 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         var found = new List<DriveInvitation>();
         foreach (var invitationId in ids)
         {
+            if (known is not null && known.TryGetValue(invitationId, out var before))
+            {
+                found.Add(before);
+
+                continue;
+            }
+
             try
             {
                 found.Add((await InvitationAsync(invitationId, cancellationToken).ConfigureAwait(false)).Invitation);

@@ -201,6 +201,7 @@ public sealed record HeldMassRemovalInfo(string Direction, int FolderId, int Ite
 
 /// <param name="DetailedLog">Whether everything is logged in full, file names included, for troubleshooting.</param>
 /// <param name="DetailedLogPath">Where the detailed log is written while it is on (from the service; not a setting).</param>
+/// <param name="InvitationNotices">Whether the app says on the desktop when something is shared with the user. On unless the user turns it off.</param>
 public sealed record SettingsInfo(
     bool JournalEnabled,
     int JournalRetentionDays,
@@ -210,7 +211,8 @@ public sealed record SettingsInfo(
     string? DetailedLogPath = null,
     int DamageCheckDays = 30,
     bool FasterDamageCheck = false,
-    bool CheckEditorRoles = false);
+    bool CheckEditorRoles = false,
+    bool InvitationNotices = true);
 
 /// <summary>A synced file found damaged on disk: its content changed without it being edited, or the disk cannot read it.</summary>
 /// <param name="Path">Where it is, in full.</param>
@@ -226,6 +228,7 @@ public sealed record TransferInfo(int Id, string Name, TransferDirection Directi
 /// <param name="Problem">Something that stops the service from working properly, in words for the user.</param>
 /// <param name="DamagedFiles">The first of the damaged files (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="DamagedFileCount"/> says how many there are.</param>
 /// <param name="HeldDriveItems">The first of the held Drive items (at most <see cref="ServiceState.ListedAtMost"/>); <paramref name="HeldDriveItemCount"/> says how many there are.</param>
+/// <param name="InvitationsLooked">How many times <paramref name="Invitations"/> were looked for since the service started: the app forgets an invitation it said only once it has been missing from a few looks in a row.</param>
 /// <param name="ServiceVersion">The service's build (<see cref="BuildInfo.Version"/>); the app restarts a service of another build.</param>
 public sealed record ServiceState(
     OverallStatus Status,
@@ -251,7 +254,8 @@ public sealed record ServiceState(
     RestoreInfo? Restore = null,
     IReadOnlyList<string>? ChangedKeys = null,
     IReadOnlyList<InvitationNoticeInfo>? Invitations = null,
-    IReadOnlyList<string>? EditorsToConfirm = null)
+    IReadOnlyList<string>? EditorsToConfirm = null,
+    int InvitationsLooked = 0)
 {
     /// <summary>
     /// The most items of one kind the state lists. The state goes to the app whole, often, and has a size limit: a
@@ -342,7 +346,8 @@ public sealed record TopFolderAnswer(string Id, bool Encrypted);
 /// lists them): for the app to say once, on the desktop, that something was shared with them.
 /// </summary>
 /// <param name="Verified">Its signature is that of the address it says it is from.</param>
-public sealed record InvitationNoticeInfo(string Id, string From, bool IsFolder, bool Verified);
+/// <param name="Readable">It could be read here: one that cannot is not known to be a file or a folder, and can only be declined.</param>
+public sealed record InvitationNoticeInfo(string Id, string From, bool IsFolder, bool Verified, bool Readable = true);
 
 /// <summary>An invitation to accept, as it was shown (<see cref="InvitationInfo.Token"/>).</summary>
 public sealed record InvitationAnswer(string Id, string Token);

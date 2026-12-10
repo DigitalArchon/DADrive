@@ -592,6 +592,74 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Empty(service.GetState().Invitations!);
     }
 
+    /// <summary>How many times an invitation's details were asked for.</summary>
+    private int DetailsAsked(string invitation) =>
+        _drive.Proton.Requests.Count(r => r.Method == HttpMethod.Get && r.Uri.AbsolutePath.EndsWith("/shares/invitations/" + invitation, StringComparison.Ordinal));
+
+    [Fact]
+    public async Task The_regular_look_reads_only_invitations_it_has_not_read_and_the_Drive_page_reads_them_all()
+    {
+        // Found by the review of 10 December: every ten minutes, every invitation's details were asked for again, and the
+        // keys of who sent it.
+        var waiting = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(50));
+        await _drive.WaitUntilAsync(() => service.GetState() is { Invitations: [_], InvitationsLooked: >= 4 }, "a few looks for invitations");
+        Assert.Equal(1, DetailsAsked(waiting));
+
+        // One that comes later is read once, by the look that finds it.
+        var later = FriendSharesFolder("Plans", [("plan.txt", "the plan")]);
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations?.Count == 2, "the later invitation found");
+        var looked = service.GetState().InvitationsLooked;
+        await _drive.WaitUntilAsync(() => service.GetState().InvitationsLooked >= looked + 3, "a few more looks");
+        Assert.Equal((1, 1), (DetailsAsked(waiting), DetailsAsked(later)));
+
+        // The Drive page reads each again: what it shows is as it is now.
+        Assert.Equal(2, (await service.ListInvitationsAsync(Ct)).Count);
+        Assert.Equal((2, 2), (DetailsAsked(waiting), DetailsAsked(later)));
+    }
+
+    [Fact]
+    public async Task A_regular_look_for_invitations_given_up_at_its_limit_is_stopped()
+    {
+        // Found by the review of 10 December: given up at its limit, the look went on asking in the background.
+        FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        var never = new TaskCompletionSource();
+        _drive.Proton.HoldAnswer = request => request.RequestUri!.AbsolutePath.EndsWith("/shares/invitations", StringComparison.Ordinal) ? never.Task : null;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsLookLimit = TimeSpan.FromMilliseconds(300));
+        await _drive.WaitUntilAsync(() => _drive.Proton.StoppedWhileHeld.Any(p => p.EndsWith("/shares/invitations", StringComparison.Ordinal)), "the held look stopped");
+
+        // At its limit, and not only at the end of the client's own patience with a request (half a minute).
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(15), $"stopped only after {started.Elapsed}");
+        Assert.Null(service.GetState().Invitations);
+    }
+
+    [Fact]
+    public async Task With_the_desktop_notice_turned_off_invitations_are_not_looked_for_regularly_and_it_stays_off()
+    {
+        FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        await using (var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(50)))
+        {
+            Assert.True(service.GetState().Settings.InvitationNotices);
+            await _drive.WaitUntilAsync(() => service.GetState().InvitationsLooked >= 1, "a look for invitations");
+            await service.UpdateSettingsAsync(service.GetState().Settings with { InvitationNotices = false }, Ct);
+
+            // Given the time for several looks (and the one under way as it was turned off), none more is made.
+            var looked = service.GetState().InvitationsLooked;
+            await Task.Delay(TimeSpan.FromMilliseconds(500), Ct);
+            Assert.InRange(service.GetState().InvitationsLooked, looked, looked + 1);
+            var then = service.GetState().InvitationsLooked;
+            await Task.Delay(TimeSpan.FromMilliseconds(300), Ct);
+            Assert.Equal(then, service.GetState().InvitationsLooked);
+
+            // The Drive page still lists them.
+            Assert.Single(await service.ListInvitationsAsync(Ct));
+        }
+
+        await using var reopened = await _drive.StartServiceAsync(signIn: false);
+        Assert.False(reopened.GetState().Settings.InvitationNotices);
+    }
+
     [Fact]
     public async Task One_shared_item_that_cannot_be_checked_does_not_hide_the_others_or_the_invitations()
     {

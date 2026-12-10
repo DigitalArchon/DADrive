@@ -267,6 +267,10 @@ public interface IDriveBrowser
     Task<IReadOnlyList<ProtonAccount.DriveInvitation>> InvitationsAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ProtonAccount.DriveInvitation>>([]);
 
+    /// <summary>The invitations to items others share with the user, those in <paramref name="known"/> as they were read before, not read again.</summary>
+    Task<IReadOnlyList<ProtonAccount.DriveInvitation>> InvitationsAsync(IReadOnlyDictionary<string, ProtonAccount.DriveInvitation> known, CancellationToken cancellationToken) =>
+        InvitationsAsync(cancellationToken);
+
     Task AcceptInvitationAsync(string invitationId, string token, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");
 
     Task DeclineInvitationAsync(string invitationId, CancellationToken cancellationToken) => throw new NotSupportedException("This Drive cannot share");

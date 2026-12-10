@@ -30,6 +30,9 @@ public sealed record AppSettings
     /// </summary>
     public bool CheckEditorRoles { get; init; }
 
+    /// <summary>Whether the app says on the desktop when something is shared with the user. On unless the user turns it off.</summary>
+    public bool InvitationNotices { get; init; } = true;
+
     public AppSettings Validated() => this with
     {
         DamageCheckDays = Math.Clamp(DamageCheckDays, 1, 365),
