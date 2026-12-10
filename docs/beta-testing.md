@@ -2,7 +2,7 @@
 
 DA Drive is an independent Linux client for Proton Drive. An important question for a sync client is *which copy survives when something goes wrong*. We tested that by comparing file contents, revision IDs and Trash entries after interrupted transfers, conflicting edits, disk failures and recoveries. We also checked whether the app told the user what actually happened.
 
-**Evidence through 10 December 2026, `1.0.0-beta.3`.** The whole test suite, 1,275 tests, ran on six Linux machines with no failures: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. What changed since beta.2, and how it was checked, is under [Since beta.2](#since-beta2); [Since beta.1](#since-beta1) covers beta.2, and [Since RC.9](#since-rc9) the work for the first beta. The sections after it describe the RC.9 runs and reviews, which every beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
+**Evidence through 10 December 2026, `1.0.0-beta.3`.** The whole test suite, 1,411 tests, ran on six Linux machines with no failures: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. What changed since beta.2, and how it was checked, is under [Since beta.2](#since-beta2); [Since beta.1](#since-beta1) covers beta.2, and [Since RC.9](#since-rc9) the work for the first beta. The sections after it describe the RC.9 runs and reviews, which every beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
 
 [Since beta.2](#since-beta2) · [Since beta.1](#since-beta1) · [Since RC.9](#since-rc9) · [Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
 
@@ -14,7 +14,16 @@ DA Drive is an independent Linux client for Proton Drive. An important question 
 - *Whether someone may edit is Proton's word.* Nothing signed says whether someone you invited may edit or only view. A new setting, off by default, has DA Drive count as editors only those it made editors, or that you say are when asked. [Tests](../tests/DADrive.Core.Tests/EditorSignatureTests.cs)
 - *Smaller findings.* A sender's "address" of megabytes cut the app off from its service. An unknown kind of item stopped syncing around it. An address the server listed as a member was pinned before anything proved it. Invitation notices were repeated after a restart. Putting a folder back again moved a file to a later version each time. Each is in the [release history](../CHANGELOG.md).
 
-**The build.** Proton's own projects now restore their packages from lock files, by hash, as DA Drive's always did. The build downloads what those files pin, then compiles without the network, with the project read-only to it. The release check builds twice: once in this clone, and once in a fresh clone with its own home folder, caches and builder images. Both gave the same AppImage, byte for byte. During the first try of that check, a download of Ubuntu's package lists hung for half an hour on a connection that neither failed nor timed out. Every download of the build now has a time limit and a fixed number of attempts. In the check that passed, one attempt failed and the next succeeded.
+**A second review, of the fixes themselves, before publishing.** What was changed for beta.3 was read again the same evening, by four readers on a fixed copy, before anything was published. It found faults in the fixes, and each was fixed with a test that fails without it:
+
+- *The new role setting could be got round.* "Make editor" asked the server again whose row had been clicked, and noted that address. A member shown under a spelling of your own address was kept under your address. "Not an editor" was kept by share ID, which the server chooses. All three are fixed. One limit is left and documented: your signature covers an invitation's key, not whom it was for, so for someone invited outside DA Drive a server working with another person you invited could have you asked about a name you know. The manual says so, and tying each invitation DA Drive makes to its address for good is still to come. [Tests](../tests/DADrive.Core.Tests/EditorSignatureTests.cs) · [Tests](../tests/DADrive.Core.Tests/PinnedKeysTests.cs)
+- *Putting a folder back.* Walking on to later versions was closed only while the copy put back was still the file's current version; the choice of the oldest version was offered only when Proton had not said its limits; and the new limit on an upload without progress also counted the time an upload waits behind a large file syncing up. [Tests](../tests/DADrive.Core.Tests/RestoreVersionRunTests.cs) · [Tests](../tests/DADrive.Core.Tests/RestoreUploadTests.cs)
+- *Invitations.* The name of what an invitation shares had no limit, and a few names of megabytes cut the window off from its service, as the sender's address had. An invitation listed in the window was still announced. The check of a sender's address passed blank characters that count as letters, and every character outside Unicode's first 65,536. The service now also refuses to send the window any answer longer than the window reads. [Tests](../tests/DADrive.Core.Tests/SharedWithMeTests.cs) · [Tests](../tests/DADrive.App.Tests/DesktopNoticesTests.cs)
+- *The build.* A compile step, which has no network, shared its home folder with the next download step, which has; the name of a release could go to a tree that differed from the commit in ways `git status` does not show; and `apt-get update` counts as done with a package list missing. Each step now has a home folder of its own, the tree is compared with the commit file by file, and the packages of both builder images are pinned as a set.
+
+**What the lab found that the build machine did not.** With the fixes in, one test failed on three of the four virtual machines and passed here. Turning the role setting on started a look through the shares that counted as the look of that minute, so someone who accepted just afterwards had their first file held, with nothing to look again for up to an hour. It is fixed, and two tests now force that order. [Tests](../tests/DADrive.Core.Tests/EditorSignatureTests.cs)
+
+**The build.** Proton's own projects now restore their packages from lock files, by hash, as DA Drive's always did. The build downloads what those files pin, then compiles without the network, with the project read-only to it. The release check builds twice: once in this clone, and once in a fresh clone with its own home folder, caches and builder images. Both gave the same AppImage, byte for byte. During the first try of that check, a download of Ubuntu's package lists hung for half an hour on a connection that neither failed nor timed out. Every download of the build now has a time limit and a fixed number of attempts. In the check that passed, one attempt failed and the next succeeded. The release commit was also built from nothing on CachyOS (podman 6.2) and on Fedora 44 (podman 5.8, SELinux enforcing): each gave the same file as the build machine (Linux Mint, podman 4.9).
 
 ## Since beta.1
 
@@ -56,33 +65,33 @@ DA Drive is an independent Linux client for Proton Drive. An important question 
 
 ### Not yet known
 
-- **Beta.3's editor changes on real accounts.** The key-based editor check and the setting to be asked about editors were tested against the stand-in server only. They were not yet tried with two real accounts, as beta.2's editor check was.
+- **Beta.3's editor changes on real accounts.** The key-based editor check and the setting to be asked about editors were tested against the stand-in server only. They were not yet tried with two real accounts, as beta.2's editor check was. How Proton spells a member's address when it differs from the one invited is not known either; tying an invitation to its address for good waits for that.
 - **Notifications on a real account.** The notice of a new invitation is tested against the stand-in and in the app's own tests, not yet with an invitation from a real account.
 - **Thumbnails made by Proton's own apps.** Fetching a thumbnail by its version was checked on a real account with one DA Drive made; a picture shared to the test account from another had none on Proton to fetch.
 - **Older notes below.** The rest of this page describes the RC.9 runs and reviews. Their tests all ran again for each beta and passed; where the first beta changed what those reviews looked at (the guard for encrypted folders, the damage check, sharing), the change was reviewed as described above, not by the RC.9 reviews.
 
 ## What ran, and where
 
-Every machine ran the same five suites, built once and copied to each: 1,275 tests on the build machine, at the release commit; 1,274 on the other five, on the commit before it, which changed only the version number and the build scripts and added the test of the version Proton is told. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side: the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own, then the build machine on its own. The counts are of the last run before the release of beta.3, on 10 December.
+Every machine ran the same five suites, 1,411 tests, built once and copied to each. The lab machines are virtual machines with 4 CPUs and 6 GB of memory, except the two Mint machines. Each machine ran all five suites side by side: the four virtual machines at the same time, then the second Mint machine, which hosts two of them, on its own, then the build machine on its own. The counts are of the last run before the release of beta.3, on 10 December.
 
 | Machine | Desktop | File system | Passed | Skipped | Failed under load, then passed alone |
 | --- | --- | --- | ---: | ---: | ---: |
-| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,250 | 25 | 0 |
-| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,249 | 25 | 0 |
-| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,250 | 24 | 0 |
-| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,260 | 14 | 0 |
-| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,256 | 18 | 0 |
-| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,260 | 14 | 0 |
+| Linux Mint 22.3, kernel 7.0 (the build machine) | Cinnamon | ext4 | 1,386 | 25 | 0 |
+| Linux Mint 22.3, kernel 7.0 | Cinnamon | ext4 | 1,386 | 25 | 0 |
+| Ubuntu 26.04 LTS, kernel 7.0 | GNOME | ext4 | 1,387 | 24 | 0 |
+| Fedora Workstation 44, kernel 7.3, SELinux enforcing | GNOME | btrfs | 1,397 | 14 | 0 |
+| CachyOS, kernel 7.3 | KDE Plasma | btrfs | 1,393 | 18 | 0 |
+| Omarchy (Arch), kernel 7.2 | Hyprland | btrfs | 1,397 | 14 | 0 |
 
-No test failed in the run before this release, on any machine. The keyring and mount runs below were not repeated for beta.2 or beta.3: nothing since beta.1 changed the code they test.
+No test failed in the run before this release, on any machine. (In the run before it, one test of the desktop notices failed once on Fedora: it removed its folder while a file in it was still being written. The test now waits for the write; the app suite then ran again on the four virtual machines.) The keyring and mount runs below were not repeated for beta.2 or beta.3: nothing since beta.1 changed the code they test.
 
 | Suite | Tests | What it exercises |
 | --- | ---: | --- |
 | [Linux file layer](../tests/DADrive.Sync.Linux.Tests) | 141 | Real files, directory events, names and permissions, replacing files, and desktop Trash. |
 | [Sync engine](../tests/DADrive.Sync.EngineTests) | 129 | Proton’s sync engine with DA Drive’s Linux file layer. Local and remote edits, renames, conflicts, holds and restarts. |
 | [Secrets](../tests/DADrive.Secrets.Tests) | 30 | Storing and reopening accounts and keys, handling damaged vault data, and dealing with a locked or unavailable keyring. |
-| [Core service](../tests/DADrive.Core.Tests) | 749 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
-| [Desktop app](../tests/DADrive.App.Tests) | 226 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
+| [Core service](../tests/DADrive.Core.Tests) | 873 | Sign-in, transfers, sharing, encryption, integrity checks, restores and the background service. The Proton test server lets us control the order of writes and replies. |
+| [Desktop app](../tests/DADrive.App.Tests) | 238 | Screens, confirmations, transfer status, starting the service and handing off between app versions. |
 
 **Failures under load** (in the runs for beta.1). No test failed on either Mint machine. On the four virtual machines, a few tests failed when all five suites ran at once while the two Mint-hosted VMs also shared their host with that host’s own run: a wait ran out, or the service answered late. Every test that failed passed when its class ran again alone on the same machine. A first run on all six at once had more such failures (up to 26 on Ubuntu). Three of them were faults in the tests themselves, and were fixed before the run above: one gave a sync of 120 files a fixed 90 seconds although it was still progressing steadily, one compared a time stamped when its helper was loaded, and one wrote to a program that read nothing. A few tests fail this way on more than one machine and are being made to wait for what they need rather than for a time. [Test runner](../tests/run-all.sh)
 

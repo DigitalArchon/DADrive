@@ -53,7 +53,10 @@ A review of beta.2, the day it was published; the [release history](../CHANGELOG
 - putting a folder back keeping to the version from then where Proton still has it, also
   when it is done again;
 - the build: every package pinned by hash, Proton's included, compiled without the network,
-  and every download given a time limit.
+  and every download given a time limit;
+- a second review, of those fixes, before publishing: what it found in the role setting, the
+  put-back, the notices and the build is fixed, and the role setting's one limit is said in
+  the manual.
 
 ## Still to come
 
@@ -88,6 +91,14 @@ and checked before it is whole.
 Editing in a folder someone shares with you works on the Drive page, and was checked between
 two real accounts on 9 December 2026. Shared folders with files on demand come with the drive
 above.
+
+### An invitation tied to its address (small)
+
+Your signature on an invitation covers its key, not whom it was for. DA Drive lets one
+invitation prove under one address while it runs; it does not yet keep, for good, which address
+each invitation it made was for. That needs a check with two real accounts of how Proton spells
+a member's address when it differs from the one invited (an alias, say): enforced wrongly, a
+real editor would be locked out.
 
 ### Keeping up with Proton
 
