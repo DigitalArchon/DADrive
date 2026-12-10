@@ -98,7 +98,26 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     /// The next look may start at once, not a minute after the last: the user changed what counts (made someone an editor,
     /// turned the checking of roles on), and the held items are about to be read again.
     /// </summary>
-    public void LookAgainSoon() => Interlocked.Exchange(ref _provedMs, long.MinValue / 2);
+    public void LookAgainSoon()
+    {
+        Interlocked.Exchange(ref _provedMs, long.MinValue / 2);
+        lock (_unproven)
+        {
+            _unproven.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Addresses a look did not prove, with when one of their signatures may start another and how long it waited last:
+    /// twice as long each time, from <see cref="ProofsApart"/> up to an hour. An item signed in a name that will never be
+    /// proven (a stranger's, or a former editor never proven) started a look, two requests for each item the user
+    /// shares, every minute it was read (review of 10 December).
+    /// </summary>
+    private readonly Dictionary<string, (long NextMs, long WaitedMs)> _unproven = new(StringComparer.Ordinal);
+
+    private static readonly TimeSpan LongestUnprovenWait = TimeSpan.FromHours(1);
+
+    private const int MostUnproven = 1000;
 
     /// <summary>
     /// Looks through the user's own shares for who is proven an editor of one, and pins it (<see cref="PinnedKeys.MarkMember"/>);
@@ -263,6 +282,27 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
     }
 
     /// <summary>
+    /// The keys Proton's key directory lists now for someone else's address, as its own and not compromised, without
+    /// pinning them (none for one of the user's own addresses): to see whether one of them proves anything before the
+    /// address is pinned as first met.
+    /// </summary>
+    public async Task<IReadOnlyList<PgpPublicKey>> ListedKeysAsync(string email, CancellationToken cancellationToken)
+    {
+        if (directory is null)
+        {
+            return [];
+        }
+
+        var own = await OwnAddressesAsync(cancellationToken).ConfigureAwait(false);
+        if (own.Addresses.Any(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase)))
+        {
+            return [];
+        }
+
+        return [.. (await ListedAsync(email, kept: false, cancellationToken).ConfigureAwait(false) ?? []).Select(e => e.Key)];
+    }
+
+    /// <summary>
     /// Whether someone else's address is proven an editor of one of the user's shares; if not yet, the shares are looked
     /// through for it first, unless they were in the last minute, or are being now (a read meanwhile is not held up: an
     /// item it holds is read again once the look proves anyone).
@@ -277,6 +317,15 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         if (pins.IsMember(email))
         {
             return true;
+        }
+
+        var key = email.Trim().ToLowerInvariant();
+        lock (_unproven)
+        {
+            if (_unproven.TryGetValue(key, out var unproven) && Environment.TickCount64 < unproven.NextMs)
+            {
+                return false;
+            }
         }
 
         if (ProveMembers is not { } prove || Proving.Value || !await _proving.WaitAsync(0, cancellationToken).ConfigureAwait(false))
@@ -315,9 +364,28 @@ internal sealed class TrustedAddressKeys(IAddressKeyProvider proton, IAddressApi
         catch (TimeoutException)
         {
             // Still looking: what it proves is used from then on.
+            return pins.IsMember(email);
         }
 
-        return pins.IsMember(email);
+        if (pins.IsMember(email))
+        {
+            return true;
+        }
+
+        lock (_unproven)
+        {
+            if (_unproven.Count >= MostUnproven)
+            {
+                _unproven.Clear();
+            }
+
+            var waited = _unproven.TryGetValue(key, out var last)
+                ? Math.Min(last.WaitedMs * 2, (long)LongestUnprovenWait.TotalMilliseconds)
+                : (long)ProofsApart.TotalMilliseconds;
+            _unproven[key] = (Environment.TickCount64 + waited, waited);
+        }
+
+        return false;
     }
 
     /// <summary>One look through the user's shares, on its own (not stopped with the read that started it); the next may start once it ends.</summary>

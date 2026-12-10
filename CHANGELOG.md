@@ -38,6 +38,11 @@ then is listed under it.
 - **An editor whose check failed once stays unchecked no longer.** If Proton's key directory did not answer while
   DA Drive first checked an editor, or their keys were waiting for your word, DA Drive did not check them again until
   it was started again, and their work stayed held.
+- **An item signed in a name DA Drive cannot prove no longer has your shares looked through every minute.** Each
+  look costs two requests to Proton for every item you share. An address a look did not prove now waits longer each
+  time, up to an hour, until you change something about sharing.
+- **A server can no longer have DA Drive pin keys for addresses it lists as members.** An address is pinned only once
+  one of its keys proves it a member.
 - **A folder an editor filled no longer asks Proton's key directory for every signature.** Listing 20 files an editor
   made asked it 161 times. The answer is now kept for ten minutes.
 

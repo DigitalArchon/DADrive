@@ -203,11 +203,13 @@ internal sealed partial class ProtonDriveSharing
             }
         }
 
-        // One key pinned for the editor's address that the invitation is encrypted to, and nothing else, and that signed
-        // the acceptance: each key on its own, so that one key's part does not stand in for another's.
+        // One key listed for the editor's address that the invitation is encrypted to, and nothing else, and that signed
+        // the acceptance: each key on its own, so that one key's part does not stand in for another's. Looked for among
+        // the keys listed before the address is pinned: a server could otherwise have any number of addresses pinned as
+        // first met by listing them as members beside one real invitation's signatures (review of 10 December).
         var recipients = OpenPgpPackets.RecipientKeyIds(keyPacket);
         var proven = new List<string>();
-        foreach (var (key, _) in await keys.OthersKeysAsync(email, cancellationToken).ConfigureAwait(false))
+        foreach (var key in await keys.ListedKeysAsync(email, cancellationToken).ConfigureAwait(false))
         {
             var ids = OpenPgpPackets.KeyIds(key);
             if (!recipients.All(ids.Contains))
@@ -222,7 +224,15 @@ internal sealed partial class ProtonDriveSharing
             }
         }
 
-        return proven;
+        if (proven.Count == 0)
+        {
+            return [];
+        }
+
+        // And of those, only keys pinned for the address (pinned now, if it is met for the first time).
+        var pinned = (await keys.OthersKeysAsync(email, cancellationToken).ConfigureAwait(false)).Select(k => OpenPgpPackets.Fingerprint(k.Key)).ToHashSet(StringComparer.Ordinal);
+
+        return [.. proven.Where(pinned.Contains)];
     }
 
     private ILogger Logger() => (ILogger?)api.Services.GetService<ILoggerFactory>()?.CreateLogger<ProtonDriveSharing>() ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;

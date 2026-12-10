@@ -313,6 +313,53 @@ public sealed class EditorSignatureTests : HostileServerTestsBase, IDisposable
         Assert.Empty(service.GetState().HeldDriveItems ?? []);
     }
 
+    [Fact]
+    public async Task An_address_the_server_lists_as_a_member_is_not_pinned_unless_its_keys_prove_something()
+    {
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+
+        // A member made up under a stranger's address, beside the user's real signatures on the friend's invitation; the
+        // key directory lists a key of the server's for the stranger.
+        using var serverKey = ServerCrypto.NewKey(Stranger);
+        var friend = ServerCrypto.ArmoredPublicKey(_friendKey);
+        Drive.Proton.KeysDirectory = email =>
+            string.Equals(email, Friend, StringComparison.OrdinalIgnoreCase) ? friend
+            : string.Equals(email, Stranger, StringComparison.OrdinalIgnoreCase) ? ServerCrypto.ArmoredPublicKey(serverKey)
+            : null;
+        Accepted(folder, _friendKey, member => member["Email"] = Stranger);
+        var planted = ServerCrypto.PlantFile(Server, folder, "planted.txt", "x"u8.ToArray(), serverKey, Stranger);
+        Assert.True((await ListedAsync(service, folder, planted.Id)).Held);
+
+        // Met for real later, with the stranger's own key: the first meeting, not a change of keys from the server's.
+        Drive.Proton.KeysDirectory = email => string.Equals(email, Stranger, StringComparison.OrdinalIgnoreCase) ? ServerCrypto.ArmoredPublicKey(_strangerKey) : null;
+        var other = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Other", Ct);
+        await service.ShareWithAsync(other, Stranger, editor: false, Ct);
+        Assert.Empty(service.GetState().ChangedKeys!);
+    }
+
+    [Fact]
+    public async Task An_item_signed_in_a_name_never_proven_does_not_have_the_shares_looked_through_each_time_it_is_read()
+    {
+        Drive.EditorLooksApart = TimeSpan.FromMilliseconds(100);
+        var (service, folder) = await SharedFolderAsync();
+        await using var _ = service;
+        var planted = ServerCrypto.PlantFile(Server, folder, "planted.txt", "x"u8.ToArray(), _strangerKey, Stranger);
+
+        int Looks() => Drive.Log.Lines.Count(l => l.Contains("Looked through the shared items for editors", StringComparison.Ordinal));
+        var before = Looks();
+        var until = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < until)
+        {
+            Assert.True((await ListedAsync(service, folder, planted.Id)).Held);
+            await Task.Delay(50, Ct);
+        }
+
+        // Read about thirty times in two seconds: looked through after 0, 0.1, 0.3, 0.7 and 1.5 seconds at most, not
+        // every 0.1 seconds.
+        Assert.InRange(Looks() - before, 1, 6);
+    }
+
     // --- With the setting that checks roles: an editor counts only where DA Drive made them one, or the user says so.
 
     private async Task CheckRolesAsync(DADriveService service, bool on) =>
