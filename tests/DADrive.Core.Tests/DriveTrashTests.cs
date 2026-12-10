@@ -317,10 +317,11 @@ public sealed class DriveTrashTests : IDisposable
     }
 
     [Fact]
-    public async Task No_more_of_a_page_of_the_trash_is_taken_than_was_asked_for()
+    public async Task No_more_of_a_page_of_the_trash_is_taken_than_was_asked_for_and_the_user_is_told_it_is_not_all()
     {
         // A server can send a page of any length its answer's limit allows: its first item, said again and again past the
-        // page size, takes the whole page, and the items after it are not taken from it (review of 10 December).
+        // page size, takes the whole page, and the items after it are not taken from it (review of 10 December). What
+        // was not taken was dropped without a word, and the trash shown as if it were whole (the second review of that day).
         var (service, _, remote) = await SyncedAsync("a.txt", "b.txt");
         await using var __ = service;
         foreach (var item in await service.ListDriveAsync(remote, Ct))
@@ -330,7 +331,28 @@ public sealed class DriveTrashTests : IDisposable
 
         _drive.Proton.Drive.TrashNeverPages = true;
         _drive.Proton.Drive.TrashSaidTimes = Backend.ProtonAccount.ProtonDriveTrash.TrashPageSize + 1;
-        Assert.Single(await TrashListing.ReadAsync(service, Ct));
+        var listing = service.StartTrashListing();
+        var items = new List<DriveItemInfo>();
+        string? problem;
+        while (true)
+        {
+            var page = service.ListingPage(listing, items.Count);
+            items.AddRange(page.Items);
+            if (page.Done)
+            {
+                problem = page.Problem;
+
+                break;
+            }
+
+            if (page.Items.Count == 0)
+            {
+                await Task.Delay(20, Ct);
+            }
+        }
+
+        Assert.Single(items);
+        Assert.Equal(Backend.ProtonAccount.ProtonDriveTrash.NotWholeText, problem);
         Assert.Empty(_drive.Proton.Unexpected);
     }
 
