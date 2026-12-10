@@ -25,7 +25,7 @@ public sealed class SignedContentTests : IDisposable
     [Fact]
     public async Task A_plain_picture_upload_keeps_a_verified_preview()
     {
-        Assert.SkipUnless(File.Exists("/usr/bin/gdk-pixbuf-thumbnailer") && File.Exists("/usr/bin/bwrap"), "Needs the desktop image thumbnailer and bubblewrap");
+        Assert.SkipUnless(DesktopThumbnailerTests.CanMakePictures(), "Needs a desktop image thumbnailer and bubblewrap");
         var png = Picture();
         var path = _drive.Folder.Combine("sample.png");
         await File.WriteAllBytesAsync(path, png, Ct);
@@ -66,6 +66,7 @@ public sealed class SignedContentTests : IDisposable
         var thumbnailer = new DADrive.Sync.Linux.FileSystem.Client.DesktopThumbnailer
         {
             Limit = TimeSpan.FromMilliseconds(350),
+            Installed = _ => true,
             Start = run =>
             {
                 run.FileName = stalled ? "/usr/bin/sleep" : "/usr/bin/false";

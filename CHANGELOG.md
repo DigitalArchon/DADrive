@@ -36,6 +36,11 @@ then is listed under it.
   around it, and was asked for again every second. It is now held, as any item that cannot be
   read is, and the rest syncs on. Syncing still stops at the first sign of Proton's new
   encryption, until DA Drive is updated or you choose to go on.
+- Pictures uploaded on Fedora 44, Ubuntu 26.04, Arch, CachyOS and other systems with a recent
+  GNOME went up without a thumbnail, so neither DA Drive nor Proton's apps showed a preview of
+  them: DA Drive used only GDK-Pixbuf's thumbnailer, which those systems no longer install. It
+  now uses glycin's, the one they have, where GDK-Pixbuf's is not there, in the same sandbox.
+  Found in a live check on 10 December 2026.
 - The trash on the Drive page is listed, and thumbnails fetched, with the requests Proton's API
   keeps: those used before are deprecated, and would have stopped working when Proton removes
   them.

@@ -402,7 +402,9 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
 
 Photos and videos can show a thumbnail beside their name. DA Drive checks the uploader's
 signature before showing one. Plain uploads use the desktop image or video thumbnailer
-through bubblewrap when those tools are available. An encrypted folder always keeps its
+through bubblewrap when those tools are available: for pictures GDK-Pixbuf's
+(`gdk-pixbuf-thumbnailer`) or, on systems that have moved on from it, glycin's
+(`glycin-thumbnailer`); for videos `ffmpegthumbnailer`. An encrypted folder always keeps its
 pictures and videos inside its second layer of encryption. A missing preview leaves the file icon.
 
 **Sharing.** With one item of your own selected, **Share…** opens its share box. Items in an

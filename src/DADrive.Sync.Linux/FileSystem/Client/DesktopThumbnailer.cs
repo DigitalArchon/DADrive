@@ -9,13 +9,28 @@ using Proton.Drive.Sdk.Sync.Shared.FileSystem;
 
 namespace DADrive.Sync.Linux.FileSystem.Client;
 
-/// <summary>Runs the desktop image or video decoder with a single read-only input and no network or home directory.</summary>
+/// <summary>
+/// Runs the desktop image or video decoder with a single read-only input and no network or home directory. Pictures are
+/// read with GDK-Pixbuf's thumbnailer or, where the desktop has moved on from it (GNOME's own since 2025: Fedora 44,
+/// Ubuntu 26.04, Arch), with glycin's; videos with ffmpegthumbnailer.
+/// </summary>
 public sealed class DesktopThumbnailer : IThumbnailGenerator
 {
     internal static readonly DesktopThumbnailer Instance = new();
     internal Func<ProcessStartInfo, Process?> Start { get; init; } = Process.Start;
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(8);
+    internal Func<string, bool> Installed { get; init; } = File.Exists;
+    internal const string Pixbuf = "/usr/bin/gdk-pixbuf-thumbnailer";
+    internal const string Glycin = "/usr/bin/glycin-thumbnailer";
+    internal const string Ffmpeg = "/usr/bin/ffmpegthumbnailer";
     private static readonly SemaphoreSlim Slots = new(2);
+
+    // The decoder runs only on the file it was opened as (the same device and inode), its picture on its output. Glycin's
+    // will not write to a pipe: its picture is written in the sandbox's own /tmp and printed from there. It says nothing
+    // by its exit code (0 for a file it cannot read, with no picture made); the picture missing fails the cat.
+    private const string Check = """[ -f /input ] && [ "$(stat -Lc '%Hd:%Ld:%i' /input)" = "$1" ] || exit 1; shift; """;
+    private const string Printed = Check + "exec \"$@\"";
+    private const string ThenPrinted = Check + "\"$@\" && exec cat /tmp/thumbnail.png";
 
     internal static bool IsVideo(string extension) => extension is ".mp4" or ".m4v" or ".mov" or ".mkv" or ".avi" or ".webm" or ".mpeg" or ".mpg" or ".ogv";
     internal static bool IsImage(string extension) => extension is ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".avif" or ".heic";
@@ -51,7 +66,8 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
             file.DangerousAddRef(ref held);
             var identity = LinuxFs.ThumbnailIdentity((int)file.DangerousGetHandle());
             if (identity is null) return null;
-            var video = IsVideo(Path.GetExtension(name).ToLowerInvariant());
+            var decoder = IsVideo(Path.GetExtension(name).ToLowerInvariant()) ? Ffmpeg : Installed(Pixbuf) ? Pixbuf : Glycin;
+            if (!Installed(decoder)) return null;
             for (var side = Math.Min(1920, pixels); side >= 32; side /= 2)
             {
                 var size = side.ToString(CultureInfo.InvariantCulture);
@@ -61,10 +77,14 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
                     "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev",
                     "--tmpfs", "/tmp", "--ro-bind", Path.GetFullPath(name), "/input", "--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/tmp",
                     "/usr/bin/prlimit", "--as=1073741824", "--cpu=6", "--core=0", "--",
-                    "/usr/bin/sh", "-c", """[ -f /input ] && [ "$(stat -Lc '%Hd:%Ld:%i' /input)" = "$1" ] || exit 1; shift; exec "$@" """, "thumbnail", identity })
+                    "/usr/bin/sh", "-c", decoder == Glycin ? ThenPrinted : Printed, "thumbnail", identity })
                     run.ArgumentList.Add(arg);
-                foreach (var arg in video ? new[] { "/usr/bin/ffmpegthumbnailer", "-i", "/input", "-o", "-", "-c", "png", "-s", size }
-                    : new[] { "/usr/bin/gdk-pixbuf-thumbnailer", "-s", size, "/input", "/dev/stdout" })
+                foreach (var arg in decoder switch
+                {
+                    Ffmpeg => new[] { Ffmpeg, "-i", "/input", "-o", "-", "-c", "png", "-s", size },
+                    Pixbuf => new[] { Pixbuf, "-s", size, "/input", "/dev/stdout" },
+                    _ => new[] { Glycin, "--input", "file:///input", "--output", "/tmp/thumbnail.png", "--size", size },
+                })
                     run.ArgumentList.Add(arg);
 
                 using var process = Start(run);
