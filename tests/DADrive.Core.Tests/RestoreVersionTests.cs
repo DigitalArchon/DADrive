@@ -50,6 +50,25 @@ public abstract class RestoreVersionBase : IDisposable
 
         return file;
     }
+
+    /// <summary>
+    /// Saves each of <paramref name="contents"/> in turn as a new version of a synced file from another computer, and
+    /// waits for the history to have seen it and for it to be here. For a file that needs several versions: saved here
+    /// one after another, Proton's engine spaces its uploads further apart each time, and four of them take minutes.
+    /// </summary>
+    private protected async Task SaveElsewhereAsync(DADriveService service, IDriveBackend other, FakeDrive.Node file, string copy, params string[] contents)
+    {
+        foreach (var content in contents)
+        {
+            var source = _drive.Folder.Combine($"elsewhere-{Guid.NewGuid():N}.txt");
+            await File.WriteAllTextAsync(source, content, Ct);
+            var made = await other.Browser.UploadNewVersionAsync(file.Id, source, null, Ct);
+            Assert.NotNull(made);
+            await _drive.WaitUntilAsync(
+                async () => await service.HistoryHasSeenVersionAsync(file.Id, made, Ct) && await File.ReadAllTextAsync(copy, Ct) == content && service.GetState().Status == OverallStatus.UpToDate,
+                "the version saved elsewhere here, and known to the history");
+        }
+    }
 }
 
 /// <summary>
@@ -70,7 +89,9 @@ public sealed class RestoreVersionTests : RestoreVersionBase
         var copy = Path.Combine(local, "a.txt");
 
         // Proton keeps one old version of a file besides its current one: the first, the one from then, goes.
-        var file = await SaveVersionsAsync(service, remote, local, "a.txt", "second", "third");
+        var other = await _drive.SignInAsync();
+        var file = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single().Id)!;
+        await SaveElsewhereAsync(service, other, file, copy, "second", "third");
 
         // Said ahead, from the history and the account's limits, without asking for each file's versions; and not
         // counted as given back the version it had then.
@@ -128,7 +149,9 @@ public sealed class RestoreVersionTests : RestoreVersionBase
         var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"), ("b.txt", "b then"));
         await using var _ = service;
         var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
-        await SaveVersionsAsync(service, remote, local, "a.txt", "a second", "a third");
+        var other = await _drive.SignInAsync();
+        var a = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "a.txt").Id)!;
+        await SaveElsewhereAsync(service, other, a, Path.Combine(local, "a.txt"), "a second", "a third");
         var b = await SaveVersionsAsync(service, remote, local, "b.txt", "b second");
         await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1 && r.Text.Contains("1 file given back", StringComparison.Ordinal));
 

@@ -30,7 +30,9 @@ public sealed class RestoreVersionRunTests : RestoreVersionBase
 
         // Kept: "second" and "third", and "fourth" as the file is. The first run gives "second", the oldest kept, as a
         // new version, which pushes "second" itself out.
-        var file = await SaveVersionsAsync(service, remote, local, "a.txt", "second", "third", "fourth");
+        var other = await _drive.SignInAsync();
+        var file = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single().Id)!;
+        await SaveElsewhereAsync(service, other, file, copy, "second", "third", "fourth");
         await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.VersionsGone == 1);
         service.StartRestore(folderId, oldestIfGone: true);
         var first = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed");
@@ -40,7 +42,7 @@ public sealed class RestoreVersionRunTests : RestoreVersionBase
         await _drive.WaitUntilAsync(async () => await service.HistoryHasSeenVersionAsync(file.Id, putBack, Ct), "the history to know the version put back");
 
         // Saved once more: kept now are "fourth" and the copy of "second" put back, and "fifth" as the file is.
-        await SaveVersionsAsync(service, remote, local, "a.txt", "fifth");
+        await SaveElsewhereAsync(service, other, file, copy, "fifth");
         Assert.Equal(2, file.Revisions.Count(r => r.State == FakeDrive.RevisionState.Obsolete));
         Assert.Contains(file.Revisions, r => r.Id == putBack && r.State == FakeDrive.RevisionState.Obsolete);
 
@@ -78,7 +80,9 @@ public sealed class RestoreVersionRunTests : RestoreVersionBase
         await using var _ = service;
         var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
         var copy = Path.Combine(local, "a.txt");
-        var file = await SaveVersionsAsync(service, remote, local, "a.txt", "second", "third");
+        var other = await _drive.SignInAsync();
+        var file = _drive.Proton.Drive.Find((await service.ListDriveAsync(remote, Ct)).Single().Id)!;
+        await SaveElsewhereAsync(service, other, file, copy, "second", "third");
 
         // The version from then, deleted for good by hand: by Proton's limits and the history, it is kept.
         Assert.NotNull(await service.VersionLimitsAsync(Ct));
