@@ -798,6 +798,127 @@ public sealed class SharedWithMeTests : IDisposable
         Assert.Equal((string.Empty, string.Empty), (kept.Name, kept.Token));
     }
 
+    /// <summary>Proton's answer to the request for one invitation's details, in place of the stand-in's; null, the stand-in's own.</summary>
+    private void AnswerDetailsWith(string invitation, Func<HttpResponseMessage>? answer) =>
+        _drive.Proton.AnswerWith = answer is null
+            ? null
+            : request => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/shares/invitations/" + invitation, StringComparison.Ordinal) ? answer() : null;
+
+    private static HttpResponseMessage Refused(System.Net.HttpStatusCode status, string body = "{\"Code\":2000,\"Error\":\"Refused\"}") =>
+        new(status) { Content = new StringContent(body, Encoding.UTF8, body.StartsWith('{') ? "application/json" : "text/html") };
+
+    /// <summary>A refusal that is not about what was asked, as Proton gives it at once (not one its own request handling tries again).</summary>
+    private static HttpResponseMessage RefusedForNow(string why) => why switch
+    {
+        "it wants to see that a person is there" => Refused(
+            System.Net.HttpStatusCode.UnprocessableEntity,
+            "{\"Code\":9001,\"Error\":\"For security reasons, please complete CAPTCHA\",\"Details\":{\"HumanVerificationToken\":\"token\",\"HumanVerificationMethods\":[\"captcha\"]}}"),
+        "it took Proton too long" => Refused(System.Net.HttpStatusCode.UnprocessableEntity, "{\"Code\":2503,\"Error\":\"Timeout\"}"),
+        "Proton is being worked on" => Refused(System.Net.HttpStatusCode.UnprocessableEntity, "{\"Code\":7001,\"Error\":\"Offline\"}"),
+        "a page in place of an answer" => Refused(System.Net.HttpStatusCode.Forbidden, "<html><body>403 Forbidden</body></html>"),
+        _ => throw new ArgumentOutOfRangeException(nameof(why)),
+    };
+
+    [Theory]
+    [InlineData("it wants to see that a person is there")]
+    [InlineData("it took Proton too long")]
+    [InlineData("Proton is being worked on")]
+    [InlineData("a page in place of an answer")]
+    public async Task An_invitation_Proton_refuses_to_give_for_a_reason_of_its_own_is_left_to_the_next_look_not_said_to_be_unreadable(string why)
+    {
+        // Found by the second review of 10 December: any refusal made it one that "cannot be read here" and "can only be
+        // declined", said so on the desktop once and for good, though a later look read it.
+        var waiting = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        AnswerDetailsWith(waiting, () => RefusedForNow(why));
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(50));
+
+        // Looked for, more than once, and each time left out: not listed as one that cannot be read, and not kept.
+        await _drive.WaitUntilAsync(() => service.GetState().InvitationsLooked >= 2, "two looks for invitations");
+        Assert.Empty(service.GetState().Invitations!);
+        Assert.Empty(service.InvitationsKept);
+        Assert.Empty(await service.ListInvitationsAsync(Ct));
+
+        // Proton answers again: the next look reads it, as what it is.
+        AnswerDetailsWith(waiting, null);
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations is [{ Readable: true, Verified: true, From: Friend }], "the invitation read once Proton answers");
+        Assert.Equal(waiting, service.GetState().Invitations![0].Id);
+    }
+
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.TooManyRequests)]
+    [InlineData(System.Net.HttpStatusCode.ServiceUnavailable)]
+    public async Task Too_many_requests_or_a_server_error_is_tried_again_until_the_look_is_stopped_and_marks_nothing(System.Net.HttpStatusCode status)
+    {
+        // Proton's own request handling tries these again, for longer than a look is given: the look is stopped at its
+        // limit, with nothing found, and a later one reads the invitation. (So it was before the second review of 10
+        // December, which took these for refusals that made an invitation unreadable: this holds it so.)
+        var waiting = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        AnswerDetailsWith(waiting, () => Refused(status));
+        var unreadable = false;
+        await using var service = await _drive.StartServiceAsync(before: s =>
+        {
+            s.InvitationsEvery = TimeSpan.FromMilliseconds(50);
+            s.InvitationsLookLimit = TimeSpan.FromSeconds(1);
+            s.Changed += (_, _) => unreadable |= s.GetState().Invitations?.Any(i => !i.Readable) == true;
+        });
+
+        // Asked again within one look, and again by the next look, after the first was stopped.
+        await _drive.WaitUntilAsync(() => DetailsAsked(waiting) >= 5, "the details asked for again, by more than one look");
+        Assert.Equal((0, null), (service.GetState().InvitationsLooked, service.GetState().Invitations));
+
+        AnswerDetailsWith(waiting, null);
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations is [{ Readable: true }], "the invitation read once Proton answers");
+        Assert.False(unreadable);
+    }
+
+    [Fact]
+    public async Task After_a_refusal_that_may_pass_nothing_more_is_asked_in_that_look_and_what_was_read_before_stays_listed()
+    {
+        var known = FriendSharesFolder("Known", [("notes.txt", "from the friend")]);
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(50));
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations is [_], "the first invitation found");
+
+        // Two more come, and Proton refuses to give any but the one read before, for a reason of its own: the first of
+        // them is asked for, and the other is not.
+        var looked = service.GetState().InvitationsLooked;
+        _drive.Proton.AnswerWith = request =>
+            request.Method == HttpMethod.Get
+            && request.RequestUri!.AbsolutePath.Contains("/shares/invitations/", StringComparison.Ordinal)
+            && !request.RequestUri.AbsolutePath.EndsWith("/" + known, StringComparison.Ordinal)
+                ? RefusedForNow("it wants to see that a person is there")
+                : null;
+        var refused = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        var second = FriendSharesFolder("Plans", [("plan.txt", "the plan")]);
+        await _drive.WaitUntilAsync(() => DetailsAsked(refused) >= 2, "two looks that asked for the refused one");
+        Assert.Equal(0, DetailsAsked(second));
+        Assert.Equal([known], service.GetState().Invitations!.Select(i => i.Id));
+        Assert.True(service.GetState().InvitationsLooked > looked);
+
+        _drive.Proton.AnswerWith = null;
+        await _drive.WaitUntilAsync(() => service.GetState().Invitations?.Count == 3, "all three found once Proton answers");
+
+        // The one read before was never read again, and the other only once Proton answered.
+        Assert.Equal((1, 1), (DetailsAsked(known), DetailsAsked(second)));
+    }
+
+    [Fact]
+    public async Task An_invitation_Proton_says_is_wrong_in_itself_is_listed_to_be_declined_and_not_read_again_at_every_look()
+    {
+        // The rule of 6 December stays: one that can never be read is listed, so that it can be declined. The regular
+        // look read it again every time (second review of 10 December).
+        var wrong = FriendSharesFolder("Holiday", [("notes.txt", "from the friend")]);
+        AnswerDetailsWith(wrong, () => Refused(System.Net.HttpStatusCode.UnprocessableEntity, "{\"Code\":2001,\"Error\":\"Invalid\"}"));
+        await using var service = await _drive.StartServiceAsync(before: s => s.InvitationsEvery = TimeSpan.FromMilliseconds(50));
+        await _drive.WaitUntilAsync(() => service.GetState() is { Invitations: [{ Readable: false }], InvitationsLooked: >= 4 }, "a few looks for invitations");
+        Assert.Equal(1, DetailsAsked(wrong));
+
+        // The Drive page reads it again, and lists it to be declined.
+        var listed = Assert.Single(await service.ListInvitationsAsync(Ct));
+        Assert.Equal((wrong, false, 2), (listed.Id, listed.Readable, DetailsAsked(wrong)));
+        await service.DeclineInvitationAsync(wrong, Ct);
+        Assert.Equal("rejected", _drive.Proton.Drive.IncomingInvitations[wrong].Answer);
+    }
+
     [Fact]
     public async Task No_more_invitations_are_taken_than_the_most_listed_however_many_one_page_holds_and_each_once()
     {

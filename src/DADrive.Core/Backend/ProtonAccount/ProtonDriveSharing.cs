@@ -421,6 +421,7 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         }
 
         var found = new List<DriveInvitation>();
+        var noMoreNow = false;
         foreach (var invitationId in ids)
         {
             if (known is not null && known.TryGetValue(invitationId, out var before))
@@ -430,18 +431,76 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
                 continue;
             }
 
+            if (noMoreNow)
+            {
+                continue;
+            }
+
             try
             {
                 found.Add((await InvitationAsync(invitationId, cancellationToken).ConfigureAwait(false)).Invitation);
             }
-            catch (Exception ex) when (ex is InvalidDataException or ServiceException or FormatException or JsonException)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && MayPass(ex))
             {
+                // Not read this time, for a reason that is not the invitation's and may pass: it is left out, and read
+                // the next time. Listed as one that cannot be read, it was said on the desktop to be one that can only
+                // be declined, once and for good, though a later look read it (second review of 10 December). Nothing
+                // more is asked this time: what Proton refuses for now, it refuses for the next invitation too.
+                noMoreNow = true;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or ServiceException or FormatException or JsonException or PgpException)
+            {
+                // Wrong in itself (what it holds cannot be made out, or Proton says the request for it is wrong): listed
+                // as one that cannot be read, so that it can be declined.
                 found.Add(new DriveInvitation(invitationId, string.Empty, string.Empty, false, false, DateTime.UtcNow, false, string.Empty, Readable: false));
             }
         }
 
         return found;
     }
+
+    /// <summary>
+    /// A failure to read an invitation that is not the invitation's own, and may pass: Proton refusing for a reason of
+    /// its own (it wants to see that a person is there, it no longer takes this version of the app, it is being
+    /// worked on, too many requests, an error of its own), or not being reached. Only a refusal that says the request
+    /// itself is wrong (<see cref="SaysTheRequestIsWrong"/>) is about the invitation.
+    /// </summary>
+    /// <remarks>
+    /// Too many requests, a server error and no connection are tried again by Proton's own request handling, for
+    /// longer than a look for invitations is given: those end the look at its limit, and seldom come this far. What
+    /// does is what Proton answers at once.
+    /// </remarks>
+    internal static bool MayPass(Exception exception) => exception switch
+    {
+        ServiceException refused => refused.Data[RefusalStatusKey] is int && !SaysTheRequestIsWrong(refused),
+        _ => exception is HttpRequestException or IOException or TimeoutException or OperationCanceledException or Proton.Sdk.Api.ProtonApiException,
+    };
+
+    /// <summary>
+    /// Whether Proton's refusal says that what was asked is wrong: one of its answers 2000 to 2999 (a value that is not
+    /// valid, something not allowed, something that does not exist), other than 2503 (it took Proton too long); or,
+    /// where it gives no answer of its own, a status that says so (400, 404, 410, 422).
+    /// </summary>
+    private static bool SaysTheRequestIsWrong(ServiceException refused) => refused.Data[RefusalCodeKey] is int code
+        ? code is >= 2000 and < 3000 and not 2503
+        : refused.Data[RefusalStatusKey] is 400 or 404 or 410 or 422;
+
+    /// <summary>A refusal by Proton, as its code number where it gave one (otherwise the status), with both noted for whoever must tell refusals apart.</summary>
+    internal static ServiceException Refusal(int status, int? code)
+    {
+        var refused = new ServiceException($"Proton refused it (its answer: {code ?? status}).");
+        refused.Data[RefusalStatusKey] = status;
+        if (code is not null)
+        {
+            refused.Data[RefusalCodeKey] = code.Value;
+        }
+
+        return refused;
+    }
+
+    private const string RefusalStatusKey = "DADrive.RefusalStatus";
+
+    private const string RefusalCodeKey = "DADrive.RefusalCode";
 
     /// <summary>
     /// Accepts an invitation, as it was shown: read again, and accepted only if it is still the same (the same key
@@ -1241,16 +1300,32 @@ internal sealed partial class ProtonDriveSharing(ProtonApi api, string volumeId)
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var limited = new LimitedMemoryStream(4 * 1024 * 1024, () => new InvalidDataException("Proton's answer is larger than any real one"));
-        await stream.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
-        var document = limited.Length > 0 ? JsonDocument.Parse(limited.ToArray()) : JsonDocument.Parse("{}");
         if (!response.IsSuccessStatusCode)
         {
-            var code = Number(document.RootElement, "Code") is { } number and > 0 and < int.MaxValue ? (int)number : (int)response.StatusCode;
-            document.Dispose();
-            throw new ServiceException($"Proton refused it (its answer: {code}).");
+            // A refusal, whatever comes with it: what stands in front of a server need not answer in JSON, and that
+            // was taken for an answer that could not be read. The status and Proton's code go with the refusal, for
+            // whoever must tell one that may pass from one of what was asked.
+            int? code = null;
+            try
+            {
+                await stream.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
+                using var said = limited.Length > 0 ? JsonDocument.Parse(limited.ToArray()) : null;
+                if (said is not null && said.RootElement.ValueKind == JsonValueKind.Object && Number(said.RootElement, "Code") is { } number and > 0 and < int.MaxValue)
+                {
+                    code = (int)number;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                // Told by its status alone.
+            }
+
+            throw Refusal((int)response.StatusCode, code);
         }
 
-        return document;
+        await stream.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
+
+        return limited.Length > 0 ? JsonDocument.Parse(limited.ToArray()) : JsonDocument.Parse("{}");
     }
 }
 

@@ -219,8 +219,8 @@ public sealed partial class DADriveService
     }
 
     /// <summary>
-    /// Looks for invitations to the user, for the desktop notice: those read before are not read again (see
-    /// <see cref="_invitationsRead"/>). Given up at the limit of a Drive page request, and then stopped: given up
+    /// Looks for invitations to the user, for the desktop notice: those read before, and those found to be unreadable,
+    /// are not read again (see <see cref="_invitationsRead"/>). Given up at the limit of a Drive page request, and then stopped: given up
     /// only, it went on asking in the background (review of 10 December).
     /// </summary>
     private async Task LookForInvitationsAsync(CancellationToken cancellationToken)
@@ -242,7 +242,9 @@ public sealed partial class DADriveService
     /// <summary>
     /// The invitations last read, by ID, and the backend they were read with: the regular look takes these as they
     /// were, and reads only the new. It asked for every invitation's details, and the keys of who sent it, every time
-    /// (review of 10 December). One that could not be read is read again.
+    /// (review of 10 December). One that cannot be read, being wrong in itself, is kept as that: it was read again at
+    /// every look. One Proton did not answer for is not among what a look found, so it is not here, and the next look
+    /// reads it. The Drive page reads each again, whatever is here.
     /// </summary>
     private (IDriveBackend Backend, IReadOnlyDictionary<string, DriveInvitation> Invitations)? _invitationsRead;
 
@@ -326,8 +328,8 @@ public sealed partial class DADriveService
             _invitations = [.. found.Take(ServiceState.ListedAtMost).Select(i => new InvitationNoticeInfo(i.Id, i.From, i.IsFolder, i.Verified, i.Readable))];
             var read = new Dictionary<string, DriveInvitation>(StringComparer.Ordinal);
             // Without its name, or what acceptance is bound to: the look needs neither, and they need not be kept for as
-            // long as the server lists the invitation.
-            foreach (var invitation in found.Where(i => i.Readable))
+            // long as the server lists the invitation. One that cannot be read is kept as that.
+            foreach (var invitation in found)
             {
                 read.TryAdd(invitation.Id, invitation with { Name = string.Empty, Token = string.Empty });
             }
