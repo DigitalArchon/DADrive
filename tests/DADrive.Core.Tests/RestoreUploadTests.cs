@@ -6,8 +6,9 @@ using DADrive.Ipc;
 namespace DADrive.Core.Tests;
 
 /// <summary>
-/// The upload of a version put back, and its limit without progress (review of beta.3): the limit runs from the
-/// upload's first progress, not while it waits its turn behind sync's own uploads in Proton's upload queue.
+/// The upload of a version put back (review of beta.3): its limit without progress runs from its first progress, not
+/// while it waits its turn behind sync's own uploads in Proton's upload queue; and a version the Drive made while the
+/// run was stopped is still noted.
 /// </summary>
 public sealed class RestoreUploadTests : RestoreVersionBase
 {
@@ -141,5 +142,69 @@ public sealed class RestoreUploadTests : RestoreVersionBase
             _drive.Proton.HoldAnswer = null;
             never.SetResult();
         }
+    }
+
+    /// <summary>
+    /// Review of beta.3: Stop that lands while the request that makes the version is on its way. The Drive has made the
+    /// version by then; the request was broken off and its answer thrown away, so nothing noted that the version is a
+    /// copy of the one from then, and the next run put another copy up (or, with "give the oldest" at Proton's count
+    /// limit, moved the file one version on). The request is now left to end, the answer noted when it comes, and Stop
+    /// is not kept waiting for either.
+    /// </summary>
+    [Fact]
+    public async Task Stopped_while_the_Drive_makes_the_version_it_is_noted_when_the_answer_comes()
+    {
+        var (service, local, remote, folderId) = await SyncedWithHistoryAsync(("a.txt", "a then"));
+        await using var _ = service;
+        var moment = await RestoreSteps.MomentAllSeenAsync(_drive, service, folderId);
+        var a = await SaveVersionsAsync(service, remote, local, "a.txt", "a since");
+        await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
+
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var making = 0;
+        string? request = null;
+        _drive.Proton.HoldAnswer = asked =>
+        {
+            var path = asked.RequestUri!.AbsolutePath;
+            if (asked.Method != HttpMethod.Put || !path.Contains($"/files/{a.Id}/revisions/", StringComparison.Ordinal) || Interlocked.Exchange(ref making, 1) != 0)
+            {
+                return null;
+            }
+
+            // The stand-in has made the version by now; its answer is on its way.
+            request = path;
+            service.StopRestore();
+
+            return answer.Task;
+        };
+        var before = a.ActiveRevisionId;
+        try
+        {
+            service.StartRestore(folderId);
+            var stopped = await RestoreSteps.RestoreReachesAsync(_drive, service, "stopped", "done", "failed");
+
+            // Stopped at once, with the answer still out: as far as the run knows, nothing was put back.
+            Assert.True(stopped.Stage == "stopped", stopped.Text + " | " + string.Join("; ", stopped.Details));
+            Assert.False(answer.Task.IsCompleted);
+            Assert.Contains("nothing changed", stopped.Text, StringComparison.Ordinal);
+            Assert.Contains("a.txt: its version was being made on the Drive when this stopped waiting for it; the file may have it after all", stopped.Details);
+            Assert.NotEqual(before, a.ActiveRevisionId);
+
+            // The request was not broken off.
+            Assert.NotNull(request);
+            Assert.DoesNotContain(request, _drive.Proton.StoppedWhileHeld);
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            answer.TrySetResult();
+        }
+
+        // The answer comes, and the version is noted as holding what the one from then held: nothing to put back.
+        var made = a.ActiveRevisionId!;
+        await _drive.WaitUntilAsync(async () => await service.HistoryHasSeenVersionAsync(a.Id, made, Ct) && await File.ReadAllTextAsync(Path.Combine(local, "a.txt"), Ct) == "a then", "the version from then here, and known to the history");
+        var looked = await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.NothingToPutBack);
+        Assert.Contains("there is nothing to put back", looked.Text, StringComparison.Ordinal);
+        Assert.Equal(made, a.ActiveRevisionId);
     }
 }

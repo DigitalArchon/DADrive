@@ -208,6 +208,22 @@ internal static class RestorePlanner
         return origin != revisionNow && (limits.Days == 0 || GoneItself(view, fileId, origin, limits, nowUtc));
     }
 
+    /// <summary>
+    /// Whether the version an upload is said to have made may be noted in the history as holding what the version put
+    /// back held. Which version the upload made is the server's word, its answer to the upload: one that names a version
+    /// there was before the upload is not taken. Noted, a later look would take that version for a kept copy of the one
+    /// from then, and put its content back as that (review of beta.3).
+    /// </summary>
+    /// <param name="made">The version the upload is said to have made.</param>
+    /// <param name="from">The version whose content went up.</param>
+    /// <param name="revisionNow">The version the file had before the upload.</param>
+    /// <param name="versions">The versions the Drive listed of the file before the upload; null if none were listed.</param>
+    public static bool MayBeNoted(JournalView view, string fileId, string made, string from, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions) =>
+        made.Length > 0 && made != from && made != revisionNow
+        && versions?.Any(v => v.Id == made) != true
+        && view.Since(fileId, made) is null
+        && view.SameVersions?.ContainsKey(made) != true;
+
     /// <summary>The versions of a file the history saw that are noted as holding what <paramref name="revisionId"/> held, besides it.</summary>
     private static IEnumerable<string> SameSeen(JournalView view, string fileId, string revisionId) =>
         (view.Versions?.GetValueOrDefault(fileId) ?? []).Select(v => v.RevisionId).Where(v => v != revisionId && view.IsSameVersion(v, revisionId));

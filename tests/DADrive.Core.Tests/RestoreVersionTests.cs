@@ -472,6 +472,28 @@ public sealed class RestoreVersionTests : RestoreVersionBase
     }
 
     /// <summary>
+    /// Review of beta.3: which version an upload made is the server's answer. One that was there before the upload is
+    /// not noted as holding what the version put back held: a later look would put its content back as that.
+    /// </summary>
+    [Fact]
+    public void A_version_there_before_the_upload_is_not_noted_as_the_one_it_made()
+    {
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        var kept = Versions(now, ("current", -1, true), ("newer", -3, false), ("oldest", -5, false));
+        var view = View(now, [("seen once", now.AddDays(-30))], new Dictionary<string, string> { ["a copy"] = "gone" });
+        Assert.True(RestorePlanner.MayBeNoted(view, "f", "made now", "oldest", "current", kept));
+        Assert.True(RestorePlanner.MayBeNoted(view, "f", "made now", "oldest", null, null));
+
+        // The version put back over, the one put back, another listed, one the history saw, one already noted as a copy.
+        Assert.False(RestorePlanner.MayBeNoted(view, "f", "current", "oldest", "current", kept));
+        Assert.False(RestorePlanner.MayBeNoted(view, "f", "oldest", "oldest", "current", kept));
+        Assert.False(RestorePlanner.MayBeNoted(view, "f", "newer", "oldest", "current", kept));
+        Assert.False(RestorePlanner.MayBeNoted(view, "f", "seen once", "oldest", "current", kept));
+        Assert.False(RestorePlanner.MayBeNoted(view, "f", "a copy", "oldest", "current", kept));
+        Assert.False(RestorePlanner.MayBeNoted(view, "f", string.Empty, "oldest", "current", kept));
+    }
+
+    /// <summary>
     /// Review of beta.3: the look says of a file whose version from then is likely gone that it is left as it is, where
     /// what it has now was put back before from a version that is gone by Proton's limits too.
     /// </summary>

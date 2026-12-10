@@ -577,6 +577,9 @@ public sealed partial class DADriveService
         var failed = new HashSet<string>(StringComparer.Ordinal);
         var oldest = new List<string>();
         var already = new List<string>();
+
+        // Files whose version was being made on the Drive when the run let go of the upload (Stop, or the stall limit).
+        var leftToEnd = new List<string>();
         var plan = job.Plan!;
         var comesBack = 0;
         try
@@ -684,7 +687,7 @@ public sealed partial class DADriveService
                             break;
 
                         case RestoreStepKind.PutBackVersion:
-                            var (choice, line) = await PutBackVersionAsync(browser, journal, view, step, job.OldestIfGone, job.Cancel.Token).ConfigureAwait(false);
+                            var (choice, line) = await PutBackVersionAsync(browser, journal, view, step, job.OldestIfGone, leftToEnd, job.Cancel.Token).ConfigureAwait(false);
                             if (choice == VersionChoice.Oldest)
                             {
                                 oldest.Add(line!);
@@ -735,7 +738,7 @@ public sealed partial class DADriveService
                 ? [.. given.Take(most - 1), $"And {given.Count - (most - 1):N0} more given the oldest version the Drive keeps, or left with it"]
                 : given;
 
-            return [.. lines, .. failures, .. plan.Lost.Select(p => $"{p}: deleted from the Drive for good, so it cannot be put back")];
+            return [.. lines, .. leftToEnd, .. failures, .. plan.Lost.Select(p => $"{p}: deleted from the Drive for good, so it cannot be put back")];
         }
 
         void Done(RestoreStep step)
@@ -757,8 +760,9 @@ public sealed partial class DADriveService
     /// A file saved since the Drive was read for the plan is left as it is.
     /// </summary>
     /// <param name="view">The Drive history, as read for the plan: which versions hold what others held.</param>
+    /// <param name="leftToEnd">Told of the file if its upload was let go of while the Drive was making its version (see <see cref="UploadWatchedAsync"/>): not counted as put back, and it may be.</param>
     /// <returns>What was done, and for the oldest kept, what is said of it.</returns>
-    private async Task<(VersionChoice Choice, string? Line)> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, JournalView view, RestoreStep step, bool oldestIfGone, CancellationToken cancellationToken)
+    private async Task<(VersionChoice Choice, string? Line)> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, JournalView view, RestoreStep step, bool oldestIfGone, List<string> leftToEnd, CancellationToken cancellationToken)
     {
         var versions = await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
         var chosen = RestorePlanner.ChooseVersion(view, step.Id, step.RevisionId!, step.RevisionNow, versions, oldestIfGone);
@@ -789,23 +793,17 @@ public sealed partial class DADriveService
         try
         {
             await WatchedAsync(new Progress<double>(), cancellationToken, (watched, limited) => browser.DownloadVersionAsync(step.Id, revision, fetched, watched, limited), restoring: true).ConfigureAwait(false);
-            var uploaded = await UploadWatchedAsync(browser, step, fetched, cancellationToken).ConfigureAwait(false);
-
-            // Noted in the history: the version this upload made is the one from then. That version, as the upload's own
-            // answer names it: not whichever is newest when asked afterwards, which a save from elsewhere in between
-            // makes another (public beta review of 7 December, second check: that one was noted as the version from
-            // then, and a later look said there was nothing to put back). Not said, it is not noted: a later look then
-            // offers it again.
-            if (uploaded is not null)
-            {
-                // The version it holds: the oldest kept, where that was put back instead. A later look offers the one from
-                // then again, finds it gone again, and leaves the file as it is (review of beta.2, P1).
-                journal.RecordSameVersion(step.Id, uploaded, revision);
-            }
-            else
-            {
-                _logger.LogInformation("The version put back could not be noted in the Drive history: the Drive did not say which it is");
-            }
+            // Noted in the history: the version this upload made holds what the one put back held (the one from then, or
+            // the oldest kept, where that was put back instead: a later look offers the one from then again, finds it
+            // gone again, and leaves the file as it is; review of beta.2, P1). Noted when the upload has the Drive's
+            // answer, whether or not this is still waiting for it by then (see UploadWatchedAsync).
+            await UploadWatchedAsync(
+                browser,
+                step,
+                fetched,
+                id => NoteVersionPutBack(journal, view, step, versions, id, revision),
+                () => leftToEnd.Add($"{step.Path}: its version was being made on the Drive when this stopped waiting for it; the file may have it after all"),
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -822,6 +820,46 @@ public sealed partial class DADriveService
         return chosen.Choice == VersionChoice.Oldest
             ? (chosen.Choice, $"{step.Path}: the version from then is no longer kept by the Drive; given the oldest it keeps ({made})")
             : (chosen.Choice, null);
+    }
+
+    /// <summary>
+    /// Notes in the Drive history that the version a put-back's upload made holds what the version put back held. The
+    /// version is the one the upload's own answer names: not whichever is newest when asked afterwards, which a save
+    /// from elsewhere in between makes another (public beta review of 7 December, second check). Not said, it is not
+    /// noted, and nor is one that cannot be the version just made (<see cref="RestorePlanner.MayBeNoted"/>): a later look
+    /// then offers the file again.
+    /// </summary>
+    /// <remarks>
+    /// Called when the upload has its answer, which may be after the run let go of it (Stop, or the stall limit), on any
+    /// thread: the note is true whatever the run said of the file, and without it the next run puts another copy up, or
+    /// moves the file one version on (review of beta.3). The history it was to go into may be closed by then, or another
+    /// (turned off, wiped, signed out): then it is not noted.
+    /// </remarks>
+    private void NoteVersionPutBack(ChangeJournal journal, JournalView view, RestoreStep step, IReadOnlyList<DriveVersion>? versions, string? made, string from)
+    {
+        if (made is null)
+        {
+            _logger.LogInformation("The version put back could not be noted in the Drive history: the Drive did not say which it is");
+
+            return;
+        }
+
+        if (!RestorePlanner.MayBeNoted(view, step.Id, made, from, step.RevisionNow, versions))
+        {
+            _logger.LogWarning("The version put back was not noted in the Drive history: the Drive named one that was there before as the one made");
+
+            return;
+        }
+
+        if (!ReferenceEquals(_journal, journal))
+        {
+            _logger.LogInformation("The version put back was not noted in the Drive history: the history was turned off or started afresh meanwhile");
+
+            return;
+        }
+
+        // A history closed just now takes it and drops it.
+        journal.RecordSameVersion(step.Id, made, from);
     }
 
     /// <summary>
@@ -844,24 +882,39 @@ public sealed partial class DADriveService
     /// ahead of it is moving. That is a sign of progress, not a longer limit; Proton's queue is first come, first
     /// served, so the turn comes. Stop ends the wait at once, in either part.
     /// </para>
+    /// <para>
+    /// An upload let go of is told to stop, unless all of its content has gone up (or, for a small file, which Proton's
+    /// library may send whole in one request, is ready to): what is left then is the one request that makes it the
+    /// file's version, and that is left to end by itself, within <see cref="CommitLetGoLimit"/>. Stopped there, the
+    /// request has often reached the Drive already, and its answer is thrown away: the file then has the version, and
+    /// nothing knows it is a copy (review of beta.3). <paramref name="answered"/> is told the Drive's answer whenever
+    /// it comes, also after this has stopped waiting. Stop is not kept waiting by any of it.
+    /// </para>
     /// </remarks>
-    private async Task<string?> UploadWatchedAsync(IDriveBrowser browser, RestoreStep step, string fetched, CancellationToken cancellationToken)
+    /// <param name="answered">Called once if the upload ends with the Drive's answer: with the version it made, or null if the Drive did not say.</param>
+    /// <param name="leftToEnd">Called if the upload is let go of with only that last request left, before this returns.</param>
+    private async Task UploadWatchedAsync(IDriveBrowser browser, RestoreStep step, string fetched, Action<string?> answered, Action leftToEnd, CancellationToken cancellationToken)
     {
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var limit = UploadStallLimit;
         var watch = new UploadWatch(stalled, limit, UploadMoved);
+
+        // What ends the upload itself: its own, as it may go on after this has let go of it.
+        var sending = new CancellationTokenSource();
+        Task<string?>? uploading = null;
         try
         {
-            var uploading = browser.UploadNewVersionAsync(step.Id, fetched, watch, stalled.Token, over: step.RevisionNow);
-            _ = uploading.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            uploading = browser.UploadNewVersionAsync(step.Id, fetched, watch, sending.Token, over: step.RevisionNow);
+            var noted = NotedAsync(uploading, answered);
+            _ = noted.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
             // Its turn first: one limit after another, for as long as something went up in each.
             var moved = Interlocked.Read(ref _uploadsMoved);
-            while (!uploading.IsCompleted && !watch.Started.IsCompleted)
+            while (!noted.IsCompleted && !watch.Started.IsCompleted)
             {
                 using var window = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var lapsed = Task.Delay(limit, window.Token);
-                var first = await Task.WhenAny(uploading, watch.Started, lapsed).ConfigureAwait(false);
+                var first = await Task.WhenAny(noted, watch.Started, lapsed).ConfigureAwait(false);
                 await window.CancelAsync().ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (first != lapsed)
@@ -879,7 +932,7 @@ public sealed partial class DADriveService
                 moved = now;
             }
 
-            return await uploading.WaitAsync(stalled.Token).ConfigureAwait(false);
+            await noted.WaitAsync(stalled.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stalled.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -892,6 +945,42 @@ public sealed partial class DADriveService
             // time, say). It said "made no progress for some minutes" for this too, whatever had happened.
             throw new ServiceException("putting the version up to the Drive was broken off before the Drive answered. Try again");
         }
+        finally
+        {
+            if (uploading is null || uploading.IsCompleted)
+            {
+                sending.Dispose();
+            }
+            else
+            {
+                // Let go of. With content still to go up, it is told to stop; with all of it up, its last request is
+                // given a limit of its own.
+                if (watch.AllUp)
+                {
+                    sending.CancelAfter(CommitLetGoLimit);
+                    leftToEnd();
+                }
+                else
+                {
+                    await sending.CancelAsync().ConfigureAwait(false);
+                }
+
+                _ = uploading.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), sending, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+        }
+    }
+
+    /// <summary>
+    /// How long the last request of an upload that was let go of (see <see cref="UploadWatchedAsync"/>) may still take
+    /// before it is told to stop after all.
+    /// </summary>
+    internal TimeSpan CommitLetGoLimit { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>An upload, with its answer told to <paramref name="answered"/> when it ends with one, whoever still waits for it.</summary>
+    private static async Task NotedAsync(Task<string?> uploading, Action<string?> answered)
+    {
+        var made = await uploading.ConfigureAwait(false);
+        answered(made);
     }
 
     /// <summary>How many signs there have been that an upload of the service to the Drive moved (see <see cref="UploadMoved"/>).</summary>
@@ -918,6 +1007,11 @@ public sealed partial class DADriveService
         /// <summary>Completes when some of the file has gone up.</summary>
         public Task Started => _started.Task;
 
+        /// <summary>All of the file's content has gone up: what is left is the request that makes it the file's version.</summary>
+        public bool AllUp => Volatile.Read(ref _allUp);
+
+        private bool _allUp;
+
         public void Report(double value)
         {
             // Nothing gone up yet says nothing of its turn.
@@ -933,6 +1027,11 @@ public sealed partial class DADriveService
             catch (ObjectDisposedException)
             {
                 // Over already.
+            }
+
+            if (value >= 1)
+            {
+                Volatile.Write(ref _allUp, true);
             }
 
             moved();
