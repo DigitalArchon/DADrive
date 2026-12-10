@@ -126,4 +126,93 @@ public sealed class DesktopThumbnailerTests : IDisposable
         Assert.Null(await thumbnailer.TryGenerateThumbnailAsync(path, 512, 64 * 1024, Ct));
         Assert.Equal(0, started);
     }
+
+    /// <summary>What the decoder is started as in these tests: a program of the test's, its output and errors read as the decoder's.</summary>
+    private static Process? Run(string program, params string[] arguments)
+    {
+        var run = new ProcessStartInfo(program) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in arguments)
+        {
+            run.ArgumentList.Add(argument);
+        }
+
+        return Process.Start(run);
+    }
+
+    [Fact]
+    public async Task A_decoder_that_cannot_be_ended_costs_the_picture_its_thumbnail_and_not_the_upload()
+    {
+        // Ending a decoder with what it started throws an AggregateException when a part of it cannot be ended: it passed
+        // every catch, and failed the upload with it (review of 10 December).
+        var path = Path.Combine(_folder, "photo.png");
+        await File.WriteAllBytesAsync(path, SignedContentTests.Picture(), Ct);
+        var tried = 0;
+        var thumbnailer = new DesktopThumbnailer
+        {
+            Installed = _ => true,
+            Slots = new SemaphoreSlim(2),
+            Limit = TimeSpan.FromMilliseconds(300),
+            Start = _ => Run("/usr/bin/sleep", "30"),
+            Kill = process =>
+            {
+                Interlocked.Increment(ref tried);
+                process.Kill();
+                throw new AggregateException(new InvalidOperationException("a part of it could not be ended"));
+            },
+        };
+
+        Assert.Null(await thumbnailer.TryGenerateThumbnailAsync(path, 512, 64 * 1024, Ct));
+        Assert.Equal(1, tried);
+    }
+
+    [Fact]
+    public async Task A_picture_waiting_behind_slow_ones_has_its_whole_time_once_its_turn_comes()
+    {
+        // The wait for a place counted against the picture's own limit: behind two slow ones, it had none left, and went
+        // up without a thumbnail (review of 10 December).
+        var path = Path.Combine(_folder, "photo.png");
+        var picture = SignedContentTests.Picture();
+        await File.WriteAllBytesAsync(path, picture, Ct);
+        using var slots = new SemaphoreSlim(0, 2);
+        var thumbnailer = new DesktopThumbnailer
+        {
+            Installed = _ => true,
+            Slots = slots,
+            Limit = TimeSpan.FromSeconds(1),
+            Start = _ => Run("/usr/bin/cat", path),
+        };
+
+        // Both places are taken for longer than the limit; then one is free.
+        var making = thumbnailer.TryGenerateThumbnailAsync(path, 512, 64 * 1024, Ct);
+        await Task.Delay(thumbnailer.Limit * 1.5, Ct);
+        Assert.False(making.IsCompleted);
+        slots.Release();
+
+        var made = await making;
+        Assert.True(made is { Length: > 0 }, "no thumbnail once its turn came");
+        Assert.Equal(picture[..8], made.Value.ToArray()[..8]);
+    }
+
+    [Fact]
+    public async Task A_picture_that_never_gets_a_place_goes_without_a_thumbnail_at_its_own_limit()
+    {
+        var path = Path.Combine(_folder, "photo.png");
+        await File.WriteAllBytesAsync(path, SignedContentTests.Picture(), Ct);
+        using var slots = new SemaphoreSlim(0, 2);
+        var started = 0;
+        var thumbnailer = new DesktopThumbnailer
+        {
+            Installed = _ => true,
+            Slots = slots,
+            SlotWait = TimeSpan.FromMilliseconds(200),
+            Start = _ =>
+            {
+                Interlocked.Increment(ref started);
+                return null;
+            },
+        };
+
+        Assert.Null(await thumbnailer.TryGenerateThumbnailAsync(path, 512, 64 * 1024, Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.Equal(0, started);
+    }
 }

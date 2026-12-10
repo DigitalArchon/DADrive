@@ -16,14 +16,30 @@ namespace DADrive.Sync.Linux.FileSystem.Client;
 /// </summary>
 public sealed class DesktopThumbnailer : IThumbnailGenerator
 {
+    // Before Instance: static fields are set in the order they are written, and Instance takes this one.
+    private static readonly SemaphoreSlim SharedSlots = new(2);
     internal static readonly DesktopThumbnailer Instance = new();
     internal Func<ProcessStartInfo, Process?> Start { get; init; } = Process.Start;
+
+    /// <summary>How long one picture is given, from when it has one of the places (<see cref="Slots"/>).</summary>
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// How long a picture waits for one of the places. Apart from <see cref="Limit"/>: counted against it, a picture
+    /// queued behind two slow ones had no time left, and went up without a thumbnail (review of 10 December).
+    /// </summary>
+    internal TimeSpan SlotWait { get; init; } = TimeSpan.FromSeconds(30);
+
     internal Func<string, bool> Installed { get; init; } = File.Exists;
     internal const string Pixbuf = "/usr/bin/gdk-pixbuf-thumbnailer";
     internal const string Glycin = "/usr/bin/glycin-thumbnailer";
     internal const string Ffmpeg = "/usr/bin/ffmpegthumbnailer";
-    private static readonly SemaphoreSlim Slots = new(2);
+
+    /// <summary>How many decoders run at once, for every upload of the service together.</summary>
+    internal SemaphoreSlim Slots { get; init; } = SharedSlots;
+
+    /// <summary>Ends a decoder that is still running, with what it started.</summary>
+    internal Action<Process> Kill { get; init; } = static process => process.Kill(entireProcessTree: true);
 
     // The decoder runs only on the file it was opened as (the same device and inode), its picture on its output. Glycin's
     // will not write to a pipe: its picture is written in the sandbox's own /tmp and printed from there. It says nothing
@@ -56,13 +72,13 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
     {
         if (!Supports(name) || pixels <= 0 || maxBytes <= 0) return null;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Limit);
         var held = false;
         var slot = false;
         try
         {
-            await Slots.WaitAsync(limit.Token).ConfigureAwait(false);
-            slot = true;
+            slot = await Slots.WaitAsync(SlotWait, cancellationToken).ConfigureAwait(false);
+            if (!slot) return null;
+            limit.CancelAfter(Limit);
             file.DangerousAddRef(ref held);
             var identity = LinuxFs.ThumbnailIdentity((int)file.DangerousGetHandle());
             if (identity is null) return null;
@@ -104,7 +120,7 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
                 }
                 finally
                 {
-                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    EndIfRunning(process);
                 }
             }
         }
@@ -116,6 +132,20 @@ public sealed class DesktopThumbnailer : IThumbnailGenerator
             if (slot) Slots.Release();
         }
         return null;
+    }
+
+    /// <summary>
+    /// Ends the decoder if it is still running. A failure to end it, or a part of what it started (an
+    /// <see cref="AggregateException"/>), costs the picture its thumbnail, not the file its upload: it passed every
+    /// catch, and took the upload with it. <c>--die-with-parent</c> ends what is left with the service.
+    /// </summary>
+    private void EndIfRunning(Process process)
+    {
+        try
+        {
+            if (!process.HasExited) Kill(process);
+        }
+        catch (Exception ex) when (ex is AggregateException or InvalidOperationException or Win32Exception or NotSupportedException) { }
     }
 
     // Desktop thumbnailers can put paths and other source metadata in optional PNG chunks.
