@@ -8,6 +8,11 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.0.0-beta.3] - 2026-12-10
+
+The third public beta. Proton is told `external-drive-dadrive@1.0.0-beta+3`. Its notes correct what beta.2's said
+about editors: see the first item under Security.
+
 ### Added
 
 - **A setting to be asked about editors DA Drive did not make.** Whether someone you invited may edit or only view is
