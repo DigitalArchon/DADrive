@@ -233,6 +233,7 @@ public sealed class ChangeJournal : IAsyncDisposable
         var gaps = new List<DateTime>();
         var same = new Dictionary<string, string>(StringComparer.Ordinal);
         var versions = new Dictionary<string, List<(string RevisionId, DateTime At)>>(StringComparer.Ordinal);
+        var versionsSeen = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         DateTime? begins = null;
 
         foreach (var record in ReadAll())
@@ -259,9 +260,11 @@ public sealed class ChangeJournal : IAsyncDisposable
                 if (!versions.TryGetValue(fileId, out var seen))
                 {
                     versions[fileId] = seen = [];
+                    versionsSeen[fileId] = new HashSet<string>(StringComparer.Ordinal);
                 }
 
-                if (!seen.Exists(v => v.RevisionId == revision))
+                // A set beside the list: a file seen at every look of a long history is not gone through for each.
+                if (versionsSeen[fileId].Add(revision))
                 {
                     seen.Add((revision, record.At));
                 }

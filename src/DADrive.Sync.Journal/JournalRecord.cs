@@ -101,20 +101,17 @@ public sealed record JournalView(
     }
 
     /// <summary>Whether a version holds what another held: the same one, or put back from it (at any remove).</summary>
-    public bool IsSameVersion(string? version, string other)
+    public bool IsSameVersion(string? version, string other) => version is not null && (version == other || SameAs(version).Contains(other, StringComparer.Ordinal));
+
+    /// <summary>The versions a version was put back from, nearest first (at any remove): each holds what it holds.</summary>
+    public IEnumerable<string> SameAs(string version)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        while (version is not null && seen.Add(version))
+        var seen = new HashSet<string>(StringComparer.Ordinal) { version };
+        while (SameVersions?.GetValueOrDefault(version) is { } earlier && seen.Add(earlier))
         {
-            if (version == other)
-            {
-                return true;
-            }
-
-            version = SameVersions?.GetValueOrDefault(version);
+            version = earlier;
+            yield return version;
         }
-
-        return false;
     }
 
     /// <summary>What the folder <paramref name="rootId"/> held at the moment, by path relative to it.</summary>
