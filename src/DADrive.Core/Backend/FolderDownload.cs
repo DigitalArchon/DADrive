@@ -164,7 +164,37 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <summary>Whether a download that did not all arrive left what lets it be resumed: its folder, and the record of what is in it.</summary>
-    public bool CanResume { get; private set; }
+    public bool CanResume => _canResume && !_removedLate;
+
+    private volatile bool _canResume;
+
+    /// <summary>The download's own folder, left at first, was removed later, and its record forgotten: nothing is left of it.</summary>
+    private volatile bool _removedLate;
+
+    /// <summary>Called when the download's own folder, said to be left behind, was removed after all (see <see cref="AsItIsNow"/>).</summary>
+    public Action? RemovedLate { get; set; }
+
+    /// <summary>For tests: called once the empty folders have been tried again, late, or not tried because another download had taken the folder up.</summary>
+    internal Action? AfterLateTry { get; set; }
+
+    /// <summary>
+    /// The download's line on the list as it is to read now: once its folder, said to be left behind, has been removed
+    /// after all, it says nothing is left, and offers no Resume. It said the folder "was left behind… can be removed",
+    /// and offered to resume a folder that was gone (review of 10 December).
+    /// </summary>
+    public TransferInfo AsItIsNow(TransferInfo line)
+    {
+        if (!_removedLate || _where is not { } where)
+        {
+            return line;
+        }
+
+        var error = line.Error == $"Nothing had arrived, and {LeftBehind(where)}"
+            ? null
+            : line.Error?.Replace($"Nothing arrived, and {LeftBehind(where)}", "Nothing arrived, and nothing was left on this computer.", StringComparison.Ordinal);
+
+        return line with { Error = error, CanResume = false };
+    }
 
     /// <summary>How many files an earlier run of this download had brought, which were kept: none if it was not resumed.</summary>
     public int Kept => Volatile.Read(ref _kept);
@@ -188,7 +218,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         // One download at a time into one working folder: a second of the same folder into the same place would take
         // up the first one's record and fetch beside it.
-        if (records is not null && !records.Claim(working))
+        if (!Claim(working))
         {
             throw new ServiceException($"A download of \"{name}\" into that folder is under way already.");
         }
@@ -216,7 +246,53 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // is unknown to the record, and fetched again by a resume.
             await WhenDownloadsEndedAsync().ConfigureAwait(false);
             record?.Dispose();
-            records?.Release(working);
+            Unclaim(working);
+        }
+    }
+
+    private readonly Lock _claimGate = new();
+
+    /// <summary>How many of this download's own hold its working folder: the run, and a late removal of its empty folders. Under <see cref="_claimGate"/>.</summary>
+    private int _claims;
+
+    /// <summary>
+    /// Takes the working folder for this download, or shares its own hold on it: false if another download has it.
+    /// The late removal of the empty folders shares the run's hold, or takes one of its own once the run has let go:
+    /// run after it, it took the folder from under a Resume pressed in that instant (review of 10 December).
+    /// </summary>
+    private bool Claim(string working)
+    {
+        if (records is null)
+        {
+            return true;
+        }
+
+        lock (_claimGate)
+        {
+            if (_claims == 0 && !records.Claim(working))
+            {
+                return false;
+            }
+
+            _claims++;
+
+            return true;
+        }
+    }
+
+    private void Unclaim(string working)
+    {
+        if (records is null)
+        {
+            return;
+        }
+
+        lock (_claimGate)
+        {
+            if (--_claims == 0)
+            {
+                records.Release(working);
+            }
         }
     }
 
@@ -359,7 +435,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // go, once the files' downloads let go of have ended and taken their temporaries with them.
             if (Volatile.Read(ref _arrived) == 0 && earlier is null)
             {
-                if (await RemoveEmptyAsync(made, working).ConfigureAwait(false))
+                if (await RemoveEmptyAsync(made, working, record).ConfigureAwait(false))
                 {
                     record?.Forget();
                 }
@@ -367,7 +443,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             // What it holds is kept, and so is the record of it: downloading the folder again into the same place
             // goes on from there.
-            CanResume = record is not null && (earlier is not null || Volatile.Read(ref _arrived) > 0 || _workingLeft);
+            _canResume = record is not null && (earlier is not null || Volatile.Read(ref _arrived) > 0 || _workingLeft);
 
             if (ex is NotAllArrivedException notAll)
             {
@@ -1185,7 +1261,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// one that pressed Stop, and never waited for long: on a share that no longer answers neither the downloads nor
     /// the removing ends.
     /// </summary>
-    private async Task<bool> RemoveEmptyAsync(List<(string Path, long Id)> made, string working)
+    /// <param name="record">The record of what the download brought: forgotten if the folder goes later, as it is when it goes at once.</param>
+    private async Task<bool> RemoveEmptyAsync(List<(string Path, long Id)> made, string working, FolderDownloadRecord? record)
     {
         Task[] downloads;
         lock (_downloads)
@@ -1215,16 +1292,36 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         // or the removing itself took longer: the folders are tried again once both have ended, not left for good. That
         // holds when they ended an instant after the first try, before this line: the try comes at once then. Asked
         // only when something was still running: with nothing running, what stopped the first try is still there. One
-        // stuck for good (a share that has gone) never ends, and holds nothing: the folders then stay, as said.
+        // stuck for good (a share that has gone) never ends, and holds nothing: the folders then stay, as said. The try
+        // holds the working folder while it runs, and is not made if another download (a Resume) has taken it up since.
         if (!gone && (downloads.Length > 0 || !removing.IsCompleted))
         {
             _ = Task.WhenAll(ended, removing).ContinueWith(
                 _ =>
                 {
-                    if (RemoveEmpty(made, working))
+                    if (!Claim(working))
                     {
-                        _workingLeft = false;
+                        AfterLateTry?.Invoke();
+
+                        return;
                     }
+
+                    try
+                    {
+                        if (RemoveEmpty(made, working))
+                        {
+                            _workingLeft = false;
+                            record?.Forget();
+                            _removedLate = true;
+                            RemovedLate?.Invoke();
+                        }
+                    }
+                    finally
+                    {
+                        Unclaim(working);
+                    }
+
+                    AfterLateTry?.Invoke();
                 },
                 CancellationToken.None,
                 TaskContinuationOptions.None,

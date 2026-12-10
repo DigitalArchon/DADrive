@@ -2244,11 +2244,16 @@ public sealed partial class DADriveService : IAsyncDisposable
             },
             () => download.StoppedNote,
             download.LetGo,
-            canResume: () => download.CanResume);
+            canResume: () => download.CanResume,
+            asItIsNow: download.AsItIsNow);
         lock (_lock)
         {
             _folderDownloads[transfer] = (id, name, localFolder);
         }
+
+        // Its folder, said to be left behind, removed after all: the line says so, and offers no Resume. Removed before
+        // the line was said, the line is said so to begin with (asItIsNow, above).
+        download.RemovedLate = () => UpdateTransfer(transfer, t => t.Status is ActivityStatus.Cancelled or ActivityStatus.Failed ? download.AsItIsNow(t) : t);
 
         return transfer;
     }
@@ -2822,8 +2827,10 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// right): it is then waited for to its end, and its line says how it ended, not "Stopped".
     /// </param>
     /// <param name="canResume">Asked when the transfer was stopped or failed: whether it can be started again from where it got to.</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null)
+    /// <param name="asItIsNow">Given the line as it is said when the transfer was stopped or failed: the line as it is to read, if what it says has changed since.</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null)
     {
+        asItIsNow ??= static line => line;
         int id;
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
         lock (_lock)
@@ -2885,14 +2892,14 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 // Shown as stopped already, if it was stopped from the Drive page: what there is to say of it is added.
                 var resumable = canResume?.Invoke() == true;
-                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting or ActivityStatus.Cancelled ? t with { Status = ActivityStatus.Cancelled, Error = t.Error ?? stoppedNote?.Invoke(), CanResume = resumable } : t);
+                UpdateTransfer(id, t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting or ActivityStatus.Cancelled ? asItIsNow(t with { Status = ActivityStatus.Cancelled, Error = t.Error ?? stoppedNote?.Invoke(), CanResume = resumable }) : t);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning("A transfer failed: {ExceptionType}", ex.GetType().Name);
                 var tooLate = pastStopping?.Invoke() == true;
                 var resumable = canResume?.Invoke() == true;
-                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }), CanResume = resumable } : t);
+                UpdateTransfer(id, t => t.Status == ActivityStatus.InProgress || (tooLate && t.Status == ActivityStatus.Cancelled) ? asItIsNow(t with { Status = ActivityStatus.Failed, Error = Failures.Describe(ex, direction switch { TransferDirection.Upload => true, TransferDirection.Download => false, _ => null }), CanResume = resumable }) : t);
             }
             finally
             {

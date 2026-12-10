@@ -668,6 +668,94 @@ public sealed class FolderDownloadTests : IDisposable
         await WaitForAsync(() => download.StoppedNote is null, "nothing said to be left behind");
     }
 
+    /// <summary>
+    /// A resumable download of four films, stopped before anything arrived while every film's download holds its
+    /// temporary in the folder: they end only when <paramref name="ending"/> is released. Returns once it has stopped.
+    /// </summary>
+    private async Task<(FolderDownload Download, string Into)> StoppedWithItsDownloadsStillEndingAsync(SemaphoreSlim ending)
+    {
+        var top = _drive.Folder("root", "Films");
+        for (var i = 0; i < 4; i++)
+        {
+            _drive.File(top, $"film {i}.mkv", $"film {i}");
+        }
+
+        _drive.BeforeDownload = async (id, ct) =>
+        {
+            var temporary = TemporaryFor(_drive.WrittenTo[id]);
+            await File.WriteAllTextAsync(temporary, "part of it", CancellationToken.None);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                await ending.WaitAsync(CancellationToken.None);
+                File.Delete(temporary);
+            }
+        };
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var download = Resumable();
+        var running = download.RunAsync(top, "Films", into, null, stop.Token);
+        await WaitForAsync(() => Directory.Exists(Path.Combine(into, "Films.part")) && Directory.EnumerateFiles(Path.Combine(into, "Films.part"), ".~*", SearchOption.AllDirectories).Count() == FolderDownload.FilesAtOnce, "the first files on their way");
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.True(Directory.Exists(Path.Combine(into, "Films.part")));
+        Assert.True(download.CanResume);
+
+        return (download, into);
+    }
+
+    [Fact]
+    public async Task A_stopped_download_whose_empty_folder_goes_later_forgets_its_record_and_says_nothing_is_left()
+    {
+        // Found by the review of 10 December: removed later, the folder was still said to be "left behind… can be
+        // removed", and Resume was offered for a folder that was gone, its record kept.
+        using var ending = new SemaphoreSlim(0);
+        var (download, into) = await StoppedWithItsDownloadsStillEndingAsync(ending);
+        var line = new TransferInfo(1, "Films", TransferDirection.Download, ActivityStatus.Cancelled, 0, download.StoppedNote, CanResume: true);
+        Assert.Contains("was left behind", line.Error, StringComparison.Ordinal);
+        Assert.Single(Directory.GetFiles(_folder.Combine("records")));
+        var removedLate = 0;
+        download.RemovedLate = () => Interlocked.Increment(ref removedLate);
+
+        ending.Release(FolderDownload.FilesAtOnce);
+        await WaitForAsync(() => Volatile.Read(ref removedLate) == 1, "the folder removed once the downloads ended");
+        Assert.Empty(Directory.EnumerateFileSystemEntries(into));
+        Assert.Empty(Directory.GetFiles(_folder.Combine("records")));
+        Assert.False(download.CanResume);
+        Assert.Null(download.StoppedNote);
+        Assert.Equal(line with { Error = null, CanResume = false }, download.AsItIsNow(line));
+
+        // A failure's words say nothing is left, the rest of what they say as it was.
+        var failed = line with { Status = ActivityStatus.Failed, Error = "1 file of 4 could not be downloaded: \"film 0.mkv\" (no). Nothing arrived, and \"Films.part\", in the folder you chose, was left behind: it holds nothing that arrived whole, and can be removed." };
+        Assert.Equal(failed with { Error = "1 file of 4 could not be downloaded: \"film 0.mkv\" (no). Nothing arrived, and nothing was left on this computer.", CanResume = false }, download.AsItIsNow(failed));
+        Assert.Empty(_underWay);
+    }
+
+    [Fact]
+    public async Task A_stopped_downloads_folder_taken_up_again_meanwhile_is_not_removed_from_under_the_new_download()
+    {
+        // Found by the review of 10 December: the late removal ran after the download had let its folder go, and took it
+        // from under a Resume pressed in that instant.
+        using var ending = new SemaphoreSlim(0);
+        var (download, into) = await StoppedWithItsDownloadsStillEndingAsync(ending);
+        var working = Path.Combine(into, "Films.part");
+        var lateTry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        download.AfterLateTry = () => lateTry.TrySetResult();
+
+        // Another download of it (a Resume) has the folder now.
+        Assert.True(new FolderDownloadRecords(_folder.Combine("records"), "account", _underWay, new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash(_folder.Combine("Trash"))).Claim(working));
+        ending.Release(FolderDownload.FilesAtOnce);
+        await lateTry.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.True(Directory.Exists(working));
+        Assert.Single(Directory.GetFiles(_folder.Combine("records")));
+        Assert.Equal([working], _underWay);
+    }
+
     [Fact]
     public async Task Stopped_before_anything_arrived_on_a_share_that_does_not_answer_it_ends_at_once_and_says_what_was_left()
     {
