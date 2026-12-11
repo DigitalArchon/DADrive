@@ -193,7 +193,7 @@
                     <!-- Putting the folder back as it was, from the Drive history: the moment, what it would do, and doing it. -->
                     <Border Classes="notice" IsVisible="{Binding IsPickingMoment}">
                       <StackPanel Spacing="10">
-                        <TextBlock Classes="wrap" Text="Put this folder back as it was at an earlier moment, from the Drive history. You see what it would do before anything is changed." />
+                        <TextBlock Classes="wrap" Text="Go back to an earlier moment, from the Drive history: put this folder back as it was, or make a copy of it as it was in another folder. You see what it would do before anything is done." />
                         <TextBlock Classes="wrap small muted" Text="{Binding HistoryBeginsText}" IsVisible="{Binding HistoryBeginsText, Converter={x:Static ObjectConverters.IsNotNull}}" />
                         <TextBlock Classes="wrap small muted" Text="{Binding VersionLimitsText}" IsVisible="{Binding VersionLimitsText, Converter={x:Static ObjectConverters.IsNotNull}}" />
                         <WrapPanel Orientation="Horizontal">
@@ -202,6 +202,18 @@
                           <TimePicker SelectedTime="{Binding RestoreTime}" ClockIdentifier="24HourClock" Margin="0,0,8,8" />
                         </WrapPanel>
                         <TextBlock Classes="wrap small" Text="{Binding MomentWarning}" IsVisible="{Binding MomentWarning, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                        <StackPanel Spacing="6">
+                          <RadioButton IsChecked="{Binding PutsBack}">
+                            <TextBlock Classes="wrap" Text="Put this folder back as it was (on the Drive, and so here)" />
+                          </RadioButton>
+                          <RadioButton IsChecked="{Binding MakesCopy}">
+                            <TextBlock Classes="wrap" Text="Make a copy of it as it was, in another folder on this computer (nothing on the Drive or here changes)" />
+                          </RadioButton>
+                          <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding MakesCopy}" Margin="28,0,0,0">
+                            <TextBlock Classes="wrap small" VerticalAlignment="Center" Text="{Binding CopyToText}" />
+                            <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose folder…" Click="ChooseCopyPlace" />
+                          </Grid>
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                           <Button Content="Cancel" Command="{Binding CancelPickCommand}" />
                           <Button Classes="accent" Content="Look" Command="{Binding LookCommand}" />
@@ -223,12 +235,14 @@
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <CheckBox IsChecked="{Binding OldestIfGone}" IsVisible="{Binding OffersOldest}">
-                          <TextBlock Classes="wrap" Text="Where the version from then is no longer kept, give the file the oldest version Proton still keeps (otherwise it is left as it is)" />
+                          <TextBlock Classes="wrap" Text="{Binding OldestIfGoneText}" />
                         </CheckBox>
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                           <Button Content="Stop" Command="{Binding StopRestoreCommand}" IsVisible="{Binding IsRestoreBusy}" />
                           <Button Content="Cancel" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
-                          <Button Classes="accent" Content="Put back" Command="{Binding StartRestoreCommand}" IsVisible="{Binding CanStartRestore}" />
+                          <Button Classes="accent" Content="{Binding StartRestoreLabel}" Command="{Binding StartRestoreCommand}" IsVisible="{Binding CanStartRestore}" />
+                          <Button Content="Open the copy" Command="{Binding OpenCopyCommand}" IsVisible="{Binding HasCopy}" />
+                          <Button Classes="accent" Content="Resume" Command="{Binding ResumeCopyCommand}" IsVisible="{Binding CanResumeCopy}" />
                           <Button Content="OK" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreFinished}" />
                         </StackPanel>
                       </StackPanel>

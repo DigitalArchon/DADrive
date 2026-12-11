@@ -8,6 +8,15 @@ then is listed under it.
 
 ## [Unreleased]
 
+### Added
+
+- **A copy of a sync folder as it was, in another folder.** "Put back as it was…" on a folder's card now also offers
+  to make a copy of the folder as it was at the moment chosen, in a folder on this computer you choose (outside your
+  sync folders), instead of putting the folder itself back. Nothing on the Drive or in the sync folder is changed. The
+  copy holds what the Drive history knew was there then, each file at its version from then and with its date from
+  then; files in Proton's trash are copied too, and an encrypted folder comes out in plain. You see what it would
+  hold first. Stop gives control back within seconds, and Resume goes on from what had arrived.
+
 ## [1.0.0-beta.3] - 2026-12-10
 
 The third public beta. Proton is told `external-drive-dadrive@1.0.0-beta+3`. Its notes correct what beta.2's said

@@ -257,7 +257,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>The restore the service says is for this folder (looked at, running or done), or null.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest), nameof(OldestIfGone), nameof(CanStartRestore))]
+    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest), nameof(OldestIfGone), nameof(CanStartRestore), nameof(StartRestoreLabel), nameof(OldestIfGoneText), nameof(CanResumeCopy), nameof(HasCopy))]
     public partial RestoreInfo? Restore { get; set; }
 
     public bool HasRestore => Restore is not null;
@@ -322,6 +322,59 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     /// <summary>The look found something to put back.</summary>
     public bool CanStartRestore => Restore is { Stage: "ready", NothingToPutBack: false };
 
+    /// <summary>
+    /// The choice beside the moment: a copy of the folder as it was, made in a folder on this computer (nothing on the
+    /// Drive or here changes), rather than the folder itself put back.
+    /// </summary>
+    public bool MakesCopy
+    {
+        get => owner.MakesCopy;
+        set
+        {
+            if (owner.MakesCopy == value)
+            {
+                return;
+            }
+
+            owner.MakesCopy = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PutsBack));
+        }
+    }
+
+    /// <summary>The other choice: the folder itself put back (on the Drive, and so here).</summary>
+    public bool PutsBack
+    {
+        get => !MakesCopy;
+        set => MakesCopy = !value;
+    }
+
+    /// <summary>The folder on this computer the copy is made in; null until one is chosen.</summary>
+    public string? CopyTo
+    {
+        get => owner.CopyTo;
+        set
+        {
+            owner.CopyTo = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CopyToText));
+        }
+    }
+
+    public string CopyToText => CopyTo is { } place ? $"Into a new folder in {place}" : "Choose the folder to make the copy in.";
+
+    public string StartRestoreLabel => Restore?.CopyTo is null ? "Put back" : "Make the copy";
+
+    public string OldestIfGoneText => Restore?.CopyTo is null
+        ? "Where the version from then is no longer kept, give the file the oldest version Proton still keeps (otherwise it is left as it is)"
+        : "Where the version from then is no longer kept, copy the oldest version Proton still keeps (otherwise the file is left out of the copy)";
+
+    /// <summary>A copy that was stopped, or did not all arrive, can go on from what arrived.</summary>
+    public bool CanResumeCopy => Restore is { CanResume: true, CopyTo: not null };
+
+    /// <summary>The copy is made: it can be opened.</summary>
+    public bool HasCopy => Restore is { Stage: "done", CopyPath: not null };
+
     public string RestoreText => Restore?.Text ?? string.Empty;
 
     public IReadOnlyList<string> RestoreDetails => Restore?.Details ?? [];
@@ -354,6 +407,10 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         OnPropertyChanged(nameof(MomentWarning));
         OnPropertyChanged(nameof(RestoreDate));
         OnPropertyChanged(nameof(RestoreTime));
+        OnPropertyChanged(nameof(MakesCopy));
+        OnPropertyChanged(nameof(PutsBack));
+        OnPropertyChanged(nameof(CopyTo));
+        OnPropertyChanged(nameof(CopyToText));
     }
 
     [RelayCommand]
@@ -373,6 +430,19 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     [RelayCommand]
     private Task DismissRestoreAsync() => owner.CallRestoreAsync(Methods.DismissRestore, null);
+
+    /// <summary>Goes on with a copy that was stopped or did not all arrive, with the word given for it at first.</summary>
+    [RelayCommand]
+    private Task ResumeCopyAsync() => owner.CallRestoreAsync(Methods.StartRestore, new RestoreStartRequest(Info.Id));
+
+    [RelayCommand]
+    private void OpenCopy()
+    {
+        if (Restore?.CopyPath is { } path)
+        {
+            Desktop.Open(path);
+        }
+    }
 }
 
 /// <summary>The sync folders, and adding one: a local folder, a Drive folder, and a look at what will happen.</summary>
@@ -635,6 +705,12 @@ public sealed partial class FoldersViewModel : PageViewModel
 
     internal TimeSpan? RestoreTime { get; set; }
 
+    /// <summary>A copy of the folder as it was is chosen, rather than putting it back (see <see cref="FolderItemViewModel.MakesCopy"/>).</summary>
+    internal bool MakesCopy { get; set; }
+
+    /// <summary>Where the copy is made: kept from one look to the next.</summary>
+    internal string? CopyTo { get; set; }
+
     /// <summary>
     /// The look the user ticked "give the oldest" for, if any: by folder, moment and what it says. Here, not on the card,
     /// which is made again when the folder's status changes; let go of as soon as the look is no longer the one shown.
@@ -710,8 +786,14 @@ public sealed partial class FoldersViewModel : PageViewModel
         }
 
         var local = DateTime.SpecifyKind(date.Date + (RestoreTime ?? TimeSpan.Zero), DateTimeKind.Local);
+        if (MakesCopy && CopyTo is null)
+        {
+            Report("Choose the folder to make the copy in.");
 
-        return TryAsync(() => Service.CallAsync(Methods.LookForRestore, new RestoreRequest(folderId, local.ToUniversalTime())));
+            return Task.CompletedTask;
+        }
+
+        return TryAsync(() => Service.CallAsync(Methods.LookForRestore, new RestoreRequest(folderId, local.ToUniversalTime(), MakesCopy ? CopyTo : null)));
     }
 
     internal Task CallRestoreAsync(string method, object? request) => TryAsync(() => Service.CallAsync(method, request));

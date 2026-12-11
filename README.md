@@ -137,7 +137,8 @@ somewhere DA Drive does not sync, and try it on files you can afford to lose fir
 - With the Drive history on (off unless you turn it on), a sync folder can be put back as it
   was at an earlier moment, after ransomware or a mistake that touched many files: old
   versions given back, what was trashed brought back, what was made since moved to Proton's
-  trash. You see what it would do first, and nothing is deleted for good.
+  trash. You see what it would do first, and nothing is deleted for good. Or a copy of the
+  folder as it was can be made in another folder, leaving the Drive and the folder as they are.
 
 **It notices silent corruption.** ext4, the usual Linux file system, keeps no checksums of
 file contents: a file can rot on disk without its size or date changing, and the next edit

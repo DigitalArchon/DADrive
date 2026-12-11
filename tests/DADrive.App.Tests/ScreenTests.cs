@@ -1402,6 +1402,74 @@ public sealed class ScreenTests
     });
 
     [Fact]
+    public Task A_copy_of_a_folder_as_it_was_is_made_in_a_folder_chosen_after_a_look_at_what_it_would_hold() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        var busy = FakeService.Busy();
+        var history = busy.Settings with { JournalEnabled = true };
+        service.Set(busy with { Settings = history });
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Folders;
+        var card = model.Folders.Folders[0];
+
+        // Putting the folder back is the first choice; a copy is asked for, and where.
+        await card.PickMomentCommand.ExecuteAsync(null);
+        Assert.Equal((true, false), (card.PutsBack, card.MakesCopy));
+        card.MakesCopy = true;
+        Assert.False(card.PutsBack);
+        card.RestoreDate = new DateTime(2026, 12, 1);
+        card.RestoreTime = new TimeSpan(9, 30, 0);
+        await card.LookCommand.ExecuteAsync(null);
+        Assert.Equal("Choose the folder to make the copy in.", model.Message);
+        Assert.NotEqual(Methods.LookForRestore, service.Calls.LastOrDefault().Method);
+        card.CopyTo = "/media/jamie/Backup";
+        Assert.Equal("Into a new folder in /media/jamie/Backup", card.CopyToText);
+        Headless.Settle();
+        Headless.Screenshot(window, "06e-folder-copy-moment");
+        await card.LookCommand.ExecuteAsync(null);
+        var asked = Assert.IsType<RestoreRequest>(service.Calls[^1].Parameters);
+        Assert.Equal((1, new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Local).ToUniversalTime(), "/media/jamie/Backup"), (asked.FolderId, asked.MomentUtc, asked.CopyTo));
+
+        // What it would hold, then the user's word.
+        var moment = asked.MomentUtc;
+        service.Set(busy with
+        {
+            Settings = history,
+            Restore = new RestoreInfo(1, moment, "ready", "For 1 file, the version from then is likely no longer kept by Proton (for your account, it keeps old versions for 30 days). Unless you choose to take the oldest version Proton still keeps instead, it is left out of the copy. A copy of the folder as it was on 1 Dec 2026, 09:30, 212 files in 14 folders, 1.2 GB, goes into a new folder \"Documents as it was on 1 Dec 2026 at 09.30\" in /media/jamie/Backup. Nothing on the Drive or in the sync folder is changed.", ["Version from then likely gone: budget.ods"], null, VersionsGone: 1, CopyTo: "/media/jamie/Backup"),
+        });
+        card = model.Folders.Folders[0];
+        Assert.Equal(("Make the copy", true), (card.StartRestoreLabel, card.OffersOldest));
+        Assert.EndsWith("(otherwise the file is left out of the copy)", card.OldestIfGoneText, StringComparison.Ordinal);
+        Headless.Settle();
+        Headless.Screenshot(window, "06f-folder-copy-look");
+        await card.StartRestoreCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1, OldestIfGone: false)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
+
+        // Stopped part-way: it goes on from what arrived.
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "stopped", "Stopped. What had arrived is in \"Documents as it was on 1 Dec 2026 at 09.30.part\", in the folder you chose.", [], null, CopyTo: "/media/jamie/Backup", CanResume: true) });
+        card = model.Folders.Folders[0];
+        Assert.Equal((true, true, false), (card.IsRestoreFinished, card.CanResumeCopy, card.HasCopy));
+        await card.ResumeCopyCommand.ExecuteAsync(null);
+        Assert.Equal((Methods.StartRestore, new RestoreStartRequest(1)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
+
+        // Made: it can be opened.
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 211 files in 14 folders. 1 file could not be had and is not in it, as listed.", ["budget.ods: the version it had then is no longer kept by the Drive"], null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30") });
+        card = model.Folders.Folders[0];
+        Assert.Equal((true, false), (card.HasCopy, card.CanResumeCopy));
+        Headless.Settle();
+        Headless.Screenshot(window, "06g-folder-copy-done");
+
+        // The place is kept for the next look; putting back stays the other choice.
+        service.Set(busy with { Settings = history });
+        card = model.Folders.Folders[0];
+        await card.PickMomentCommand.ExecuteAsync(null);
+        Assert.Equal((true, "/media/jamie/Backup"), (card.MakesCopy, card.CopyTo));
+        card.PutsBack = true;
+        await card.LookCommand.ExecuteAsync(null);
+        Assert.Null(Assert.IsType<RestoreRequest>(service.Calls[^1].Parameters).CopyTo);
+    });
+
+    [Fact]
     public Task Checking_the_drive_shows_progress_then_the_held_items_and_where_they_are() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() with { DriveCheck = new DriveCheckInfo(true, 12, 340, null, null) } };

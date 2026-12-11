@@ -1023,6 +1023,47 @@ What it acts on is only what the history knows:
 - It puts back one sync folder at a time, and only sync folders: the history records what
   syncing sees.
 
+#### A copy of a folder as it was, in another folder
+
+The same panel offers **Make a copy of it as it was, in another folder on this computer**
+instead. **Choose folder…** picks where the copy goes, for example a USB stick or a folder
+outside your sync folders. **Look** then says how many files and folders the copy would hold,
+and how much they take, before anything is fetched. **Make the copy** fetches it into a new
+folder there named after the sync folder and the moment, such as "Documents as it was on
+1 Dec 2026 at 09.30" (with a dot rather than a colon in the time, which some disks do not
+take). Nothing on the Drive or in the sync folder is changed: what was made since stays where
+it is, and the copy can be made even of a folder whose Drive folder has been deleted. Use it to
+get back what an attack or a mistake took without undoing what came after, or to look at an
+old state before deciding to put the folder itself back.
+
+- The copy holds what the Drive history knew was in the folder then, each file at the version
+  it had. A file that has that version still is fetched as it is; for the others, the
+  version from then is fetched from the file's old versions, or a copy of it that DA Drive put
+  back since. Each is checked as any download is; an encrypted folder's files come out in
+  plain, with their own names.
+- **Files in Proton's trash** are copied too, whether they were deleted by themselves or with
+  the folder they were in. A file **deleted from the Drive for good** has no versions left: it
+  is listed as not in the copy.
+- **A version Proton no longer keeps** is treated as when putting back: the look says which
+  are likely gone, and you choose whether those files get the oldest version Proton still keeps
+  or are left out of the copy. A file given its version from then keeps the date it had then;
+  one given the oldest version kept is dated when it was fetched.
+- **What cannot be copied** is listed: names this computer cannot hold, two items of one name
+  in one folder, folders more than 100 deep, and a file whose version then the history did not
+  see. Where the history did not know the whole folder at that moment, the copy holds what it
+  knew of, and the look says so.
+- **Where it can go:** a folder that is there, outside every sync folder (a copy inside one
+  would be synced up as new files, and a copy of an encrypted folder would go up in plain) and
+  outside DA Drive's own folders, and one without anything of the copy's name in it already.
+  DA Drive gives the folder ten seconds to answer when it looks at it: a share that does not
+  answer in that time is taken for gone.
+- **While it is made**, the copy's folder has ".part" at the end of its name; it gets its own
+  name once all of it has arrived. Nothing on this computer is written over. **Stop** gives
+  control back within seconds, even when the folder is on a share that has stopped answering.
+  What had arrived is kept, and **Resume** (or the same copy made again into the same folder)
+  goes on from there, fetching only what had not arrived.
+- **Open the copy** opens it in the file manager once it is made.
+
 ## Silent corruption
 
 ### Why
