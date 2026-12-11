@@ -268,7 +268,7 @@ internal sealed class ProtonDriveBrowser(
         return await versions.ListAsync(fileId, current.RevisionId, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken)
+    public async Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null, DateTime? lastWriteTimeUtc = null)
     {
         if (versions is null)
         {
@@ -285,9 +285,62 @@ internal sealed class ProtonDriveBrowser(
             key = folder.Key ?? throw Encrypted.EncryptedFileSystemClient.LockedHere(fileId);
         }
 
+        await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The versions of a file that is in the Drive's trash now, by itself or in a folder there. Proton's sync client takes
+    /// such an item for one that is not there, so <see cref="ListVersionsAsync"/> cannot list them; the Drive's own
+    /// request for a file's versions is made all the same, once Proton's SDK says the file is in the trash.
+    /// </summary>
+    public async Task<IReadOnlyList<DriveVersion>?> ListTrashedVersionsAsync(string fileId, CancellationToken cancellationToken)
+    {
+        if (versions is null || !await IsTrashedFileAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return await versions.ListAsync(fileId, currentVersionId: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null, DateTime? lastWriteTimeUtc = null)
+    {
+        if (versions is null)
+        {
+            throw new NotSupportedException("This Drive keeps no versions");
+        }
+
+        if (!await IsTrashedFileAsync(fileId, cancellationToken).ConfigureAwait(false))
+        {
+            throw new FileSystemClientException<string>("Not a file in the trash", FileSystemErrorCode.ObjectNotFound, fileId);
+        }
+
+        await DownloadRevisionAsync(versions, fileId, versionId, key, localFilePath, progress, cancellationToken, named, lastWriteTimeUtc).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether a file is in the trash now, by itself or in a folder there (read and checked as any item in it is).</summary>
+    private async Task<bool> IsTrashedFileAsync(string fileId, CancellationToken cancellationToken)
+    {
+        if (trash is null || IsSharedWithMe(fileId))
+        {
+            return false;
+        }
+
+        await clientAsync(cancellationToken).ConfigureAwait(false);
+
+        return await trash.HoldsFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// One version of a file, by the Drive's name for it, to a local path that does not exist yet: checked as it comes,
+    /// decrypted with <paramref name="key"/> where the file is in an encrypted folder, and given its name only once whole.
+    /// </summary>
+    private static async Task DownloadRevisionAsync(IDriveVersions versions, string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named, DateTime? lastWriteTimeUtc)
+    {
         var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
-        var named = false;
+        var hasName = false;
+        string digest;
         try
         {
             await using (var destination = new FileStream(temporary, new FileStreamOptions
@@ -322,20 +375,28 @@ internal sealed class ProtonDriveBrowser(
                     }
                 }
 
+                // What was written, in plain: what a folder download knows the file by when it is resumed.
+                digest = Convert.ToHexStringLower(guarded.Digest());
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
                 destination.Flush(flushToDisk: true);
+            }
+
+            if (lastWriteTimeUtc is { } time)
+            {
+                File.SetLastWriteTimeUtc(temporary, time);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
             // Never over an existing file: the name must still be free when the download is complete.
             DownloadTemporary.GiveName(temporary, localFilePath);
-            named = true;
+            hasName = true;
+            named?.Invoke(digest);
         }
         finally
         {
             // Only while it is still the temporary: once named, whatever has that name by now is not this download's.
-            if (created && !named)
+            if (created && !hasName)
             {
                 File.Delete(temporary);
             }

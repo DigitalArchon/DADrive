@@ -285,10 +285,16 @@ public sealed record ServiceState(
 /// were made), so the user's word for those found gone is asked too.
 /// </param>
 /// <param name="NothingToPutBack">The look found nothing to put back: there is nothing to start.</param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false);
+/// <param name="CopyTo">
+/// For a copy of the folder as it was (nothing on the Drive or in the sync folder is changed): the folder on this
+/// computer the copy is made in. Null for putting the folder itself back.
+/// </param>
+/// <param name="CopyPath">For a copy: the copy's own folder, once it is there under its name.</param>
+/// <param name="CanResume">For a copy that did not all arrive: starting it again goes on from what arrived.</param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false);
 
-/// <summary>Putting a folder back as was looked at.</summary>
-/// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>
+/// <summary>Putting a folder back as was looked at, or making the copy of it that was looked at (or going on with one that did not all arrive).</summary>
+/// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is (for a copy: left out).</param>
 public sealed record RestoreStartRequest(int FolderId, bool OldestIfGone = false);
 
 /// <summary>How long, and how many, old versions of a file Proton keeps for the account, as it says; null where it does not.</summary>
@@ -368,7 +374,11 @@ public sealed record AddressRequest(string Email);
 public sealed record EditorAnswer(string Email, bool Editor);
 
 /// <summary>A sync folder and a moment to put it back to.</summary>
-public sealed record RestoreRequest(int FolderId, DateTime MomentUtc);
+/// <param name="CopyTo">
+/// A folder on this computer to make a copy of the sync folder as it was in, instead of putting the folder itself back:
+/// nothing on the Drive or in the sync folder is changed. Null to put the folder back.
+/// </param>
+public sealed record RestoreRequest(int FolderId, DateTime MomentUtc, string? CopyTo = null);
 
 /// <summary>
 /// Proton changed something this build of DA Drive cannot follow (its encryption model, above all): syncing waits for
@@ -658,7 +668,8 @@ public static class Methods
 
     /// <summary>
     /// Works out what putting a sync folder back as it was at a moment would do (<see cref="RestoreRequest"/>), from the
-    /// Drive history; the answer comes in <see cref="ServiceState.Restore"/>. Nothing is changed.
+    /// Drive history, or what a copy of it as it was would hold; the answer comes in <see cref="ServiceState.Restore"/>.
+    /// Nothing is changed.
     /// </summary>
     public const string LookForRestore = "lookForRestore";
 

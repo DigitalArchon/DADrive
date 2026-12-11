@@ -180,7 +180,7 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
             case Methods.LookForRestore:
             {
                 var request = Params<RestoreRequest>();
-                service.LookForRestore(request.FolderId, request.MomentUtc);
+                service.LookForRestore(request.FolderId, request.MomentUtc, request.CopyTo);
                 return null;
             }
 

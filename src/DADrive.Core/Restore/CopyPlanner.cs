@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Sync.Journal;
+using DADrive.Sync.Linux.FileSystem.Client;
+
+namespace DADrive.Core.Restore;
+
+/// <summary>A file of a sync folder as it was at a moment, to be brought into a copy of the folder.</summary>
+/// <param name="Relative">Where it was in the sync folder then, and so where it goes in the copy.</param>
+/// <param name="RevisionId">The version it had then.</param>
+/// <param name="Size">Its size then, as the history saw it; null if not known.</param>
+/// <param name="LastWriteTimeUtc">When it was last changed then, as the history saw it; null if not known.</param>
+internal sealed record CopyFile(string Id, string Relative, string RevisionId, long? Size, DateTime? LastWriteTimeUtc);
+
+/// <summary>What a copy of a sync folder as it was at a moment holds, from the Drive history.</summary>
+/// <param name="Folders">The folders in it, by their paths in it, each after the one it is in.</param>
+/// <param name="Files">The files in it.</param>
+/// <param name="LeftOut">
+/// What the history knew was there, and the copy leaves out, by path with the reason: names this computer cannot hold,
+/// two items of one name in a folder, a folder too deep, a file whose version then the history did not see.
+/// </param>
+/// <param name="Complete">The history knew everything in the folder at that moment.</param>
+internal sealed record CopyPlan(IReadOnlyList<string> Folders, IReadOnlyList<CopyFile> Files, IReadOnlyList<(string Path, string Why)> LeftOut, bool Complete)
+{
+    /// <summary>How much the files were then, as far as the history knows their sizes.</summary>
+    public long Bytes => Files.Aggregate(0L, (sum, f) => f.Size is > 0 and var size ? (sum > long.MaxValue - size ? long.MaxValue : sum + size) : sum);
+}
+
+/// <summary>
+/// Works out what a copy of a sync folder as it was at a moment holds: what the Drive history knew was in it then,
+/// every folder and every file at the version it had. Unlike putting the folder back (<see cref="RestorePlanner"/>),
+/// nothing on the Drive is looked at or changed for it: what is there now does not matter.
+/// </summary>
+internal static class CopyPlanner
+{
+    /// <summary>The deepest a folder in the copy may be, as for a folder downloaded from the Drive page.</summary>
+    public const int Deepest = 100;
+
+    /// <summary>The name of the file that marks an encrypted folder: it holds nothing of the user's, and is not copied.</summary>
+    private static readonly string HeaderName = DADrive.Encryption.FolderHeader.FileName;
+
+    /// <param name="leaveAlone">Items never copied, with what is below them (DA Drive's own, such as the folder of change records).</param>
+    public static CopyPlan Plan(JournalView view, string rootId, Func<string, string?, string, bool>? leaveAlone = null)
+    {
+        var doubtful = new List<(string Path, JournalNode Node)>();
+        var tree = view.TreeOf(rootId, doubtful);
+        var folders = new List<string>();
+        var files = new List<CopyFile>();
+        var leftOut = new List<(string Path, string Why)>();
+        var dropped = new HashSet<string>(StringComparer.Ordinal);
+        var depth = new Dictionary<string, int>(StringComparer.Ordinal) { [rootId] = 0 };
+
+        foreach (var (path, _) in doubtful)
+        {
+            leftOut.Add((path, "two items had this name in one folder, or a name that is not one: it cannot be told which was where"));
+        }
+
+        // From the top down: each folder comes after the one it is in.
+        foreach (var (path, node) in tree.OrderBy(p => p.Key.Count(c => c == '/')).ThenBy(p => p.Key, StringComparer.Ordinal))
+        {
+            if (node.ParentId is not { } parent || dropped.Contains(parent))
+            {
+                dropped.Add(node.Id);
+                continue;
+            }
+
+            if (leaveAlone?.Invoke(node.Id, parent, node.Name) == true || (!node.IsFolder && node.Name == HeaderName))
+            {
+                dropped.Add(node.Id);
+                continue;
+            }
+
+            if (!NameValidator.IsValid(node.Name))
+            {
+                leftOut.Add((path, "its name cannot be used on this computer"));
+                dropped.Add(node.Id);
+                continue;
+            }
+
+            var level = depth.GetValueOrDefault(parent) + 1;
+            if (node.IsFolder)
+            {
+                if (level > Deepest)
+                {
+                    leftOut.Add((path, $"it lies more than {Deepest} folders deep"));
+                    dropped.Add(node.Id);
+                    continue;
+                }
+
+                depth[node.Id] = level;
+                folders.Add(path);
+                continue;
+            }
+
+            if (node.RevisionId is not { Length: > 0 } revision)
+            {
+                leftOut.Add((path, "the Drive history did not see which version it had then"));
+                continue;
+            }
+
+            files.Add(new CopyFile(node.Id, path, revision, node.Size, node.LastWriteTimeUtc));
+        }
+
+        // As for putting back: every folder in it listed, with nothing missed since.
+        var complete = doubtful.Count == 0 && view.KnownFolders.Contains(rootId) && tree.Values.Where(n => n.IsFolder).All(n => view.KnownFolders.Contains(n.Id));
+
+        return new CopyPlan(folders, files, leftOut, complete);
+    }
+}

@@ -31,6 +31,12 @@ internal interface IDriveTrash
 
     /// <summary>Those of the items that are in the trash now, as they are now (when each went there); the rest are not.</summary>
     Task<IReadOnlyList<TrashedNode>> ReadAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether a file is in the trash now: by itself, or in a folder that is (only the folder is listed in the trash then).
+    /// False for one that is not, that is gone for good, or that cannot be read or does not check out.
+    /// </summary>
+    Task<bool> HoldsFileAsync(string id, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -242,6 +248,51 @@ internal sealed class ProtonDriveTrash(ProtonApi api, string volumeId) : IDriveT
     }
 
     private ProtonDriveClient Client() => api.Services.GetRequiredService<ISdkClientFactory>().GetOrCreateClient();
+
+    /// <summary>The deepest a file is looked for below a folder in the trash: deeper than any real Drive.</summary>
+    private const int MostAbove = 256;
+
+    public async Task<bool> HoldsFileAsync(string id, CancellationToken cancellationToken)
+    {
+        if (id.Length is 0 or > LongestId || !NodeUid.TryParse($"{volumeId}~{id}", out var parsed) || parsed is not { } uid || IdOf(uid) != id)
+        {
+            return false;
+        }
+
+        var client = Client();
+        try
+        {
+            // Read through Proton's SDK, which reads an item in the trash as any other (its sync client does not), and
+            // refuses one that does not check out.
+            if (await client.GetNodeAsync(uid, cancellationToken).ConfigureAwait(false) is not FileNode file)
+            {
+                return false;
+            }
+
+            Node node = file;
+            for (var above = 0; above < MostAbove; above++)
+            {
+                if (node.TrashTime is not null)
+                {
+                    return true;
+                }
+
+                if (node.ParentUid is not { } parent || await client.GetNodeAsync(parent, cancellationToken).ConfigureAwait(false) is not { } next)
+                {
+                    return false;
+                }
+
+                node = next;
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (IsOfOneItem(ex) || ex is ProtonApiException)
+        {
+            // Not there (Proton's answer for an item deleted for good), or not readable: not one to fetch.
+            return false;
+        }
+    }
 
     /// <summary>
     /// The details of a batch of trashed items, asked for together; if that fails over one of them (an item that does not

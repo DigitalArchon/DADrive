@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// A copy of a sync folder as it was at a moment, from the Drive history, made in a folder on this computer the user
+/// chooses, on a stand-in Proton: it holds what was in the folder then, each file at its version from then, and nothing
+/// on the Drive or in the sync folder is changed.
+/// </summary>
+public sealed class RestoreCopyTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    [Fact]
+    public async Task A_copy_of_a_damaged_folder_as_it_was_is_made_elsewhere_and_nothing_on_the_Drive_or_in_the_folder_changes()
+    {
+        var before = new SortedDictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Album"] = null,
+            ["Album/1.jpg"] = "photo one",
+            ["Sub"] = null,
+            ["Sub/s.txt"] = "in sub",
+            ["edit.txt"] = "the good version",
+            ["gone.txt"] = "deleted for good later",
+            ["keep.txt"] = "untouched",
+            ["move.txt"] = "moved later",
+            ["rename.txt"] = "renamed later",
+            ["trash.txt"] = "trashed later",
+        };
+        var (service, local, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, before);
+        await using var _ = service;
+        var timesThen = before.Where(p => p.Value is not null).ToDictionary(p => p.Key, p => File.GetLastWriteTimeUtc(Path.Combine(local, p.Key)));
+
+        // Damaged here, as ransomware or a mistake would, and all of it synced up; one file deleted from the Drive for good.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "edit.txt"), "ENCRYPTED");
+        File.Move(Path.Combine(local, "rename.txt"), Path.Combine(local, "rename.txt.locked"));
+        File.Move(Path.Combine(local, "move.txt"), Path.Combine(local, "Sub", "move.txt"));
+        File.Delete(Path.Combine(local, "trash.txt"));
+        File.Delete(Path.Combine(local, "gone.txt"));
+        Directory.Delete(Path.Combine(local, "Album"), recursive: true);
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "README_DECRYPT.txt"), "pay up");
+        await _drive.WaitUntilAsync(
+            async () => (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).SequenceEqual(["README_DECRYPT.txt", "Sub", "edit.txt", "keep.txt", "rename.txt.locked"])
+                && service.GetState().Status == OverallStatus.UpToDate,
+            "the damage synced up");
+        var gone = (await TrashListing.ReadAsync(service, Ct)).Single(i => i.Name == "gone.txt");
+        Assert.Empty((await service.DeleteFromTrashAsync([gone.Id], Ct)).Failed);
+        var here = RestoreCopySteps.Snapshot(local);
+        var onDrive = await RestoreCopySteps.DriveTreeAsync(service, remote);
+
+        // Looked at first: what the copy would hold, and where.
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        var looked = await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("8 files in 2 folders", StringComparison.Ordinal));
+        Assert.True(looked.Text.Contains("Nothing on the Drive or in the sync folder is changed", StringComparison.Ordinal), looked.Text);
+        Assert.Equal(copies, looked.CopyTo);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(copies));
+
+        // Made on the user's word.
+        service.StartRestore(folderId);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        var said = done.Text + " | " + string.Join("; ", done.Details);
+        Assert.True(done.Stage == "done", said);
+        Assert.True(done.Text.Contains("7 files in 2 folders", StringComparison.Ordinal), said);
+        Assert.Contains("gone.txt: it is no longer on the Drive (deleted for good), so no version of it is left", done.Details);
+        Assert.NotNull(done.CopyPath);
+        Assert.Equal(copies, Path.GetDirectoryName(done.CopyPath));
+        Assert.Equal([Path.GetFileName(done.CopyPath)!], Directory.EnumerateFileSystemEntries(copies).Select(Path.GetFileName));
+
+        // The folder as it was, but for what is gone for good; each file with the time it had then.
+        var expected = new SortedDictionary<string, string?>(before, StringComparer.Ordinal);
+        expected.Remove("gone.txt");
+        Assert.Equal(expected, RestoreCopySteps.Snapshot(done.CopyPath!));
+        foreach (var (path, time) in timesThen.Where(p => p.Key != "gone.txt"))
+        {
+            Assert.InRange(File.GetLastWriteTimeUtc(Path.Combine(done.CopyPath!, path)), time.AddSeconds(-1), time.AddSeconds(1));
+        }
+
+        // Nothing changed here or on the Drive.
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.Equal(here, RestoreCopySteps.Snapshot(local));
+        Assert.Equal(onDrive, await RestoreCopySteps.DriveTreeAsync(service, remote));
+
+        // The same copy again into the same place: refused, as it would write over the first.
+        service.DismissRestore();
+        service.LookForRestore(folderId, moment, copies);
+        Assert.Contains("already something called", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_copy_is_not_made_inside_a_sync_folder_nor_where_the_folder_chosen_is_not()
+    {
+        var (service, local, _, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["a.txt"] = "a", ["Sub"] = null });
+        await using var _ = service;
+
+        service.LookForRestore(folderId, moment, Path.Combine(local, "Sub"));
+        var inside = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed");
+        Assert.Contains("inside a sync folder", inside.Text, StringComparison.Ordinal);
+        Assert.Throws<ServiceException>(() => service.StartRestore(folderId));
+
+        service.DismissRestore();
+        service.LookForRestore(folderId, moment, local);
+        Assert.Contains("inside a sync folder", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
+
+        service.DismissRestore();
+        service.LookForRestore(folderId, moment, _drive.Folder.Combine("not there"));
+        Assert.Contains("is not there", (await RestoreSteps.RestoreReachesAsync(_drive, service, "failed")).Text, StringComparison.Ordinal);
+
+        service.DismissRestore();
+        Assert.Throws<ServiceException>(() => service.LookForRestore(folderId, moment, "relative/place"));
+        await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
+        Assert.Equal(["Sub", "a.txt"], Directory.EnumerateFileSystemEntries(local).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(local, "Sub")));
+    }
+
+    [Fact]
+    public async Task A_copy_stopped_part_way_keeps_what_arrived_and_goes_on_from_there()
+    {
+        var tree = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        for (var i = 0; i < 6; i++)
+        {
+            tree[$"film {i}.mkv"] = $"film {i}";
+        }
+
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, tree);
+        await using var _ = service;
+        var films = await service.ListDriveAsync(remote, Ct);
+        var filmBlobs = films.SelectMany(item => _drive.Proton.Drive.Find(item.Id)!.Active!.Blocks.Values).Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(6, filmBlobs.Count);
+
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("6 files", StringComparison.Ordinal));
+
+        // Two files arrive, and the copy is stopped while the Drive holds the rest back.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        _drive.Proton.HoldAnswer = request => request.Method == HttpMethod.Get && filmBlobs.Contains(request.RequestUri!.AbsolutePath) && Interlocked.Increment(ref sent) > 2 ? release.Task : null;
+        service.StartRestore(folderId);
+        string? part = null;
+        await _drive.WaitUntilAsync(
+            () => (part = Directory.EnumerateDirectories(copies).SingleOrDefault()) is not null && Directory.GetFiles(part, "film *").Length == 2 && Volatile.Read(ref sent) > 2,
+            "two files arrived, and a third asked for");
+        Assert.EndsWith(".part", part, StringComparison.Ordinal);
+        var stopping = System.Diagnostics.Stopwatch.StartNew();
+        service.StopRestore();
+        var stopped = await RestoreSteps.RestoreReachesAsync(_drive, service, "stopped", "failed", "done");
+        Assert.True(stopping.Elapsed < TimeSpan.FromSeconds(5), $"Stop took {stopping.Elapsed}");
+        Assert.True((stopped.Stage, stopped.CanResume) == ("stopped", true), stopped.Stage + ": " + stopped.Text);
+        Assert.Contains(Path.GetFileName(part!), stopped.Text, StringComparison.Ordinal);
+        _drive.Proton.HoldAnswer = null;
+        release.SetResult();
+        await _drive.WaitUntilAsync(() => Directory.GetFiles(part!, ".~*").Length == 0, "no half file left");
+        Assert.Equal(2, Directory.GetFiles(part!).Length);
+
+        // Started again: only the other four are fetched, and the copy gets its name.
+        var blobsBefore = _drive.Proton.Requests.Count(r => filmBlobs.Contains(r.Uri.AbsolutePath));
+        service.StartRestore(folderId);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(4, _drive.Proton.Requests.Count(r => filmBlobs.Contains(r.Uri.AbsolutePath)) - blobsBefore);
+        Assert.Equal(tree, RestoreCopySteps.Snapshot(done.CopyPath!));
+        Assert.False(Directory.Exists(part));
+        Assert.Throws<ServiceException>(() => service.StartRestore(folderId));
+    }
+}
+
+/// <summary>A copy of an encrypted folder as it was: in plain, as the user's own files, and without what marks the folder on the Drive.</summary>
+public sealed class EncryptedRestoreCopyTests : EncryptedFolderSyncBase
+{
+    [Fact]
+    [Trait("Attack", "Encrypted")]
+    public async Task An_encrypted_folder_is_copied_as_it_was_in_plain()
+    {
+        var (a, local, folder, _) = await FirstComputerAsync(("Plans/plan.txt", Secret + "plan"), ("Plans/kept.txt", Secret + "kept"), ("Old/old.txt", Secret + "old"), ("notes.txt", Secret + "notes"));
+        await using var _ = a;
+        await a.UpdateSettingsAsync(a.GetState().Settings with { JournalEnabled = true }, Ct);
+        await a.HistoryStartingPoint.WaitAsync(Ct);
+        var before = RestoreCopySteps.Snapshot(local);
+        var moment = await RestoreSteps.MomentAllSeenAsync(A, a, folder.Id);
+
+        // Damaged, a file deleted and a folder deleted: in the Drive's trash now, the file where Proton's sync client
+        // does not look.
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "notes.txt"), Secret + "ENCRYPTED BY RANSOMWARE");
+        File.Delete(Path.Combine(local, "Plans", "plan.txt"));
+        Directory.Delete(Path.Combine(local, "Old"), recursive: true);
+        var plans = (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).Single(i => i.Name == "Plans");
+        await A.WaitUntilAsync(
+            async () => (await a.ListDriveAsync(folder.RemoteFolderId, Ct)).All(i => i.Name != "Old") && (await a.ListDriveAsync(plans.Id, Ct)).Count == 1 && a.GetState().Status == OverallStatus.UpToDate,
+            "the damage synced up");
+
+        var copies = Directory.CreateDirectory(A.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(A, a, folder.Id, moment, copies, r => r.Text.Contains("4 files in 2 folders", StringComparison.Ordinal));
+        a.StartRestore(folder.Id);
+        var done = await RestoreSteps.RestoreReachesAsync(A, a, "done", "failed", "stopped");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(before, RestoreCopySteps.Snapshot(done.CopyPath!));
+        Assert.DoesNotContain(Directory.EnumerateFiles(done.CopyPath!, "*", SearchOption.AllDirectories), f => Path.GetFileName(f) == DADrive.Encryption.FolderHeader.FileName);
+    }
+}
+
+/// <summary>Setting up and looking at a copy of a folder as it was, as the tests of it do.</summary>
+internal static class RestoreCopySteps
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <summary>A service with the history on and a sync folder holding <paramref name="tree"/>, synced; and a moment by which the history has seen it all.</summary>
+    public static async Task<(DADriveService Service, string Local, string Remote, int FolderId, DateTime Moment)> SyncedFolderAsync(ProtonDriveHarness drive, SortedDictionary<string, string?> tree)
+    {
+        var service = await drive.StartServiceAsync();
+        try
+        {
+            await service.UpdateSettingsAsync(service.GetState().Settings with { JournalEnabled = true }, Ct);
+            var local = Directory.CreateDirectory(drive.Folder.Combine("Sync here")).FullName;
+            foreach (var (path, content) in tree)
+            {
+                if (content is null)
+                {
+                    Directory.CreateDirectory(Path.Combine(local, path));
+                }
+                else
+                {
+                    await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, path), content);
+                }
+            }
+
+            var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+            await service.AddFolderAsync(local, remote, "Sync", Ct);
+            var folderId = service.GetState().Folders.Single().Id;
+            await drive.WaitUntilAsync(async () => (await service.ListDriveAsync(remote, Ct)).Count == tree.Keys.Count(k => !k.Contains('/', StringComparison.Ordinal)) && service.GetState().Status == OverallStatus.UpToDate, "the folder synced");
+
+            return (service, local, remote, folderId, await RestoreSteps.MomentAllSeenAsync(drive, service, folderId));
+        }
+        catch
+        {
+            await service.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>Looks for a copy again until what the history has seen lets the look be what is wanted.</summary>
+    public static async Task<RestoreInfo> LookUntilAsync(ProtonDriveHarness drive, DADriveService service, int folderId, DateTime moment, string copyTo, Func<RestoreInfo, bool> wanted)
+    {
+        RestoreInfo? looked = null;
+        await drive.WaitUntilAsync(
+            async () =>
+            {
+                service.DismissRestore();
+                service.LookForRestore(folderId, moment, copyTo);
+                looked = await RestoreSteps.RestoreReachesAsync(drive, service, "ready", "failed");
+
+                return looked.Stage == "ready" && wanted(looked);
+            },
+            () => $"the look to be as wanted; it is: {looked?.Stage}: {looked?.Text} | {string.Join("; ", looked?.Details ?? [])}");
+
+        return looked!;
+    }
+
+    /// <summary>What is in a folder on the Drive, all the way down, by path, with each file's size and time.</summary>
+    public static async Task<SortedDictionary<string, string?>> DriveTreeAsync(DADriveService service, string folderId, string prefix = "")
+    {
+        var all = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var item in await service.ListDriveAsync(folderId, Ct))
+        {
+            all[prefix + item.Name] = item.IsFolder ? null : $"{item.Size}@{item.ModifiedUtc:O}";
+            if (item.IsFolder)
+            {
+                foreach (var (path, version) in await DriveTreeAsync(service, item.Id, prefix + item.Name + "/"))
+                {
+                    all[path] = version;
+                }
+            }
+        }
+
+        return all;
+    }
+
+    public static SortedDictionary<string, string?> Snapshot(string folder)
+    {
+        var all = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var path in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(folder, path);
+            if (Path.GetFileName(path).StartsWith(".~", StringComparison.Ordinal) || Path.GetFileName(path) == DADrive.Encryption.FolderHeader.FileName)
+            {
+                continue;
+            }
+
+            try
+            {
+                all[relative] = Directory.Exists(path) ? null : File.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Moved or removed by the sync between listing it and reading it: the snapshot is taken again by a wait.
+            }
+        }
+
+        return all;
+    }
+}

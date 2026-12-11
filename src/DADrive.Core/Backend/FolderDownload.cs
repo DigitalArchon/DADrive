@@ -201,7 +201,32 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     private int _kept;
 
-    public async Task RunAsync(string folderId, string name, string localFolder, IProgress<double>? progress, CancellationToken cancellationToken)
+    /// <summary>How many files arrived (or were kept from an earlier run).</summary>
+    public int Arrived => Volatile.Read(ref _arrived);
+
+    private readonly List<(string Relative, string Why)> _notToBeHad = [];
+
+    /// <summary>The files there was no way to have (see <see cref="NotToBeHadException"/>), with why: the folder is whole without them.</summary>
+    public IReadOnlyList<(string Relative, string Why)> NotToBeHad
+    {
+        get
+        {
+            lock (_notToBeHad)
+            {
+                return [.. _notToBeHad];
+            }
+        }
+    }
+
+    public Task RunAsync(string folderId, string name, string localFolder, IProgress<double>? progress, CancellationToken cancellationToken) =>
+        RunAsync(folderId, ct => ReadAsync(folderId, ct), name, localFolder, progress, cancellationToken);
+
+    /// <summary>
+    /// A folder brought from what <paramref name="read"/> says is in it, rather than from the Drive as it is now: a copy
+    /// of a sync folder as it was at a moment, say, whose files each say how they are fetched (<see cref="PlannedFile.Fetch"/>).
+    /// </summary>
+    /// <param name="key">What the record of a run that did not all arrive is kept under, with the folder it was made in: the same key and place, and it is taken up again.</param>
+    public async Task RunAsync(string key, Func<CancellationToken, Task<Plan>> read, string name, string localFolder, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(localFolder))
         {
@@ -230,14 +255,14 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // that name is the one it made (by its file ID). Anything else of that name is not this download's.
             if (File.Exists(working) || Directory.Exists(working))
             {
-                record = records?.Resume(folderId, working);
+                record = records?.Resume(key, working);
                 if (record is null)
                 {
                     throw new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive (one DA Drive cannot take up again, from before it kept what it brought, or with another account), or something else of that name. Move it away or remove it, then download again.");
                 }
             }
 
-            await RunAsync(folderId, name, localFolder, target, workingName, working, record, progress, cancellationToken).ConfigureAwait(false);
+            await RunAsync(key, read, name, localFolder, target, workingName, working, record, progress, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -310,13 +335,13 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private async Task RunAsync(string folderId, string name, string localFolder, string target, string workingName, string working, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
+    private async Task RunAsync(string key, Func<CancellationToken, Task<Plan>> read, string name, string localFolder, string target, string workingName, string working, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         // A reading of whole trees that changes nothing on the Drive: not remembered by the Drive page.
         using var bulk = Encrypted.BulkListing.Begin();
 
         // The whole of it read first: nothing is made on this computer for a folder that cannot be read to the end.
-        var plan = await ReadAsync(folderId, cancellationToken).ConfigureAwait(false);
+        var plan = await read(cancellationToken).ConfigureAwait(false);
         ThrowIfNoRoom(plan, localFolder, earlier);
 
         var made = new List<(string Path, long Id)>();
@@ -338,7 +363,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             Made(made, working);
             try
             {
-                record = records?.Begin(folderId, working);
+                record = records?.Begin(key, working);
             }
             catch (IOException)
             {
@@ -465,7 +490,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     }
 
     /// <summary>What is to be fetched: folders (each after the one it is in) and files, by their paths below the folder.</summary>
-    private sealed class Plan
+    internal sealed class Plan
     {
         public List<string> Folders { get; } = [];
 
@@ -524,7 +549,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
     }
 
-    private sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null)
+    /// <summary>
+    /// How a file of a folder brought from elsewhere than the Drive as it is now is fetched: to the local path, which it
+    /// gives the file only once complete, telling <c>named</c> the SHA-1 of what it wrote the moment it has. It throws
+    /// <see cref="NotToBeHadException"/> for a file there is no way to have (a version the Drive no longer keeps).
+    /// </summary>
+    internal delegate Task Fetcher(string localPath, IProgress<double> progress, CancellationToken cancellationToken, Action<string> named);
+
+    /// <summary>A file of the folder there is no way to have, for the reason given (in words that fit after its name): not tried again, and not a failure.</summary>
+    internal sealed class NotToBeHadException(string why) : Exception(why);
+
+    /// <param name="RevisionId">The version fetched, as the Drive names it: what a resumed download tells the file it brought by.</param>
+    /// <param name="Fetch">How it is fetched; none, as it is on the Drive now.</param>
+    internal sealed record PlannedFile(string Id, string Relative, long Size, bool LooksLikeDocument = false, string? RevisionId = null, Fetcher? Fetch = null)
     {
         /// <summary>
         /// What tells this version of the file from another, for a resumed download: the Drive's name for the version.
@@ -698,7 +735,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// </summary>
     private static long Added(long sum, long more) => sum > long.MaxValue - more ? long.MaxValue : sum + more;
 
-    private static string Size(long bytes) => bytes switch
+    internal static string Size(long bytes) => bytes switch
     {
         >= 1L << 30 => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):0.#} GB"),
         >= 1L << 20 => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 20):0.#} MB"),
@@ -809,16 +846,16 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // Counted and recorded the moment the file has its name, from the download itself: a stop that
                         // came as it ended left the file named and neither counted nor recorded, and the download said
                         // nothing had arrived (seen on the lab machine), and on resuming took the file for a stranger's.
-                        var running = browser.DownloadAsync(
-                            file.Id,
-                            local,
-                            new StallWatch(part, stalled, _downloadStallLimit, FinishLimit),
-                            stalled.Token,
-                            sha1 =>
-                            {
-                                record?.Arrived(file.Relative, file.Id, file.Version, sha1, file.Size);
-                                Interlocked.Increment(ref _arrived);
-                            });
+                        void Named(string sha1)
+                        {
+                            record?.Arrived(file.Relative, file.Id, file.Version, sha1, file.Size);
+                            Interlocked.Increment(ref _arrived);
+                        }
+
+                        var watch = new StallWatch(part, stalled, _downloadStallLimit, FinishLimit);
+                        var running = file.Fetch is { } fetch
+                            ? fetch(local, watch, stalled.Token, Named)
+                            : browser.DownloadAsync(file.Id, local, watch, stalled.Token, Named);
                         _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                         lock (_downloads)
                         {
@@ -839,6 +876,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 if (!countedByDownload)
                 {
                     Interlocked.Increment(ref _arrived);
+                }
+
+                Volatile.Write(ref inARow, 0);
+
+                return true;
+            }
+            catch (NotToBeHadException ex)
+            {
+                // Done with, as far as there is anything to fetch: the Drive answered.
+                part.Report(1);
+                lock (_notToBeHad)
+                {
+                    _notToBeHad.Add((file.Relative, ex.Message));
                 }
 
                 Volatile.Write(ref inARow, 0);

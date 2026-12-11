@@ -35,13 +35,26 @@ public sealed partial class DADriveService
     /// <summary>How long one folder's listing may take, as for the change records' starting point.</summary>
     private static readonly TimeSpan RestoreListingLimit = TimeSpan.FromMinutes(2);
 
-    private sealed class RestoreJob(int folderId, DateTime momentUtc)
+    private sealed class RestoreJob(int folderId, DateTime momentUtc, string? copyTo = null)
     {
         public int FolderId { get; } = folderId;
 
         public DateTime MomentUtc { get; } = momentUtc;
 
-        public CancellationTokenSource Cancel { get; } = new();
+        /// <summary>For a copy of the folder as it was: the folder on this computer it is made in (see <see cref="StartCopy"/>).</summary>
+        public string? CopyTo { get; } = copyTo;
+
+        /// <summary>For a copy: the name of its own folder there.</summary>
+        public string? CopyName { get; set; }
+
+        /// <summary>For a copy: its own folder, once it is there under its name.</summary>
+        public string? CopyPath { get; set; }
+
+        /// <summary>For a copy that did not all arrive: starting it again goes on from what arrived.</summary>
+        public bool CanResume { get; set; }
+
+        /// <summary>A new one for each run: a copy that was stopped can be started again.</summary>
+        public CancellationTokenSource Cancel { get; set; } = new();
 
         public string Stage { get; set; } = "looking";
 
@@ -169,7 +182,11 @@ public sealed partial class DADriveService
     /// Works out, in the background, what putting a sync folder back as it was at <paramref name="momentUtc"/> would do.
     /// Nothing is changed; what it would do comes in the state, for the user's word.
     /// </summary>
-    public void LookForRestore(int folderId, DateTime momentUtc)
+    /// <param name="copyTo">
+    /// A folder on this computer to make a copy of the sync folder as it was in, instead of putting the folder itself
+    /// back: nothing on the Drive or in the sync folder is changed. Null to put the folder back.
+    /// </param>
+    public void LookForRestore(int folderId, DateTime momentUtc, string? copyTo = null)
     {
         var moment = momentUtc.Kind == DateTimeKind.Local ? momentUtc.ToUniversalTime() : DateTime.SpecifyKind(momentUtc, DateTimeKind.Utc);
         if (_journal is null)
@@ -183,7 +200,12 @@ public sealed partial class DADriveService
         }
 
         var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId) ?? throw new ServiceException("That sync folder is not on the list any more.");
-        var job = new RestoreJob(folderId, moment);
+        if (copyTo is not null && (copyTo.Length == 0 || !Path.IsPathFullyQualified(copyTo)))
+        {
+            throw new ServiceException("Choose the folder on this computer to make the copy in.");
+        }
+
+        var job = new RestoreJob(folderId, moment, copyTo is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(copyTo)));
         lock (_lock)
         {
             if (_restore is { Stage: "looking" or "running" })
@@ -195,7 +217,7 @@ public sealed partial class DADriveService
         }
 
         OnChanged();
-        _ = Task.Run(() => LookAsync(job, folder));
+        _ = Task.Run(() => job.CopyTo is null ? LookAsync(job, folder) : LookForCopyAsync(job, folder));
     }
 
     /// <summary>Does what was worked out for the folder, on the user's word.</summary>
@@ -205,12 +227,35 @@ public sealed partial class DADriveService
         RestoreJob job;
         lock (_lock)
         {
-            if (_restore is not { Stage: "ready", Plan: not null } ready || ready.FolderId != folderId)
+            if (_restore is { CopyTo: not null } copy && copy.FolderId == folderId)
+            {
+                job = copy;
+            }
+            else if (_restore is not { Stage: "ready", Plan: not null } ready || ready.FolderId != folderId)
+            {
+                throw new ServiceException("Look at what putting the folder back would do first.");
+            }
+            else
+            {
+                job = ready;
+            }
+        }
+
+        if (job.CopyTo is not null)
+        {
+            StartCopy(job, oldestIfGone);
+
+            return;
+        }
+
+        lock (_lock)
+        {
+            // Still the one looked at, and not started from elsewhere in the meantime.
+            if (!ReferenceEquals(_restore, job) || job.Stage != "ready")
             {
                 throw new ServiceException("Look at what putting the folder back would do first.");
             }
 
-            job = ready;
             job.OldestIfGone = oldestIfGone;
             job.Stage = "running";
             job.Progress = 0;
@@ -263,9 +308,10 @@ public sealed partial class DADriveService
 
     /// <summary>What the app shows of the restore; called under the lock.</summary>
     private RestoreInfo? DescribeRestore() => _restore is { } job
-        ? job.Stage == "ready"
+        ? (job.Stage == "ready"
             ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress, job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack)
-            : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress)
+            : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress))
+            with { CopyTo = job.CopyTo, CopyPath = job.CopyPath, CanResume = job.CanResume && job.Stage is "stopped" or "failed" }
         : null;
 
     private void SetRestore(RestoreJob job, string stage, string text, IReadOnlyList<string>? details = null, double? progress = null)

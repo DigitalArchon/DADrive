@@ -129,7 +129,26 @@ public interface IDriveBrowser
     /// Downloads one version of a file to a local path that does not exist yet; it appears there only once complete
     /// and checked. A version in an encrypted folder comes out decrypted, or not at all.
     /// </summary>
-    Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken) =>
+    /// <param name="named">Called with the SHA-1 of what was written (lowercase hex) the moment the file has its name, as for <see cref="DownloadAsync"/>.</param>
+    /// <param name="lastWriteTimeUtc">The time the file is given as last changed, before it has its name; none, the time it was written here.</param>
+    Task DownloadVersionAsync(string fileId, string versionId, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null, DateTime? lastWriteTimeUtc = null) =>
+        throw new NotSupportedException("This Drive keeps no versions");
+
+    /// <summary>
+    /// For a file in the Drive's trash now (by itself, or in a folder there), which <see cref="ListVersionsAsync"/> takes
+    /// for one that is not there: the
+    /// versions the Drive keeps of it, none marked as its current one. Null if it is not a file in the trash, or the Drive
+    /// has no versions to list.
+    /// </summary>
+    Task<IReadOnlyList<DriveVersion>?> ListTrashedVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DriveVersion>?>(null);
+
+    /// <summary>
+    /// For a file in the Drive's trash now (by itself, or in a folder there): one version of it downloaded, as
+    /// <see cref="DownloadVersionAsync"/> does. Where
+    /// it is now is not asked: <paramref name="key"/> is the key of the encrypted folder the caller knows it was in (it is
+    /// read with that key, or not at all), or null for a folder that is not encrypted.
+    /// </summary>
+    Task DownloadTrashedVersionAsync(string fileId, string versionId, DADrive.Encryption.FolderKey? key, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null, DateTime? lastWriteTimeUtc = null) =>
         throw new NotSupportedException("This Drive keeps no versions");
 
     /// <summary>Makes a local file's content the file's newest version on the Drive (a new version: the ones before stay).</summary>

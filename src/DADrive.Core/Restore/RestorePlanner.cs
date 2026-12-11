@@ -309,6 +309,45 @@ internal static class RestorePlanner
         return oldestIfGone ? new ChosenVersion(VersionChoice.Oldest, give.Id, give.CreatedUtc, given.Copy) : new ChosenVersion(VersionChoice.Gone);
     }
 
+    /// <summary>
+    /// Which version of a file to bring into a copy of its folder as it was then: the one from then, or a kept one noted
+    /// as holding what it held (an earlier put-back's copy), the current one included; where both are gone and the user
+    /// said so, the kept one that holds the oldest content, ranked as <see cref="ChooseVersion"/> ranks them. Nothing is
+    /// put on the Drive, so what the file has now does not matter: it may itself be the one to bring.
+    /// </summary>
+    /// <returns>
+    /// <see cref="VersionChoice.Then"/> or <see cref="VersionChoice.Oldest"/> with the version to bring; otherwise
+    /// <see cref="VersionChoice.Gone"/> (gone, and the oldest not asked for) or <see cref="VersionChoice.NoTimes"/>.
+    /// </returns>
+    /// <param name="versions">The versions the Drive keeps of the file now; null if it lists none, when the one from then is asked for as it is.</param>
+    public static ChosenVersion ChooseCopyVersion(JournalView view, string fileId, string revisionThen, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
+    {
+        if (versions is null)
+        {
+            return new ChosenVersion(VersionChoice.Then, revisionThen);
+        }
+
+        if ((versions.FirstOrDefault(v => v.Id == revisionThen) ?? versions.FirstOrDefault(v => view.IsSameVersion(v.Id, revisionThen))) is { } then)
+        {
+            return new ChosenVersion(VersionChoice.Then, then.Id, then.CreatedUtc);
+        }
+
+        if (!oldestIfGone || versions.Count == 0)
+        {
+            return new ChosenVersion(VersionChoice.Gone);
+        }
+
+        if (versions.Any(v => v.CreatedUtc is null))
+        {
+            return new ChosenVersion(VersionChoice.NoTimes);
+        }
+
+        var contents = new Contents(view, fileId, versions);
+        var give = versions.OrderBy(v => contents.Of(v).PushedOut ? 0 : 1).ThenBy(v => contents.Of(v).Since).ThenBy(v => v.CreatedUtc).First();
+
+        return new ChosenVersion(VersionChoice.Oldest, give.Id, give.CreatedUtc, contents.Of(give).Copy);
+    }
+
     /// <summary>What each kept version of a file holds, as far as the Drive's list and the history can tell.</summary>
     private sealed class Contents
     {
