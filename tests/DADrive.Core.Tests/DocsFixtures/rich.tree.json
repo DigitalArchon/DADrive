@@ -1,0 +1,1183 @@
+{
+ "root": {
+  "k": "text",
+  "a": {},
+  "c": [
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__tag": "h1",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "heading"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "A document"
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "Written by "
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 1,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "DA Drive"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "'s tests, "
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 2,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "as Proton's editor"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": " would "
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 4,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "not"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": " write it, with "
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 16,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "code"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": " and a "
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__rel": null,
+       "__style": "",
+       "__target": null,
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__title": null,
+       "__type": "link",
+       "__url": "https://proton.me/drive"
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "link"
+       }
+      ]
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "."
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__tag": "h2",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "heading"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "Lists"
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__listType": "bullet",
+     "__start": 1,
+     "__state": {
+      "k": "map",
+      "v": {
+       "mdListMarker": "-"
+      }
+     },
+     "__style": "",
+     "__tag": "ul",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "custom-list"
+    },
+    "c": [
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 1
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "one"
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 2
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "two"
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 3
+      },
+      "c": [
+       {
+        "k": "text",
+        "a": {
+         "__dir": null,
+         "__format": 0,
+         "__indent": 0,
+         "__listType": "bullet",
+         "__start": 1,
+         "__state": {
+          "k": "map",
+          "v": {
+           "mdListMarker": "-"
+          }
+         },
+         "__style": "",
+         "__tag": "ul",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "custom-list"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "listitem",
+           "__value": 1
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "two and a half"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 3
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "three"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__listType": "number",
+     "__start": 1,
+     "__style": "",
+     "__tag": "ol",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "custom-list"
+    },
+    "c": [
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 1
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "first"
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 2
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "second"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__listType": "check",
+     "__start": 1,
+     "__state": {
+      "k": "map",
+      "v": {
+       "mdListMarker": "-"
+      }
+     },
+     "__style": "",
+     "__tag": "ul",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "custom-list"
+    },
+    "c": [
+     {
+      "k": "text",
+      "a": {
+       "__checked": false,
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 1
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "to do"
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__checked": true,
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "listitem",
+       "__value": 2
+      },
+      "c": [
+       {
+        "k": "map",
+        "v": {
+         "__detail": 0,
+         "__format": 0,
+         "__mode": 0,
+         "__style": "",
+         "__type": "text"
+        }
+       },
+       {
+        "k": "s",
+        "v": "done"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "quote"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "A quote"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__type": "linebreak"
+      }
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "over two lines"
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__isSyntaxHighlightSupported": false,
+     "__language": "javascript",
+     "__state": {
+      "k": "map",
+      "v": {
+       "mdCodeFence": "```"
+      }
+     },
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "code"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "const x = 1\nconsole.log(`x is ${x}`)"
+     }
+    ]
+   },
+   {
+    "k": "elem",
+    "n": "UNDEFINED",
+    "a": {
+     "__type": "horizontalrule"
+    },
+    "c": []
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "Stars * and "
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 2,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "underscores"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": " and [brackets] and <angles> & ampersands stay as they were."
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__frozenColumnCount": 0,
+     "__frozenRowCount": 0,
+     "__indent": 0,
+     "__rowStriping": false,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "table"
+    },
+    "c": [
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "tablerow"
+      },
+      "c": [
+       {
+        "k": "text",
+        "a": {
+         "__backgroundColor": null,
+         "__colSpan": 1,
+         "__dir": null,
+         "__format": 0,
+         "__headerState": 1,
+         "__indent": 0,
+         "__rowSpan": 1,
+         "__style": "",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "tablecell"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "paragraph"
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "Name"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "k": "text",
+        "a": {
+         "__backgroundColor": null,
+         "__colSpan": 1,
+         "__dir": null,
+         "__format": 0,
+         "__headerState": 1,
+         "__indent": 0,
+         "__rowSpan": 1,
+         "__style": "",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "tablecell"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "paragraph"
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "Size"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "tablerow"
+      },
+      "c": [
+       {
+        "k": "text",
+        "a": {
+         "__backgroundColor": null,
+         "__colSpan": 1,
+         "__dir": null,
+         "__format": 0,
+         "__headerState": 0,
+         "__indent": 0,
+         "__rowSpan": 1,
+         "__style": "",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "tablecell"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "paragraph"
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "photo.jpg"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "k": "text",
+        "a": {
+         "__backgroundColor": null,
+         "__colSpan": 1,
+         "__dir": null,
+         "__format": 0,
+         "__headerState": 0,
+         "__indent": 0,
+         "__rowSpan": 1,
+         "__style": "",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "tablecell"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "paragraph"
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "2 MB"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "k": "text",
+      "a": {
+       "__dir": null,
+       "__format": 0,
+       "__indent": 0,
+       "__style": "",
+       "__textFormat": 0,
+       "__textStyle": "",
+       "__type": "tablerow"
+      },
+      "c": [
+       {
+        "k": "text",
+        "a": {
+         "__backgroundColor": null,
+         "__colSpan": 1,
+         "__dir": null,
+         "__format": 0,
+         "__headerState": 0,
+         "__indent": 0,
+         "__rowSpan": 1,
+         "__style": "",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "tablecell"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "paragraph"
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "notes"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "k": "text",
+        "a": {
+         "__backgroundColor": null,
+         "__colSpan": 1,
+         "__dir": null,
+         "__format": 0,
+         "__headerState": 0,
+         "__indent": 0,
+         "__rowSpan": 1,
+         "__style": "",
+         "__textFormat": 0,
+         "__textStyle": "",
+         "__type": "tablecell"
+        },
+        "c": [
+         {
+          "k": "text",
+          "a": {
+           "__dir": null,
+           "__format": 0,
+           "__indent": 0,
+           "__style": "",
+           "__textFormat": 0,
+           "__textStyle": "",
+           "__type": "paragraph"
+          },
+          "c": [
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "one"
+           },
+           {
+            "k": "map",
+            "v": {
+             "__type": "linebreak"
+            }
+           },
+           {
+            "k": "map",
+            "v": {
+             "__detail": 0,
+             "__format": 0,
+             "__mode": 0,
+             "__style": "",
+             "__type": "text"
+            }
+           },
+           {
+            "k": "s",
+            "v": "two"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "first line"
+     },
+     {
+      "k": "map",
+      "v": {
+       "__type": "linebreak"
+      }
+     },
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "second line"
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": []
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "The end."
+     }
+    ]
+   }
+  ]
+ },
+ "held": 0,
+ "roots": [
+  "root"
+ ]
+}

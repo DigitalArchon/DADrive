@@ -31,6 +31,9 @@
          so that the tests have them on whatever machine the built tests are run. -->
     <EmbeddedResource Include="EncryptionVectors/*.json" LogicalName="vectors/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../tools/dadrive-decrypt.py" LogicalName="tools/dadrive-decrypt.py" />
+    <!-- Proton Docs written by Proton's editor libraries, with the Markdown Proton's export makes of them
+         (tests/tools/docs-fixtures). -->
+    <EmbeddedResource Include="DocsFixtures/*" LogicalName="docs/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

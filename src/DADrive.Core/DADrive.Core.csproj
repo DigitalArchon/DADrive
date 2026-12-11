@@ -3,6 +3,8 @@
   <!-- What the sync service does: account, sync folders, the sync engine for each, the safety gate, the journal. -->
   <PropertyGroup>
     <RootNamespace>DADrive.Core</RootNamespace>
+    <!-- For the source-generated calls into the reader of Proton Docs (Docs/DocsNative.cs), which pin what they pass. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,6 +29,20 @@
     -->
     <EmbeddedResource Include="../../upstream/windows-drive/src/Proton.Drive.App/ProtonDrive.config.json" LogicalName="ProtonDrive.config.json" />
   </ItemGroup>
+
+  <!--
+    The reader of Proton Docs (src/dadrive-docs): a Rust library, built by build/build-upstream.sh in the pinned builder
+    (or by hand, for a build of one's own: see its Cargo.toml), copied next to the programs and tests that use this.
+  -->
+  <PropertyGroup>
+    <DocsReaderLibrary>$(MSBuildThisFileDirectory)../dadrive-docs/target/x86_64-unknown-linux-gnu/release/libdadrive_docs.so</DocsReaderLibrary>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(DocsReaderLibrary)" Link="libdadrive_docs.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <Target Name="RequireDocsReader" BeforeTargets="BeforeBuild" Condition="!Exists('$(DocsReaderLibrary)')">
+    <Error Text="The reader of Proton Docs is not built: run build/build-upstream.sh (or, for a build of your own, cargo build --release --locked --target x86_64-unknown-linux-gnu in src/dadrive-docs)." />
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="DADrive.Sync.EngineTests" />

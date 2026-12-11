@@ -1,0 +1,68 @@
+{
+ "root": {
+  "k": "text",
+  "a": {},
+  "c": [
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "Hello brave world, again"
+     }
+    ]
+   },
+   {
+    "k": "text",
+    "a": {
+     "__dir": null,
+     "__format": 0,
+     "__indent": 0,
+     "__style": "",
+     "__textFormat": 0,
+     "__textStyle": "",
+     "__type": "paragraph"
+    },
+    "c": [
+     {
+      "k": "map",
+      "v": {
+       "__detail": 0,
+       "__format": 0,
+       "__mode": 0,
+       "__style": "",
+       "__type": "text"
+      }
+     },
+     {
+      "k": "s",
+      "v": "Bob was here."
+     }
+    ]
+   }
+  ]
+ },
+ "held": 0,
+ "roots": [
+  "root"
+ ]
+}
