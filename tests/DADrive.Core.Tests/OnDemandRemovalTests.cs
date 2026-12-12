@@ -98,6 +98,28 @@ public sealed class OnDemandRemovalTests : IDisposable
     private SyncFolder? Listed() => JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)?.Folders.SingleOrDefault();
 
     [Fact]
+    public async Task Restarting_after_keeping_a_local_edit_with_the_copy_name_preserves_it()
+    {
+        const string name = ".dadrive-keeping.tmp";
+        const string text = "the only copy of my changes";
+        await SetUpAsync(store => PutEdited(Path.Combine(store, name), text));
+        var destination = Path.Combine(Shown, name);
+        await using (var service = await _drive.StartServiceAsync(signIn: false))
+        {
+            service.AfterKeepingOnRemoval = _ => throw new IOException("interrupted");
+            await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct, keepFetched: true));
+            Assert.Equal(SyncFolder.RemovingKeeping, Listed()!.Removing);
+            Assert.Equal(text, await File.ReadAllTextAsync(destination, Ct));
+            Assert.False(File.Exists(Path.Combine(Store, name)));
+        }
+
+        await using var restarted = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => restarted.GetState().Folders.Count == 0, "the removal to finish");
+        Assert.True(File.Exists(destination), "The only copy disappeared during automatic recovery");
+        Assert.Equal(text, await File.ReadAllTextAsync(destination, Ct));
+    }
+
+    [Fact]
     public async Task A_removal_cut_off_leaves_a_folder_that_is_not_synced_and_is_finished_when_asked_again()
     {
         await SetUpAsync(store =>
@@ -177,6 +199,61 @@ public sealed class OnDemandRemovalTests : IDisposable
         Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
     }
 
+    [Fact]
+    public void A_directory_flush_failure_keeps_the_source_even_when_retrying_a_matching_file()
+    {
+        Assert.SkipUnless(Directory.Exists("/dev/shm"), "Needs a second file system");
+        var shown = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            const string name = "sub/.dadrive-keeping.tmp";
+            PutEdited(Path.Combine(Store, name), "edited");
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.Throws<IOException>(() => StoreRemoval.Keep(Store, shown, true, null, Ct, () => throw new IOException("flush failed")));
+                Assert.Equal("edited", File.ReadAllText(Path.Combine(Store, name)));
+                Assert.Equal("edited", File.ReadAllText(Path.Combine(shown, name)));
+                Assert.Equal([name], FilesBelow(shown));
+            }
+
+            Assert.Equal(1, StoreRemoval.Keep(Store, shown, true, null, Ct));
+            Assert.Empty(FilesBelow(Store));
+            Assert.Equal("edited", File.ReadAllText(Path.Combine(shown, name)));
+        }
+        finally
+        {
+            Directory.Delete(shown, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_cross_device_removal_reuses_its_buffer_for_small_files_and_subfolders()
+    {
+        Assert.SkipUnless(Directory.Exists("/dev/shm"), "Needs a second file system");
+        var shown = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            for (var i = 0; i < 32; i++)
+            {
+                PutSynced(Path.Combine(Store, $"sub{i}", "small"), $"file {i}");
+            }
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var kept = StoreRemoval.Keep(Store, shown, true, null, Ct);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(32, kept);
+            Assert.True(allocated < 4 * 1024 * 1024, $"copying 32 small files allocated {allocated:N0} bytes");
+            for (var i = 0; i < 32; i++)
+            {
+                Assert.Equal($"file {i}", File.ReadAllText(Path.Combine(shown, $"sub{i}", "small")));
+            }
+        }
+        finally
+        {
+            Directory.Delete(shown, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Where the folder was shown is on another disk than DA Drive's own folder: a file cannot be moved there in one
     /// step, and is copied whole under a name of its own before it gets its name, with its time. What a copy that was
@@ -204,15 +281,17 @@ public sealed class OnDemandRemovalTests : IDisposable
                 shown: shown,
                 removing: SyncFolder.RemovingKeeping);
 
-            // An earlier go was cut off while it copied a file there.
+            // The old staging name is also a valid user filename. Its owner is unknown on retry.
             Directory.CreateDirectory(Path.Combine(shown, "sub"));
-            await File.WriteAllTextAsync(Path.Combine(shown, StoreRemoval.CopyName), "half a file", Ct);
-            await File.WriteAllTextAsync(Path.Combine(shown, "sub", StoreRemoval.CopyName), "half of another", Ct);
+            await File.WriteAllTextAsync(Path.Combine(shown, ".dadrive-keeping.tmp"), "half a file", Ct);
+            await File.WriteAllTextAsync(Path.Combine(shown, "sub", ".dadrive-keeping.tmp"), "half of another", Ct);
 
             await using var service = await _drive.StartServiceAsync(signIn: false);
             await _drive.WaitUntilAsync(() => service.GetState().Folders.Count == 0, "the removal begun earlier finished");
 
-            Assert.Equal(["large.bin", "sub/small.txt"], FilesBelow(shown));
+            Assert.Equal([".dadrive-keeping.tmp", "large.bin", "sub/.dadrive-keeping.tmp", "sub/small.txt"], FilesBelow(shown));
+            Assert.Equal("half a file", await File.ReadAllTextAsync(Path.Combine(shown, ".dadrive-keeping.tmp"), Ct));
+            Assert.Equal("half of another", await File.ReadAllTextAsync(Path.Combine(shown, "sub", ".dadrive-keeping.tmp"), Ct));
             Assert.Equal(large, await File.ReadAllBytesAsync(Path.Combine(shown, "large.bin"), Ct));
             Assert.Equal(Synced, File.GetLastWriteTimeUtc(Path.Combine(shown, "large.bin")));
             Assert.Equal("small", await File.ReadAllTextAsync(Path.Combine(shown, "sub", "small.txt"), Ct));

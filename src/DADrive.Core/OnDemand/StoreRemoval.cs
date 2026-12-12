@@ -25,9 +25,6 @@ internal sealed class KeptPlaceTakenException(string name) : IOException("The de
 /// </summary>
 internal static class StoreRemoval
 {
-    /// <summary>The name a file copied to another file system has until it is whole there.</summary>
-    internal const string CopyName = ".dadrive-keeping.tmp";
-
     private const int ReadOnly = Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY;
 
     /// <summary>What a store holds, counted before anything of it is touched.</summary>
@@ -99,18 +96,21 @@ internal static class StoreRemoval
     /// <returns>How many files were kept.</returns>
     /// <exception cref="KeptPlaceTakenException">Something else is where a file or folder was to go.</exception>
     /// <exception cref="StoreNotOwnException">Something is mounted inside the store.</exception>
-    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken)
+    /// <param name="beforeDirectorySync">For tests: simulate failure to persist the destination directory.</param>
+    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Action? beforeDirectorySync = null)
     {
         using var from = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
         using var to = LinuxFs.OpenDirectory(Libc.AT_FDCWD, shown);
         var device = Own(from, null);
 
+        // One copy runs at a time in this walk. Allocate a buffer only when crossing file systems.
+        byte[]? copyBuffer = null;
+
         return KeepIn(from, to);
 
         int KeepIn(SafeFd folder, SafeFd target)
         {
-            // What a copy that was cut off left there.
-            _ = Libc.UnlinkAt(target.Value, CopyName, 0);
+            var parentsSynced = false;
             var count = 0;
             foreach (var name in LinuxFs.ReadNames(folder))
             {
@@ -163,7 +163,7 @@ internal static class StoreRemoval
                         continue;
                     }
 
-                    Move(folder, name, file, target, cancellationToken);
+                    Move(folder, name, file, target, ref copyBuffer, ref parentsSynced, cancellationToken, beforeDirectorySync);
                     count++;
                     afterEach?.Invoke(name);
                 }
@@ -287,7 +287,7 @@ internal static class StoreRemoval
         return state.IsInSyncAt(stat.Size, stat.LastWriteTimeUtc) ? Content.Synced : Content.Unsynced;
     }
 
-    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, CancellationToken cancellationToken)
+    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, ref byte[]? copyBuffer, ref bool parentsSynced, CancellationToken cancellationToken, Action? beforeDirectorySync)
     {
         if (Libc.RenameAt2(folder.Value, name, target.Value, name, Libc.RENAME_NOREPLACE) == 0)
         {
@@ -300,12 +300,7 @@ internal static class StoreRemoval
         var errno = Marshal.GetLastPInvokeError();
         if (errno == Libc.EXDEV)
         {
-            Copy(file, target, cancellationToken);
-            errno = Libc.RenameAt2(target.Value, CopyName, target.Value, name, Libc.RENAME_NOREPLACE) == 0 ? 0 : Marshal.GetLastPInvokeError();
-            if (errno != 0)
-            {
-                _ = Libc.UnlinkAt(target.Value, CopyName, 0);
-            }
+            errno = Copy(file, target, name, copyBuffer ??= new byte[1 << 20], cancellationToken);
         }
 
         if (errno == Libc.EEXIST && !IsSame(file, target, name, cancellationToken))
@@ -318,19 +313,69 @@ internal static class StoreRemoval
             throw new LinuxIoException(errno, "rename");
         }
 
-        // It is at the place (copied there now, or kept there in an earlier go): the store's copy goes.
+        // A flushed file alone is not enough on another disk. The final name and every folder
+        // leading to it must survive a power failure before the store gives up its copy. A previous
+        // attempt may have stopped just after rename, so the matching-file path needs this too.
+        beforeDirectorySync?.Invoke();
+        Sync(target);
+        if (!parentsSynced)
+        {
+            SyncParents(target);
+            parentsSynced = true;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
         Unlink(folder, name, 0);
     }
 
-    /// <summary>Copies a file whole to <see cref="CopyName"/> in the target folder, with its time and its mode.</summary>
-    private static unsafe void Copy(SafeFd file, SafeFd target, CancellationToken cancellationToken)
+    private static void Sync(SafeFd file)
     {
-        var stat = LinuxFs.Describe(file);
-        _ = Libc.UnlinkAt(target.Value, CopyName, 0);
-        using var copy = LinuxFs.Open(target.Value, CopyName, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "create", 0x180);
+        if (Libc.FSync(file.Value) != 0)
+        {
+            throw new LinuxIoException(Marshal.GetLastPInvokeError(), "fsync");
+        }
+    }
+
+    // Prepare may have created several enclosing folders. Walk up from the open destination,
+    // stopping at the root of this file system. No per-file walk for siblings.
+    private static void SyncParents(SafeFd target)
+    {
+        var here = LinuxFs.StatRaw(target);
+        SafeFd? current = null;
         try
         {
-            var buffer = new byte[1 << 20];
+            while (true)
+            {
+                var parent = LinuxFs.OpenDirectory((current ?? target).Value, "..");
+                current?.Dispose();
+                current = parent;
+                var above = LinuxFs.StatRaw(parent);
+                if (above.Device != here.Device || above.Inode == here.Inode)
+                {
+                    return;
+                }
+
+                Sync(parent);
+                here = above;
+            }
+        }
+        finally
+        {
+            current?.Dispose();
+        }
+    }
+
+    /// <summary>Copies under a fresh name and publishes the completed file without replacing anything.</summary>
+    private static unsafe int Copy(SafeFd file, SafeFd target, string name, byte[] buffer, CancellationToken cancellationToken)
+    {
+        var stat = LinuxFs.Describe(file);
+        // A file found after a restart might be the user's only copy, even if its name looks
+        // like one of ours. Only this call knows which temporary file it created.
+        var temporary = $".dadrive-keeping-{Guid.NewGuid():N}.tmp";
+        using var copy = LinuxFs.Open(target.Value, temporary, Libc.O_WRONLY | Libc.O_CREAT | Libc.O_EXCL | Libc.O_NOFOLLOW, "create", 0x180);
+        var published = false;
+        try
+        {
             fixed (byte* bytes = buffer)
             {
                 long at = 0;
@@ -367,15 +412,44 @@ internal static class StoreRemoval
             var times = stackalloc Libc.Timespec[2];
             times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
             times[1] = LinuxFs.ToTimespec(stat.LastWriteTimeUtc);
-            if (Libc.FUtimeNs(copy.Value, times) != 0 || Libc.FChmod(copy.Value, stat.Mode & 0x1FF) != 0 || Libc.FSync(copy.Value) != 0)
+            if (Libc.FUtimeNs(copy.Value, times) != 0 || Libc.FChmod(copy.Value, stat.Mode & 0x1FF) != 0)
             {
                 throw new LinuxIoException(Marshal.GetLastPInvokeError(), "copy");
             }
+
+            Sync(copy);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!StillOurCopy())
+            {
+                throw new KeptPlaceTakenException(temporary);
+            }
+
+            published = Libc.RenameAt2(target.Value, temporary, target.Value, name, Libc.RENAME_NOREPLACE) == 0;
+
+            return published ? 0 : Marshal.GetLastPInvokeError();
         }
-        catch
+        finally
         {
-            _ = Libc.UnlinkAt(target.Value, CopyName, 0);
-            throw;
+            if (!published && StillOurCopy())
+            {
+                _ = Libc.UnlinkAt(target.Value, temporary, 0);
+            }
+        }
+
+        bool StillOurCopy()
+        {
+            try
+            {
+                using var atName = LinuxFs.OpenPath(target.Value, temporary);
+                var actual = LinuxFs.StatRaw(atName);
+                var created = LinuxFs.StatRaw(copy);
+
+                return actual.Device == created.Device && actual.Inode == created.Inode;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
         }
     }
 
@@ -418,6 +492,8 @@ internal static class StoreRemoval
                     at += readA;
                 }
             }
+
+            Sync(other);
 
             return true;
         }
