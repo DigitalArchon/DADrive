@@ -1114,6 +1114,14 @@ old state before deciding to put the folder itself back.
   renamed while the copy is being made, the rest still arrives in it, nothing is written into
   another folder put at its old place, and the copy stops and says that the folder has moved.
   Move it back, then press **Resume**.
+- **If you stop syncing the folder while its copy is being made**, the copy goes on: it changes
+  nothing in the folder or on the Drive, and you may be taking the folder off the list just so
+  that damage stops syncing. The Folders page then shows the copy by itself, at the top, under
+  the folder's name, with **Stop** while it runs and its result and full list afterwards, until
+  you press **OK**. A copy stopped after that cannot be resumed (there is no sync folder left to
+  resume it for); what arrived stays in its ".part" folder. Putting a folder back *in place* is
+  different: **Stop syncing…** stops it first, and the page shows what it had done by then. A
+  look that was waiting for your word is simply taken away.
 - **Made, but not confirmed by the disk.** Once the copy has its own name it is made, and
   there is nothing left to resume. If the disk then fails to say that it was written through
   (it does not answer in time, the folder cannot be read, or you press Stop just then), the

@@ -296,12 +296,17 @@ public sealed record ServiceState(
 /// fetched, left as they are). <paramref name="Details"/> lists the first of them; the full list is saved on the
 /// user's word (<see cref="Methods.SaveRestoreReport"/>).
 /// </param>
+/// <param name="FolderName">
+/// The sync folder's name on this computer, as it was when the folder was looked at. For a restore or copy whose
+/// folder has been taken off the sync list since (<paramref name="FolderId"/> is then no folder's): the page shows it
+/// by this name, with Stop and what it did, until it is taken away.
+/// </param>
 /// <param name="ReportId">
 /// Once it has ended: a name for the list as it is now, made anew each time a restore or copy ends (a copy taken up
 /// again ends with another list, of the same folder and moment). Given back with where to save it
 /// (<see cref="ReportSaveRequest"/>), so that the list saved is the one that was on show when the place was chosen.
 /// </param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0, string? ReportId = null);
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0, string? ReportId = null, string? FolderName = null);
 
 /// <summary>Putting a folder back in place as previewed.</summary>
 /// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>

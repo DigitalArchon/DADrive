@@ -7,6 +7,44 @@
              xmlns:app="using:DADrive.App"
              x:Class="DADrive.App.Views.FoldersView"
              x:DataType="vm:FoldersViewModel">
+  <UserControl.Resources>
+    <!-- What a put-back or a copy is doing or did, with Stop and what to do next: on its folder's card, and by itself
+         for one whose folder has been taken off the list since (the card, and with it the only Stop, went with the folder). -->
+    <DataTemplate x:Key="RestorePanel" x:DataType="vm:FolderItemViewModel">
+      <Border Classes="notice">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="Auto,*">
+            <controls:BusyDots IsActive="{Binding IsRestoreBusy}" IsVisible="{Binding IsRestoreBusy}" Margin="0,0,8,0" VerticalAlignment="Top" />
+            <TextBlock Grid.Column="1" Classes="wrap" Text="{Binding RestoreText, Converter={x:Static services:DisplayText.Converter}}" />
+          </Grid>
+          <ProgressBar Value="{Binding RestorePercent}" Maximum="100" Height="4" IsVisible="{Binding IsRestoreRunning}" />
+          <!-- Up to a hundred lines: in a box of their own, so that what to do next stays in sight below them. -->
+          <ScrollViewer MaxHeight="220" HorizontalScrollBarVisibility="Disabled" IsVisible="{Binding HasRestoreDetails}">
+            <ItemsControl ItemsSource="{Binding RestoreDetails}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <TextBlock Classes="wrap small muted" Text="{Binding ., Converter={x:Static services:DisplayText.Converter}}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <CheckBox IsChecked="{Binding OldestIfGone}" IsVisible="{Binding OffersOldest}">
+            <TextBlock Classes="wrap" Text="{Binding OldestIfGoneText}" />
+          </CheckBox>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Stop" Command="{Binding StopRestoreCommand}" IsVisible="{Binding IsRestoreBusy}" />
+            <Button Content="Cancel" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
+            <Button Classes="accent" Content="{Binding StartRestoreLabel}" Command="{Binding StartRestoreCommand}" IsVisible="{Binding CanStartRestore}" />
+            <Button Content="Save the full list…" Click="SaveRestoreReport" IsVisible="{Binding CanSaveReport}"
+                    ToolTip.Tip="Every file it left out, gave another version or could not fetch, as a CSV file for a spreadsheet: this panel lists only the first of them." />
+            <Button Content="Open the copy" Command="{Binding OpenCopyCommand}" IsVisible="{Binding HasCopy}" />
+            <Button Classes="accent" Content="Resume" Command="{Binding ResumeCopyCommand}" IsVisible="{Binding CanResumeCopy}" />
+            <Button Content="OK" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreFinished}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
   <DockPanel>
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
       <StackPanel Spacing="2">
@@ -121,8 +159,15 @@
       </StackPanel>
     </Border>
 
-    <Panel>
-      <TextBlock Classes="muted" Text="No folders yet." IsVisible="{Binding !HasFolders}" />
+    <DockPanel>
+      <!-- A put-back or copy whose folder is no longer on the list: shown by itself, above the folders, until it is taken away. -->
+      <Border DockPanel.Dock="Top" Classes="card" Margin="0,0,0,10" IsVisible="{Binding DetachedRestore, Converter={x:Static ObjectConverters.IsNotNull}}">
+        <StackPanel Spacing="10">
+          <TextBlock Classes="wrap" FontWeight="SemiBold" Text="{Binding DetachedRestoreTitle, Converter={x:Static services:DisplayText.Converter}}" />
+          <ContentControl Content="{Binding DetachedRestore}" ContentTemplate="{StaticResource RestorePanel}" />
+        </StackPanel>
+      </Border>
+      <TextBlock DockPanel.Dock="Top" Classes="muted" Text="No folders yet." IsVisible="{Binding !HasFolders}" />
       <ScrollViewer>
         <ItemsControl ItemsSource="{Binding Folders}">
           <ItemsControl.ItemsPanel>
@@ -220,38 +265,7 @@
                         </StackPanel>
                       </StackPanel>
                     </Border>
-                    <Border Classes="notice" IsVisible="{Binding HasRestore}">
-                      <StackPanel Spacing="10">
-                        <Grid ColumnDefinitions="Auto,*">
-                          <controls:BusyDots IsActive="{Binding IsRestoreBusy}" IsVisible="{Binding IsRestoreBusy}" Margin="0,0,8,0" VerticalAlignment="Top" />
-                          <TextBlock Grid.Column="1" Classes="wrap" Text="{Binding RestoreText, Converter={x:Static services:DisplayText.Converter}}" />
-                        </Grid>
-                        <ProgressBar Value="{Binding RestorePercent}" Maximum="100" Height="4" IsVisible="{Binding IsRestoreRunning}" />
-                        <!-- Up to a hundred lines: in a box of their own, so that what to do next stays in sight below them. -->
-                        <ScrollViewer MaxHeight="220" HorizontalScrollBarVisibility="Disabled" IsVisible="{Binding HasRestoreDetails}">
-                          <ItemsControl ItemsSource="{Binding RestoreDetails}">
-                            <ItemsControl.ItemTemplate>
-                              <DataTemplate x:DataType="x:String">
-                                <TextBlock Classes="wrap small muted" Text="{Binding ., Converter={x:Static services:DisplayText.Converter}}" />
-                              </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                          </ItemsControl>
-                        </ScrollViewer>
-                        <CheckBox IsChecked="{Binding OldestIfGone}" IsVisible="{Binding OffersOldest}">
-                          <TextBlock Classes="wrap" Text="{Binding OldestIfGoneText}" />
-                        </CheckBox>
-                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                          <Button Content="Stop" Command="{Binding StopRestoreCommand}" IsVisible="{Binding IsRestoreBusy}" />
-                          <Button Content="Cancel" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
-                          <Button Classes="accent" Content="{Binding StartRestoreLabel}" Command="{Binding StartRestoreCommand}" IsVisible="{Binding CanStartRestore}" />
-                          <Button Content="Save the full list…" Click="SaveRestoreReport" IsVisible="{Binding CanSaveReport}"
-                                  ToolTip.Tip="Every file it left out, gave another version or could not fetch, as a CSV file for a spreadsheet: this panel lists only the first of them." />
-                          <Button Content="Open the copy" Command="{Binding OpenCopyCommand}" IsVisible="{Binding HasCopy}" />
-                          <Button Classes="accent" Content="Resume" Command="{Binding ResumeCopyCommand}" IsVisible="{Binding CanResumeCopy}" />
-                          <Button Content="OK" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreFinished}" />
-                        </StackPanel>
-                      </StackPanel>
-                    </Border>
+                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource RestorePanel}" IsVisible="{Binding HasRestore}" />
                     <TextBlock Classes="wrap small muted" Text="{Binding DamageCheckText}" />
                     <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding !IsConfirmingRemove}">
                       <Button Content="Open folder" Command="{Binding OpenCommand}" />
@@ -278,6 +292,6 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
-    </Panel>
+    </DockPanel>
   </DockPanel>
 </UserControl>

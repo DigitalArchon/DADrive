@@ -35,9 +35,15 @@ public sealed partial class DADriveService
     /// <summary>How long one folder's listing may take, as for the change records' starting point.</summary>
     private static readonly TimeSpan RestoreListingLimit = TimeSpan.FromMinutes(2);
 
-    private sealed class RestoreJob(int folderId, DateTime momentUtc, bool encrypted, string? copyTo = null)
+    private sealed class RestoreJob(int folderId, DateTime momentUtc, bool encrypted, string? copyTo = null, string? folderName = null)
     {
         public int FolderId { get; } = folderId;
+
+        /// <summary>The sync folder's name on this computer when it was looked at: what the job is shown by once the folder is off the list.</summary>
+        public string? FolderName { get; } = folderName;
+
+        /// <summary>Putting back in place, while it runs: waited for (briefly) when its folder is taken off the list.</summary>
+        public Task? Run { get; set; }
 
         public DateTime MomentUtc { get; } = momentUtc;
 
@@ -219,7 +225,7 @@ public sealed partial class DADriveService
             throw new ServiceException("Choose the folder on this computer to make the copy in.");
         }
 
-        var job = new RestoreJob(folderId, moment, folder.Encrypted, copyTo is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(copyTo)));
+        var job = new RestoreJob(folderId, moment, folder.Encrypted, copyTo is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(copyTo)), Path.GetFileName(Path.TrimEndingDirectorySeparator(folder.LocalPath)));
         lock (_lock)
         {
             if (_restore is { Stage: "looking" or "running" })
@@ -267,8 +273,79 @@ public sealed partial class DADriveService
             return;
         }
 
+        var run = Task.Run(() => RunRestoreAsync(job, folder));
+        lock (_lock)
+        {
+            job.Run = run;
+        }
+
         OnChanged();
-        _ = Task.Run(() => RunRestoreAsync(job, folder));
+    }
+
+    /// <summary>How long a put-back under way is given to stop when its folder is taken off the sync list.</summary>
+    internal TimeSpan RestoreStopLimit { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Called as a sync folder is taken off the list, holding <see cref="_changes"/>: what becomes of a restore or copy of
+    /// it. The panel with its Stop was on the folder's card, which goes with the folder: a copy went on unseen, with
+    /// nothing to stop it by and no new look allowed until it ended (review of the changes since 1.0.0-beta.3, finding 6).
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>A look (under way, or waiting for the user's word) is taken away: there is no folder left to start it for.</item>
+    /// <item>
+    /// Putting the folder back in place is stopped first, and the removal waits for that (within
+    /// <see cref="RestoreStopLimit"/>, or it is refused for now): it changes the very folder on the Drive that is being
+    /// taken off the list, and an encrypted folder's key goes with the folder.
+    /// </item>
+    /// <item>
+    /// A copy goes on: it changes nothing on the Drive or in the sync folder and has what it needs, and a folder may
+    /// be taken off the list just so that damage stops syncing while the copy is made. The app shows it by the
+    /// folder's name (<see cref="RestoreInfo.FolderName"/>), with Stop and what it did. It cannot be resumed.
+    /// </item>
+    /// </list>
+    /// What has ended stays, with its list, until it is taken away.
+    /// </remarks>
+    private async Task EndRestoreOfRemovedFolderAsync(int folderId)
+    {
+        Task? run;
+        lock (_lock)
+        {
+            if (_restore is not { } job || job.FolderId != folderId)
+            {
+                return;
+            }
+
+            if (job.Stage is "looking" or "ready")
+            {
+                job.Cancel.Cancel();
+                _restore = null;
+
+                return;
+            }
+
+            if (job.Stage != "running" || job.CopyTo is not null)
+            {
+                return;
+            }
+
+            job.Cancel.Cancel();
+            run = job.Run;
+        }
+
+        _logger.LogInformation("Sync folder {FolderId} is being put back: stopped before the folder is taken off the list", folderId);
+        OnChanged();
+        try
+        {
+            if (run is not null)
+            {
+                await run.WaitAsync(RestoreStopLimit).ConfigureAwait(false);
+            }
+        }
+        catch (TimeoutException)
+        {
+            throw new ServiceException("This folder is being put back, and that has not stopped yet. Try removing it again in a moment.");
+        }
     }
 
     /// <summary>Stops looking or putting back; what was done stays done.</summary>
@@ -298,12 +375,34 @@ public sealed partial class DADriveService
     }
 
     /// <summary>What the app shows of the restore; called under the lock.</summary>
-    private RestoreInfo? DescribeRestore() => _restore is { } job
-        ? (job.Stage == "ready"
-            ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, Listed(job), job.Progress, job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack)
-            : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, Listed(job), job.Progress))
-            with { CopyTo = job.CopyTo, CopyPath = job.CopyPath, CanResume = job.CanResume && job.Stage is "stopped" or "failed", Reported = job.Stage is "done" or "stopped" or "failed" ? job.Report?.Count ?? 0 : 0, ReportId = job.Stage is "done" or "stopped" or "failed" ? job.ReportId : null }
-        : null;
+    private RestoreInfo? DescribeRestore()
+    {
+        if (_restore is not { } job)
+        {
+            return null;
+        }
+
+        var ended = job.Stage is "done" or "stopped" or "failed";
+
+        // A copy that did not all arrive can be gone on with only for a folder still on the list: said, where the
+        // text offers it, rather than offered and then refused.
+        var listed = _folders.Folders.Any(f => f.Id == job.FolderId);
+        var resumable = job.CanResume && job.Stage is "stopped" or "failed";
+        var text = resumable && !listed ? job.Text + " The folder it is a copy of is no longer on the sync list, so it cannot be resumed." : job.Text;
+        var info = job.Stage == "ready"
+            ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, text, Listed(job), job.Progress, job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack)
+            : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, text, Listed(job), job.Progress);
+
+        return info with
+        {
+            FolderName = job.FolderName,
+            CopyTo = job.CopyTo,
+            CopyPath = job.CopyPath,
+            CanResume = resumable && listed,
+            Reported = ended ? job.Report?.Count ?? 0 : 0,
+            ReportId = ended ? job.ReportId : null,
+        };
+    }
 
     /// <summary>
     /// What the panel lists of a restore: at most <see cref="ServiceState.ListedAtMost"/> lines, and where there are

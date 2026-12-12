@@ -514,6 +514,18 @@ public sealed partial class FoldersViewModel : PageViewModel
 
     public ObservableCollection<FolderItemViewModel> Folders { get; } = [];
 
+    /// <summary>
+    /// The restore or copy of a folder that is no longer on the list, as a card of its own that shows only that: its
+    /// panel was on the folder's card, and went with it, Stop included (review of the changes since 1.0.0-beta.3,
+    /// finding 6). Null when there is none, or its folder is on the list.
+    /// </summary>
+    [ObservableProperty]
+    public partial FolderItemViewModel? DetachedRestore { get; set; }
+
+    /// <summary>What <see cref="DetachedRestore"/> is headed by: the folder's name, and that it is off the list.</summary>
+    [ObservableProperty]
+    public partial string DetachedRestoreTitle { get; set; } = string.Empty;
+
     public RemoteFolderPickerViewModel Picker { get; }
 
     [ObservableProperty]
@@ -675,6 +687,25 @@ public sealed partial class FoldersViewModel : PageViewModel
         foreach (var card in Folders)
         {
             card.SetRestore(state.Settings.JournalEnabled, state.Restore is { } restore && restore.FolderId == card.Info.Id ? restore : null);
+        }
+
+        // One whose folder has been taken off the list since: it has no card to be shown on, and is shown by itself,
+        // with its Stop (a copy goes on without its folder) and what it did, until it is taken away.
+        if (state.Restore is { } detached && state.Folders.All(folder => folder.Id != detached.FolderId))
+        {
+            if (DetachedRestore?.Info.Id != detached.FolderId)
+            {
+                DetachedRestore = new FolderItemViewModel(new FolderInfo(detached.FolderId, detached.FolderName ?? "A folder", string.Empty, string.Empty, false, FolderStatus.Paused, null), this);
+            }
+
+            DetachedRestore.SetRestore(state.Settings.JournalEnabled, detached);
+            DetachedRestoreTitle = detached.FolderName is { Length: > 0 } name
+                ? $"{name} (no longer on the sync list)"
+                : "A folder that is no longer on the sync list";
+        }
+        else
+        {
+            DetachedRestore = null;
         }
 
         if (state.Restore is not null || !state.Settings.JournalEnabled)

@@ -111,6 +111,10 @@ public sealed partial class DADriveService
     {
         RestoreJob job;
         CancellationToken token;
+
+        // Before anything of the job is changed: one that was stopped keeps what it says, and its list, when it
+        // cannot be gone on with (its folder was taken off the list since).
+        var folder = _folders.Folders.FirstOrDefault(f => f.Id == folderId) ?? throw new ServiceException("That sync folder is not on the list any more.");
         lock (_lock)
         {
             if (_restore is not { CopyTo: not null } preview || preview.FolderId != folderId || preview.MomentUtc != momentUtc || preview.CopyTo != copyTo)
@@ -135,14 +139,6 @@ public sealed partial class DADriveService
             job.Details = [];
             job.Report = null;
             job.ReportId = null;
-        }
-
-        var folder = _folders.Folders.FirstOrDefault(f => f.Id == job.FolderId);
-        if (folder is null)
-        {
-            SetRestore(job, "failed", "That sync folder is not on the list any more.", [], progress: null);
-
-            return;
         }
 
         OnChanged();

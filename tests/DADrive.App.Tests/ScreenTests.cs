@@ -1506,6 +1506,63 @@ public sealed class ScreenTests
         Assert.Null(Assert.IsType<RestoreRequest>(service.Calls[^1].Parameters).CopyTo);
     });
 
+    /// <summary>
+    /// A copy goes on when its folder is taken off the sync list. Its panel, and with it the only Stop, was on the
+    /// folder's card and went with it: now it is shown by itself, under the folder's name, with Stop while it runs and
+    /// what it did once it has ended (review of the changes since 1.0.0-beta.3, finding 6).
+    /// </summary>
+    [Fact]
+    public Task A_copy_whose_folder_was_taken_off_the_list_is_still_shown_with_its_stop_and_its_result() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService();
+        var busy = FakeService.Busy();
+        var history = busy.Settings with { JournalEnabled = true };
+        var moment = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Local).ToUniversalTime();
+        var running = new RestoreInfo(1, moment, "running", "Making the copy: 2 of 6 files…", [], 0.3, CopyTo: "/media/jamie/Backup", FolderName: "Documents");
+        service.Set(busy with { Settings = history, Restore = running });
+        var (window, model) = Headless.Open(service);
+        model.SelectedPage = model.Folders;
+
+        // On its folder's card while the folder is on the list: not shown twice.
+        Assert.Null(model.Folders.DetachedRestore);
+        Assert.True(model.Folders.Folders.Single(f => f.Info.Id == 1).IsRestoreRunning);
+
+        // The folder is taken off the list (all of them, here): the copy is shown by itself, and can be stopped.
+        service.Set(busy with { Settings = history, Folders = [], Restore = running });
+        Assert.Empty(model.Folders.Folders);
+        var shown = Assert.IsType<FolderItemViewModel>(model.Folders.DetachedRestore);
+        Assert.Equal("Documents (no longer on the sync list)", model.Folders.DetachedRestoreTitle);
+        Assert.Equal((true, true, "Making the copy: 2 of 6 files…"), (shown.IsRestoreBusy, shown.IsRestoreRunning, shown.RestoreText));
+        Headless.Settle();
+        var stop = window.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Stop" && b.IsEffectivelyVisible);
+        Assert.Same(shown, stop.DataContext);
+        Headless.Screenshot(window, "06h-folder-copy-without-its-folder");
+        await shown.StopRestoreCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.StopRestore, service.Calls[^1].Method);
+
+        // Progress comes to the same card: its buttons are not replaced under the pointer.
+        service.Set(busy with { Settings = history, Folders = [], Restore = running with { Progress = 0.5, Text = "Making the copy: 3 of 6 files…" } });
+        Assert.Same(shown, model.Folders.DetachedRestore);
+        Assert.Equal("Making the copy: 3 of 6 files…", shown.RestoreText);
+
+        // Stopped: what it left is said, its list can be saved under the folder's name, and it is not offered to be resumed.
+        var stopped = new RestoreInfo(1, moment, "stopped", "Stopped. What had arrived is in /media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30.part. The folder it is a copy of is no longer on the sync list, so it cannot be resumed.", ["Scans/a.pdf: it could not be fetched"], null, CopyTo: "/media/jamie/Backup", Reported: 1, ReportId: "list-9", FolderName: "Documents");
+        service.Set(busy with { Settings = history, Folders = [], Restore = stopped });
+        shown = model.Folders.DetachedRestore!;
+        Assert.Equal((false, true, false, true), (shown.IsRestoreBusy, shown.IsRestoreFinished, shown.CanResumeCopy, shown.CanSaveReport));
+        Assert.Equal("Documents as it was on 1 Dec 2026 at 09.30 - copy, the full list.csv", shown.ReportFileName);
+        Assert.Equal("list-9", shown.ReportId);
+        Headless.Settle();
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string is "Stop" or "Resume" && b.IsEffectivelyVisible);
+        Assert.Contains(window.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "Save the full list…" && b.IsEffectivelyVisible);
+
+        // Taken away: nothing is shown by itself any more.
+        await shown.DismissRestoreCommand.ExecuteAsync(null);
+        Assert.Equal(Methods.DismissRestore, service.Calls[^1].Method);
+        service.Set(busy with { Settings = history, Folders = [] });
+        Assert.Null(model.Folders.DetachedRestore);
+    });
+
     [Fact]
     public Task Checking_the_drive_shows_progress_then_the_held_items_and_where_they_are() => Headless.RunAsync(async () =>
     {
