@@ -99,9 +99,9 @@ internal sealed record ChosenVersion(VersionChoice Choice, string? RevisionId = 
 /// <param name="Steps">In the order they are taken.</param>
 /// <param name="ComesBack">Items that come back from the trash with a folder brought back (not counted in <paramref name="Steps"/>).</param>
 /// <param name="Lost">
-/// Files that were there then and are deleted for good, so no version of them is left to put back; and items still
-/// in the trash after they were to be brought back.
+/// Files that were there then and are deleted for good, so no version of them is left to put back.
 /// </param>
+/// <param name="NotRestored">Items still in the trash after the first pass, and missing children of those folders.</param>
 /// <param name="LeftAsTheyAre">
 /// Items there now that the history cannot say were not there then (it did not know the whole folder then, or never
 /// saw them), items that were elsewhere on the Drive then and came since, and folders made since that hold any of
@@ -113,6 +113,7 @@ internal sealed record RestorePlan(
     IReadOnlyList<RestoreStep> Steps,
     int ComesBack,
     IReadOnlyList<string> Lost,
+    IReadOnlyList<(string Id, string Path, string Why)> NotRestored,
     IReadOnlyList<string> LeftAsTheyAre,
     IReadOnlyList<string> Held,
     bool Complete)
@@ -445,6 +446,8 @@ internal static class RestorePlanner
         var thenIds = then.Values.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         var ordered = then.OrderBy(p => p.Key.Count(c => c == '/')).ThenBy(p => p.Key, StringComparer.Ordinal).ToList();
         var lost = new List<string>();
+        var notRestored = new List<(string Id, string Path, string Why)>();
+        var unavailable = new HashSet<string>(StringComparer.Ordinal);
         var left = new List<string>();
         var held = new List<string>();
         var comesBack = 0;
@@ -499,7 +502,8 @@ internal static class RestorePlanner
                 }
                 else
                 {
-                    lost.Add(path);
+                    unavailable.Add(node.Id);
+                    notRestored.Add((node.Id, path, "still in the Drive's trash"));
                 }
 
                 continue;
@@ -507,6 +511,15 @@ internal static class RestorePlanner
 
             if (bringing)
             {
+                continue;
+            }
+
+            // Only the top folder appears in the trash. Until it comes back we cannot tell which
+            // children it still holds, or recreate a missing folder inside it.
+            if (unavailable.Contains(parent))
+            {
+                unavailable.Add(node.Id);
+                notRestored.Add((node.Id, path, "its folder was not brought back from the Drive's trash"));
                 continue;
             }
 
@@ -522,7 +535,7 @@ internal static class RestorePlanner
         if (bringing)
         {
             // Only what comes back is done in the first round: where everything goes is worked out once it is back.
-            return new RestorePlan(steps, comesBack, lost, left, held, complete);
+            return new RestorePlan(steps, comesBack, lost, notRestored, left, held, complete);
         }
 
         // What came since: to the trash, the topmost of it, once what was there then has been moved out of it.
@@ -587,7 +600,7 @@ internal static class RestorePlanner
             }
         }
 
-        return new RestorePlan(steps, comesBack, lost, left, held, complete);
+        return new RestorePlan(steps, comesBack, lost, notRestored, left, held, complete);
     }
 
     /// <summary>The folders above an item now, nearest first.</summary>

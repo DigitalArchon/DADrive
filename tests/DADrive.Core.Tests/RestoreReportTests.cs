@@ -106,6 +106,33 @@ public sealed class RestoreReportTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_still_in_the_trash_and_its_contents_are_not_reported_as_permanently_deleted()
+    {
+        var (service, _, remote, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["Album"] = null, ["Album/1.jpg"] = "photo" });
+        await using var lifetime = service;
+        await service.SetFolderPausedAsync(id, true, Ct);
+        var album = (await service.ListDriveAsync(remote, Ct)).Single();
+        await using var web = await _drive.SignInAsync();
+        await web.Browser.TrashAsync(album.Id, Ct);
+        // A new folder of the same name prevents Proton from bringing back the old one.
+        await web.Browser.CreateFolderAsync(remote, "Album", Ct);
+        await RestoreSteps.LookUntilAsync(_drive, service, id, moment, r => r.Text.Contains("1 item brought back", StringComparison.Ordinal));
+        service.StartRestore(id);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done", "ready");
+        Assert.Equal("failed", done.Stage);
+        Assert.Contains(await TrashListing.ReadAsync(service, Ct), item => item.Id == album.Id);
+
+        var saved = _drive.Folder.Combine("list.csv");
+        await service.SaveRestoreReportAsync(saved, Ct);
+        var rows = ReadCsv(saved).Skip(2).ToList();
+        Assert.DoesNotContain(rows, row => row[1] == RestoreReport.DeletedForGood);
+        Assert.Equal(["Album", "Album/1.jpg"], rows.Where(row => row[1] == RestoreReport.NotPutBack).Select(row => row[0]));
+        Assert.Contains(rows, row => row[0] == "Album" && row[1] == RestoreReport.LeftAsItIs);
+        Assert.Equal(rows.Count, done.Reported);
+        Assert.Equal(rows.Select(row => $"{row[0]}: {row[2]}"), done.Details);
+    }
+
+    [Fact]
     public async Task Putting_a_folder_back_lists_what_it_could_not_put_back_in_the_full_list()
     {
         var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["edit.txt"] = "the good version", ["gone.txt"] = "deleted for good later" });
@@ -133,6 +160,17 @@ public sealed class RestoreReportTests : IDisposable
         var saved = Path.Combine(Directory.CreateDirectory(_drive.Folder.Combine("Lists")).FullName, "put back.csv");
         await service.SaveRestoreReportAsync(saved, Ct);
         Assert.Equal(["gone.txt", RestoreReport.DeletedForGood, "deleted from the Drive for good, so it cannot be put back"], ReadCsv(saved)[2]);
+    }
+
+    [Fact]
+    public void The_panel_leaves_room_for_failures_and_counts_every_hidden_row_once()
+    {
+        var rows = Enumerable.Range(0, 130).Select(i => new ReportEntry($"file {i}", RestoreReport.GivenOldest, "oldest")).ToList();
+        rows.Add(new ReportEntry("other", RestoreReport.NotPutBack, "failed"));
+        var lines = RestoreReport.Panel(rows, 130);
+        Assert.Equal(ServiceState.ListedAtMost, lines.Count);
+        Assert.Equal("other: failed", lines[^2]);
+        Assert.Equal("And 32 more: save the full list to see them all", lines[^1]);
     }
 
     [Fact]

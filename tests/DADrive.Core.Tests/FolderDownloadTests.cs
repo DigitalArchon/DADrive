@@ -336,6 +336,21 @@ public sealed class FolderDownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task Stopping_during_a_retry_keeps_the_failures_already_known()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var failed = _drive.File(top, "failed.txt", "x");
+        _drive.FailuresLeft[failed] = int.MaxValue;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        _drive.BeforeDownload = (_, _) => _drive.Asked.Count == 2 ? stop.CancelAsync() : Task.CompletedTask;
+
+        var download = Download();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.RunAsync(top, "Archive", into, null, stop.Token));
+        Assert.Equal(("failed.txt", "Proton could not be reached. Try again in a moment."), Assert.Single(download.NotFetched));
+    }
+
+    [Fact]
     public async Task Stopped_part_way_what_had_arrived_stays_under_the_working_name_and_the_download_says_where()
     {
         var top = _drive.Folder("root", "Films");

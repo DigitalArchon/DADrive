@@ -184,7 +184,8 @@ public sealed class RestorePlannerTests
 
         // One still in the trash after it was to come back could not be.
         var refused = Plan(then, new Tree().File("kept", "gone", "kept.txt", "r"), trash: trash, bringBack: false);
-        Assert.Contains("Photos", refused.Lost);
+        Assert.Equal(["Photos", "Photos/1.jpg"], refused.NotRestored.Select(item => item.Path));
+        Assert.Equal(["deleted.txt"], refused.Lost);
     }
 
     [Fact]

@@ -389,11 +389,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         AfterMakingItsFolder?.Invoke(working);
         var where = _where = $"\"{workingName}\", in the folder you chose";
+        var notMade = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
             // A folder that cannot be made here (its path is longer than this computer takes, most often) takes what
             // is in it with it, and nothing else: the rest of the download goes on. Each folder comes after the one it is in.
-            var notMade = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var folder in plan.Folders)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -472,6 +472,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
         catch (Exception ex)
         {
+            Volatile.Write(ref _foldersNotMade, [.. plan.Folders.Where(notMade.ContainsKey).Select(f => (f, notMade[f]))]);
+
             // What arrived stays where it is. A download that brought nothing leaves nothing: the empty folders it made
             // go, once the files' downloads let go of have ended and taken their temporaries with them.
             if (Volatile.Read(ref _arrived) == 0 && earlier is null)
@@ -488,8 +490,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             if (ex is NotAllArrivedException notAll)
             {
-                Volatile.Write(ref _notFetched, NotFetchedOf(plan, notAll.Failed));
-                Volatile.Write(ref _foldersNotMade, [.. plan.Folders.Where(notAll.NotMade.ContainsKey).Select(f => (f, notAll.NotMade[f]))]);
                 throw new ServiceException(Incomplete(plan, notAll.Failed, notAll.NotMade, Volatile.Read(ref _arrived), where, _workingLeft, CanResume));
             }
 
@@ -979,24 +979,34 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             }
         }
 
-        await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
-
-        // What failed is asked for once more, one by one: a request that went wrong on the way is not a file that is gone. At
-        // most so many files: past that number none at all was, and one failure more left the twenty before it missing too
-        // (review of 2026-12-05).
-        if (!gaveUp && failed.Count > 0)
+        Failed FailuresSoFar() => new([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
+        try
         {
-            foreach (var (file, _) in failed.Take(TriedAgainAtMost).ToList())
+            await Task.WhenAll(Enumerable.Range(0, FilesAtOnce).Select(_ => Task.Run(WorkAsync, CancellationToken.None))).ConfigureAwait(false);
+
+            // Retry the first failures one by one. Only remove a file once its retry succeeds.
+            if (!gaveUp && failed.Count > 0)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (await FetchOneAsync(file, again: true).ConfigureAwait(false))
+                foreach (var (file, _) in failed.Take(TriedAgainAtMost).ToList())
                 {
-                    failed.RemoveAll(f => ReferenceEquals(f.File, file));
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (await FetchOneAsync(file, again: true).ConfigureAwait(false))
+                    {
+                        failed.RemoveAll(f => ReferenceEquals(f.File, file));
+                    }
                 }
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stop interrupts this pass, but completed failures still belong in the report.
+            Volatile.Write(ref _notFetched, FailuresSoFar().Files);
+            throw;
+        }
 
-        return new Failed([.. noPlace.Concat(failed).Select(f => (f.File.Relative, f.Why))], gaveUp);
+        var result = FailuresSoFar();
+        Volatile.Write(ref _notFetched, NotFetchedOf(plan, result));
+        return result;
     }
 
     private static readonly byte[] PlaceholderBytes = Encoding.UTF8.GetBytes(DADrive.Sync.Linux.FileSystem.DocumentPlaceholders.Note);

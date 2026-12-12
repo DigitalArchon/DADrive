@@ -317,15 +317,16 @@ public sealed partial class DADriveService
     }
 
     /// <summary>Says how a restore ended, with every item it did not do as asked, or did otherwise (each also listed, up to the panel's limit).</summary>
-    /// <param name="lines">What the panel lists, where it is not the items themselves in order.</param>
-    private void EndRestore(RestoreJob job, string stage, string text, IReadOnlyList<ReportEntry> report, IReadOnlyList<string>? lines = null)
+    /// <param name="versions">How many entries at the start concern the oldest versions kept.</param>
+    private void EndRestore(RestoreJob job, string stage, string text, IReadOnlyList<ReportEntry> report, int versions = 0)
     {
+        var lines = RestoreReport.Panel(report, versions);
         lock (_lock)
         {
             job.Report = report;
         }
 
-        SetRestore(job, stage, text, lines ?? [.. report.Select(e => e.Line)], progress: null);
+        SetRestore(job, stage, text, lines, progress: null);
     }
 
     private void SetRestore(RestoreJob job, string stage, string text, IReadOnlyList<string>? details = null, double? progress = null)
@@ -674,6 +675,7 @@ public sealed partial class DADriveService
                     {
                         if (refusedIds.TryGetValue(step.Id, out var problem))
                         {
+                            failed.Add(step.Id);
                             failures.Add((step.Path, $"not brought back from the trash ({problem})"));
                         }
                         else
@@ -689,6 +691,13 @@ public sealed partial class DADriveService
                 var (read, trash) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
                 now = read;
                 plan = RestorePlanner.Plan(view, folder.RemoteFolderId, now, trash, bringBack: false, LeftAloneBy(backend));
+                foreach (var item in plan.NotRestored)
+                {
+                    if (failed.Add(item.Id))
+                    {
+                        failures.Add((item.Path, item.Why));
+                    }
+                }
 
                 // Brought back, a folder may hold what the look could not see in the trash: something made in it since.
                 if (ShowAgainIfMore(job, view, Effects(plan, read), () => PlanRestore(view, folder, read, trash, backend), done.GetValueOrDefault(RestoreStepKind.BringBack)?.Count ?? 0, read, folder.RemoteFolderId))
@@ -714,7 +723,10 @@ public sealed partial class DADriveService
                 if (failed.Contains(step.Id) || (step.ParentId is { } parent && failed.Contains(parent)))
                 {
                     // An earlier step for it, or for the folder it goes into, could not be taken.
-                    failed.Add(step.Id);
+                    if (failed.Add(step.Id))
+                    {
+                        failures.Add((step.Path, "its destination folder could not be put back"));
+                    }
                     continue;
                 }
 
@@ -774,31 +786,18 @@ public sealed partial class DADriveService
 
             LookSoon();
             var summary = Summary(job.MomentUtc, done, comesBack, plan, failures.Count, oldest: oldest.Count, already: already.Count);
-            EndRestore(job, failures.Count == 0 ? "done" : "failed", summary, Entries(), Lines());
+            EndRestore(job, failures.Count == 0 ? "done" : "failed", summary, Entries(), oldest.Count + already.Count);
         }
         catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
         {
             LookSoon();
-            EndRestore(job, "stopped", "Stopped. " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Entries(), Lines());
+            EndRestore(job, "stopped", "Stopped. " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Entries(), oldest.Count + already.Count);
         }
         catch (Exception ex)
         {
             LookSoon();
             _logger.LogWarning("Putting a folder back failed: {ExceptionType}", ex.GetType().Name);
-            EndRestore(job, "failed", (ex is ServiceException ? ex.Message : $"Putting the folder back stopped: {Failures.Describe(ex)}.") + " " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Entries(), Lines());
-        }
-
-        // Which files were given the oldest kept version, or left with it, first and capped on their own: the failures
-        // after them are not crowded out of what is listed by many of them, nor they by many failures.
-        List<string> Lines()
-        {
-            var given = oldest.Concat(already).Select(Line).ToList();
-            var most = ServiceState.ListedAtMost / 2;
-            var lines = given.Count > most
-                ? [.. given.Take(most - 1), $"And {given.Count - (most - 1):N0} more given the oldest version the Drive keeps, or left with it: save the full list to see them all"]
-                : given;
-
-            return [.. lines, .. leftToEnd.Select(Line), .. failures.Select(Line), .. plan.Lost.Select(p => $"{p}: {LostWhy}")];
+            EndRestore(job, "failed", (ex is ServiceException ? ex.Message : $"Putting the folder back stopped: {Failures.Describe(ex)}.") + " " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Entries(), oldest.Count + already.Count);
         }
 
         // Every item it did not do as asked, or did otherwise, for the full list: also what was left as it is.
@@ -812,8 +811,6 @@ public sealed partial class DADriveService
             .. plan.LeftAsTheyAre.Select(p => new ReportEntry(p, RestoreReport.LeftAsItIs, "the Drive history did not know it at that moment, or it came from elsewhere on the Drive since")),
             .. plan.Held.Select(p => new ReportEntry(p, RestoreReport.LeftAsItIs, "held by DA Drive's checks")),
         ];
-
-        static string Line((string Path, string Why) item) => $"{item.Path}: {item.Why}";
 
         void Done(RestoreStep step)
         {

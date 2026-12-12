@@ -43,6 +43,24 @@ internal static class RestoreReport
 
     public const string MayHaveIt = "May have been put back";
 
+    /// <summary>Show the same items as the CSV, reserving room for failures after a long list of version choices.</summary>
+    public static IReadOnlyList<string> Panel(IReadOnlyList<ReportEntry> entries, int versions)
+    {
+        const int limit = DADrive.Ipc.ServiceState.ListedAtMost;
+        if (entries.Count <= limit)
+        {
+            return [.. entries.Select(e => e.Line)];
+        }
+
+        var others = Math.Min(entries.Count - versions, limit / 2);
+        var first = Math.Min(versions, limit - 1 - others);
+        return [
+            .. entries.Take(first).Select(e => e.Line),
+            .. entries.Skip(versions).Take(limit - 1 - first).Select(e => e.Line),
+            $"And {entries.Count - (limit - 1):N0} more: save the full list to see them all",
+        ];
+    }
+
     /// <summary>
     /// The list as CSV (RFC 4180, UTF-8): a row of column names, a row with what was said of the whole, then each item.
     /// Every cell is quoted, so a name with commas, quotes or line breaks in it stays one cell.
