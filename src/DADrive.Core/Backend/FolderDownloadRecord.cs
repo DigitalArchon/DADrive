@@ -64,6 +64,10 @@ internal sealed class FolderDownloadRecord : IDisposable
     /// <summary>The file system the download's folder is on.</summary>
     public ulong WorkingFs { get; }
 
+    /// <summary>Whether the working name still belongs to the directory this record describes.</summary>
+    public bool IsWorkingFolder(string working) =>
+        TryIdentify(working, out var id, out var fs) && id == WorkingId && fs == WorkingFs;
+
     /// <summary>The files an earlier run of this download brought, by their paths in its folder.</summary>
     public IReadOnlyDictionary<string, Line> Files { get; }
 

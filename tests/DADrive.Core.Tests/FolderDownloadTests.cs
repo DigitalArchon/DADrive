@@ -931,6 +931,41 @@ public sealed class FolderDownloadTests : IDisposable
         Directory.Exists(_folder.Combine("Trash", "files")) ? Tree(_folder.Combine("Trash", "files")) : [];
 
     [Fact]
+    public async Task A_new_download_closes_its_record_when_only_some_files_arrive()
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "first.txt", "here");
+        await FirstRunWithoutAsync(top, _drive.File(top, "second.txt", "later"));
+
+        var path = Assert.Single(Directory.GetFiles(_folder.Combine("records")));
+        using var exclusive = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        Assert.True(exclusive.Length > 0);
+    }
+
+    [Fact]
+    public async Task A_directory_that_replaces_the_working_folder_is_never_given_the_downloads_name()
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "mine.txt", "here");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var part = Path.Combine(into, "Archive.part");
+        var moved = Path.Combine(into, "moved");
+        _drive.AfterContent = async (_, ct) =>
+        {
+            Directory.Move(part, moved);
+            Directory.CreateDirectory(part);
+            await File.WriteAllTextAsync(Path.Combine(part, "theirs.txt"), "theirs", ct);
+        };
+
+        var download = Resumable();
+        await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, Ct));
+        Assert.False(download.CanResume);
+        Assert.False(Directory.Exists(Path.Combine(into, "Archive")));
+        Assert.Equal("here", await File.ReadAllTextAsync(Path.Combine(moved, "mine.txt"), Ct));
+        Assert.Equal("theirs", await File.ReadAllTextAsync(Path.Combine(part, "theirs.txt"), Ct));
+    }
+
+    [Fact]
     public async Task A_download_that_did_not_all_arrive_goes_on_from_where_it_got_to_and_fetches_only_what_is_missing_or_changed()
     {
         var top = _drive.Folder("root", "Archive");

@@ -275,7 +275,18 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 }
             }
 
-            await RunAsync(key, read, name, localFolder, target, workingName, working, record, progress, cancellationToken).ConfigureAwait(false);
+            var earlier = record;
+
+            // A reading of whole trees that changes nothing on the Drive: not remembered by the Drive page.
+            using var bulk = Encrypted.BulkListing.Begin();
+
+            // The whole of it read first: nothing is made on this computer for a folder that cannot be read to the end.
+            var plan = await read(cancellationToken).ConfigureAwait(false);
+            ThrowIfNoRoom(plan, localFolder, earlier);
+
+            var made = new List<(string Path, long Id)>();
+            record ??= MakeWorkingFolder(key, working, name, made);
+            await FillAsync(plan, target, working, made, record, earlier, progress, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -348,47 +359,57 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private async Task RunAsync(string key, Func<CancellationToken, Task<Plan>> read, string name, string localFolder, string target, string workingName, string working, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
+    private FolderDownloadRecord? MakeWorkingFolder(string key, string working, string name, List<(string Path, long Id)> made)
     {
-        // A reading of whole trees that changes nothing on the Drive: not remembered by the Drive page.
-        using var bulk = Encrypted.BulkListing.Begin();
+        var workingName = Path.GetFileName(working);
 
-        // The whole of it read first: nothing is made on this computer for a folder that cannot be read to the end.
-        var plan = await read(cancellationToken).ConfigureAwait(false);
-        ThrowIfNoRoom(plan, localFolder, earlier);
-
-        var made = new List<(string Path, long Id)>();
-        FolderDownloadRecord? record = earlier;
-        if (earlier is null)
+        // Made here, and only if nothing is there: checked above, but the whole Drive folder was read since, and
+        // another download of it into this folder may have claimed the name meanwhile (third review, U23).
+        if (!MadeNew(working, out var errno))
         {
-            // Made here, and only if nothing is there: checked above, but the whole Drive folder was read since, and
-            // another download of it into this folder may have claimed the name meanwhile (third review, U23).
-            if (!MadeNew(working, out var errno))
-            {
-                throw errno == DADrive.Sync.Linux.Interop.Libc.EEXIST
-                    ? new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, another download of it under way, or something else of that name. Move it away or remove it, then download again.")
-                    : new ServiceException($"The folder \"{workingName}\" could not be made in that folder ({Why(ExceptionOf(errno))})");
-            }
-
-            // The folders this download made, by place and file ID: only these are removed again if nothing arrives. One that
-            // could not be made (something of its name there already) is not the download's, and neither is one put in the
-            // place of one it made: an empty folder of someone else's was removed with the rest (review of 2026-12-05).
-            Made(made, working);
-            try
-            {
-                record = records?.Begin(key, working);
-            }
-            catch (IOException)
-            {
-                // Not resumable then, and downloaded all the same.
-            }
+            throw errno == DADrive.Sync.Linux.Interop.Libc.EEXIST
+                ? new ServiceException($"There is already something called \"{workingName}\" in that folder: what an earlier download of \"{name}\" left when it did not all arrive, another download of it under way, or something else of that name. Move it away or remove it, then download again.")
+                : new ServiceException($"The folder \"{workingName}\" could not be made in that folder ({Why(ExceptionOf(errno))})");
         }
 
+        // The folders this download made, by place and file ID: only these are removed again if nothing arrives. One that
+        // could not be made (something of its name there already) is not the download's, and neither is one put in the
+        // place of one it made: an empty folder of someone else's was removed with the rest (review of 2026-12-05).
+        Made(made, working);
+        try
+        {
+            return records?.Begin(key, working);
+        }
+        catch (IOException)
+        {
+            // Not resumable then, and downloaded all the same.
+            return null;
+        }
+    }
+
+    private async Task FillAsync(Plan plan, string target, string working, List<(string Path, long Id)> made, FolderDownloadRecord? record, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var name = Path.GetFileName(target);
+        var workingName = Path.GetFileName(working);
         AfterMakingItsFolder?.Invoke(working);
         var where = _where = $"\"{workingName}\", in the folder you chose";
         var notMade = new Dictionary<string, string>(StringComparer.Ordinal);
+        void CheckWorkingFolder()
+        {
+            if (record is not null && !record.IsWorkingFolder(working))
+            {
+                _where = null;
+                throw new ServiceException($"The working folder \"{workingName}\" has moved, changed or cannot be checked. Look for it before trying again.");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
         try
         {
+            // A resume may have spent a long time reading the Drive since opening the record.
+            CheckWorkingFolder();
+
             // A folder that cannot be made here (its path is longer than this computer takes, most often) takes what
             // is in it with it, and nothing else: the rest of the download goes on. Each folder comes after the one it is in.
             foreach (var folder in plan.Folders)
@@ -444,6 +465,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 throw new ServiceException($"All of it arrived, and is in {where}: something called \"{name}\" appeared there meanwhile, and DA Drive does not write over it.");
             }
 
+            // The folder may have been moved and another put in its place while files arrived.
+            CheckWorkingFolder();
             try
             {
                 Directory.Move(working, target);
@@ -483,7 +506,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             // What it holds is kept, and so is the record of it: downloading the folder again into the same place
             // goes on from there.
-            _canResume = record is not null && (earlier is not null || Volatile.Read(ref _arrived) > 0 || _workingLeft);
+            _canResume = _where is not null && record is not null && (earlier is not null || Volatile.Read(ref _arrived) > 0 || _workingLeft);
 
             if (ex is NotAllArrivedException notAll)
             {
