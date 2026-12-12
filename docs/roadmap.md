@@ -102,8 +102,8 @@ Still to do, in order:
    and GNOME Files on Ubuntu and Fedora: showing a folder fetches nothing on any of them (Nemo's
    own thumbnails were the last to be stopped). Still to do: a long run on a real account.
 2. **Attack tests through the mount:** done on 12 December, every download attack the suite has,
-   by opening the file. Left: a block that does not decrypt keeps the program a minute before it
-   is told the fetch timed out (Proton's pacing), and a held file is refused without saying why.
+   by opening the file. What they found is mended: a block that does not decrypt is refused at
+   once as a failed check (engine patch 36), and a held file is said to be held.
 3. **Writes:** a file opened only to be replaced with `O_TRUNC` (as a shell's `>` does) is not
    downloaded first, and a file open for writing through the mount goes up once it is closed (two
    minutes at most): built. Still to come, as the other client does it: a file opened for writing
