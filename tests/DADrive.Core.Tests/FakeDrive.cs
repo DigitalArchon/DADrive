@@ -1070,7 +1070,13 @@ internal sealed partial class FakeDrive
     });
 
     /// <summary>The versions kept of a file: the one it has now and those before it; not one still being uploaded.</summary>
-    private HttpResponseMessage RevisionList(string id) => Get(id, file => Ok(new JsonObject
+    /// <summary>
+    /// As Proton does (seen on a real account, 12 December 2026): no list of the versions of a file in the trash, by
+    /// itself or in a folder there. Its versions are still given out one by one, by their IDs.
+    /// </summary>
+    private HttpResponseMessage RevisionList(string id) => InTrash(id)
+        ? Refuse(2501, "The file is in the trash")
+        : Get(id, file => Ok(new JsonObject
     {
         ["Revisions"] = new JsonArray([.. file.Revisions.Where(r => r.State != RevisionState.Draft).Select(r => (JsonNode)new JsonObject
         {
@@ -1082,6 +1088,21 @@ internal sealed partial class FakeDrive
             ["SignatureEmail"] = r.SignatureEmail,
         })]),
     }));
+
+    /// <summary>Whether an item is in the trash, by itself or in a folder there.</summary>
+    private bool InTrash(string id)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var node = Find(id); node is not null && seen.Add(node.Id); node = node.ParentId is { } parent ? Find(parent) : null)
+        {
+            if (node.State == LinkState.Trashed)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>The thumbnails of revisions, by revision ID and type, as Proton's API gives them: one answer or one error each.</summary>
     private HttpResponseMessage RevisionThumbnailTargets(JsonObject body)
