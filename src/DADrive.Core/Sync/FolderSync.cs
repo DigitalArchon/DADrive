@@ -199,6 +199,11 @@ public sealed class FolderSync : IAsyncDisposable
         _loggerFactory = loggerFactory;
         _options = options ?? new FolderSyncOptions();
         _logger = loggerFactory.CreateLogger<FolderSync>();
+        _writingEnded = new AskedTogether(WritingEndedTogether, () =>
+        {
+            _agent?.ForgetRetryDelays();
+            _agent?.Synchronize();
+        });
     }
 
     public event EventHandler<SyncStatus>? StatusChanged;
@@ -780,16 +785,22 @@ public sealed class FolderSync : IAsyncDisposable
     public Task StillStopping { get; private set; } = Task.CompletedTask;
 
     /// <summary>
+    /// A file whose upload was refused while a program wrote it through the mount was closed: the engine is asked to
+    /// try again now. Files closed one after another (a program saving many) ask once for them all: what failed before
+    /// in the folder, whatever it was, is tried again once, not once for each file.
+    /// </summary>
+    private void OnWritingEnded() => _writingEnded.Ask();
+
+    /// <summary>How long files closed after being written through a mount are waited for, to ask the engine once for them all.</summary>
+    internal static readonly TimeSpan WritingEndedTogether = TimeSpan.FromMilliseconds(300);
+
+    private readonly AskedTogether _writingEnded;
+
+    /// <summary>
     /// Asks the engine to look for changes now, instead of at its next pass, and to try again now whatever failed
     /// before: asked for by the user, or after the user answered what something was held for. (The engine tries a
     /// failed operation again less and less often, up to half an hour apart; an answer must not wait that long.)
     /// </summary>
-    private void OnWritingEnded()
-    {
-        _agent?.ForgetRetryDelays();
-        _agent?.Synchronize();
-    }
-
     public void SyncNow()
     {
         // The room left on the Drive is asked of Proton afresh too: the user may just have made some.

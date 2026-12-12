@@ -124,33 +124,73 @@ public sealed class OnDemandStore
     /// <summary>How long a file open for writing is not uploaded: a program may keep a file open for good (a log).</summary>
     public static readonly TimeSpan WritingHeldAtMost = TimeSpan.FromMinutes(2);
 
-    private readonly ConcurrentDictionary<ulong, DateTime> _writing = new();
+    /// <summary>Files open for writing through the mount, by inode: since when, and whether an upload was refused for it.</summary>
+    private readonly Dictionary<ulong, (DateTime Since, bool Refused)> _writing = [];
 
     /// <summary>
-    /// Told when a file is no longer open for writing: an upload refused meanwhile is to be tried again now (the engine
-    /// tries a refused one again only when asked).
+    /// Told when a file whose upload was refused while a program wrote it is no longer open for writing: the upload is
+    /// to be tried again now (the engine tries a refused one again only when asked). Not told of a file nothing was
+    /// refused for: its close is a change the watcher reports, and it goes up as any changed file does.
     /// </summary>
     public event Action? WritingEnded;
 
     /// <summary>The mount says a program opened a file for writing (or closed the last such), by its inode number.</summary>
     public void NoteWriting(ulong inode, bool open)
     {
-        if (open)
+        bool refused;
+        lock (_writing)
         {
-            _writing.TryAdd(inode, DateTime.UtcNow);
+            if (open)
+            {
+                _writing.TryAdd(inode, (DateTime.UtcNow, false));
+
+                return;
+            }
+
+            refused = _writing.Remove(inode, out var was) && was.Refused;
         }
-        else if (_writing.TryRemove(inode, out _))
+
+        if (refused)
         {
             WritingEnded?.Invoke();
         }
     }
 
     /// <summary>The mount ended: what it said is open is not any more.</summary>
-    public void ForgetWriting() => _writing.Clear();
+    public void ForgetWriting()
+    {
+        bool refused;
+        lock (_writing)
+        {
+            refused = _writing.Values.Any(w => w.Refused);
+            _writing.Clear();
+        }
 
-    /// <summary>Whether a program has a file open for writing through the mount (and has not for long): it is not uploaded yet.</summary>
-    public bool IsBeingWritten(long id) =>
-        _writing.TryGetValue(InodeOf(id), out var since) && DateTime.UtcNow - since < WritingHeldAtMost;
+        if (refused)
+        {
+            WritingEnded?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Whether a program has a file open for writing through the mount (and has not for long): it is not uploaded yet.
+    /// Asked for an upload, which is refused when so: that is kept, so that its close has the upload tried again.
+    /// </summary>
+    public bool IsBeingWritten(long id)
+    {
+        var inode = InodeOf(id);
+        lock (_writing)
+        {
+            if (!_writing.TryGetValue(inode, out var writing) || DateTime.UtcNow - writing.Since >= WritingHeldAtMost)
+            {
+                return false;
+            }
+
+            _writing[inode] = writing with { Refused = true };
+
+            return true;
+        }
+    }
 
     /// <summary>
     /// A program opens a file whose content is not here only to replace it (with O_TRUNC, or cuts it to nothing): it
