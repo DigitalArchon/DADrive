@@ -237,6 +237,29 @@ class MarksTests(unittest.TestCase):
         self.service.items = {self.root: {"notes.txt": {"state": "Problem", "why": "Not synced: why"}}}
         self.assertTrue(self.until(lambda: (self.root, ["notes.txt"]) in self.ready, 5))
         self.assertEqual(("Problem", "Not synced: why"), marks.state(self.root, "notes.txt"))
+        # The sync folders, forgotten with the connection, are known again too (asked for on the new one), and which
+        # of them have files on demand is as the service now says.
+        self.assertTrue(self.until(lambda: marks.concerns(self.root), 5))
+        self.assertEqual(self.root, marks.root_of(self.root + "/notes.txt"))
+        self.assertFalse(marks.on_demand(self.root + "/notes.txt"))
+
+    def test_the_sync_folders_asked_for_as_the_connection_is_made_are_still_learned(self):
+        # The first request is sent in the same turn as the connection is made, and "connected" is told a turn later:
+        # what was forgotten then must not be the answer on its way.
+        self.service.on_demand = {self.root}
+        marks, link = self.marks()
+        marks.concerns(self.root)
+        self.assertTrue(self.until(lambda: marks.state(self.root, "notes.txt") is not None))
+        self.assertTrue(marks.concerns(self.root))
+        self.assertTrue(marks.on_demand(self.root + "/notes.txt"))
+
+        # Told of a new connection while the sync folders are being asked for on it: asked once, and learned.
+        asked = len(self.service.asked("syncRoots"))
+        self.service.event(below=["/home/u"])
+        self.assertTrue(self.until(lambda: marks._asking is None))
+        marks.forget()
+        self.assertTrue(self.until(lambda: marks.concerns(self.root) and marks.on_demand(self.root + "/notes.txt")))
+        self.assertEqual(asked + 1, len(self.service.asked("syncRoots")))
 
 
 if __name__ == "__main__":
