@@ -1179,6 +1179,13 @@ public sealed partial class DriveViewModel : PageViewModel
     [ObservableProperty]
     public partial bool IsLoadingVersions { get; set; }
 
+    /// <summary>
+    /// Proton's list of the file's versions could not be taken whole (more than are shown, an entry that could not be
+    /// read, or the version the file has now missing from it): <see cref="Versions"/> may not be all the Drive keeps.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool VersionsNotWhole { get; set; }
+
     /// <summary>The version asked to be made the newest again, until that is confirmed or left.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConfirmingRestore), nameof(RestoreQuestion))]
@@ -2195,21 +2202,24 @@ public sealed partial class DriveViewModel : PageViewModel
 
         Target = item;
         Versions.Clear();
+        VersionsNotWhole = false;
         RestoreCandidate = null;
         Mode = "versions";
         IsLoadingVersions = true;
         try
         {
-            IReadOnlyList<DriveVersionInfo>? listed = null;
-            if (await TryAsync(async () => listed = await Service.CallAsync<List<DriveVersionInfo>>(Methods.ListVersions, new RemoteIdRequest(item.Info.Id), ChangeLimit)) && listed is not null)
+            DriveVersionsInfo? listed = null;
+            if (await TryAsync(async () => listed = await Service.CallAsync<DriveVersionsInfo>(Methods.ListVersions, new RemoteIdRequest(item.Info.Id), ChangeLimit)) && listed is not null)
             {
                 // Still the same question: the prompt may have been closed, or opened for another file, meanwhile.
                 if (Mode == "versions" && ReferenceEquals(Target, item))
                 {
-                    foreach (var version in listed)
+                    foreach (var version in listed.Versions)
                     {
                         Versions.Add(new VersionItemViewModel(version, item.Name));
                     }
+
+                    VersionsNotWhole = !listed.Complete;
                 }
             }
             else if (Mode == "versions" && ReferenceEquals(Target, item))

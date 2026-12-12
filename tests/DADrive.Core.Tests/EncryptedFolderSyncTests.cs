@@ -1270,7 +1270,7 @@ public sealed class EncryptedFolderDrivePageTests : EncryptedFolderSyncBase
         await B.WaitUntilAsync(() => File.Exists(Path.Combine(bLocal, "kept.txt")) && File.ReadAllText(Path.Combine(bLocal, "kept.txt")) == later[1], "the third version on B");
 
         // Listed, the newest first; the first one downloaded comes out in plain, and the file is left as it is.
-        var versions = await a.ListDriveVersionsAsync(file.Id, Ct);
+        var versions = (await a.ListDriveVersionsAsync(file.Id, Ct)).Versions;
         Assert.Equal(3, versions.Count);
         Assert.True(versions[0].Current);
         var first = versions.Single(v => v.Id == onDrive[0].Id);

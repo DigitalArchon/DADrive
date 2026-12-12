@@ -377,6 +377,8 @@
           <TextBlock Classes="wrap small muted"
                      Text="Proton keeps earlier versions of a file for a time. A download is checked like any other and, in an encrypted folder, comes out decrypted. The times are as Proton gives them." />
           <controls:BusyDots IsActive="{Binding IsLoadingVersions}" IsVisible="{Binding IsLoadingVersions}" HorizontalAlignment="Left" />
+          <TextBlock Classes="wrap small" IsVisible="{Binding VersionsNotWhole}"
+                     Text="Proton's list of this file's versions could not all be read, or held more than DA Drive shows. There may be versions it keeps that are not listed here." />
           <ScrollViewer MaxHeight="220" IsVisible="{Binding !IsLoadingVersions}">
             <ItemsControl ItemsSource="{Binding Versions}">
               <ItemsControl.ItemTemplate>

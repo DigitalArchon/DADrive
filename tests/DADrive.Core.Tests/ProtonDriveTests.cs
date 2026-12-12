@@ -99,7 +99,7 @@ public sealed class ProtonDriveTests : IDisposable
         }
 
         // Listed: the newest first, and which one the file is now.
-        var versions = await service.ListDriveVersionsAsync(fileId!, Ct);
+        var versions = (await service.ListDriveVersionsAsync(fileId!, Ct)).Versions;
         Assert.Equal(3, versions.Count);
         Assert.True(versions[0].Current);
         Assert.DoesNotContain(versions.Skip(1), v => v.Current);
@@ -157,7 +157,7 @@ public sealed class ProtonDriveTests : IDisposable
         await _drive.WaitUntilAsync(() => File.ReadAllText(report) == texts[0], "the restored version in the sync folder");
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         Assert.Empty(service.GetState().HeldDriveItems ?? []);
-        versions = await service.ListDriveVersionsAsync(fileId!, Ct);
+        versions = (await service.ListDriveVersionsAsync(fileId!, Ct)).Versions;
         Assert.Equal(4, versions.Count);
         Assert.True(versions[0].Current);
         Assert.NotEqual(oldest.Id, versions[0].Id);
@@ -175,7 +175,7 @@ public sealed class ProtonDriveTests : IDisposable
         var gaveUp = service.GetState().Transfers.Single(t => t.Id == stalled);
         Assert.Equal(ActivityStatus.Failed, gaveUp.Status);
         Assert.Contains("putting it back was given up", gaveUp.Error, StringComparison.Ordinal);
-        Assert.Equal(4, (await service.ListDriveVersionsAsync(fileId!, Ct)).Count);
+        Assert.Equal(4, (await service.ListDriveVersionsAsync(fileId!, Ct)).Versions.Count);
         _drive.Proton.HoldAnswer = null;
         never.SetResult();
         service.DownloadStallLimit = TimeSpan.FromMinutes(5);

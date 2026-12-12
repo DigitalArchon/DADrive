@@ -133,7 +133,7 @@ internal sealed class FakeService : IServiceClient
             Methods.StartTrashListing => StartTrashListing(),
             Methods.RestoreFromTrash or Methods.DeleteFromTrash => OutOfTrash((RemoteIdsRequest)parameters!),
             Methods.ListingPage => Page((ListingPageRequest)parameters!),
-            Methods.ListVersions => Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []),
+            Methods.ListVersions => new DriveVersionsInfo(Versions.GetValueOrDefault(((RemoteIdRequest)parameters!).Id, []), !VersionsNotWhole.Contains(((RemoteIdRequest)parameters!).Id)),
             Methods.DocumentAddress => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
             Methods.DocumentKind => DocumentAddresses.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) is { } address
                 ? (address.Contains("type=sheet", StringComparison.Ordinal) ? "sheet" : "doc")
@@ -194,6 +194,9 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>The versions the Drive keeps of a file, by the file's ID, the newest first.</summary>
     public Dictionary<string, List<DriveVersionInfo>> Versions { get; } = [];
+
+    /// <summary>Files whose list of versions is answered as not whole (<see cref="DriveVersionsInfo.Complete"/> false).</summary>
+    public HashSet<string> VersionsNotWhole { get; } = [];
 
     /// <summary>The public link of each item that has one, by its ID.</summary>
     public Dictionary<string, DriveLinkInfo> Links { get; } = new(StringComparer.Ordinal);

@@ -659,7 +659,10 @@ public static class Methods
     public const string DeclineMassRemoval = "declineMassRemoval";
     public const string AskAgain = "askAgain";
 
-    /// <summary>The versions the Drive keeps of a file (<see cref="RemoteIdRequest"/>); answers with a list of <see cref="DriveVersionInfo"/>.</summary>
+    /// <summary>
+    /// The versions the Drive keeps of a file (<see cref="RemoteIdRequest"/>); answers with a <see cref="DriveVersionsInfo"/>:
+    /// the list, and whether it is all the Drive keeps as far as can be told.
+    /// </summary>
     public const string ListVersions = "listVersions";
 
     /// <summary>Downloads one version of a file (<see cref="VersionDownloadRequest"/>); answers with the transfer's number.</summary>
@@ -1195,6 +1198,13 @@ public sealed record NotEncryptedSurvey(int Files, int Folders, long Bytes, bool
 /// <param name="StoredBytes">Its size as stored on the Drive: a little more than the file's own.</param>
 /// <param name="Current">Whether it is the file as it is now.</param>
 public sealed record DriveVersionInfo(string Id, DateTime? CreatedUtc, long? StoredBytes, bool Current);
+
+/// <summary>The versions the Drive keeps of a file, the newest first.</summary>
+/// <param name="Complete">
+/// False where Proton's list could not be taken whole: more came than are shown, an entry could not be read, or the
+/// version the file has now is not in it. A version that is not listed may then be kept all the same.
+/// </param>
+public sealed record DriveVersionsInfo(IReadOnlyList<DriveVersionInfo> Versions, bool Complete);
 
 /// <summary>An older version of a file to download beside the others, under a name of its own.</summary>
 public sealed record VersionDownloadRequest(string Id, string VersionId, string Name, string LocalFolder);

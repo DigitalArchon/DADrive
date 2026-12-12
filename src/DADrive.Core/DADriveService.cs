@@ -2352,13 +2352,16 @@ public sealed partial class DADriveService : IAsyncDisposable
 
     // --- Versions of a file
 
-    /// <summary>The versions the Drive keeps of a file, the newest first.</summary>
-    public async Task<IReadOnlyList<DriveVersionInfo>> ListDriveVersionsAsync(string fileId, CancellationToken cancellationToken)
+    /// <summary>
+    /// The versions the Drive keeps of a file, the newest first, and whether that is all of them as far as can be told
+    /// (<see cref="DriveVersionList.Complete"/>): the Drive page says so where it is not.
+    /// </summary>
+    public async Task<DriveVersionsInfo> ListDriveVersionsAsync(string fileId, CancellationToken cancellationToken)
     {
         var versions = await Browse(b => b.ListVersionsAsync(fileId, cancellationToken), cancellationToken).ConfigureAwait(false)
             ?? throw new ServiceException("This Drive keeps no earlier versions of files.");
 
-        return [.. versions.Select(v => new DriveVersionInfo(v.Id, v.CreatedUtc, v.StoredBytes, v.Current))];
+        return new DriveVersionsInfo([.. versions.Select(v => new DriveVersionInfo(v.Id, v.CreatedUtc, v.StoredBytes, v.Current))], versions.Complete);
     }
 
     /// <summary>

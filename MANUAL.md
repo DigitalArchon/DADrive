@@ -611,6 +611,9 @@ Nothing there is written over, and it shows among the transfers, where it can be
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose
 **Versions…** to see them, the newest first, with the time and size Proton gives for each.
+Where Proton's list could not all be read (an entry DA Drive cannot make sense of, more than
+the 500 it shows, or the version the file has now missing from it), the list says so: there
+may be versions Proton keeps that are not shown.
 - **Download…** asks where to save that version and under what name. The name offered is the
   file's with the version's time in it (`Budget (2026-11-28 09.30.15).ods`), so that it can
   stand beside the file; as with any download, nothing that is there is written over. It is

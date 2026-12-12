@@ -139,7 +139,7 @@ public sealed class RestoreOfRemovedFolderTests : IDisposable
         await using var _ = service;
         var doc = (await service.ListDriveAsync(remote, Ct)).Single().Id;
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "doc.txt"), "damaged");
-        await _drive.WaitUntilAsync(async () => (await service.ListDriveVersionsAsync(doc, Ct)).Count == 2, "the damaged version on the Drive");
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveVersionsAsync(doc, Ct)).Versions.Count == 2, "the damaged version on the Drive");
         await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
 
         // Under way: the Drive does not answer when the file's versions are asked for.

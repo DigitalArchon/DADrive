@@ -886,6 +886,7 @@ public sealed class ScreenTests
         Assert.True(drive.IsShowingVersions);
         Assert.Equal((Methods.ListVersions, (object?)new RemoteIdRequest("f1")), service.Calls[^1]);
         Assert.Equal(3, drive.Versions.Count);
+        Assert.False(drive.VersionsNotWhole);
         Assert.True(drive.Versions[0].IsCurrent);
         Assert.False(drive.Versions[0].CanRestore);
         Assert.True(drive.Versions[2].CanRestore);
@@ -937,6 +938,36 @@ public sealed class ScreenTests
         var longest = new VersionItemViewModel(new DriveVersionInfo("v", made, 1, false), new string('あ', 84) + ".txt");
         Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(longest.DownloadName), 200, 255);
         Assert.EndsWith(").txt", longest.DownloadName, StringComparison.Ordinal);
+    });
+
+    /// <summary>
+    /// Proton's list of a file's versions that could not be taken whole is shown with a word that there may be more
+    /// than are listed (it was shown as all there is), and the word goes with the next list that is whole.
+    /// </summary>
+    [Fact]
+    public Task A_list_of_versions_that_is_not_whole_says_so() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        var made = new DateTime(2026, 11, 28, 9, 30, 15, DateTimeKind.Utc);
+        service.Versions["f1"] = [new DriveVersionInfo("v3", made.AddDays(4), 48_900, Current: true), new DriveVersionInfo("v1", made, 12_000, Current: false)];
+        service.VersionsNotWhole.Add("f1");
+        var (window, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+
+        drive.Selected = drive.Items.Single(i => i.Name == "Budget 2026.ods");
+        await drive.StartVersionsCommand.ExecuteAsync(null);
+        Assert.Equal(2, drive.Versions.Count);
+        Assert.True(drive.VersionsNotWhole);
+        Headless.Settle();
+        Headless.Screenshot(window, "10d-drive-versions-not-whole");
+
+        drive.CancelModeCommand.Execute(null);
+        service.VersionsNotWhole.Clear();
+        await drive.StartVersionsCommand.ExecuteAsync(null);
+        Assert.Equal(2, drive.Versions.Count);
+        Assert.False(drive.VersionsNotWhole);
     });
 
     [Fact]

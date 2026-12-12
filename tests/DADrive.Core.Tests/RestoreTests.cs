@@ -79,7 +79,7 @@ public sealed class RestoreTests : IDisposable
         Assert.Contains("README_DECRYPT.txt", trash);
         Assert.Contains("New folder", trash);
         var edit = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "edit.txt");
-        Assert.Equal(3, (await service.ListDriveVersionsAsync(edit.Id, Ct)).Count);
+        Assert.Equal(3, (await service.ListDriveVersionsAsync(edit.Id, Ct)).Versions.Count);
 
         // Put back again to the same moment: nothing left to do.
         service.DismissRestore();
@@ -244,7 +244,7 @@ public sealed class RestoreTests : IDisposable
         await using var _ = service;
         var doc = await WaitForDriveItemAsync(service, remote, "doc.txt");
         await ProtonDriveHarness.WriteOldAsync(Path.Combine(local, "doc.txt"), "damaged");
-        await _drive.WaitUntilAsync(async () => (await service.ListDriveVersionsAsync(doc, Ct)).Count == 2, "the damaged version on the Drive");
+        await _drive.WaitUntilAsync(async () => (await service.ListDriveVersionsAsync(doc, Ct)).Versions.Count == 2, "the damaged version on the Drive");
         await RestoreSteps.LookUntilAsync(_drive, service, folderId, moment, r => r.Text.Contains("1 file given back", StringComparison.Ordinal));
 
         // The version put back is taken by the Drive; before the answer reaches this computer, another one saves anew.

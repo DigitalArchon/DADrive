@@ -75,7 +75,7 @@ then is listed under it.
 - **A file's version is not taken for gone on an incomplete list.** If Proton's list of a file's versions was cut
   short (more than 500) or held an entry DA Drive could not read, a version missing from it was treated as no longer
   kept, and with "give the oldest version" chosen another version was put back in its place. The file is now left as
-  it is, with that reason.
+  it is, with that reason, and the Drive page's **Versions…** says when the list it shows is not all of it.
 
 ## [1.0.0-beta.3] - 2026-12-10
 
