@@ -363,6 +363,10 @@ public sealed class OnDemandFolderTests : IDisposable
             Assert.False(engine.StillStopping.IsCompleted);
             Assert.True(Directory.Exists(records));
             Assert.Equal("keep this edit", await File.ReadAllTextAsync(Path.Combine(store, "local.txt"), Ct));
+
+            // Said as it is: the files are moved once the folder has stopped, not "could not be moved".
+            Assert.Contains("had not stopped syncing yet", service.GetState().Account.SignInError, StringComparison.Ordinal);
+            Assert.DoesNotContain("could not be moved", service.GetState().Account.SignInError, StringComparison.Ordinal);
         }
         finally
         {
@@ -374,6 +378,9 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal("keep this edit", await File.ReadAllTextAsync(Path.Combine(shown, "local.txt"), Ct));
         Assert.False(Directory.Exists(records));
         Assert.Empty(service.GetState().Folders);
+
+        // And no longer said to be still to come, nor to be in DA Drive's own folder.
+        await _drive.WaitUntilAsync(() => service.GetState().Account.SignInError is null, "what the sign-out said was taken back");
     }
 
     [Fact]

@@ -1127,11 +1127,14 @@ public sealed partial class DADriveService : IAsyncDisposable
 
             var kept = forgetSetUp ? 0 : _folders.Folders.Count;
             var storeKept = false;
+            var storeMovedLater = false;
             if (forgetSetUp)
             {
                 foreach (var folder in _folders.Folders)
                 {
-                    storeKept |= await ForgetFolderAsync(folder).ConfigureAwait(false);
+                    var forgotten = await ForgetFolderAsync(folder).ConfigureAwait(false);
+                    storeKept |= forgotten == Forgotten.StoreKept;
+                    storeMovedLater |= forgotten == Forgotten.Later && folder.OnDemand;
                 }
             }
 
@@ -1246,7 +1249,18 @@ public sealed partial class DADriveService : IAsyncDisposable
             {
                 lock (_lock)
                 {
-                    _signInError = (_signInError ?? "Signed out.") + $" Some downloaded files could not be moved back. Their stores were kept in {_paths.OnDemandDirectory}.";
+                    _signInError = (_signInError ?? SignedOutText) + StoreKeptText;
+                }
+            }
+
+            if (storeMovedLater)
+            {
+                // Not "could not be moved": it is moved, a moment from now (ForgetAfterStopAsync, which takes this
+                // back when it has, or says that it could not). It said the files could not be moved back, and went
+                // on saying so after they had been.
+                lock (_lock)
+                {
+                    _signInError = (_signInError ?? SignedOutText) + StoreMovedLaterText;
                 }
             }
 
@@ -3378,7 +3392,9 @@ public sealed partial class DADriveService : IAsyncDisposable
         var storesKept = 0;
         foreach (var folder in _folders.Folders)
         {
-            if (await ForgetFolderAsync(folder).ConfigureAwait(false))
+            // One whose engine is still stopping is forgotten when it has stopped. By then this other account is
+            // signed in, and its store stays where it is (ForgetAfterStopAsync), which is what is said below.
+            if (await ForgetFolderAsync(folder).ConfigureAwait(false) is var forgotten && (forgotten == Forgotten.StoreKept || (forgotten == Forgotten.Later && folder.OnDemand)))
             {
                 storesKept++;
             }
@@ -6173,8 +6189,28 @@ public sealed partial class DADriveService : IAsyncDisposable
     // both kinds of engine record out of the general sweep until the engine closes them.
     private readonly HashSet<int> _forgettingAfterStop = [];
 
-    /// <returns>Whether a store has been left in DA Drive's own folder.</returns>
-    private async Task<bool> ForgetFolderAsync(SyncFolder folder)
+    private const string SignedOutText = "Signed out.";
+
+    /// <summary>Said after a sign-out that could not move a folder's downloaded files to where it was shown.</summary>
+    private string StoreKeptText => $" Some downloaded files could not be moved back. Their stores were kept in {_paths.OnDemandDirectory}.";
+
+    /// <summary>Said after a sign-out while a folder with files on demand had not stopped syncing; taken back when its files have been moved.</summary>
+    private string StoreMovedLaterText => $" A folder with files on demand had not stopped syncing yet. What was downloaded into it is moved to where it was shown as soon as it has; until then it is in {_paths.OnDemandDirectory}.";
+
+    /// <summary>What became of a folder that was to be forgotten.</summary>
+    private enum Forgotten
+    {
+        /// <summary>Forgotten, with nothing of it left in DA Drive's own folder.</summary>
+        Done,
+
+        /// <summary>Forgotten, but its store could not be taken apart and is left in DA Drive's own folder.</summary>
+        StoreKept,
+
+        /// <summary>Its engine is still stopping: forgotten once it has (<see cref="ForgetAfterStopAsync"/>).</summary>
+        Later,
+    }
+
+    private async Task<Forgotten> ForgetFolderAsync(SyncFolder folder)
     {
         lock (_lock)
         {
@@ -6183,11 +6219,11 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _forgettingAfterStop.Add(folder.Id);
                 _ = ForgetAfterStopAsync(folder, _folders.AccountId, _stillStopping[folder.Id].StillStopping);
 
-                return folder.OnDemand;
+                return Forgotten.Later;
             }
         }
 
-        return await CleanUpForgottenFolderAsync(folder, detached: false).ConfigureAwait(false);
+        return await CleanUpForgottenFolderAsync(folder, detached: false).ConfigureAwait(false) ? Forgotten.StoreKept : Forgotten.Done;
     }
 
     private async Task ForgetAfterStopAsync(SyncFolder folder, string? owner, Task stopped)
@@ -6205,6 +6241,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     return;
                 }
 
+                var storeKept = false;
                 if (folder.MountPath is { } shown && ((_backend is not null && _backend.AccountId != owner)
                     || _folders.Folders.Any(f => Overlaps(shown, f.ShownPath))))
                 {
@@ -6213,7 +6250,27 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
                 else
                 {
-                    await CleanUpForgottenFolderAsync(folder, detached: true).ConfigureAwait(false);
+                    storeKept = await CleanUpForgottenFolderAsync(folder, detached: true).ConfigureAwait(false);
+                }
+
+                // What the sign-out said was still to come has come (or could not be done, which is said in its place).
+                lock (_lock)
+                {
+                    _forgettingAfterStop.Remove(folder.Id);
+                    if (folder.OnDemand && _signInError is { } said && said.Contains(StoreMovedLaterText, StringComparison.Ordinal))
+                    {
+                        if (storeKept && !said.Contains(StoreKeptText, StringComparison.Ordinal))
+                        {
+                            said += StoreKeptText;
+                        }
+
+                        if (_forgettingAfterStop.Count == 0)
+                        {
+                            said = said.Replace(StoreMovedLaterText, string.Empty, StringComparison.Ordinal);
+                        }
+
+                        _signInError = said == SignedOutText ? null : said;
+                    }
                 }
             }
             finally
