@@ -1,0 +1,37 @@
+# DA Drive: the SDK is given an address's signing key of its own, which it may dispose: its Photos operations (a favourite,
+# photos put into an album or saved to the timeline) dispose the key they take, and that was the provider's own, which
+# every other check of the address uses, so the address's signatures stopped verifying until the app was started again.
+
+diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkAccountClient.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkAccountClient.cs
+index d4f0313..92672f5 100644
+--- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkAccountClient.cs
++++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/SdkAccountClient.cs
+@@ -23,7 +23,27 @@ internal sealed class SdkAccountClient(IAddressKeyProvider addressKeyProvider) :
+     public async ValueTask<PgpPrivateKey> GetAddressPrimaryPrivateKeyAsync(AddressId addressId, CancellationToken cancellationToken)
+     {
+         var address = await _addressKeyProvider.GetAddressAsync(addressId.ToString(), cancellationToken).ConfigureAwait(false);
+-        return address.Keys[address.PrimaryKeyIndex].PrivateKey;
++
++        // DA Drive: a key of its own for the caller. The SDK disposes the signing key it takes from here (its Photos
++        // operations: a favourite, photos put into an album or saved to the timeline), and the provider's key is the
++        // one every other check of the address uses: disposed, the address's signatures no longer verified and its
++        // key no longer decrypted, for as long as the app ran.
++        return Copy(address.Keys[address.PrimaryKeyIndex].PrivateKey);
++    }
++
++    /// <summary>DA Drive: an unlocked key copied through a pinned buffer that is cleared before it is let go.</summary>
++    private static PgpPrivateKey Copy(PgpPrivateKey key)
++    {
++        var buffer = GC.AllocateArray<byte>(64 * 1024, pinned: true);
++        try
++        {
++            var length = key.Export(buffer, PgpEncoding.None);
++            return PgpPrivateKey.Import(buffer.AsSpan(0, length), PgpEncoding.None);
++        }
++        finally
++        {
++            System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
++        }
+     }
+ 
+     public async ValueTask<IReadOnlyList<PgpPrivateKey>> GetAddressPrivateKeysAsync(AddressId addressId, CancellationToken cancellationToken)
