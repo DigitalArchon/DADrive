@@ -595,6 +595,14 @@ The trial was folded into the building, each question answered by a test or on t
   refused that file within the last five seconds; Nemo showing the folder then fetched nothing (with
   the same fresh Nemo, the mount before fetched both), and `sha256sum` through the mount read all four
   files as the originals. Nemo's marks were not looked at: the screen was locked.
+- **Dolphin on CachyOS, through the AppImage** (12 December, KDE Plasma 6 on Wayland, btrfs, the
+  candidate over rc.9 on the test account): the same folder of four files, shown in Dolphin,
+  fetched nothing: two of KIO's thumbnail workers ran and were refused. With DA Drive's plugin
+  loaded (a Dolphin started with the plugin path its login script sets; the one already running
+  had been started before), each file had both marks, on the Drive only and in sync. The
+  Overview said "Downloaded, new here" of each of the four files, none of which had been: the
+  engine makes a placeholder and reports it as a download. It now says such a file is shown
+  here, not downloaded.
 - **Measured on a large store** (12 December, on CachyOS with btrfs, 4 CPUs: `dadrive-mount` on
   its own over 500,000 placeholders, a stand-in for the service on its line that answers each
   open at once):
@@ -708,8 +716,8 @@ release):
   stand-in Drive (Mint 22.3 on ext4, Ubuntu 26.04 on ext4, Fedora 44, CachyOS and Omarchy on
   btrfs): all passed, none of the mount's tests skipped anywhere (the first run found the
   refusal of a file the engine does not know yet, above; the second, with that mended, was
-  clean). Live with Nemo on Mint, Dolphin on CachyOS and Files on Ubuntu, and which programs
-  open files unasked on each desktop (only GNOME's were looked at), are open.
+  clean). Through the AppImage, on the test account, Nemo on Mint and Dolphin on CachyOS were
+  tried on 12 December (above); GNOME Files on Ubuntu was not.
 
 ## Decisions
 
