@@ -63,7 +63,7 @@ public sealed partial class DADriveService
 
         var states = await Task.WhenAll(folders.Select(f => RootStateAsync(f, cancellationToken))).ConfigureAwait(false);
 
-        return [.. folders.Select((f, i) => new SyncRootInfo(f.Id, f.LocalPath, f.RemoteFolderName, f.Encrypted, states[i]))];
+        return [.. folders.Select((f, i) => new SyncRootInfo(f.Id, f.ShownPath, f.RemoteFolderName, f.Encrypted, states[i], f.OnDemand))];
     }
 
     /// <summary>
@@ -83,6 +83,14 @@ public sealed partial class DADriveService
             throw new ServiceException("That is not a path DA Drive can use.");
         }
 
+        // A folder of a folder with files on demand is asked by where it is shown, and answered from its store.
+        if (StorePathOf(full) is { } store)
+        {
+            var stored = await ItemStatesAsync(store.Path, cancellationToken).ConfigureAwait(false);
+
+            return new ItemStatesInfo(folderPath, WithAvailability(store.Path, stored.Items));
+        }
+
         Sync.FolderSync? engine;
         SyncFolder? folder;
         List<SyncFolder>? rootsIn;
@@ -92,7 +100,7 @@ public sealed partial class DADriveService
             folder = _folders.Folders.FirstOrDefault(f => IsAtOrBelow(full, f.LocalPath));
             if (folder is null)
             {
-                rootsIn = [.. _folders.Folders.Where(f => string.Equals(Path.GetDirectoryName(f.LocalPath), full, StringComparison.Ordinal))];
+                rootsIn = [.. _folders.Folders.Where(f => string.Equals(Path.GetDirectoryName(f.ShownPath), full, StringComparison.Ordinal))];
                 engine = null;
             }
             else
@@ -122,7 +130,7 @@ public sealed partial class DADriveService
             {
                 if (states[i] is { } state)
                 {
-                    items[Path.GetFileName(rootsIn[i].LocalPath)] = new ItemStateInfo(state);
+                    items[Path.GetFileName(rootsIn[i].ShownPath)] = new ItemStateInfo(state);
                 }
             }
 
@@ -242,6 +250,13 @@ public sealed partial class DADriveService
         catch (TimeoutException)
         {
             throw new ServiceException("DA Drive could not find out in time which sync folder that is in. Try again in a moment.");
+        }
+
+        if (folder is null && StorePathOf(full) is { } store)
+        {
+            // Shown on a mount: found in its store.
+            folder = store.Folder;
+            full = store.Path;
         }
 
         if (folder is null)
@@ -672,7 +687,8 @@ public sealed partial class DADriveService
 
         if (info is not null)
         {
-            ItemsChanged?.Invoke(this, info);
+            // A folder with files on demand is known to file managers where it is shown, not by its store.
+            ItemsChanged?.Invoke(this, info with { Folders = [.. info.Folders.Select(ShownPathOf)], Below = [.. info.Below.Select(ShownPathOf)] });
         }
 
         if (again)

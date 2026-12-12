@@ -109,6 +109,31 @@ class MarksTests(unittest.TestCase):
         self.service.event(below=["/home/u"])
         self.assertTrue(self.until(lambda: len(self.service.asked("syncRoots")) > roots and len(self.service.asked("itemStates")) >= asked + 2))
 
+    def test_a_folder_with_files_on_demand_says_where_each_items_content_is(self):
+        drive = "/home/u/Drive"
+        self.service.roots = [self.root, drive]
+        self.service.on_demand = {drive}
+        self.service.items[drive] = {
+            "film.mkv": {"state": "Synced", "why": None, "availability": "away"},
+            "notes.txt": {"state": "Synced", "why": None, "availability": "here"},
+            "Kept": {"state": "Synced", "why": None, "availability": "kept"},
+        }
+        marks, _ = self.marks()
+        marks.concerns(drive)
+        self.assertTrue(self.until(lambda: marks.state(drive, "film.mkv") is not None))
+        self.assertEqual("away", marks.availability(drive, "film.mkv"))
+        self.assertEqual("here", marks.availability(drive, "notes.txt"))
+        self.assertEqual("kept", marks.availability(drive, "Kept"))
+        self.assertTrue(marks.on_demand(drive + "/film.mkv"))
+        self.assertFalse(marks.on_demand(self.root + "/notes.txt"))
+
+        # Fetched: the item is handed on to Nemo again, though its sync state is the same.
+        self.service.items[drive]["film.mkv"] = {"state": "Synced", "why": None, "availability": "here"}
+        self.ready.clear()
+        self.service.event(folders=[drive])
+        self.assertTrue(self.until(lambda: marks.availability(drive, "film.mkv") == "here"))
+        self.assertIn((drive, ["film.mkv"]), self.ready)
+
     def test_an_answer_that_comes_in_pieces_is_read_whole(self):
         self.service.in_pieces = True
         marks, _ = self.marks()

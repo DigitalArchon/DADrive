@@ -1199,7 +1199,11 @@ public enum ItemState
 }
 
 /// <param name="Why">Why, in words for the user, where the state needs it (not synced, a problem, held).</param>
-public sealed record ItemStateInfo(ItemState State, string? Why = null);
+/// <param name="Availability">
+/// In a folder with files on demand, where a file's content is: <c>away</c> (on the Drive only), <c>here</c> (downloaded),
+/// <c>kept</c> (kept on this computer); a folder kept says <c>kept</c>. Null elsewhere.
+/// </param>
+public sealed record ItemStateInfo(ItemState State, string? Why = null, string? Availability = null);
 
 /// <summary>The items of one folder.</summary>
 /// <param name="Folder">The folder, as asked.</param>
@@ -1215,7 +1219,8 @@ public sealed record ItemStatesInfo(string Folder, IReadOnlyDictionary<string, I
 /// The folder as a whole: "not synced" while paused, a problem while missing or failed; null where nothing certain can
 /// be said (starting, still compared).
 /// </param>
-public sealed record SyncRootInfo(int Id, string LocalPath, string Name, bool Encrypted, ItemState? State);
+/// <param name="OnDemand">A folder with files on demand: its items can be kept on this computer, or have their space freed.</param>
+public sealed record SyncRootInfo(int Id, string LocalPath, string Name, bool Encrypted, ItemState? State, bool OnDemand = false);
 
 /// <summary>The event that tells a file manager's extension what to ask again (<see cref="Protocol.ItemsEvent"/>).</summary>
 /// <param name="Folders">Folders whose items may have changed state.</param>

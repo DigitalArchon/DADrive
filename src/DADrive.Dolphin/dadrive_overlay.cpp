@@ -580,8 +580,11 @@ private:
         const QJsonObject object = items.toObject();
         for (auto it = object.begin(); it != object.end(); ++it) {
             const QString state = it.value().toObject().value(QStringLiteral("state")).toString();
+            // In a folder with files on demand, where the item's content is, after its state ("Synced|away"): a change of
+            // either is a change of its marks.
+            const QString availability = it.value().toObject().value(QStringLiteral("availability")).toString();
             if (States.contains(state)) {
-                states.insert(it.key(), state);
+                states.insert(it.key(), availability == QLatin1String("away") || availability == QLatin1String("kept") ? state + QLatin1Char('|') + availability : state);
             }
         }
         const auto before = m_folders.value(folder);
@@ -701,7 +704,16 @@ private:
     QStringList overlaysOf(const QString &folder, const QString &name)
     {
         const auto state = m_marks->state(folder, name);
-        return state.has_value() ? QStringList{emblemOf(*state)} : QStringList{};
+        if (!state.has_value()) {
+            return {};
+        }
+        // "Synced", or "Synced|away" in a folder with files on demand: the state's emblem, and where its content is.
+        const QStringList parts = state->split(QLatin1Char('|'));
+        QStringList overlays{emblemOf(parts.first())};
+        if (parts.size() > 1) {
+            overlays.append(dataHome() + QLatin1Char('/') + folderName() + QStringLiteral("/emblems/dadrive-") + parts.at(1) + QStringLiteral(".svg"));
+        }
+        return overlays;
     }
 
     Marks *m_marks;

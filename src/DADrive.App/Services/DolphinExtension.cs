@@ -140,7 +140,7 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         X-KDE-RequiredNumberOfUrls=1
         X-KDE-Submenu=DA Drive
         Icon={Autostart.Value(icon)}
-        Actions=show;share;copylink;state;
+        Actions=show;share;copylink;state;keep;free;
 
         [Desktop Action show]
         Name=Show in DA Drive
@@ -161,6 +161,16 @@ public sealed partial class DolphinExtension(string home, string dataHome, strin
         Name=Is it synced?
         Icon=dialog-information
         Exec={Autostart.Quote(program)} {StateCommand.Name} {StateCommand.Notify} %f
+
+        [Desktop Action keep]
+        Name=Keep on this computer
+        Icon=document-save
+        Exec={Autostart.Quote(program)} {AvailabilityCommand.Keep} {AvailabilityCommand.Notify} %f
+
+        [Desktop Action free]
+        Name=Free up space
+        Icon=edit-clear
+        Exec={Autostart.Quote(program)} {AvailabilityCommand.Free} {AvailabilityCommand.Notify} %f
 
         """;
 

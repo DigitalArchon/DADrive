@@ -75,7 +75,7 @@ class StandIn:
             return
         time.sleep(self.delay)
         if method == "syncRoots":
-            result = [{"id": i, "localPath": r, "name": os.path.basename(r), "encrypted": False, "state": "Synced"} for i, r in enumerate(self.roots)]
+            result = [{"id": i, "localPath": r, "name": os.path.basename(r), "encrypted": False, "state": "Synced", "onDemand": r in getattr(self, "on_demand", ())} for i, r in enumerate(self.roots)]
         elif method == "itemStates":
             folder = message["params"]["path"]
             result = {"folder": folder, "items": self.items.get(folder, {})}

@@ -18,7 +18,7 @@ namespace DADrive.App.Services;
 public sealed class NemoExtension(string dataHome, bool files = false)
 {
     /// <summary>The emblems, by the name each has in the extension (and its file, with ".svg").</summary>
-    public static readonly IReadOnlyList<string> Emblems = ["dadrive-synced", "dadrive-syncing", "dadrive-held", "dadrive-not-synced", "dadrive-problem"];
+    public static readonly IReadOnlyList<string> Emblems = ["dadrive-synced", "dadrive-syncing", "dadrive-held", "dadrive-not-synced", "dadrive-problem", "dadrive-away", "dadrive-kept"];
 
     /// <summary>Where distributions put Nemo's Python support: Debian and Ubuntu (and Mint), Fedora, Arch.</summary>
     private static readonly string[] PythonSupport =

@@ -226,6 +226,75 @@ public sealed partial class DADriveService
         OnChanged();
     }
 
+    // ---- Where items are shown ---------------------------------------------------------------------------------------
+
+    /// <summary>The store path of a place on a mount, and its folder; null for a path on no mount.</summary>
+    private (string Path, SyncFolder Folder)? StorePathOf(string shownPath)
+    {
+        SyncFolder? folder;
+        lock (_lock)
+        {
+            folder = _folders.Folders.FirstOrDefault(f => f.MountPath is { } mount && (shownPath == mount || shownPath.StartsWith(mount + "/", StringComparison.Ordinal)));
+        }
+
+        if (folder is null)
+        {
+            return null;
+        }
+
+        var relative = shownPath == folder.MountPath ? string.Empty : shownPath[(folder.MountPath!.Length + 1)..];
+
+        return relative.Split('/').Any(part => part is "." or "..") ? null : (relative.Length == 0 ? folder.LocalPath : Path.Combine(folder.LocalPath, relative), folder);
+    }
+
+    /// <summary>Where a path of a store is shown; any other path as it is.</summary>
+    private string ShownPathOf(string path)
+    {
+        lock (_lock)
+        {
+            foreach (var folder in _folders.Folders)
+            {
+                if (folder.MountPath is { } mount && (path == folder.LocalPath || path.StartsWith(folder.LocalPath + "/", StringComparison.Ordinal)))
+                {
+                    return path == folder.LocalPath ? mount : Path.Combine(mount, path[(folder.LocalPath.Length + 1)..]);
+                }
+            }
+        }
+
+        return path;
+    }
+
+    /// <summary>The items of a folder of a store, with where each one's content is (on the Drive only, here, kept).</summary>
+    private static IReadOnlyDictionary<string, ItemStateInfo> WithAvailability(string storeFolder, IReadOnlyDictionary<string, ItemStateInfo> items)
+    {
+        var result = new Dictionary<string, ItemStateInfo>(items.Count, StringComparer.Ordinal);
+        foreach (var (name, item) in items)
+        {
+            result[name] = item with { Availability = AvailabilityOf(Path.Combine(storeFolder, name)) };
+        }
+
+        return result;
+    }
+
+    private static string? AvailabilityOf(string path)
+    {
+        try
+        {
+            var folder = Directory.Exists(path);
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY | (folder ? Libc.O_DIRECTORY : 0), "open");
+            if (!OnDemandState.TryRead(fd.Value, out var state))
+            {
+                return null;
+            }
+
+            return state.Keep ? "kept" : folder ? null : state.IsPlaceholder ? "away" : "here";
+        }
+        catch (LinuxIoException)
+        {
+            return null;
+        }
+    }
+
     // ---- Adding ------------------------------------------------------------------------------------------------------
 
     /// <summary>

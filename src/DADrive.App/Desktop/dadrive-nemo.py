@@ -49,6 +49,13 @@ EMBLEMS = {
     "Problem": "dadrive-problem",
 }
 
+# In a folder with files on demand, where an item's content is: on the Drive only, or kept on this computer (an item
+# merely downloaded has no mark of this kind).
+AVAILABILITY_EMBLEMS = {
+    "away": "dadrive-away",
+    "kept": "dadrive-kept",
+}
+
 
 def socket_path(env=None):
     """Where the service listens: the same rule as DA Drive's own."""
@@ -325,6 +332,8 @@ class Marks:
         self._link = link if link is not None else Link(loop, on_items=self.items_changed, on_connected=self.forget, on_lost=self.lost)
         self._on_folder_ready = on_folder_ready
         self._folders = OrderedDict()
+        self._availability = {}
+        self._on_demand = set()
         self._stale = set()
         self._queue = deque()
         self._queued = set()
@@ -350,6 +359,15 @@ class Marks:
             return None
         self._folders.move_to_end(folder)
         return items.get(name)
+
+    def availability(self, folder, name):
+        """Where an item of a folder with files on demand is ("away", "here", "kept"), as remembered; None if not said."""
+        return (self._availability.get(folder) or {}).get(name)
+
+    def on_demand(self, path):
+        """Whether a path is in a folder with files on demand."""
+        root = self.root_of(path)
+        return root is not None and root in self._on_demand
 
     def concerns(self, folder):
         """Whether items of this folder may get a mark: it is in a sync folder, or holds one. While the sync folders are
@@ -448,6 +466,7 @@ class Marks:
         self._asking = _NOTHING
         if isinstance(roots, list):
             self._roots = [r["localPath"] for r in roots if isinstance(r, dict) and isinstance(r.get("localPath"), str)]
+            self._on_demand = {r["localPath"] for r in roots if isinstance(r, dict) and isinstance(r.get("localPath"), str) and r.get("onDemand") is True}
             # Asked for now; their answers name the items Nemo is to look at again.
             for waited in [f for f in self._before_roots if self._concerns(f, self._roots)]:
                 self._ask(waited)
@@ -468,17 +487,24 @@ class Marks:
                 self._ready(folder, sorted(known))
             return
         items = {}
+        available = {}
         for name, item in answer["items"].items():
             if isinstance(item, dict) and item.get("state") in EMBLEMS:
                 items[name] = (item["state"], item.get("why"))
+                if item.get("availability") in ("away", "here", "kept"):
+                    available[name] = item["availability"]
         before = self._folders.get(folder) or {}
+        was_available = self._availability.get(folder) or {}
         # Only the items whose mark is not what it was: handing on every one, while a large folder synced, kept Nemo's
         # loop busy with lookups for as long as it went on. (Why an item is marked so is read when the menu opens.)
-        names = sorted(n for n in set(before) | set(items) if (before.get(n) or (None,))[0] != (items.get(n) or (None,))[0])
+        names = sorted(n for n in set(before) | set(items)
+                       if (before.get(n) or (None,))[0] != (items.get(n) or (None,))[0] or was_available.get(n) != available.get(n))
         self._folders[folder] = items
+        self._availability[folder] = available
         self._folders.move_to_end(folder)
         while len(self._folders) > FOLDERS_REMEMBERED:
             gone, _ = self._folders.popitem(last=False)
+            self._availability.pop(gone, None)
             self._stale.discard(gone)
         if names:
             self._ready(folder, names)
@@ -583,6 +609,9 @@ if Nemo is not None:
                 state = self._marks.state(folder, name)
                 if state is not None:
                     file.add_emblem(EMBLEMS[state[0]])
+                available = self._marks.availability(folder, name)
+                if available in AVAILABILITY_EMBLEMS:
+                    file.add_emblem(AVAILABILITY_EMBLEMS[available])
             return Nemo.OperationResult.COMPLETE
 
         @staticmethod
@@ -624,7 +653,21 @@ if Nemo is not None:
                     why = Nemo.MenuItem(name="DADrive::Why", label="Why is it marked so?", tip="", icon=None)
                     why.connect("activate", lambda _item: self._say(name, state[1]))
                     menu.append_item(why)
+            if all(self._marks.on_demand(p) for p in paths):
+                keep = Nemo.MenuItem(name="DADrive::Keep", label="Keep on this computer", tip="Downloads it, and keeps it here", icon=None)
+                keep.connect("activate", lambda _item: self._run_all(["keep", "--notify", *paths]))
+                menu.append_item(keep)
+                free = Nemo.MenuItem(name="DADrive::Free", label="Free up space", tip="Lets go of what was downloaded: it stays listed, and is downloaded again when opened", icon=None)
+                free.connect("activate", lambda _item: self._run_all(["free", "--notify", *paths]))
+                menu.append_item(free)
             return [top]
+
+        def _run_all(self, arguments):
+            try:
+                child = subprocess.Popen([APP, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                GLib.child_watch_add(GLib.PRIORITY_DEFAULT, child.pid, lambda _pid, _status: None)
+            except OSError:
+                self._say("DA Drive", "DA Drive could not be started from here. Is it where it was when its Nemo extension was set up? Settings, Desktop, in DA Drive, sets it up again.")
 
         def _run(self, command, path):
             try:
@@ -668,6 +711,9 @@ if Nautilus is not None:
                 state = self._marks.state(folder, name)
                 if state is not None:
                     file.add_emblem(EMBLEMS[state[0]])
+                available = self._marks.availability(folder, name)
+                if available in AVAILABILITY_EMBLEMS:
+                    file.add_emblem(AVAILABILITY_EMBLEMS[available])
             return Nautilus.OperationResult.COMPLETE
 
         @staticmethod
@@ -705,6 +751,13 @@ if Nautilus is not None:
                     why = Nautilus.MenuItem(name="DADrive::Why", label="Why is it marked so?", tip="")
                     why.connect("activate", lambda _item: self._run(["state", "--notify", paths[0]]))
                     menu.append_item(why)
+            if all(self._marks.on_demand(p) for p in paths):
+                keep = Nautilus.MenuItem(name="DADrive::Keep", label="Keep on this computer", tip="Downloads it, and keeps it here")
+                keep.connect("activate", lambda _item: self._run(["keep", "--notify", *paths]))
+                menu.append_item(keep)
+                free = Nautilus.MenuItem(name="DADrive::Free", label="Free up space", tip="Lets go of what was downloaded: it stays listed, and is downloaded again when opened")
+                free.connect("activate", lambda _item: self._run(["free", "--notify", *paths]))
+                menu.append_item(free)
             return [top]
 
         @staticmethod

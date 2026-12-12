@@ -13,7 +13,7 @@ if (args is [BrowserPortal.Command])
 
 // The window's look, asked of the desktop portal while the portal can still look this process up: once it is protected
 // below, the portal refuses it. Nothing private is in the process yet. Only for the window; the commands have no look.
-if (args is not [DecryptCommand.Name or OpenCommand.Name or StateCommand.Name, ..] && !ControlCommand.Handles(args))
+if (args is not [DecryptCommand.Name or OpenCommand.Name or StateCommand.Name, ..] && !ControlCommand.Handles(args) && !AvailabilityCommand.Handles(args))
 {
     App.DesktopTheme = DesktopTheme.Read();
 }
@@ -40,6 +40,12 @@ if (args is [OpenCommand.Name, ..])
 if (args is [StateCommand.Name, ..])
 {
     return StateCommand.Run(args[1..]);
+}
+
+// "dadrive keep|free|auto <path>…": keep items of a folder with files on demand here, or free their space (a file manager's menu).
+if (AvailabilityCommand.Handles(args))
+{
+    return AvailabilityCommand.Run(args);
 }
 
 // "dadrive status", "dadrive pause [<path>]", "dadrive resume [<path>]": how syncing stands, and pausing or resuming it, without the window.
