@@ -395,7 +395,8 @@ It builds on other people's work, each under its own licence:
   the file it changes.
 - **Public links and sharing** (`src/DADrive.Core/Backend/ProtonAccount/ProtonDriveSharing*.cs`)
   follow the way Proton's JavaScript SDK does them (MIT, © Proton AG).
-- **Reading Proton Docs** (`src/dadrive-docs`, Rust) uses [yrs](https://github.com/y-crdt/y-crdt)
+- **Reading Proton Docs** (`src/dadrive-docs`, Rust: a library, and a program that puts a
+  document together in a process of its own) uses [yrs](https://github.com/y-crdt/y-crdt)
   (MIT), the Rust implementation of Yjs, and the RustCrypto crates for AES-GCM and HKDF (MIT or
   Apache-2.0), at the versions its `Cargo.lock` pins by checksum. Its Markdown follows the
   export of Lexical (MIT, © Meta Platforms) with Proton's transformers.

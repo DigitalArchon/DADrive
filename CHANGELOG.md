@@ -11,8 +11,10 @@ then is listed under it.
 ## [1.1.0-beta.1] - 2026-12-12
 
 The first beta of 1.1: folders with files on demand, Proton Photos, Proton Docs written as Markdown, and downloads
-from a public link someone gave you, besides a copy of a folder as it was. Everything two reviews of the work since
-beta.3 found is fixed. Proton is told `external-drive-dadrive@1.1.0-beta+1`.
+from a public link someone gave you, besides a copy of a folder as it was. Everything three reviews of the work since
+beta.3 found is fixed (the third, of 12 December, looked for lost files, account boundaries, untrusted content and
+interrupted work; what it changed in the new features is said with each below). Proton is told
+`external-drive-dadrive@1.1.0-beta+1`.
 
 ### Added
 
@@ -27,7 +29,8 @@ beta.3 found is fixed. Proton is told `external-drive-dadrive@1.1.0-beta+1`.
   another version, not fetched or left as it is, as a CSV file to sort in a spreadsheet. A folder download that does
   not all arrive now knows every file that did not, not only the first. The list saved is the one that was on show
   when you pressed the button: if another put-back or copy has ended by the time you chose a place, nothing is saved
-  and DA Drive says so.
+  and DA Drive says so. It goes into the folder you chose and DA Drive checked, also if that folder's name leads
+  elsewhere by the time the list is whole.
 - **Folders with files on demand**: a Drive folder added this way is listed in full at a place you choose, and a file is
   downloaded, and checked whole, only when a program opens it; **Keep on this computer** and **Free up space** for a
   file or a folder, on its card, in Nemo, Files and Dolphin (with marks for what is on the Drive only and what is
@@ -42,24 +45,45 @@ beta.3 found is fixed. Proton is told `external-drive-dadrive@1.1.0-beta+1`.
   full list of an encrypted folder is not saved there, and no folder is shown where a copy is being made. A walk
   through a large Drive on the mount (a search, a backup) stays within the files a program may hold open, which it
   ran into past about half a million items.
+  - *Stopping such a folder* asks whether to keep what was downloaded, as ordinary files where the folder was shown.
+    Either way, files you changed or made there that had not reached your Drive are kept: they are the only copies.
+    Nothing is moved onto a file that is there. A removal that is cut short (the disk fails, the computer goes off)
+    leaves a folder that is never synced again, so that a store taken apart halfway is not read as files you
+    deleted; DA Drive finishes it at its next start, or when you choose **Stop syncing** again. Nothing mounted
+    inside DA Drive's own copy is touched.
+  - *Freeing a file's space never empties an edit.* The file is looked at again once no program can have it open, a
+    file opened to be replaced is emptied only once its lock is held (an open that fails leaves it as it was), and
+    **Keep** or **Free up space** chosen while a file is arriving stays chosen.
+  - *Whose the folders are.* Their list names its account itself, and they are synced with that account only; a list
+    that names another account than the sync folders', or none, is set aside and nothing in it is synced. Signing out
+    unmounts them (what was downloaded stays for the same account to sign in again), and another account taking the
+    computer over removes them, keeping what was downloaded.
 - **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
   folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
   into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and
-  content), into the timeline or an album, with when each photo was taken read from its EXIF. Proton's SDK, in
+  content), into the timeline or an album, with when each photo was taken read from its EXIF. What an import opens
+  is the file it found: a photo whose name leads to another file by the time it is its turn (a link put in its
+  place) is not imported. Proton's SDK, in
   its Photos operations, disposed the address key that every other check of your address uses; DA Drive gives it
   a copy of its own (engine patch 35), found when Photos were tried on a real account.
 - **A Proton Doc can be written as Markdown**: **Export as Markdown…** on the Drive page, for a Doc of your own Drive.
   The document is read here, from Proton's Docs service, and written the way Proton's own "Download as Markdown"
-  writes it (images whose address can be shown are kept, where Proton's leaves them out). Its key is taken only if
+  writes it. Where Proton's leaves images out, a picture held in the document is kept, and a picture at an address on
+  the web is written as a link to it, so that opening the exported file fetches nothing from a server the document
+  names. Its key is taken only if
   it is signed by the item's key or yours, and every change in it is checked against its author's signature before
   anything is written; changes by people DA Drive has no trusted key for are written and named. A small Rust library
   of DA Drive's own does the reading, with yrs, the Rust implementation of Yjs, built in the pinned builder with
-  its crates locked by checksum.
+  its crates locked by checksum. The changes are put together in a program of its own (`dadrive-docs-reader`), with
+  limits on its memory and time: a document made to be enormous, or nested without end, stops that program and is
+  said to be too large, and DA Drive carries on.
 - **Downloading from a public link someone gave you**: **From a link…** on the Drive page. A file, or a folder with
   everything in it, is downloaded as a visitor would, through a session of the link's own (Proton is not told that
   it is you), with the link's password asked for where it has one. Proton must prove it knows the link before
   anything is read, and every part of a file is checked against its version's list before the file gets its name;
-  who made it cannot be checked, as on Proton's own page.
+  who made it cannot be checked, as on Proton's own page. A folder its owner is changing meanwhile is still
+  downloaded: what was put in the trash or deleted since it was listed is left out, and details that come fewer at
+  once than were asked for are asked for again, so that no file is missed.
 
 ### Changed
 
@@ -85,6 +109,9 @@ beta.3 found is fixed. Proton is told `external-drive-dadrive@1.1.0-beta+1`.
   folder was written through (a folder that can be written to but not read, or a share that stopped answering just
   then), a finished folder download said it had failed and offered Resume, which then failed on the folder's own
   name. It now says that all of it is there, and that the disk did not confirm it.
+- **A resumed folder download does not read a damaged record into memory.** The record of what a folder download had
+  brought is read a line at a time; a record damaged on the disk into one line without end was read whole before it
+  was looked at. Such a line is now read past, and the folder is left as it is.
 - **A file's version is not taken for gone on an incomplete list.** If Proton's list of a file's versions was cut
   short (more than 500) or held an entry DA Drive could not read, a version missing from it was treated as no longer
   kept, and with "give the oldest version" chosen another version was put back in its place. The file is now left as

@@ -660,6 +660,31 @@ The trial was folded into the building, each question answered by a test or on t
   content is here. All of them passed, the mass-removal brake's included: nothing in the product
   had to change for them.
 
+- **Found by the review of 12 December, and what each became:**
+  - *One order for a file's content and its state.* A file's own lock first (the mount holds it
+    shared for as long as a program has the file open; what empties a file takes it alone, and
+    never waits for it), then one lock in the service for the file's state, under which the state
+    is read as it is now and only one's own part of it changed. Freeing a file's space looked at
+    the file before taking its lock, so an edit begun and ended in between was emptied; a fetch
+    wrote back the marks it began with; and the mount cut a file to nothing with the open itself,
+    before the lock. A test finishes an edit between the look and the lock, another marks a file
+    while it is fetched, and a third fails an open to replace a file and finds it as it was.
+  - *A removal is written down before it begins.* A store taken apart halfway looks like files
+    the user deleted. The folder is marked as being removed before the first file is moved, is
+    never given to the engine again, and its removal is done again until it has ended (at the
+    start, or on the user's word): moving never writes over a file, and a file already moved is
+    told by its content. Discarding downloads keeps what is not as last synced. What is mounted
+    inside a store is refused before anything is touched.
+  - *The folders' list names its own account.* It is a file of its own (earlier versions must
+    not read it), written before the main list: with the main list missing, its folders went to
+    whoever signed in next. A list of another account than the main one's, or of none, is set
+    aside. Signing out unmounts; another account taking the computer over removes the folders.
+  - *A store outlives its engines:* it tells the record of the engine running now of what is
+    fetched, not the first one's.
+  - *Proton Docs are put together in a process of their own:* yrs follows nested values with no
+    limit, and 200,000 lists in each other (400 KB) ended the process that read them. The reader
+    is `dadrive-docs-reader`, with 1.5 GB of memory and two minutes of processor time at most.
+
 ### Phases after the trial (for A)
 
 As planned, with where each stands on 12 December 2026 (branch `files-on-demand`, not yet in a
