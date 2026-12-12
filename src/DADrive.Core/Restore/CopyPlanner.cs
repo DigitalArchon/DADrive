@@ -46,10 +46,21 @@ internal static class CopyPlanner
     private static readonly string HeaderName = DADrive.Encryption.FolderHeader.FileName;
 
     /// <param name="leaveAlone">Items never copied, with what is below them (DA Drive's own, such as the folder of change records).</param>
-    public static CopyPlan Plan(JournalView view, string rootId, Func<string, string?, string, bool>? leaveAlone = null)
+    /// <param name="cancellationToken">Looked at as the folder is gone through: a look that was stopped ends there.</param>
+    /// <exception cref="DADrive.Ipc.ServiceException">The folder held more items then than one copy takes (<see cref="Backend.FolderDownload.MostItems"/>).</exception>
+    public static CopyPlan Plan(JournalView view, string rootId, Func<string, string?, string, bool>? leaveAlone = null, CancellationToken cancellationToken = default)
     {
         var doubtful = new List<(string Path, JournalNode Node)>();
-        var tree = view.TreeOf(rootId, doubtful);
+        var tree = view.TreeOf(rootId, doubtful, cancellationToken);
+
+        // As for a folder downloaded from the Drive page, whose own listing stops there: a plan handed to the
+        // download whole was never counted (review of the changes since 1.0.0-beta.3, performance finding 3).
+        if (tree.Count > Backend.FolderDownload.MostItems)
+        {
+            throw new DADrive.Ipc.ServiceException($"This folder held more than {Backend.FolderDownload.MostItems:N0} items at that moment: too many to copy in one go.");
+        }
+
+        var gone = 0;
         var folders = new List<string>();
         var files = new List<CopyFile>();
         var leftOut = new List<(string Path, string Why)>();
@@ -64,6 +75,11 @@ internal static class CopyPlanner
         // From the top down: each folder comes after the one it is in.
         foreach (var (path, node) in tree.OrderBy(p => p.Key.Count(c => c == '/')).ThenBy(p => p.Key, StringComparer.Ordinal))
         {
+            if ((++gone & 0x3FF) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             if (node.ParentId is not { } parent || dropped.Contains(parent))
             {
                 dropped.Add(node.Id);

@@ -91,7 +91,17 @@ public sealed record JournalView(
             return null;
         }
 
-        var index = seen.ToList().FindIndex(v => v.RevisionId == revisionId);
+        // Gone through as it is: copied first, a look at a hundred thousand files copied as many lists.
+        var index = -1;
+        for (var i = 0; i < seen.Count; i++)
+        {
+            if (seen[i].RevisionId == revisionId)
+            {
+                index = i;
+                break;
+            }
+        }
+
         if (index < 0)
         {
             return null;
@@ -123,8 +133,8 @@ public sealed record JournalView(
 
     /// <summary>What the folder <paramref name="rootId"/> held at the moment, by path relative to it.</summary>
     /// <param name="doubtful">Told of what is left out because it cannot be followed by path (see <see cref="JournalTree.Of"/>).</param>
-    public SortedDictionary<string, JournalNode> TreeOf(string rootId, List<(string Path, JournalNode Node)>? doubtful = null) =>
-        JournalTree.Of(State.Values, rootId, doubtful);
+    public SortedDictionary<string, JournalNode> TreeOf(string rootId, List<(string Path, JournalNode Node)>? doubtful = null, CancellationToken cancellationToken = default) =>
+        JournalTree.Of(State.Values, rootId, doubtful, cancellationToken);
 }
 
 /// <summary>A folder's items at a moment, by path, from the journal's items by ID.</summary>
@@ -138,7 +148,8 @@ public static class JournalTree
     /// another item. A folder met a second time (a folder that is its own ancestor) is followed once, and left out
     /// where it is met again.
     /// </summary>
-    public static SortedDictionary<string, JournalNode> Of(IEnumerable<JournalNode> nodes, string rootId, List<(string Path, JournalNode Node)>? doubtful = null)
+    /// <param name="cancellationToken">Looked at folder by folder: a look that was stopped does not go through the rest.</param>
+    public static SortedDictionary<string, JournalNode> Of(IEnumerable<JournalNode> nodes, string rootId, List<(string Path, JournalNode Node)>? doubtful = null, CancellationToken cancellationToken = default)
     {
         var children = nodes.Where(n => n.ParentId is not null).ToLookup(n => n.ParentId!, StringComparer.Ordinal);
         var result = new SortedDictionary<string, JournalNode>(StringComparer.Ordinal);
@@ -148,6 +159,7 @@ public static class JournalTree
 
         while (pending.TryPop(out var folder))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             foreach (var named in children[folder.Id].GroupBy(c => c.Name, StringComparer.Ordinal))
             {
                 var path = folder.Prefix + named.Key;

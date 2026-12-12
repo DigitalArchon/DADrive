@@ -86,7 +86,7 @@ public sealed partial class DADriveService
     private async Task<(JournalView View, CopyPlan Plan)> ReadCopyPlanAsync(RestoreJob job, SyncFolder folder, IDriveBackend backend, ChangeJournal journal, CancellationToken token)
     {
         await FlushHistoryAsync(journal, token).ConfigureAwait(false);
-        var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), token).WaitAsync(token).ConfigureAwait(false);
+        var view = await Task.Run(() => journal.ViewAt(job.MomentUtc, token), token).WaitAsync(token).ConfigureAwait(false);
         if (view.Begins is not { } begins || begins > job.MomentUtc)
         {
             throw new ServiceException(view.Begins is { } first
@@ -94,7 +94,7 @@ public sealed partial class DADriveService
                 : "The Drive history has recorded nothing yet.");
         }
 
-        var plan = CopyPlanner.Plan(view, folder.RemoteFolderId, LeftAloneBy(backend));
+        var plan = CopyPlanner.Plan(view, folder.RemoteFolderId, LeftAloneBy(backend), token);
         if (plan.Files.Count == 0 && plan.Folders.Count == 0 && plan.LeftOut.Count == 0 && !plan.Complete)
         {
             throw new ServiceException($"The Drive history knows nothing of what was in this folder on {Shown(job.MomentUtc)}: it was not recording it then.");

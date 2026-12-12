@@ -9,6 +9,8 @@ namespace DADrive.Core.Tests;
 /// <summary>What a copy of a sync folder as it was holds, and which version of each file it is given, on made-up histories.</summary>
 public sealed class CopyPlannerTests
 {
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
     private static readonly DateTime Now = new(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
 
     private const string Root = "root";
@@ -37,7 +39,7 @@ public sealed class CopyPlannerTests
             [Folder("d", Root, "Docs"), Folder("e", "d", "Old"), File("a", "e", "a.txt", "ra"), File("b", Root, "b.txt", "rb", 5)],
             known: [Root, "d", "e"]);
 
-        var plan = CopyPlanner.Plan(view, Root);
+        var plan = CopyPlanner.Plan(view, Root, cancellationToken: Ct);
 
         Assert.Equal(["Docs", "Docs/Old"], plan.Folders);
         Assert.Equal([("Docs/Old/a.txt", "ra"), ("b.txt", "rb")], plan.Files.OrderBy(f => f.Relative, StringComparer.Ordinal).Select(f => (f.Relative, f.RevisionId)));
@@ -62,7 +64,7 @@ public sealed class CopyPlannerTests
             File("ok", Root, "ok.txt", "rok"),
         ]);
 
-        var plan = CopyPlanner.Plan(view, Root, (id, _, _) => id == "r");
+        var plan = CopyPlanner.Plan(view, Root, (id, _, _) => id == "r", Ct);
 
         Assert.Equal(["ok.txt"], plan.Files.Select(f => f.Relative));
         Assert.Empty(plan.Folders);
@@ -78,10 +80,10 @@ public sealed class CopyPlannerTests
     public void The_plan_says_in_which_folders_what_it_does_not_have_is_not_known_to_have_been_absent()
     {
         // All known, nothing left out: what the plan does not have was not there.
-        Assert.Empty(CopyPlanner.Plan(View([Folder("d", Root, "Docs"), File("a", "d", "a.txt", "ra")], known: [Root, "d"]), Root).NotWhole);
+        Assert.Empty(CopyPlanner.Plan(View([Folder("d", Root, "Docs"), File("a", "d", "a.txt", "ra")], known: [Root, "d"]), Root, cancellationToken: Ct).NotWhole);
 
         // Two items of one name at the top (as when a name becomes doubtful after a first run): the top is not whole.
-        var doubtful = CopyPlanner.Plan(View([File("a1", Root, "a.txt", "r1"), File("a2", Root, "a.txt", "r2"), File("b", Root, "b.txt", "rb")]), Root);
+        var doubtful = CopyPlanner.Plan(View([File("a1", Root, "a.txt", "r1"), File("a2", Root, "a.txt", "r2"), File("b", Root, "b.txt", "rb")]), Root, cancellationToken: Ct);
         Assert.Equal(["b.txt"], doubtful.Files.Select(f => f.Relative));
         Assert.Equal([string.Empty], doubtful.NotWhole);
 
@@ -89,10 +91,10 @@ public sealed class CopyPlannerTests
         var view = View(
             [Folder("d", Root, "Docs"), Folder("l", Root, "Loose"), File("u", "d", "unseen.txt", null), File("ok", Root, "ok.txt", "rok")],
             known: [Root, "d"]);
-        Assert.Equal(["Docs", "Loose"], CopyPlanner.Plan(view, Root).NotWhole.Order(StringComparer.Ordinal));
+        Assert.Equal(["Docs", "Loose"], CopyPlanner.Plan(view, Root, cancellationToken: Ct).NotWhole.Order(StringComparer.Ordinal));
 
         // The folder itself never listed.
-        Assert.Equal([string.Empty], CopyPlanner.Plan(View([File("a", Root, "a.txt", "ra")], known: []), Root).NotWhole);
+        Assert.Equal([string.Empty], CopyPlanner.Plan(View([File("a", Root, "a.txt", "ra")], known: []), Root, cancellationToken: Ct).NotWhole);
     }
 
     [Fact]
@@ -108,11 +110,28 @@ public sealed class CopyPlannerTests
 
         nodes.Add(File("deep", parent, "deep.txt", "r"));
 
-        var plan = CopyPlanner.Plan(View(nodes, known: [Root, .. nodes.Select(n => n.Id)]), Root);
+        var plan = CopyPlanner.Plan(View(nodes, known: [Root, .. nodes.Select(n => n.Id)]), Root, cancellationToken: Ct);
 
         Assert.Equal(CopyPlanner.Deepest, plan.Folders.Count);
         Assert.Empty(plan.Files);
         Assert.Single(plan.LeftOut);
+    }
+
+    /// <summary>
+    /// A copy takes as many items as a folder downloaded from the Drive page does, and its plan is not worked out for
+    /// a look that was stopped (review of the changes since 1.0.0-beta.3, performance finding 3).
+    /// </summary>
+    [Fact]
+    public void A_plan_is_counted_as_a_download_is_and_not_worked_out_once_stopped()
+    {
+        var nodes = Enumerable.Range(0, DADrive.Core.Backend.FolderDownload.MostItems + 1).Select(i => File($"f{i}", Root, $"{i}.txt", "r")).ToList();
+        var view = View(nodes, known: [Root]);
+
+        Assert.Contains("too many to copy in one go", Assert.Throws<DADrive.Ipc.ServiceException>(() => CopyPlanner.Plan(view, Root, cancellationToken: Ct)).Message, StringComparison.Ordinal);
+
+        using var stopped = new CancellationTokenSource();
+        stopped.Cancel();
+        Assert.Throws<OperationCanceledException>(() => CopyPlanner.Plan(View([File("a", Root, "a.txt", "r")], known: [Root]), Root, null, stopped.Token));
     }
 
     [Fact]

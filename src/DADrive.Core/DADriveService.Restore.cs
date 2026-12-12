@@ -470,7 +470,7 @@ public sealed partial class DADriveService
 
             // What syncing has seen up to now goes into the history first.
             await FlushHistoryAsync(journal, job.Cancel.Token).ConfigureAwait(false);
-            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
+            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc, job.Cancel.Token), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
             if (view.Begins is not { } begins || begins > job.MomentUtc)
             {
                 throw new ServiceException(view.Begins is { } first
@@ -759,7 +759,7 @@ public sealed partial class DADriveService
             // All of it read again, the history too: it may have learned of more since it was looked at, and the
             // Drive may have changed.
             await FlushHistoryAsync(journal, job.Cancel.Token).ConfigureAwait(false);
-            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
+            var view = await Task.Run(() => journal.ViewAt(job.MomentUtc, job.Cancel.Token), job.Cancel.Token).WaitAsync(job.Cancel.Token).ConfigureAwait(false);
             var (now, trashNow) = await ReadForRestoreAsync(job, folder, backend).ConfigureAwait(false);
             var first = PlanRestore(view, folder, now, trashNow, backend);
             plan = first.Plan;

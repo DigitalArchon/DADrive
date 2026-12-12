@@ -36,7 +36,7 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         _journal.RecordGap();
         await Flush();
 
-        Assert.Equal([JournalRecordKind.Present, JournalRecordKind.Removed, JournalRecordKind.Gap], _journal.ReadAll().Select(r => r.Kind));
+        Assert.Equal([JournalRecordKind.Present, JournalRecordKind.Removed, JournalRecordKind.Gap], _journal.ReadAll(Ct).Select(r => r.Kind));
 
         foreach (var file in Directory.EnumerateFiles(_directory))
         {
@@ -129,7 +129,7 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         _journal.RecordPresent("b", "root", "b", isFolder: false, "r", null, null);
         await Flush();
 
-        Assert.Equal(["a", "b"], _journal.ReadAll().Select(r => r.Id));
+        Assert.Equal(["a", "b"], _journal.ReadAll(Ct).Select(r => r.Id));
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         File.WriteAllBytes(file, [.. bytes[..4], .. second, .. first]);
 
         _journal = Open();
-        Assert.Empty(_journal.ReadAll());
+        Assert.Empty(_journal.ReadAll(Ct));
     }
 
     [Fact]
@@ -161,7 +161,7 @@ public sealed class ChangeJournalTests : IAsyncDisposable
 
         _journal = new ChangeJournal(_directory, RandomNumberGenerator.GetBytes(32), new ChangeJournalOptions(), NullLogger.Instance, _time);
 
-        Assert.Empty(_journal.ReadAll());
+        Assert.Empty(_journal.ReadAll(Ct));
     }
 
     [Fact]
@@ -223,12 +223,12 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         await Flush();
         Tick();
 
-        var view = _journal.ViewAt(then);
+        var view = _journal.ViewAt(then, Ct);
         Assert.Equal(then.AddSeconds(-1), view.Begins);
         Assert.Equal(["a", "d1", "docs"], view.State.Keys.Order(StringComparer.Ordinal));
         Assert.Equal("r1", view.State["a"].RevisionId);
         Assert.Equal(["root"], view.KnownFolders);
-        Assert.Equal(["a.txt", "docs", "docs/d1.txt"], view.TreeOf("root").Keys);
+        Assert.Equal(["a.txt", "docs", "docs/d1.txt"], view.TreeOf("root", cancellationToken: Ct).Keys);
 
         // When each came: before the moment for what was there all along, after it for what came since, and for
         // what came back.
@@ -236,6 +236,117 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         Assert.Equal(("root", true), (view.Arrived["new"].ParentId, view.Arrived["new"].At > then));
         Assert.True(view.Arrived["d1"].At > made);
         Assert.Empty(view.GapsAfter);
+    }
+
+    /// <summary>
+    /// The view keeps each folder's items beside the items themselves, so that a listing need not go through every item
+    /// known (review of the changes since 1.0.0-beta.3, performance finding 3). What it gives is what going through
+    /// them gives: checked here against that, written out plainly, over a history of moves, removals, listings that
+    /// drop items, and items that come back, at a moment in the middle and at the end.
+    /// </summary>
+    [Fact]
+    public async Task The_view_is_what_going_through_every_item_at_each_listing_gives()
+    {
+        var random = new Random(20261212);
+        string[] folders = ["root", .. Enumerable.Range(0, 8).Select(i => $"folder{i}")];
+        string[] items = [.. folders.Skip(1), .. Enumerable.Range(0, 40).Select(i => $"file{i}")];
+        var moments = new List<DateTime>();
+        for (var step = 0; step < 1500; step++)
+        {
+            var id = items[random.Next(items.Length)];
+            switch (random.Next(10))
+            {
+                case < 6:
+                    _journal.RecordPresent(id, folders[random.Next(folders.Length)], id + ".name", id.StartsWith("folder", StringComparison.Ordinal), $"r{random.Next(4)}", null, null);
+                    break;
+                case < 8:
+                    _journal.RecordRemoved(id);
+                    break;
+                default:
+                    _journal.RecordListing(folders[random.Next(folders.Length)], [.. items.Where(_ => random.Next(3) > 0)]);
+                    break;
+            }
+
+            if (step % 100 == 99)
+            {
+                await Flush();
+                moments.Add(Tick());
+            }
+        }
+
+        await Flush();
+        var records = _journal.ReadAll(Ct);
+        foreach (var moment in new[] { moments[0], moments[moments.Count / 2], moments[^1] })
+        {
+            // As it was worked out: every item looked at for each listing.
+            var then = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+            var current = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+            var arrived = new Dictionary<string, (DateTime At, string? ParentId)>(StringComparer.Ordinal);
+            foreach (var record in records)
+            {
+                if (record.At <= moment)
+                {
+                    Plainly(then, record);
+                }
+
+                switch (record.Kind)
+                {
+                    case JournalRecordKind.Present when record.Id is not null && !current.ContainsKey(record.Id):
+                        arrived[record.Id] = (record.At, record.ParentId);
+                        break;
+                    case JournalRecordKind.Removed when record.Id is not null:
+                        arrived.Remove(record.Id);
+                        break;
+                    case JournalRecordKind.Listing when record.Id is not null && record.Children is not null:
+                        foreach (var gone in current.Values.Where(n => n.ParentId == record.Id && !record.Children.Contains(n.Id)).ToList())
+                        {
+                            arrived.Remove(gone.Id);
+                        }
+
+                        break;
+                }
+
+                Plainly(current, record);
+            }
+
+            var view = _journal.ViewAt(moment, Ct);
+            Assert.Equal(then.OrderBy(p => p.Key, StringComparer.Ordinal), view.State.OrderBy(p => p.Key, StringComparer.Ordinal));
+            Assert.Equal(arrived.OrderBy(p => p.Key, StringComparer.Ordinal), view.Arrived.OrderBy(p => p.Key, StringComparer.Ordinal));
+            Assert.Equal(then.OrderBy(p => p.Key, StringComparer.Ordinal), _journal.StateAt(moment).OrderBy(p => p.Key, StringComparer.Ordinal));
+        }
+
+        static void Plainly(Dictionary<string, JournalNode> state, JournalRecord record)
+        {
+            switch (record.Kind)
+            {
+                case JournalRecordKind.Present when record.Id is not null && record.Name is not null:
+                    state[record.Id] = new JournalNode(record.Id, record.ParentId, record.Name, record.IsFolder, record.RevisionId, record.Size, record.LastWriteTimeUtc);
+                    break;
+                case JournalRecordKind.Removed when record.Id is not null:
+                    state.Remove(record.Id);
+                    break;
+                case JournalRecordKind.Listing when record.Id is not null && record.Children is not null:
+                    foreach (var gone in state.Values.Where(n => n.ParentId == record.Id && !record.Children.Contains(n.Id)).Select(n => n.Id).ToList())
+                    {
+                        state.Remove(gone);
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    /// <summary>A look that was stopped does not read and go through the whole history all the same.</summary>
+    [Fact]
+    public async Task A_view_that_is_no_longer_wanted_is_not_worked_out()
+    {
+        _journal.RecordPresent("a", "root", "a.txt", isFolder: false, "r1", null, null);
+        await Flush();
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+
+        Assert.Throws<OperationCanceledException>(() => _journal.ViewAt(Tick(), stopped.Token));
+        Assert.Throws<OperationCanceledException>(() => JournalTree.Of(_journal.StateAt(Tick()).Values, "root", null, stopped.Token));
     }
 
     [Fact]
@@ -255,10 +366,10 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         await Flush();
         var relisted = Tick();
 
-        Assert.Equal(["docs", "root"], _journal.ViewAt(known).KnownFolders.Order(StringComparer.Ordinal));
-        Assert.Single(_journal.ViewAt(known).GapsAfter);
-        Assert.Empty(_journal.ViewAt(gap).KnownFolders);
-        Assert.Equal(["root"], _journal.ViewAt(relisted).KnownFolders);
+        Assert.Equal(["docs", "root"], _journal.ViewAt(known, Ct).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Single(_journal.ViewAt(known, Ct).GapsAfter);
+        Assert.Empty(_journal.ViewAt(gap, Ct).KnownFolders);
+        Assert.Equal(["root"], _journal.ViewAt(relisted, Ct).KnownFolders);
     }
 
     [Fact]
@@ -276,9 +387,9 @@ public sealed class ChangeJournalTests : IAsyncDisposable
         await Flush();
         var removed = Tick();
 
-        Assert.Equal(["made", "root"], _journal.ViewAt(before).KnownFolders.Order(StringComparer.Ordinal));
-        Assert.Equal(["made", "moved", "root"], _journal.ViewAt(listed).KnownFolders.Order(StringComparer.Ordinal));
-        Assert.Equal(["moved", "root"], _journal.ViewAt(removed).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Equal(["made", "root"], _journal.ViewAt(before, Ct).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Equal(["made", "moved", "root"], _journal.ViewAt(listed, Ct).KnownFolders.Order(StringComparer.Ordinal));
+        Assert.Equal(["moved", "root"], _journal.ViewAt(removed, Ct).KnownFolders.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -298,9 +409,9 @@ public sealed class ChangeJournalTests : IAsyncDisposable
 
         await _journal.PruneAsync(Ct);
 
-        var view = _journal.ViewAt(now);
+        var view = _journal.ViewAt(now, Ct);
         Assert.Equal(["docs", "root"], view.KnownFolders.Order(StringComparer.Ordinal));
-        Assert.Equal(["docs", "docs/a.txt", "docs/b.txt"], view.TreeOf("root").Keys);
+        Assert.Equal(["docs", "docs/a.txt", "docs/b.txt"], view.TreeOf("root", cancellationToken: Ct).Keys);
         Assert.True(view.Arrived["b"].At > view.Arrived["a"].At);
     }
 

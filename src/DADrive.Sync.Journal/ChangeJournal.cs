@@ -183,13 +183,15 @@ public sealed class ChangeJournal : IAsyncDisposable
     }
 
     /// <summary>Every record, oldest first, starting with the checkpoint. Records that cannot be read end their file.</summary>
-    public List<JournalRecord> ReadAll()
+    /// <param name="cancellationToken">Looked at between files: a read that is no longer wanted ends there.</param>
+    public List<JournalRecord> ReadAll(CancellationToken cancellationToken = default)
     {
         lock (_fileLock)
         {
             var records = new List<JournalRecord>();
             foreach (var name in FilesInOrder())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 records.AddRange(ReadFile(name, out _));
             }
 
@@ -197,10 +199,109 @@ public sealed class ChangeJournal : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The Drive's items as the records say, by ID, with each folder's items kept beside them. A listing takes away
+    /// what the folder held and no longer lists: found by going through every item known, once for each listing, a
+    /// history of many listings was read in a time that grew with listings times items (2,000 listings over 20,000
+    /// files: nearly two seconds for one look; review of the changes since 1.0.0-beta.3, performance finding 3).
+    /// </summary>
+    private sealed class ReplayState
+    {
+        private static readonly IReadOnlyList<string> None = [];
+
+        private readonly Dictionary<string, HashSet<string>> _children = new(StringComparer.Ordinal);
+
+        public Dictionary<string, JournalNode> Nodes { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Takes a record in, as <see cref="ChangeJournal.Apply"/> does.</summary>
+        /// <returns>For a listing: the items it took away (in the folder before, and not listed now); otherwise none.</returns>
+        public IReadOnlyList<string> Apply(JournalRecord record)
+        {
+            switch (record.Kind)
+            {
+                case JournalRecordKind.Present when record.Id is not null && record.Name is not null:
+                    if (Nodes.TryGetValue(record.Id, out var was))
+                    {
+                        Unlink(was);
+                    }
+
+                    var node = new JournalNode(record.Id, record.ParentId, record.Name, record.IsFolder, record.RevisionId, record.Size, record.LastWriteTimeUtc);
+                    Nodes[record.Id] = node;
+                    if (node.ParentId is { } parent)
+                    {
+                        if (!_children.TryGetValue(parent, out var under))
+                        {
+                            _children[parent] = under = new HashSet<string>(StringComparer.Ordinal);
+                        }
+
+                        under.Add(node.Id);
+                    }
+
+                    break;
+
+                case JournalRecordKind.Removed when record.Id is not null:
+                    if (Nodes.Remove(record.Id, out var gone))
+                    {
+                        Unlink(gone);
+                    }
+
+                    break;
+
+                case JournalRecordKind.Listing when record.Id is not null && record.Children is not null:
+                    if (!_children.TryGetValue(record.Id, out var held) || held.Count == 0)
+                    {
+                        break;
+                    }
+
+                    var listed = record.Children.ToHashSet(StringComparer.Ordinal);
+                    List<string>? removed = null;
+                    foreach (var child in held)
+                    {
+                        if (!listed.Contains(child))
+                        {
+                            (removed ??= []).Add(child);
+                        }
+                    }
+
+                    if (removed is null)
+                    {
+                        break;
+                    }
+
+                    foreach (var id in removed)
+                    {
+                        Nodes.Remove(id);
+                        held.Remove(id);
+                    }
+
+                    if (held.Count == 0)
+                    {
+                        _children.Remove(record.Id);
+                    }
+
+                    return removed;
+            }
+
+            return None;
+        }
+
+        private void Unlink(JournalNode node)
+        {
+            if (node.ParentId is { } parent && _children.TryGetValue(parent, out var under))
+            {
+                under.Remove(node.Id);
+                if (under.Count == 0)
+                {
+                    _children.Remove(parent);
+                }
+            }
+        }
+    }
+
     /// <summary>What the journal says the Drive held at <paramref name="utc"/>: every item it knew of then, by ID.</summary>
     public Dictionary<string, JournalNode> StateAt(DateTime utc)
     {
-        var state = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+        var state = new ReplayState();
         foreach (var record in ReadAll())
         {
             if (record.At > utc)
@@ -208,10 +309,10 @@ public sealed class ChangeJournal : IAsyncDisposable
                 break;
             }
 
-            Apply(state, record);
+            state.Apply(record);
         }
 
-        return state;
+        return state.Nodes;
     }
 
     /// <summary>
@@ -224,11 +325,16 @@ public sealed class ChangeJournal : IAsyncDisposable
     /// What the journal knew of the moment <paramref name="utc"/>, and of what came after: what it takes to put things
     /// back as they were then, and to tell what it is sure of. Read in one pass over the whole journal.
     /// </summary>
-    public JournalView ViewAt(DateTime utc)
+    /// <param name="cancellationToken">
+    /// Looked at as the journal is read and gone through: a look that was stopped, or let go of by its caller, ends
+    /// there. It went on to its end, beside the next look.
+    /// </param>
+    public JournalView ViewAt(DateTime utc, CancellationToken cancellationToken = default)
     {
-        var then = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+        var then = new ReplayState();
         var known = new HashSet<string>(StringComparer.Ordinal);
-        var current = new Dictionary<string, JournalNode>(StringComparer.Ordinal);
+        var current = new ReplayState();
+        var read = 0;
         var arrived = new Dictionary<string, (DateTime At, string? ParentId)>(StringComparer.Ordinal);
         var gaps = new List<DateTime>();
         var same = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -236,12 +342,17 @@ public sealed class ChangeJournal : IAsyncDisposable
         var versionsSeen = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         DateTime? begins = null;
 
-        foreach (var record in ReadAll())
+        foreach (var record in ReadAll(cancellationToken))
         {
+            if ((++read & 0x3FF) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             begins ??= record.At;
             if (record.At <= utc)
             {
-                Apply(then, record);
+                then.Apply(record);
                 Know(known, record);
             }
             else if (record.Kind == JournalRecordKind.Gap)
@@ -273,28 +384,23 @@ public sealed class ChangeJournal : IAsyncDisposable
             // When each item now present came to be present: the first sign of it since it was last gone.
             switch (record.Kind)
             {
-                case JournalRecordKind.Present when record.Id is not null && !current.ContainsKey(record.Id):
+                case JournalRecordKind.Present when record.Id is not null && !current.Nodes.ContainsKey(record.Id):
                     arrived[record.Id] = (record.At, record.ParentId);
                     break;
 
                 case JournalRecordKind.Removed when record.Id is not null:
                     arrived.Remove(record.Id);
                     break;
-
-                case JournalRecordKind.Listing when record.Id is not null && record.Children is not null:
-                    var listed = record.Children.ToHashSet(StringComparer.Ordinal);
-                    foreach (var gone in current.Values.Where(n => n.ParentId == record.Id && !listed.Contains(n.Id)))
-                    {
-                        arrived.Remove(gone.Id);
-                    }
-
-                    break;
             }
 
-            Apply(current, record);
+            // What a listing no longer lists is gone, and so not arrived: told by the state as it takes the listing in.
+            foreach (var gone in current.Apply(record))
+            {
+                arrived.Remove(gone);
+            }
         }
 
-        return new JournalView(utc, begins, then, known, arrived, gaps, same, versions.ToDictionary(p => p.Key, p => (IReadOnlyList<(string, DateTime)>)p.Value, StringComparer.Ordinal));
+        return new JournalView(utc, begins, then.Nodes, known, arrived, gaps, same, versions.ToDictionary(p => p.Key, p => (IReadOnlyList<(string, DateTime)>)p.Value, StringComparer.Ordinal));
     }
 
     /// <summary>The moments after <paramref name="sinceUtc"/> at which changes may have been missed.</summary>

@@ -72,7 +72,7 @@ public sealed class ChangeJournalEngineTests
         await using var h = await EngineHarness.StartAsync(x => x.WriteLocal("a.txt", "a"), journal: true);
         await h.ConvergeAsync();
         Assert.True(await h.Journal!.FlushAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        var recorded = h.Journal.ReadAll().Count;
+        var recorded = h.Journal.ReadAll(TestContext.Current.CancellationToken).Count;
         Assert.True(recorded > 0);
 
         h.JournalOn = false;
@@ -81,7 +81,7 @@ public sealed class ChangeJournalEngineTests
         await h.ConvergeAsync();
         Assert.True(await h.Journal.FlushAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
 
-        Assert.Equal(recorded, h.Journal.ReadAll().Count);
+        Assert.Equal(recorded, h.Journal.ReadAll(TestContext.Current.CancellationToken).Count);
     }
 
     private static string Describe(IEnumerable<KeyValuePair<string, (bool IsFolder, string? RevisionId)>> tree)
