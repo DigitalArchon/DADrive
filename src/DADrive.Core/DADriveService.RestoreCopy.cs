@@ -186,6 +186,13 @@ public sealed partial class DADriveService
 
             var toFetch = new FolderDownload.Plan { Bytes = plan.Bytes };
             toFetch.Folders.AddRange(plan.Folders);
+
+            // Taken up again, the history is read anew and may place something otherwise than it did (a name that
+            // two items have by now cannot be told apart, a folder is no longer known whole). What the earlier run
+            // brought and this plan does not have goes to the Trash only where the history knows the folder whole:
+            // the plan said nothing of that, and a file that had arrived went to the Trash because its place had
+            // become doubtful (review of the changes since 1.0.0-beta.3, finding 2).
+            toFetch.NotWhole.UnionWith(plan.NotWhole);
             foreach (var file in plan.Files)
             {
                 var looksLikeDocument = ProtonDocuments.LooksLike(Path.GetFileName(file.Relative), file.Size, isFolder: false) is not null;
@@ -284,6 +291,8 @@ public sealed partial class DADriveService
             .. download?.NotToBeHad.Select(n => new ReportEntry(n.Relative, RestoreReport.NotInCopy, n.Why)) ?? [],
             .. download?.NotFetched.Select(n => new ReportEntry(n.Relative, RestoreReport.NotDownloaded, n.Why.TrimEnd('.'))) ?? [],
             .. download?.FoldersNotMade.Select(n => new ReportEntry(n.Relative, RestoreReport.FolderNotMade, $"it could not be made on this computer, and what is in it was left out ({n.Why.TrimEnd('.')})")) ?? [],
+            .. download?.LeftFromEarlier.Select(path => new ReportEntry(path, RestoreReport.KeptFromEarlier, "it arrived before the copy was stopped and is left in it, though the Drive history can no longer tell whether it was at this place then")) ?? [],
+            .. download?.MovedToTrash.Select(path => new ReportEntry(path, RestoreReport.MovedToTrash, "it arrived before the copy was stopped; the Drive history now says it was not at this place then, so it went to this computer's Trash")) ?? [],
             .. plan?.LeftOut.Select(l => new ReportEntry(l.Path, RestoreReport.LeftOut, $"left out, as {l.Why}")) ?? [],
         ];
     }
@@ -626,6 +635,18 @@ public sealed partial class DADriveService
         if (plan.LeftOut.Count > 0)
         {
             parts.Add($"{Items(plan.LeftOut.Count)} {(plan.LeftOut.Count == 1 ? "was" : "were")} left out, as listed.");
+        }
+
+        // Taken up again with a history that says otherwise than when it began: what had arrived by then.
+        var (left, trashed) = (download.LeftFromEarlier.Count, download.MovedToTrash.Count);
+        if (left > 0)
+        {
+            parts.Add($"{Counted(left, "file")} that arrived before the copy was stopped {(left == 1 ? "is" : "are")} left in it, though the Drive history can no longer tell whether {(left == 1 ? "it was" : "they were")} there then, as listed.");
+        }
+
+        if (trashed > 0)
+        {
+            parts.Add($"{Counted(trashed, "file")} that arrived before the copy was stopped went to this computer's Trash: the Drive history now says {(trashed == 1 ? "it was" : "they were")} not there then, as listed.");
         }
 
         if (!plan.Complete)

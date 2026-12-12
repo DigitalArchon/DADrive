@@ -1238,6 +1238,58 @@ public sealed class FolderDownloadTests : IDisposable
         return (into, Path.Combine(into, "Archive.part"));
     }
 
+    /// <summary>
+    /// Review of the changes since 1.0.0-beta.3, finding 2: a copy of a folder as it was, taken up again with a plan
+    /// that no longer had a file the first run brought (its name had become doubtful), sent that file to the Trash
+    /// and ended as done. It goes only where the plan knows the folder whole; elsewhere it stays, and is said to.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_an_earlier_run_brought_that_the_plan_no_longer_has_goes_to_the_Trash_only_where_the_plan_is_whole(bool whole)
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        var b = _drive.File(top, "b.txt", "b");
+        var items = await _drive.ListAsync(top, Ct);
+        FolderDownload.Plan PlanOf(params string[] names)
+        {
+            var plan = new FolderDownload.Plan();
+            plan.Files.AddRange(items.Where(i => names.Contains(i.Name)).Select(i => new FolderDownload.PlannedFile(i.Id, i.Name, i.Size ?? 0, RevisionId: i.RevisionId)));
+
+            return plan;
+        }
+
+        // The first run brings a.txt, and b.txt fails.
+        _drive.FailuresLeft[b] = int.MaxValue;
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var first = Resumable();
+        await Assert.ThrowsAsync<ServiceException>(() => first.RunAsync("copy", _ => Task.FromResult(PlanOf("a.txt", "b.txt")), "Archive", into, null, Ct));
+        Assert.True(first.CanResume);
+        _drive.FailuresLeft.Clear();
+
+        // Taken up again with a plan that has only b.txt.
+        var again = PlanOf("b.txt");
+        if (!whole)
+        {
+            again.NotWhole.Add(string.Empty);
+        }
+
+        var resumed = Resumable();
+        await resumed.RunAsync("copy", _ => Task.FromResult(again), "Archive", into, null, Ct);
+
+        var expected = new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["b.txt"] = "b" };
+        if (!whole)
+        {
+            expected["a.txt"] = "a";
+        }
+
+        Assert.Equal(expected, Tree(Path.Combine(into, "Archive")));
+        Assert.Equal(whole ? [] : ["a.txt"], resumed.LeftFromEarlier);
+        Assert.Equal(whole ? ["a.txt"] : [], resumed.MovedToTrash);
+        Assert.Equal(whole ? ["a.txt"] : [], Trashed().Keys);
+    }
+
     [Fact]
     public async Task What_the_Drive_holds_back_on_a_resume_is_not_taken_for_removed_and_stays()
     {

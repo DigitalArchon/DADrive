@@ -70,6 +70,31 @@ public sealed class CopyPlannerTests
         Assert.False(plan.Complete);
     }
 
+    /// <summary>
+    /// Review of the changes since 1.0.0-beta.3, finding 2: the plan did not say where it is not all there was, and a
+    /// copy taken up again took everything it no longer had for gone.
+    /// </summary>
+    [Fact]
+    public void The_plan_says_in_which_folders_what_it_does_not_have_is_not_known_to_have_been_absent()
+    {
+        // All known, nothing left out: what the plan does not have was not there.
+        Assert.Empty(CopyPlanner.Plan(View([Folder("d", Root, "Docs"), File("a", "d", "a.txt", "ra")], known: [Root, "d"]), Root).NotWhole);
+
+        // Two items of one name at the top (as when a name becomes doubtful after a first run): the top is not whole.
+        var doubtful = CopyPlanner.Plan(View([File("a1", Root, "a.txt", "r1"), File("a2", Root, "a.txt", "r2"), File("b", Root, "b.txt", "rb")]), Root);
+        Assert.Equal(["b.txt"], doubtful.Files.Select(f => f.Relative));
+        Assert.Equal([string.Empty], doubtful.NotWhole);
+
+        // A folder never listed, and one in which something is left out; the top itself is whole.
+        var view = View(
+            [Folder("d", Root, "Docs"), Folder("l", Root, "Loose"), File("u", "d", "unseen.txt", null), File("ok", Root, "ok.txt", "rok")],
+            known: [Root, "d"]);
+        Assert.Equal(["Docs", "Loose"], CopyPlanner.Plan(view, Root).NotWhole.Order(StringComparer.Ordinal));
+
+        // The folder itself never listed.
+        Assert.Equal([string.Empty], CopyPlanner.Plan(View([File("a", Root, "a.txt", "ra")], known: []), Root).NotWhole);
+    }
+
     [Fact]
     public void Folders_deeper_than_a_hundred_are_left_out_with_what_is_in_them()
     {

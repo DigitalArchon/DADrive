@@ -378,7 +378,11 @@ transfers. Nothing is synced by this: it is a copy as the folder is now.
   your own put into `Name.part` stay, and one of yours at the place of a file still to come
   is left as it is: the transfer's line names it, and Resume goes on once you have moved it
   out of the way. Only `Name.part` itself is looked in: a link put in place of a folder in it
-  is not followed. The record is kept with DA Drive's own data, not in the folder, and goes
+  is not followed. The same holds while the download runs: each file is written into
+  `Name.part` itself, wherever that folder is. If you move or rename it while files are still
+  coming, they arrive in it all the same, nothing is written into another folder put at its
+  old place, and the download ends saying that the folder has moved. Move it back, then
+  Resume. The record is kept with DA Drive's own data, not in the folder, and goes
   when the folder gets its name, when `Name.part` is gone, and when you sign out; not while
   the disk it is on is unplugged or not mounted, so it can be resumed when the disk is back.
 - Nothing is written over. If something called `Name` is already in the folder you chose, the
@@ -1089,6 +1093,15 @@ old state before deciding to put the folder itself back.
   from an earlier run. To change that choice, dismiss the stopped copy and preview it again.
   If you now choose to leave missing versions out, a substitute already downloaded goes to
   your desktop Trash.
+- **A copy that is resumed reads the Drive history again**, which may know more by then. A
+  file that had already arrived and that the history no longer has at that place goes to your
+  desktop Trash only if the history knows that folder in full at that moment. Where it cannot
+  tell (two items have that name by now, or it did not see the whole folder), the file stays
+  in the copy. The result lists each such file, with which of the two happened.
+- **Files go into the copy's own folder, wherever it is.** If the ".part" folder is moved or
+  renamed while the copy is being made, the rest still arrives in it, nothing is written into
+  another folder put at its old place, and the copy stops and says that the folder has moved.
+  Move it back, then press **Resume**.
 - **Open the copy** opens it in the file manager once it is made. **Save the full list…** saves
   every file the copy left out, gave another version or could not fetch (see
   [The full list](#the-full-list)).

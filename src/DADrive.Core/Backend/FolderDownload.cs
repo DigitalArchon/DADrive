@@ -217,6 +217,38 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>For a download that did not all arrive: every folder that could not be made here, with why.</summary>
     public IReadOnlyList<(string Relative, string Why)> FoldersNotMade => Volatile.Read(ref _foldersNotMade);
 
+    private readonly List<string> _leftFromEarlier = [];
+
+    private readonly List<string> _movedToTrash = [];
+
+    /// <summary>
+    /// For a download taken up again that has all arrived: the files an earlier run brought that the plan no longer
+    /// has, in a folder of which the plan is not whole (<see cref="Plan.NotWhole"/>). They are not known to be gone,
+    /// and were left where they are.
+    /// </summary>
+    public IReadOnlyList<string> LeftFromEarlier
+    {
+        get
+        {
+            lock (_leftFromEarlier)
+            {
+                return [.. _leftFromEarlier];
+            }
+        }
+    }
+
+    /// <summary>For a download taken up again that has all arrived: the files an earlier run brought that are known to be gone, and went to the Trash.</summary>
+    public IReadOnlyList<string> MovedToTrash
+    {
+        get
+        {
+            lock (_movedToTrash)
+            {
+                return [.. _movedToTrash];
+            }
+        }
+    }
+
     private readonly List<(string Relative, string Why)> _notToBeHad = [];
 
     /// <summary>The files there was no way to have (see <see cref="NotToBeHadException"/>), with why: the folder is whole without them.</summary>
@@ -1437,8 +1469,19 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         var folders = plan.Folders.ToHashSet(StringComparer.Ordinal);
         foreach (var (relative, was) in earlier.Files)
         {
-            if (planned.Contains(relative) || !plan.IsGone(relative, folders))
+            if (planned.Contains(relative))
             {
+                continue;
+            }
+
+            if (!plan.IsGone(relative, folders))
+            {
+                // Not known to be gone: left where it is, and said to have been.
+                lock (_leftFromEarlier)
+                {
+                    _leftFromEarlier.Add(relative);
+                }
+
                 continue;
             }
 
@@ -1449,7 +1492,13 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             _ = trashing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             try
             {
-                await trashing.WaitAsync(limit.Token).ConfigureAwait(false);
+                if (await trashing.WaitAsync(limit.Token).ConfigureAwait(false))
+                {
+                    lock (_movedToTrash)
+                    {
+                        _movedToTrash.Add(relative);
+                    }
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -1458,7 +1507,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private void TrashIfAsCame(string working, OwnFolder own, string relative, FolderDownloadRecord.Line was, Action readSome, CancellationToken cancellationToken)
+    /// <returns>Whether it went to the Trash.</returns>
+    private bool TrashIfAsCame(string working, OwnFolder own, string relative, FolderDownloadRecord.Line was, Action readSome, CancellationToken cancellationToken)
     {
         DADrive.Sync.Linux.FileSystem.SafeFd? folder;
         string name;
@@ -1469,12 +1519,12 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
         {
             // Not the download's folder, or not reached through its own folders: left where it is.
-            return;
+            return false;
         }
 
         if (folder is null)
         {
-            return;
+            return false;
         }
 
         using (folder)
@@ -1487,7 +1537,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             }
             catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
             {
-                return;
+                return false;
             }
 
             DADrive.Sync.Linux.FileSystem.NodeStat stat;
@@ -1496,11 +1546,13 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                 stat = DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd);
                 if (stat.Kind != DADrive.Sync.Linux.FileSystem.NodeKind.File || stat.Size != was.N || Sha1Of(fd, stat.Size, readSome, cancellationToken) != was.S)
                 {
-                    return;
+                    return false;
                 }
             }
 
             records!.Trash.MoveToTrash(folder, name, Path.Combine(working, relative), stat.Device, expectedId: stat.Id);
+
+            return true;
         }
     }
 

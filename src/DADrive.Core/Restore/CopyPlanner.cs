@@ -20,7 +20,13 @@ internal sealed record CopyFile(string Id, string Relative, string RevisionId, l
 /// two items of one name in a folder, a folder too deep, a file whose version then the history did not see.
 /// </param>
 /// <param name="Complete">The history knew everything in the folder at that moment.</param>
-internal sealed record CopyPlan(IReadOnlyList<string> Folders, IReadOnlyList<CopyFile> Files, IReadOnlyList<(string Path, string Why)> LeftOut, bool Complete)
+/// <param name="NotWhole">
+/// The folders (by their paths in the copy; "" for its own) of which the history does not know everything at that
+/// moment, or of which something is left out: what the plan does not have in them is not known to have been absent.
+/// A copy taken up again leaves what an earlier run brought into such a folder where it is; elsewhere, what the plan
+/// no longer has was not there then, and goes to the Trash (see <see cref="Backend.FolderDownload.Plan.IsGone"/>).
+/// </param>
+internal sealed record CopyPlan(IReadOnlyList<string> Folders, IReadOnlyList<CopyFile> Files, IReadOnlyList<(string Path, string Why)> LeftOut, bool Complete, IReadOnlySet<string> NotWhole)
 {
     /// <summary>How much the files were then, as far as the history knows their sizes.</summary>
     public long Bytes => Files.Aggregate(0L, (sum, f) => f.Size is > 0 and var size ? (sum > long.MaxValue - size ? long.MaxValue : sum + size) : sum);
@@ -104,6 +110,29 @@ internal static class CopyPlanner
         // As for putting back: every folder in it listed, with nothing missed since.
         var complete = doubtful.Count == 0 && view.KnownFolders.Contains(rootId) && tree.Values.Where(n => n.IsFolder).All(n => view.KnownFolders.Contains(n.Id));
 
-        return new CopyPlan(folders, files, leftOut, complete);
+        // Where the plan is not all there was: the folder of each item left out (its place is not known, or it could
+        // not be taken), and each folder the history had not seen whole.
+        var notWhole = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (path, _) in leftOut)
+        {
+            notWhole.Add(FolderOf(path));
+        }
+
+        if (!view.KnownFolders.Contains(rootId))
+        {
+            notWhole.Add(string.Empty);
+        }
+
+        foreach (var (path, node) in tree)
+        {
+            if (node.IsFolder && !view.KnownFolders.Contains(node.Id))
+            {
+                notWhole.Add(path);
+            }
+        }
+
+        return new CopyPlan(folders, files, leftOut, complete, notWhole);
     }
+
+    private static string FolderOf(string path) => path.LastIndexOf('/') is >= 0 and var at ? path[..at] : string.Empty;
 }

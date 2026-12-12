@@ -35,6 +35,10 @@ internal static class RestoreReport
 
     public const string FolderNotMade = "Folder not made";
 
+    public const string KeptFromEarlier = "Kept from before";
+
+    public const string MovedToTrash = "Moved to the Trash";
+
     public const string NotPutBack = "Not put back";
 
     public const string LeftAsItIs = "Left as it is";
