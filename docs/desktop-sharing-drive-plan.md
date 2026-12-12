@@ -530,8 +530,16 @@ The trial was folded into the building, each question answered by a test or on t
 - **Move to Trash:** GIO looks for `.Trash-<uid>` at the mount's top. The mount has none, and
   GIO then says it cannot trash, copying nothing into the home Trash (so nothing is fetched); the
   file manager offers to delete, and the item goes to the Drive's trash. A real Trash there
-  would hold files outside what is synced, and one not fetched would come back empty. What
-  Dolphin does is for the lab.
+  would hold files outside what is synced, and one not fetched would come back empty. KIO
+  (Dolphin's, on CachyOS with Plasma 6) does the same: "A trash folder could not be found or
+  created for this location", and nothing goes to the home Trash.
+- **Live on the test account** (GNOME Files on Fedora 44, through the service): the folder listed
+  in full with nothing downloaded; files read through the mount had the originals' SHA-256 (a
+  30 MB one in 3.4 seconds); Files showing the folder fetched nothing (its thumbnailer was refused,
+  and GNOME's record of that was taken away once the picture was opened); `dadrive free`, a file
+  written through the mount and one added on the Drive all went as they should; removing the
+  folder kept what had been downloaded; DA Drive beta.3, started again after, saw only its own
+  folder.
 - **A reader that gives up:** the kernel waits for the mount's answer even to `SIGKILL` once an
   open is with it (FUSE's interrupts are not passed on by fuser): the mount looks at the waiting
   program's pending signals four times a second, and answers when it is killed.

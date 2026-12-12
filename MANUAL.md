@@ -341,8 +341,8 @@ on this computer, stays the default.
   not downloaded first; one a program opens to change in place is. A file a program still has
   open for writing goes up once it is closed (or after two minutes, for a program that keeps a
   file open), never half written.
-- **Move to Trash** is not offered there: your file manager says the item cannot be moved to
-  the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the
+- **Move to Trash** is not offered there: your file manager (Files, Nemo, Dolphin) says the item
+  cannot be moved to the Trash, and offers to delete it. Deleted, it goes to your Drive's trash, from where the
   Drive page's Trash (or Proton's web app) puts it back.
 - **Background programs are not given files that are on the Drive only:** thumbnailers and
   search indexers (GNOME's, KDE's, Xfce's), and a file manager reading the start of a file to

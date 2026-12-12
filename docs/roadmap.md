@@ -94,9 +94,9 @@ shaped parts of it is in the design document.
 
 Still to do, in order:
 
-1. **The lab:** each desktop (Mint, CachyOS, Fedora, Ubuntu), ext4 and btrfs: what each file
-   manager does on the mount (Move to Trash, which programs open files unasked), and a live run on
-   the test account.
+1. **The lab:** done on 12 December for GNOME Files (Fedora 44, live on the test account) and
+   KIO's Move to Trash (CachyOS); still to do on each desktop (Mint's Nemo, Dolphin itself, Ubuntu),
+   ext4 and btrfs: which programs open files unasked, and a long run.
 2. **Attack tests through the mount:** every download attack the suite has, by opening the file.
 3. **Writes:** a file opened only to be replaced with `O_TRUNC` (as a shell's `>` does) is not
    downloaded first, and a file open for writing through the mount goes up once it is closed (two
