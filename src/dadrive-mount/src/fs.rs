@@ -242,20 +242,37 @@ pub fn placeholder_size(fd: RawFd) -> Option<u64> {
 
 /// The Drive size in a state (None if the content is here), or None if the state cannot be read.
 fn parse_state(value: &[u8]) -> Option<Option<u64>> {
+    // Match OnDemandState.TryParse. An invalid attribute must never turn a placeholder into a local file.
+    fn pair(text: &str) -> Option<u64> {
+        let (number, ticks) = text.split_once(':')?;
+        if !number.bytes().all(|b| b.is_ascii_digit()) || !ticks.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let size = number.parse::<u64>().ok()?;
+        let time = ticks.parse::<u64>().ok()?;
+        (size <= i64::MAX as u64 && time <= 3_155_378_975_999_999_999).then_some(size)
+    }
+
+    if value.len() > 256 {
+        return None;
+    }
     let text = std::str::from_utf8(value).ok()?;
     let mut words = text.split(' ');
     if words.next()? != "v1" {
         return None;
     }
     let mut size = None;
+    let (mut keep, mut free, mut synced) = (false, false, false);
     for word in words {
-        if let Some(pair) = word.strip_prefix("p=") {
-            let (number, ticks) = pair.split_once(':')?;
-            let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-            if size.is_some() || !digits(number) || !digits(ticks) {
-                return None;
+        match word {
+            "k" if !keep => keep = true,
+            "f" if !free => free = true,
+            _ if size.is_none() && word.starts_with("p=") => size = Some(pair(&word[2..])?),
+            _ if !synced && word.starts_with("s=") => {
+                pair(&word[2..])?;
+                synced = true;
             }
-            size = Some(number.parse().ok()?);
+            _ => return None,
         }
     }
     Some(size)
@@ -1370,6 +1387,11 @@ mod tests {
         assert_eq!(parse_state(b"v1 p="), None);
         assert_eq!(parse_state(b"v1 p=-1"), None);
         assert_eq!(parse_state(b"v1 p=1:0 p=2:0"), None);
+        assert_eq!(parse_state(b"v1 s=0:3155378975999999999"), Some(None));
+        for invalid in ["v1 ", "v1 k k", "v1 f f", "v1 x", "v1 s=1:0 s=1:0", "v1 s=1:3155378976000000000",
+                        "v1 p=9223372036854775808:0", "v1 s=+1:0", "v1 s=:0", "v1 p=2:"] {
+            assert_eq!(parse_state(invalid.as_bytes()), None, "{invalid}");
+        }
     }
 
     #[test]
