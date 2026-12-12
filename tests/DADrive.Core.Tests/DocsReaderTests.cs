@@ -56,6 +56,55 @@ public sealed class DocsReaderTests
         Assert.Equal(DocsReadFailure.BadInput, Assert.Throws<DocsReadException>(() => DocsNative.Open(key[..16], sealedUpdate, "docs.rts.1.a@b.c.17")).Failure);
     }
 
+    /// <summary>An update holding one value: lists nested <paramref name="depth"/> deep around a null.</summary>
+    private static byte[] NestedLists(int depth) =>
+        [1, 1, 1, 0, 8, 1, 4, .. "root"u8, 1, .. Enumerable.Repeat<byte[]>([117, 1], depth).SelectMany(pair => pair), 126, 0];
+
+    /// <summary>
+    /// yrs reads a value nested in a value as deep as it is written, and one nested deep enough runs out the stack of
+    /// the process that reads it, which no code can catch. That process is the reader's own, not DA Drive's: the
+    /// document is refused, and the next one is read. (It was read inside the service, which it ended. Review of
+    /// 12 December, finding 6.)
+    /// </summary>
+    [Fact]
+    public async Task A_document_made_to_end_the_reader_is_refused_and_the_next_is_read()
+    {
+        var deep = DocsNative.Frame([NestedLists(200_000)]);
+        var refused = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.TreeAsync(deep, TestContext.Current.CancellationToken));
+        Assert.Equal(DocsReadFailure.TooLarge, refused.Failure);
+
+        // More values than it may hold in memory: its own limit ends it.
+        byte[] many = [1, 1, 1, 0, 8, 1, 4, .. "root"u8, 1, 117, 0x80, 0x87, 0xa7, 0x0e, .. new byte[30_000_000].Select(_ => (byte)126), 0];
+        refused = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.TreeAsync(DocsNative.Frame([many, many, many]), TestContext.Current.CancellationToken));
+        Assert.Equal(DocsReadFailure.TooLarge, refused.Failure);
+
+        Assert.Equal(Encoding.UTF8.GetString(Fixture("rich.md")), DocsMarkdown.Write(await DocsNative.TreeAsync(Fixture("rich.updates"), TestContext.Current.CancellationToken)));
+    }
+
+    /// <summary>
+    /// A reader that does not answer is ended at its limit, one that answers without end is ended when it has said
+    /// more than a tree may be, and one that is not there is said to have failed: none is waited for.
+    /// </summary>
+    [Fact]
+    public async Task A_reader_that_does_not_answer_is_ended_and_one_that_is_missing_is_said()
+    {
+        using var folder = new DADrive.Sync.Linux.Tests.TestFolder();
+        var silent = folder.Combine("silent");
+        await File.WriteAllTextAsync(silent, "#!/bin/sh\nsleep 600\n", TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(silent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var began = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        var stuck = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.TreeAsync(new byte[] { 0, 0, 0, 0 }, TestContext.Current.CancellationToken, TimeSpan.FromMilliseconds(500), silent));
+        Assert.Equal(DocsReadFailure.TooLarge, stuck.Failure);
+
+        var endless = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.TreeAsync(Array.Empty<byte>(), TestContext.Current.CancellationToken, TimeSpan.FromSeconds(60), "/usr/bin/yes"));
+        Assert.Equal(DocsReadFailure.TooLarge, endless.Failure);
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(began) < TimeSpan.FromSeconds(30));
+
+        var missing = await Assert.ThrowsAsync<DocsReadException>(() => DocsNative.TreeAsync(Array.Empty<byte>(), TestContext.Current.CancellationToken, null, "/nonexistent/dadrive-docs-reader"));
+        Assert.Equal(DocsReadFailure.Failed, missing.Failure);
+    }
+
     [Fact]
     public void What_is_not_a_document_is_refused_not_a_crash()
     {
@@ -222,8 +271,9 @@ public sealed class DocsReaderTests
     [Fact]
     public void What_Protons_export_leaves_out_or_passes_through_is_written_as_it_does()
     {
-        // A comment's mark and a suggestion are transparent; an image is kept where its address can be shown; a page
-        // break is a line; an unknown block is its text.
+        // A comment's mark and a suggestion are transparent; a picture held in the document is kept as one, and one at
+        // an address on the web as a link to it (so that opening the exported file fetches nothing); a page break is a
+        // line; an unknown block is its text.
         var tree = """
         {"root":{"k":"text","a":{},"c":[
           {"k":"text","a":{"__type":"paragraph"},"c":[
@@ -233,13 +283,15 @@ public sealed class DocsReaderTests
             {"k":"text","a":{"__type":"proton-node"},"c":[{"k":"map","v":{"__type":"text","__format":0}},{"k":"s","v":"suggested"}]}
           ]},
           {"k":"elem","n":"UNDEFINED","a":{"__type":"image","__src":"https://example.com/a.png","__altText":"A [picture]"},"c":[]},
+          {"k":"elem","n":"UNDEFINED","a":{"__type":"image","__src":"https://example.com/b.png","__altText":""},"c":[]},
+          {"k":"elem","n":"UNDEFINED","a":{"__type":"image","__src":"data:image/png;base64,iVBORw0KGgo=","__altText":"held here"},"c":[]},
           {"k":"elem","n":"UNDEFINED","a":{"__type":"image","__src":"blob:local","__altText":"gone"},"c":[]},
           {"k":"text","a":{"__type":"some-future-block"},"c":[{"k":"map","v":{"__type":"text","__format":0}},{"k":"s","v":"kept as text"}]}
         ]},"held":0,"roots":["root"]}
         """;
 
         Assert.Equal(
-            "Before **marked** and suggested\n\n![A &#91;picture&#93;](https://example.com/a.png)\n\n\n\nkept as text",
+            "Before **marked** and suggested\n\n[Image: A &#91;picture&#93;](https://example.com/a.png)\n\n[Image](https://example.com/b.png)\n\n![held here](data:image/png;base64,iVBORw0KGgo=)\n\n\n\nkept as text",
             DocsMarkdown.Write(Encoding.UTF8.GetBytes(tree)));
     }
 

@@ -17,8 +17,12 @@ namespace DADrive.Core.Docs;
 /// the Markdown Lexical makes of them, which this must make too.
 /// </summary>
 /// <remarks>
-/// One difference, on purpose: an image is written <c>![alt](address)</c> where its address is one a Markdown
-/// reader can show (<c>https:</c>, or a picture held in the address itself), where Proton's export leaves images out.
+/// One difference, on purpose, where Proton's export leaves images out: a picture held in the document itself (a
+/// <c>data:</c> address) is written <c>![alt](address)</c>, and a picture at an address on the web as a link to it,
+/// <c>[Image: alt](address)</c>. Not as a picture: a Markdown reader fetches a picture's address as soon as the file
+/// is opened, from a server anyone who can edit the document chose, which would learn when and from where the
+/// exported file is read. A link is followed only on the reader's own word. (Such a picture was written as one
+/// until the review of 12 December, finding 6.)
 /// </remarks>
 internal static partial class DocsMarkdown
 {
@@ -437,7 +441,10 @@ internal static partial class DocsMarkdown
         return string.IsNullOrEmpty(title) ? $"[{text}]({url})" : $"[{text}]({url} \"{title}\")";
     }
 
-    /// <summary>An image as Markdown, where its address is one a Markdown reader can show; null otherwise.</summary>
+    /// <summary>
+    /// An image as Markdown: a picture held in its own address as a picture, one at an address on the web as a link to
+    /// it (see the class's remarks); null for any other address.
+    /// </summary>
     private static string? Image(Decorator decorator)
     {
         if (decorator.Type != "image" || decorator.Text("__src") is not { } source)
@@ -445,7 +452,8 @@ internal static partial class DocsMarkdown
             return null;
         }
 
-        if (!source.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        var held = source.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase);
+        if (!held && !source.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -457,7 +465,7 @@ internal static partial class DocsMarkdown
 
         var alt = Escape(decorator.Text("__altText") ?? "");
 
-        return $"![{alt}]({source})";
+        return held ? $"![{alt}]({source})" : alt.Length == 0 ? $"[Image]({source})" : $"[Image: {alt}]({source})";
     }
 
     /// <summary>A run of text with its marks (Lexical's exportTextFormat), opening and closing them across runs.</summary>

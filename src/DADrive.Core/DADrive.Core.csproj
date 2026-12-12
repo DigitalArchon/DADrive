@@ -33,16 +33,19 @@
   </ItemGroup>
 
   <!--
-    The reader of Proton Docs (src/dadrive-docs): a Rust library, built by build/build-upstream.sh in the pinned builder
-    (or by hand, for a build of one's own: see its Cargo.toml), copied next to the programs and tests that use this.
+    The reader of Proton Docs (src/dadrive-docs): a Rust library, and its program (which merges a document's updates in
+    a process of its own), built by build/build-upstream.sh in the pinned builder (or by hand, for a build of one's
+    own: see its Cargo.toml), copied next to the programs and tests that use this.
   -->
   <PropertyGroup>
     <DocsReaderLibrary>$(MSBuildThisFileDirectory)../dadrive-docs/target/x86_64-unknown-linux-gnu/release/libdadrive_docs.so</DocsReaderLibrary>
+    <DocsReaderProgram>$(MSBuildThisFileDirectory)../dadrive-docs/target/x86_64-unknown-linux-gnu/release/dadrive-docs-reader</DocsReaderProgram>
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(DocsReaderLibrary)" Link="libdadrive_docs.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(DocsReaderProgram)" Link="dadrive-docs-reader" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
-  <Target Name="RequireDocsReader" BeforeTargets="BeforeBuild" Condition="!Exists('$(DocsReaderLibrary)')">
+  <Target Name="RequireDocsReader" BeforeTargets="BeforeBuild" Condition="!Exists('$(DocsReaderLibrary)') Or !Exists('$(DocsReaderProgram)')">
     <Error Text="The reader of Proton Docs is not built: run build/build-upstream.sh (or, for a build of your own, cargo build --release --locked --target x86_64-unknown-linux-gnu in src/dadrive-docs)." />
   </Target>
 

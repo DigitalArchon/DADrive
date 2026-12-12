@@ -136,7 +136,7 @@ internal sealed class ProtonDocsReader(ProtonApi api, string volumeId)
         {
             // The tree is read once, with one limit on its depth, for what it holds and for how many updates were
             // still held back.
-            var markdown = DocsMarkdown.Write(DocsNative.Tree(frame.Framed), out var held);
+            var markdown = DocsMarkdown.Write(await DocsNative.TreeAsync(frame.FramedMemory, cancellationToken).ConfigureAwait(false), out var held);
 
             return new DocumentContent(markdown, frame.Count, [.. notChecked], anonymous, held > 0);
         }

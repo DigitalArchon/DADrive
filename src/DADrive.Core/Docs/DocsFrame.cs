@@ -49,6 +49,9 @@ internal sealed class DocsFrame
     /// <summary>The updates, framed.</summary>
     public ReadOnlySpan<byte> Framed => _bytes.AsSpan(0, _length);
 
+    /// <summary>The same, to hand to the reader's program.</summary>
+    public ReadOnlyMemory<byte> FramedMemory => _bytes.AsMemory(0, _length);
+
     /// <summary>Adds an opened update's content, unpacked if it is gzipped.</summary>
     /// <exception cref="DocsReadException">With this one, the updates are more than the library takes (<see cref="DocsReadFailure.TooLarge"/>).</exception>
     /// <exception cref="InvalidDataException">It does not unpack, or unpacks to more than any one update may be.</exception>

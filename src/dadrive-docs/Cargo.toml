@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # DA Drive's reader of Proton Docs: opens the encrypted updates a document is stored as, and merges them into the
-# document with yrs (the Rust implementation of Yjs, which Proton's editor writes them with). One small library with a
-# C interface, called from DADrive.Core (ProtonDocs/DocsReader.cs). Built by build/build-upstream.sh in the pinned
-# builder, its crates pinned by checksum in Cargo.lock next to this file.
+# document with yrs (the Rust implementation of Yjs, which Proton's editor writes them with). Two parts, both called
+# from DADrive.Core (Docs/DocsNative.cs): a small library with a C interface, which opens an update (a few fixed
+# steps of cryptography), and a program of its own, dadrive-docs-reader, which merges the updates. The merging reads
+# what a document's authors wrote with code that follows it as deep as it goes: it runs in a process of its own, with
+# limits on its memory and time, so that a document made to exhaust either ends that process and not DA Drive.
+# Built by build/build-upstream.sh in the pinned builder, its crates pinned by checksum in Cargo.lock next to this file.
 
 [package]
 name = "dadrive-docs"
@@ -13,8 +16,12 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
+
+[[bin]]
+name = "dadrive-docs-reader"
+path = "src/main.rs"
 
 [dependencies]
 yrs = "=0.28.2"

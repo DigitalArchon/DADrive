@@ -345,7 +345,7 @@ while IFS= read -r -d '' file; do
         chmod 755 "$file"
     fi
 done < <(find "$appdir" -type f -print0 | LC_ALL=C sort -z)
-for program in "$lib/app/dadrive" "$lib/daemon/dadrive-daemon" "$lib/daemon/dadrive-mount"; do
+for program in "$lib/app/dadrive" "$lib/daemon/dadrive-daemon" "$lib/daemon/dadrive-mount" "$lib/daemon/dadrive-docs-reader"; do
     if [ ! -f "$program" ] || [ "$(stat -c %a "$program")" != 755 ]; then
         echo "error: ${program#"$appdir"/} is missing from the image, or is not a program in it" >&2
         exit 1

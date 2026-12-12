@@ -10,7 +10,15 @@
 //! as JSON, for DA Drive to write out as Markdown. Nothing here reaches the network or the disk.
 //!
 //! Every entry point catches a panic and gives it back as an answer: none unwinds into .NET. What is handed in is
-//! limited in size, and the tree in depth, so a document made to be large or deep is refused, not followed.
+//! limited in size, and the tree in depth and in how much it holds, so a document made to be large or deep is refused,
+//! not followed.
+//!
+//! Opening an update is called inside DA Drive's service (a few fixed steps of cryptography). Merging updates is not:
+//! yrs reads a value nested in a value as deep as it is written, with no limit of its own, and a value nested deep
+//! enough ends the process that reads it (its stack runs out, which no code can catch). So the merging is the program
+//! `dadrive-docs-reader` (src/main.rs), which DA Drive starts for one document and which limits its own memory and
+//! time: what such a document ends is that program. (It was a call into this library from the service itself, where
+//! the depth of the tree was checked only once yrs had read it. Review of 12 December, finding 6.)
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -54,6 +62,26 @@ const MOST_UPDATES: usize = 200_000;
 
 /// How deep the tree may go: a list in a list in a table cell is a handful of levels; nothing real comes near this.
 const MOST_DEPTH: usize = 64;
+
+/// How many values the tree may hold in all (elements, runs of text, attributes, entries of maps and lists): a long
+/// book is some hundreds of thousands. Counted as the tree is built, so that a document made of millions of small
+/// values is refused when it passes this, not once all of it has been made into JSON.
+const MOST_VALUES: usize = 4_000_000;
+
+/// The most the tree may be as JSON; the same as DA Drive takes (Docs/DocsNative.cs, `MostTreeBytes`).
+pub const MOST_TREE_BYTES: usize = MOST_TOTAL_BYTES;
+
+/// What a tree may still hold: counted down as it is built.
+struct Budget {
+    values: usize,
+}
+
+impl Budget {
+    fn take(&mut self, count: usize) -> Result<(), i32> {
+        self.values = self.values.checked_sub(count).ok_or(TOO_LARGE)?;
+        Ok(())
+    }
+}
 
 /// AES-256-GCM with a 16-byte IV, as Proton's Docs encrypt (its web code: `encryptDataWith16ByteIV`).
 type Aes256Gcm16 = AesGcm<Aes256, U16>;
@@ -113,19 +141,24 @@ pub unsafe extern "C" fn dadrive_docs_seal(
 }
 
 /// Merges Yjs updates (version 1, as Proton's editor writes them, already opened and unpacked) into one document, and
-/// gives back its tree as JSON (see [`tree`]). The updates come in one buffer, each as a 4-byte big-endian length and
-/// then its bytes. They may come in any order: yrs holds back one whose predecessors have not come yet, and the answer
-/// says if any were still held at the end.
+/// gives back its tree as JSON (see [`tree`]), or one of the answers above. The updates come in one buffer, each as a
+/// 4-byte big-endian length and then its bytes. They may come in any order: yrs holds back one whose predecessors
+/// have not come yet, and the answer says if any were still held at the end.
 ///
-/// # Safety
-/// `updates` must be valid for `length` bytes; `out` and `out_length` as for [`dadrive_docs_open`].
-#[no_mangle]
-pub unsafe extern "C" fn dadrive_docs_tree(updates: *const u8, length: usize, out: *mut *mut u8, out_length: *mut usize) -> i32 {
-    guarded(out, out_length, || {
-        let framed = bytes(updates, length, MOST_TOTAL_BYTES)?;
-        tree(&unframe(framed)?)
-    })
+/// For `dadrive-docs-reader` only, in a process of its own: see the note at the top.
+pub fn tree_of_framed(framed: &[u8]) -> Result<Vec<u8>, i32> {
+    if framed.len() > MOST_TOTAL_BYTES {
+        return Err(TOO_LARGE);
+    }
+
+    match catch_unwind(AssertUnwindSafe(|| tree(&unframe(framed)?))) {
+        Ok(answer) => answer,
+        Err(_) => Err(FAILED),
+    }
 }
+
+/// The most that may be handed to [`tree_of_framed`].
+pub const MOST_FRAMED_BYTES: usize = MOST_TOTAL_BYTES;
 
 /// The updates in a buffer of them, each a 4-byte big-endian length and then its bytes.
 fn unframe(mut framed: &[u8]) -> Result<Vec<&[u8]>, i32> {
@@ -271,21 +304,28 @@ fn tree(updates: &[&[u8]]) -> Result<Vec<u8>, i32> {
         .root_refs()
         .map(|(name, _)| Value::String(name.to_string()))
         .collect();
+    let mut budget = Budget { values: MOST_VALUES };
     let root = json!({
         "k": "text",
         "a": {},
-        "c": chunks(&text.diff(&transaction, |_| ()), &transaction, 1)?,
+        "c": chunks(&text.diff(&transaction, |_| ()), &transaction, 1, &mut budget)?,
     });
     let answer = json!({ "root": root, "held": held, "roots": roots });
-    serde_json::to_vec(&answer).map_err(|_| FAILED)
+    let written = serde_json::to_vec(&answer).map_err(|_| FAILED)?;
+    if written.len() > MOST_TREE_BYTES {
+        return Err(TOO_LARGE);
+    }
+
+    Ok(written)
 }
 
 /// An XmlText's content: runs of characters and the values embedded between them.
-fn chunks<T: ReadTxn>(diff: &[Diff<()>], transaction: &T, depth: usize) -> Result<Vec<Value>, i32> {
+fn chunks<T: ReadTxn>(diff: &[Diff<()>], transaction: &T, depth: usize, budget: &mut Budget) -> Result<Vec<Value>, i32> {
     if depth > MOST_DEPTH {
         return Err(TOO_LARGE);
     }
 
+    budget.take(diff.len())?;
     let mut children = Vec::with_capacity(diff.len());
     for part in diff {
         children.push(match &part.insert {
@@ -295,12 +335,12 @@ fn chunks<T: ReadTxn>(diff: &[Diff<()>], transaction: &T, depth: usize) -> Resul
                 run.insert("v".into(), Value::String(characters.to_string()));
                 if let Some(formatting) = &part.attributes {
                     if !formatting.is_empty() {
-                        run.insert("f".into(), attrs(formatting));
+                        run.insert("f".into(), attrs(formatting, depth, budget)?);
                     }
                 }
                 Value::Object(run)
             }
-            other => value(other, transaction, depth + 1)?,
+            other => value(other, transaction, depth + 1, budget)?,
         });
     }
 
@@ -308,36 +348,43 @@ fn chunks<T: ReadTxn>(diff: &[Diff<()>], transaction: &T, depth: usize) -> Resul
 }
 
 /// One embedded value, or a value in a map or attribute.
-fn value<T: ReadTxn>(out: &Out, transaction: &T, depth: usize) -> Result<Value, i32> {
+fn value<T: ReadTxn>(out: &Out, transaction: &T, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
     if depth > MOST_DEPTH {
         return Err(TOO_LARGE);
     }
 
+    budget.take(1)?;
     Ok(match out {
-        Out::YXmlText(text) => xml_text(text, transaction, depth)?,
-        Out::YXmlElement(element) => xml_element(element, transaction, depth)?,
-        Out::YMap(map) => json!({ "k": "map", "v": map_entries(map, transaction, depth)? }),
-        Out::Any(any) => json!({ "k": "any", "v": plain(any) }),
+        Out::YXmlText(text) => xml_text(text, transaction, depth, budget)?,
+        Out::YXmlElement(element) => xml_element(element, transaction, depth, budget)?,
+        Out::YMap(map) => json!({ "k": "map", "v": map_entries(map, transaction, depth, budget)? }),
+        Out::Any(any) => json!({ "k": "any", "v": plain(any, depth + 1, budget)? }),
         Out::YText(text) => json!({ "k": "s", "v": text.get_string(transaction) }),
         // Arrays, fragments, sub-documents: Lexical's binding makes none of them in a document's tree.
         _ => json!({ "k": "other" }),
     })
 }
 
-fn xml_text<T: ReadTxn>(text: &XmlTextRef, transaction: &T, depth: usize) -> Result<Value, i32> {
+fn xml_text<T: ReadTxn>(text: &XmlTextRef, transaction: &T, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
     Ok(json!({
         "k": "text",
-        "a": attributes(text.attributes(transaction), transaction, depth)?,
-        "c": chunks(&text.diff(transaction, |_| ()), transaction, depth)?,
+        "a": attributes(text.attributes(transaction), transaction, depth, budget)?,
+        "c": chunks(&text.diff(transaction, |_| ()), transaction, depth, budget)?,
     }))
 }
 
-fn xml_element<T: ReadTxn>(element: &XmlElementRef, transaction: &T, depth: usize) -> Result<Value, i32> {
+fn xml_element<T: ReadTxn>(element: &XmlElementRef, transaction: &T, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
+    // An element in an element is as deep as any other nesting. (Its depth was counted, and never looked at.)
+    if depth > MOST_DEPTH {
+        return Err(TOO_LARGE);
+    }
+
     let mut children = Vec::new();
     for child in element.children(transaction) {
+        budget.take(1)?;
         children.push(match child {
-            XmlOut::Element(inner) => xml_element(&inner, transaction, depth + 1)?,
-            XmlOut::Text(inner) => xml_text(&inner, transaction, depth + 1)?,
+            XmlOut::Element(inner) => xml_element(&inner, transaction, depth + 1, budget)?,
+            XmlOut::Text(inner) => xml_text(&inner, transaction, depth + 1, budget)?,
             XmlOut::Fragment(_) => json!({ "k": "other" }),
         });
     }
@@ -345,7 +392,7 @@ fn xml_element<T: ReadTxn>(element: &XmlElementRef, transaction: &T, depth: usiz
     Ok(json!({
         "k": "elem",
         "n": element.tag().to_string(),
-        "a": attributes(element.attributes(transaction), transaction, depth)?,
+        "a": attributes(element.attributes(transaction), transaction, depth, budget)?,
         "c": children,
     }))
 }
@@ -354,52 +401,73 @@ fn attributes<'a, T: ReadTxn>(
     attributes: impl Iterator<Item = (&'a str, Out)>,
     transaction: &T,
     depth: usize,
+    budget: &mut Budget,
 ) -> Result<Value, i32> {
     let mut sorted = BTreeMap::new();
     for (name, out) in attributes {
-        sorted.insert(name.to_string(), attribute(&out, transaction, depth)?);
+        sorted.insert(name.to_string(), attribute(&out, transaction, depth, budget)?);
     }
 
     Ok(Value::Object(sorted.into_iter().collect()))
 }
 
 /// An attribute or map entry: a plain value as itself, a shared type as an element.
-fn attribute<T: ReadTxn>(out: &Out, transaction: &T, depth: usize) -> Result<Value, i32> {
+fn attribute<T: ReadTxn>(out: &Out, transaction: &T, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
     match out {
-        Out::Any(any) => Ok(plain(any)),
-        other => value(other, transaction, depth + 1),
+        Out::Any(any) => plain(any, depth + 1, budget),
+        other => value(other, transaction, depth + 1, budget),
     }
 }
 
-fn map_entries<T: ReadTxn>(map: &MapRef, transaction: &T, depth: usize) -> Result<Value, i32> {
+fn map_entries<T: ReadTxn>(map: &MapRef, transaction: &T, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
     let mut sorted = BTreeMap::new();
     for (name, out) in map.iter(transaction) {
-        sorted.insert(name.to_string(), attribute(&out, transaction, depth)?);
+        sorted.insert(name.to_string(), attribute(&out, transaction, depth, budget)?);
     }
 
     Ok(Value::Object(sorted.into_iter().collect()))
 }
 
-fn attrs(formatting: &Attrs) -> Value {
-    let sorted: BTreeMap<String, Value> = formatting.iter().map(|(name, any)| (name.to_string(), plain(any))).collect();
-    Value::Object(sorted.into_iter().collect())
+fn attrs(formatting: &Attrs, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
+    let mut sorted = BTreeMap::new();
+    for (name, any) in formatting.iter() {
+        sorted.insert(name.to_string(), plain(any, depth + 1, budget)?);
+    }
+
+    Ok(Value::Object(sorted.into_iter().collect()))
 }
 
-/// A plain Yjs value as JSON; bytes as an array of numbers (Lexical stores none in a document's tree).
-fn plain(any: &Any) -> Value {
-    match any {
+/// A plain Yjs value as JSON, within the tree's depth and budget (a list in a list was followed as deep as it went,
+/// and counted for nothing). Bytes are not written out: Lexical stores none in a document's tree, DA Drive reads none,
+/// and as a list of numbers they came to many times their size. They are said to be there, and how many.
+fn plain(any: &Any, depth: usize, budget: &mut Budget) -> Result<Value, i32> {
+    if depth > MOST_DEPTH {
+        return Err(TOO_LARGE);
+    }
+
+    budget.take(1)?;
+    Ok(match any {
         Any::Null | Any::Undefined => Value::Null,
         Any::Bool(flag) => Value::Bool(*flag),
         Any::Number(Number::Int(number)) => Value::Number((*number).into()),
         Any::Number(Number::Float(number)) => serde_json::Number::from_f64(*number).map(Value::Number).unwrap_or(Value::Null),
         Any::String(text) => Value::String(text.to_string()),
-        Any::Buffer(data) => Value::Array(data.iter().map(|byte| Value::from(*byte)).collect()),
-        Any::Array(items) => Value::Array(items.iter().map(plain).collect()),
+        Any::Buffer(data) => json!({ "bytes": data.len() }),
+        Any::Array(items) => {
+            let mut values = Vec::new();
+            for item in items.iter() {
+                values.push(plain(item, depth + 1, budget)?);
+            }
+            Value::Array(values)
+        }
         Any::Map(entries) => {
-            let sorted: BTreeMap<String, Value> = entries.iter().map(|(name, any)| (name.clone(), plain(any))).collect();
+            let mut sorted = BTreeMap::new();
+            for (name, any) in entries.iter() {
+                sorted.insert(name.clone(), plain(any, depth + 1, budget)?);
+            }
             Value::Object(sorted.into_iter().collect())
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -486,6 +554,56 @@ mod tests {
         assert_eq!(tree(&[&[0xff, 0xff, 0xff]]), Err(UNREADABLE));
         assert_eq!(unframe(&[0, 0, 0, 9, 1]), Err(BAD_INPUT));
         assert_eq!(unframe(&[0, 0]), Err(BAD_INPUT));
+    }
+
+    /// A document of one paragraph that has `value` as an attribute, as an update.
+    fn with_attribute(value: Any) -> Vec<u8> {
+        let source = Doc::new();
+        let root = source.get_or_insert_text("root");
+        {
+            let mut txn = source.transact_mut();
+            let paragraph = root.insert_embed(&mut txn, 0, XmlTextPrelim::new(""));
+            paragraph.insert_attribute(&mut txn, "held", value);
+        }
+        let update = source.transact().encode_state_as_update_v1(&yrs::StateVector::default());
+        update
+    }
+
+    /// Lists nested `depth` deep around a null.
+    fn nested_lists(depth: usize) -> Any {
+        let mut value = Any::Null;
+        for _ in 0..depth {
+            value = Any::Array(vec![value].into());
+        }
+        value
+    }
+
+    #[test]
+    fn a_value_nested_within_the_limit_is_read_and_one_past_it_is_refused() {
+        let json: Value = serde_json::from_slice(&tree(&[&with_attribute(nested_lists(3))]).unwrap()).unwrap();
+        assert_eq!(json["root"]["c"][0]["a"]["held"], json!([[[null]]]));
+        assert_eq!(tree(&[&with_attribute(nested_lists(MOST_DEPTH + 5))]), Err(TOO_LARGE));
+    }
+
+    #[test]
+    fn more_values_than_a_tree_may_hold_are_refused_as_they_are_counted() {
+        let many = Any::Array(vec![Any::Null; MOST_VALUES + 10].into());
+        assert_eq!(tree(&[&with_attribute(many)]), Err(TOO_LARGE));
+        let fewer = Any::Array(vec![Any::Null; 1000].into());
+        assert!(tree(&[&with_attribute(fewer)]).is_ok());
+    }
+
+    #[test]
+    fn bytes_are_said_to_be_there_not_written_out() {
+        let json: Value = serde_json::from_slice(&tree(&[&with_attribute(Any::Buffer(vec![9u8, 9, 9].into()))]).unwrap()).unwrap();
+        assert_eq!(json["root"]["c"][0]["a"]["held"], json!({ "bytes": 3 }));
+    }
+
+    #[test]
+    fn what_is_handed_over_whole_is_answered_as_the_program_answers() {
+        assert_eq!(tree_of_framed(&[0, 0, 0, 9, 1]), Err(BAD_INPUT));
+        assert_eq!(tree_of_framed(&[0, 0, 0, 3, 0xff, 0xff, 0xff]), Err(UNREADABLE));
+        assert!(tree_of_framed(&[]).is_ok());
     }
 
     #[test]

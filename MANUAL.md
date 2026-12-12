@@ -741,9 +741,12 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   Proton's Docs service, opens it here with the document's key, and writes it into a new file
   the way Proton's own "Download as Markdown" does: headings, lists and check lists, quotes,
   code, tables (a divider after a header row, `<br/>` for a line break in a cell), links,
-  bold, italic, strikethrough, highlight and code marks, and `***` for a horizontal rule. An
-  image whose address a Markdown reader can show is kept as `![…](…)`, where Proton's export
-  leaves images out. Nothing is sent back to Proton, and nothing is written over: a file of
+  bold, italic, strikethrough, highlight and code marks, and `***` for a horizontal rule.
+  Where Proton's export leaves images out, a picture held in the document itself is kept as
+  `![…](…)`, and a picture at an address on the web is written as a link to it
+  (`[Image: …](https://…)`), not as a picture: a Markdown reader would fetch it as soon as the
+  file is opened, from a server anyone who can edit the document chose, which would learn when
+  and from where you read it. Nothing is sent back to Proton, and nothing is written over: a file of
   that name already there is refused. A Sheet is not written as Markdown (download it from the
   browser), nor is a document shared with you (open it in the browser).
   - *What is checked.* A document is kept as the list of changes made to it, each encrypted
@@ -762,7 +765,11 @@ of its own, and the document itself is kept by Proton's Docs service and opens i
   - *How it reads.* The changes are Yjs updates, as Proton's editor writes them. A small
     library of DA Drive's own (`src/dadrive-docs`, in Rust) opens them and merges them with
     yrs, the Rust implementation of Yjs, so changes two people made at once come out in the
-    order Proton's editor shows them; DA Drive writes the Markdown from that.
+    order Proton's editor shows them; DA Drive writes the Markdown from that. The merging runs
+    in a small program of its own (`dadrive-docs-reader`), started for the one document, with
+    limits on its memory and time, and given nothing but the changes: a document made to be
+    enormous or nested without end stops that program, and DA Drive says the document is too
+    large to export, and carries on.
 - **Opening it from your file manager.** Settings, **Open Proton Docs and Sheets in the
   browser**, registers the two file types for your user (two small files in
   `~/.local/share`, removed again when you turn it off). Opening a placeholder then runs
