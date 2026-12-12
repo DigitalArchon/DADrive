@@ -11,7 +11,9 @@ using Proton.Drive.Sdk;
 using Proton.Drive.Sdk.Nodes;
 using Proton.Drive.Sdk.Sync.Client.Configuration;
 using Proton.Drive.Sdk.Sync.Client.Sdk;
+using DADrive.Sync.Linux.FileSystem;
 using DADrive.Sync.Linux.FileSystem.Client;
+using DADrive.Sync.Linux.Interop;
 using Proton.Drive.Sdk.Sync.Client.FileUploading;
 using Proton.Sdk;
 using Proton.Sdk.Api;
@@ -558,21 +560,25 @@ internal sealed class ProtonPhotos(ProtonApi api)
     /// into the album, if one is given. Answers with what it came to, and the photo's ID.
     /// </summary>
     /// <param name="expected">
-    /// The file the path named when it was chosen for import (its device and inode number), if known. What is opened
+    /// The file the path named when it was chosen for import (its device and inode number). What is opened
     /// must be that file, and a regular one: a long import opens its files well after it found them, and a folder or
     /// file put in a name's place meanwhile (a link to a file elsewhere, say) would have gone up in the photo's stead.
     /// </param>
-    public async Task<(Imported What, string PhotoId)> ImportAsync(string path, string? albumId, IProgress<double>? progress, CancellationToken cancellationToken, (ulong Device, ulong Inode)? expected = null)
+    public async Task<(Imported What, string PhotoId)> ImportAsync(string path, string? albumId, IProgress<double>? progress, CancellationToken cancellationToken, (ulong Device, ulong Inode) expected)
     {
         var client = Client();
         var name = Path.GetFileName(path);
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
-        var opened = DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw((int)stream.SafeFileHandle.DangerousGetHandle());
-        if ((opened.Mode & DADrive.Sync.Linux.Interop.Libc.S_IFMT) != DADrive.Sync.Linux.Interop.Libc.S_IFREG
-            || (expected is { } chosen && chosen != (opened.Device, opened.Inode)))
+        // A pipe substituted since discovery must not block the import before we can check it.
+        using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open");
+        var opened = LinuxFs.StatRaw(fd);
+        if ((opened.Mode & Libc.S_IFMT) != Libc.S_IFREG || expected != (opened.Device, opened.Inode))
         {
             throw new ServiceException($"\"{name}\" is not the file it was when the import began, so it was not imported.");
         }
+
+        using var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle(fd.DangerousGetHandle(), ownsHandle: true);
+        fd.SetHandleAsInvalid();
+        await using var stream = new FileStream(handle, FileAccess.Read, 1 << 16);
 
 #pragma warning disable CA5350 // SHA-1: the digest Proton's Drive keeps, and the one its duplicate check is made of.
         var sha1 = await SHA1.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);

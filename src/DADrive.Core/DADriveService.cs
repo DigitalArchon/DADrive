@@ -2208,26 +2208,17 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// Whether a path names a regular file, and which file it is (its device and inode number). A path the user gave
     /// is followed through a link to the file; a name found in a folder is not.
     /// </summary>
-    internal static bool IsRegularFile(string path, bool followLink, out (ulong Device, ulong Inode)? file)
+    private static bool IsRegularFile(string path, bool followLink, out (ulong Device, ulong Inode) file)
     {
-        file = null;
-        try
-        {
-            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(
-                DADrive.Sync.Linux.Interop.Libc.AT_FDCWD,
-                path,
-                DADrive.Sync.Linux.Interop.Libc.O_PATH | (followLink ? 0 : DADrive.Sync.Linux.Interop.Libc.O_NOFOLLOW),
-                "open");
-            var raw = DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw(fd);
-            file = (raw.Device, raw.Inode);
+        using var fd = LinuxFs.Open(
+            Libc.AT_FDCWD,
+            path,
+            Libc.O_PATH | (followLink ? 0 : Libc.O_NOFOLLOW),
+            "open");
+        var raw = LinuxFs.StatRaw(fd);
+        file = (raw.Device, raw.Inode);
 
-            return (raw.Mode & DADrive.Sync.Linux.Interop.Libc.S_IFMT) == DADrive.Sync.Linux.Interop.Libc.S_IFREG;
-        }
-        catch (IOException)
-        {
-            // Not to be looked at: the import says why when it tries to read it.
-            return true;
-        }
+        return (raw.Mode & Libc.S_IFMT) == Libc.S_IFREG;
     }
 
     /// <summary>Starts an upload; its progress shows in the state's transfers.</summary>

@@ -185,12 +185,13 @@ public sealed partial class DADriveService
     internal sealed class PhotosFound
     {
         /// <summary>
-        /// Each with the file it was when it was found (its device and inode number; null where that could not be
-        /// read): an import of thousands of photos takes a while, and the file that is opened then must be this one.
+        /// Each with the file it was when it was found (its device and inode number): an import of thousands of photos takes a while, and the file that is opened then must be this one.
         /// </summary>
-        public List<(string Folder, string Name, (ulong Device, ulong Inode)? File)> Files { get; } = [];
+        public List<(string Folder, string Name, (ulong Device, ulong Inode) File)> Files { get; } = [];
 
         public int Unreadable { get; set; }
+
+        public int UnreadableFiles { get; set; }
 
         public int TooDeep { get; set; }
 
@@ -209,6 +210,11 @@ public sealed partial class DADriveService
                 if (Unreadable > 0)
                 {
                     parts.Add(Unreadable == 1 ? "1 folder could not be read" : $"{Unreadable:N0} folders could not be read");
+                }
+
+                if (UnreadableFiles > 0)
+                {
+                    parts.Add(UnreadableFiles == 1 ? "1 file could not be checked" : $"{UnreadableFiles:N0} files could not be checked");
                 }
 
                 if (TooDeep > 0)
@@ -246,6 +252,22 @@ public sealed partial class DADriveService
         bool IsPhoto(string name) =>
             types.GetContentType(name) is { } type && (type.StartsWith("image/", StringComparison.Ordinal) || type.StartsWith("video/", StringComparison.Ordinal));
 
+        bool Identified(string path, bool followLink, out (ulong Device, ulong Inode) file)
+        {
+            try
+            {
+                return IsRegularFile(path, followLink, out file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A later open might succeed on a different file. Leave this name out of the queue.
+                found.UnreadableFiles++;
+                file = default;
+
+                return false;
+            }
+        }
+
         void Look(string folder, int depth)
         {
             if (depth > deepest)
@@ -257,7 +279,7 @@ public sealed partial class DADriveService
 
             // Names only are kept of a folder while it is read, and a folder of more files than are taken is not read
             // to its end.
-            var names = new List<(string Name, (ulong Device, ulong Inode)? File)>();
+            var names = new List<(string Name, (ulong Device, ulong Inode) File)>();
             var folders = new List<string>();
             try
             {
@@ -268,7 +290,7 @@ public sealed partial class DADriveService
                     {
                         folders.Add(entry.Name);
                     }
-                    else if (IsPhoto(entry.Name) && IsRegularFile(entry.FullName, followLink: false, out var file))
+                    else if (IsPhoto(entry.Name) && Identified(entry.FullName, followLink: false, out var file))
                     {
                         if (found.Files.Count + names.Count >= most)
                         {
@@ -325,7 +347,7 @@ public sealed partial class DADriveService
             {
                 Look(path, 0);
             }
-            else if (IsPhoto(Path.GetFileName(path)) && IsRegularFile(path, followLink: true, out var file))
+            else if (IsPhoto(Path.GetFileName(path)) && Identified(path, followLink: true, out var file))
             {
                 if (found.Files.Count >= most)
                 {

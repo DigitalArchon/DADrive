@@ -181,6 +181,22 @@ public sealed class PhotosTests : IDisposable
         Assert.Equal(1, Server.PhotosItems.Count(n => n.Photo is not null));
     }
 
+    [Fact]
+    public async Task A_photo_that_could_not_be_identified_is_not_imported_if_it_appears_later()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var source = Folder("camera");
+        var missing = Path.Combine(source, "absent.jpg");
+        var present = Path.Combine(source, "present.jpg");
+        await File.WriteAllBytesAsync(present, Jpeg("2025:07:14 09:30:00"), Ct);
+        service.AfterPhotosFound = () => File.WriteAllBytes(missing, Jpeg("2025:07:15 09:30:00"));
+
+        var transfer = await ImportAsync(service, [missing, present]);
+        Assert.Equal(ActivityStatus.Failed, Line(service, transfer).Status);
+        Assert.Contains("1 file could not be checked", Line(service, transfer).Error, StringComparison.Ordinal);
+        Assert.Equal(["present.jpg"], (await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct)).Select(p => p.Name));
+    }
+
     /// <summary>A photo the user names is imported through a link to it: the link is their own word for the file.</summary>
     [Fact]
     public async Task A_photo_named_by_a_link_to_it_is_imported()
