@@ -324,11 +324,23 @@ mv "$work/files.sha256" "$lib/.files.sha256"
 printf '%s-%s\n' "$version" "$(sha256sum "$lib/.files.sha256" | cut -c1-16)" > "$lib/.install-id"
 
 # --- Normalise what mksquashfs does not: permissions and times. Programs and native libraries keep their
-# execute bit; everything else is read-only data.
+# execute bit; everything else is read-only data. A program is told by what it is (an ELF file), not by its name:
+# by a list of names, dadrive-mount (new in 1.1.0) was made read-only data, AppRun's copy of it could not be run,
+# and no folder with files on demand could be mounted from the AppImage.
 find "$appdir" -type d -exec chmod 755 {} +
 find "$appdir" -type f -exec chmod 644 {} +
-chmod 755 "$appdir/AppRun" "$lib/app/dadrive" "$lib/daemon/dadrive-daemon"
-find "$appdir" -type f -name '*.so' -exec chmod 755 {} +
+chmod 755 "$appdir/AppRun"
+while IFS= read -r -d '' file; do
+    if [ "$(head -c 4 "$file" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ]; then
+        chmod 755 "$file"
+    fi
+done < <(find "$appdir" -type f -print0 | LC_ALL=C sort -z)
+for program in "$lib/app/dadrive" "$lib/daemon/dadrive-daemon" "$lib/daemon/dadrive-mount"; do
+    if [ ! -f "$program" ] || [ "$(stat -c %a "$program")" != 755 ]; then
+        echo "error: ${program#"$appdir"/} is missing from the image, or is not a program in it" >&2
+        exit 1
+    fi
+done
 find "$appdir" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
 
 # SOURCE_DATE_EPOCH sets the image's time and every entry's.
