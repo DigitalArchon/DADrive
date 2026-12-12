@@ -278,6 +278,32 @@ fn parse_state(value: &[u8]) -> Option<Option<u64>> {
     Some(size)
 }
 
+/// Takes the shared lock a program's open holds on a file while it is open, waiting a little for DA Drive to be done
+/// with the file (it holds the lock alone only for as long as emptying a file takes); busy past that.
+fn lock_shared(fd: RawFd) -> Result<(), Errno> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match sys::flock(fd, libc::LOCK_SH | libc::LOCK_NB) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => return Err(Errno::EBUSY),
+            Err(e) => return Err(errno(e)),
+        }
+    }
+}
+
+/// What O_TRUNC asks of an open, done on the file once it is locked. An open for reading only cuts the file too, as
+/// the kernel has it (and checks that the program may write the file): through a descriptor of its own.
+fn cut_to_nothing(fd: &OwnedFd, flags: i32) -> Result<(), Errno> {
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        let writable = sys::reopen(fd.as_raw_fd(), libc::O_WRONLY).map_err(errno)?;
+        return sys::truncate(writable.as_raw_fd(), 0).map_err(errno);
+    }
+    sys::truncate(fd.as_raw_fd(), 0).map_err(errno)
+}
+
 /// Whether the program (a thread of it) that waits for a fetch has ended, or been told to end: killed, or sent a
 /// signal that ends it, which it neither blocks nor catches. A signal it catches is no reason to give up: the
 /// fetch goes on, and the program gets its file.
@@ -694,27 +720,24 @@ impl Store {
 
     /// Opens a file whose content is here, holding a shared lock on it while it is open (DA Drive frees no space a
     /// program is using). None if it is a placeholder.
+    ///
+    /// The file is cut to nothing (O_TRUNC) only once the lock is held and it is still not a placeholder: it was cut
+    /// by the open itself, before the lock, so an open that then failed (the file busy) had emptied the file all the
+    /// same, and one that came while DA Drive was freeing the file's space cut it under that.
     fn open_present(&self, node: &OwnedFd, flags: i32) -> Result<Option<OwnedFd>, Errno> {
         if placeholder_size(node.as_raw_fd()).is_some() {
             return Ok(None);
         }
 
-        let fd = sys::reopen(node.as_raw_fd(), flags).map_err(errno)?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match sys::flock(fd.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) {
-                Ok(()) => break,
-                Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => return Err(Errno::EBUSY),
-                Err(e) => return Err(errno(e)),
-            }
-        }
+        let fd = sys::reopen(node.as_raw_fd(), flags & !libc::O_TRUNC).map_err(errno)?;
+        lock_shared(fd.as_raw_fd())?;
 
         // Emptied while the lock was waited for: fetched again.
         if placeholder_size(node.as_raw_fd()).is_some() {
             return Ok(None);
+        }
+        if flags & libc::O_TRUNC != 0 {
+            cut_to_nothing(&fd, flags)?;
         }
         Ok(Some(fd))
     }
@@ -957,7 +980,13 @@ impl Filesystem for Mount {
                         (_, Some(handle)) => sys::truncate(handle.fd.as_raw_fd(), size).map_err(errno)?,
                         (Some(fd), None) => sys::truncate(fd.as_raw_fd(), size).map_err(errno)?,
                         (None, None) => {
+                            // Under the lock a program's open holds, and only if the content is still here: DA Drive
+                            // may be freeing the file's space just now, and a length set under that was lost.
                             let fd = sys::reopen(node.as_raw_fd(), libc::O_WRONLY).map_err(errno)?;
+                            lock_shared(fd.as_raw_fd())?;
+                            if placeholder_size(node.as_raw_fd()).is_some() {
+                                return Err(Errno::EAGAIN);
+                            }
                             sys::truncate(fd.as_raw_fd(), size).map_err(errno)?;
                         }
                     }
@@ -1315,14 +1344,23 @@ impl Filesystem for Mount {
         let result = (|| {
             let p = store.node(parent)?;
             let cname = sys::cstr(name).map_err(errno)?;
-            let fd = sys::open_at(p.as_raw_fd(), &cname, flags | libc::O_CREAT | libc::O_NOFOLLOW, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
+            // Not cut by the open itself: the file may be there already, and is cut only once it is locked and known
+            // to be one whose content is here (see `open_present`).
+            let fd = sys::open_at(p.as_raw_fd(), &cname, (flags & !libc::O_TRUNC) | libc::O_CREAT | libc::O_NOFOLLOW, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
             // Created now, or there already: either way the program holds it open from here, as any program would.
             let attr = store.enter(parent, &p, name)?;
             if placeholder_size(fd.as_raw_fd()).is_some() {
                 // A placeholder opened by its name with O_CREAT: as a plain open, it waits for its content.
                 return Err(Errno::EAGAIN);
             }
-            sys::flock(fd.as_raw_fd(), libc::LOCK_SH).map_err(errno)?;
+            lock_shared(fd.as_raw_fd())?;
+            if placeholder_size(fd.as_raw_fd()).is_some() {
+                // Emptied while the lock was waited for.
+                return Err(Errno::EAGAIN);
+            }
+            if flags & libc::O_TRUNC != 0 {
+                cut_to_nothing(&fd, flags)?;
+            }
             Ok((attr, store.add_handle(fd, flags)))
         })();
         match result {

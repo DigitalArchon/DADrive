@@ -241,6 +241,31 @@ internal sealed partial class LinuxFileSystemClient
         using var parent = OpenParent(info, out _);
         var name = Path.GetFileName(info.Path);
         using var file = Errors.Mapped(() => LinuxFs.Open(parent.Value, name, Libc.O_RDWR | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open"), info.Id);
+        NodeStat first;
+        lock (_onDemand!.StateLockOf(info.Id))
+        {
+            (var state, first) = LookAt(file, info);
+            if (!state.Free || state.IsPlaceholder)
+            {
+                if (!state.IsInSyncAt(first.Size, first.LastWriteTimeUtc))
+                {
+                    // The attribute's change is what the watcher reports, and the engine reads the new state from.
+                    state.InSyncAt(first.Size, first.LastWriteTimeUtc).Write(file, info.Id);
+                }
+
+                return;
+            }
+        }
+
+        FreeSpace(file, first, info);
+    }
+
+    /// <summary>
+    /// An open file of the store as it is now, and its state: the file the engine means, a regular file, with a state
+    /// that can be read, and of the size and time the engine synced it at. Called holding the file's state lock.
+    /// </summary>
+    private (OnDemandState State, NodeStat Seen) LookAt(SafeFd file, NodeInfo<long> info)
+    {
         var raw = Describe(file, info.Id);
         ThrowIfNot(NodeKind.File, raw, info.Id);
         ThrowIfIdentityMismatch(raw.Id, info.Id);
@@ -252,23 +277,24 @@ internal sealed partial class LinuxFileSystemClient
         var seen = OnDemandView.Of(raw, readable: true, state);
         ThrowIfMetadataMismatch(seen, info);
 
-        if (state.Free && !state.IsPlaceholder)
-        {
-            FreeSpace(file, state, seen, info.Id);
-        }
-        else if (!state.IsInSyncAt(seen.Size, seen.LastWriteTimeUtc))
-        {
-            // The attribute's change is what the watcher reports, and the engine reads the new state from.
-            state.InSyncAt(seen.Size, seen.LastWriteTimeUtc).Write(file, info.Id);
-        }
+        return (state, seen);
     }
 
     /// <summary>
     /// Empties a file whose content is here, as it was synced: it is on the Drive only from then on. Refused while a
     /// program has it open through the mount (the mount holds a shared lock on every file it has open).
     /// </summary>
-    private void FreeSpace(SafeFd file, OnDemandState state, NodeStat seen, long id)
+    /// <remarks>
+    /// The order every change of a file's content and state keeps (see <see cref="OnDemandStore.StateLock"/>): the
+    /// file's own lock first (exclusive here, without waiting; shared for a program's open in the mount), then the
+    /// state lock, under which the file is looked at again before anything of it is changed. It was looked at only
+    /// before its lock was taken: a program that opened, wrote and closed the file in between had its edit emptied
+    /// as if it were the synced content (review of 12 December).
+    /// </remarks>
+    private void FreeSpace(SafeFd file, NodeStat first, NodeInfo<long> info)
     {
+        var id = info.Id;
+        _onDemand!.BeforeLettingGo?.Invoke(id);
         if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
         {
             throw new FileSystemClientException<long>("A program has the file open", FileSystemErrorCode.SharingViolation, id);
@@ -276,27 +302,52 @@ internal sealed partial class LinuxFileSystemClient
 
         try
         {
-            using (_onDemand!.Hold(id))
+            using (_onDemand.Hold(id))
             {
-                // The state first: from that moment the mount takes the file for one on the Drive only, and waits for it.
-                var away = (state with { Free = false }).Placeholder(seen.Size, seen.LastWriteTimeUtc).InSyncAt(seen.Size, seen.LastWriteTimeUtc);
-                away.Write(file, id);
-                OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
-                SetTime(file, seen.LastWriteTimeUtc, id);
+                lock (_onDemand.StateLockOf(id))
+                {
+                    // No program has it open now, and none can change it unseen: looked at again, as it is now.
+                    var (state, seen) = LookAt(file, info);
+                    if (!state.Free || state.IsPlaceholder)
+                    {
+                        // No longer to be freed (the user chose otherwise meanwhile), or away already.
+                        return;
+                    }
+
+                    if (seen.Size != first.Size || seen.LastWriteTimeUtc != first.LastWriteTimeUtc)
+                    {
+                        throw new FileSystemClientException<long>("The file was changed while its space was to be freed", FileSystemErrorCode.SharingViolation, id);
+                    }
+
+                    // The state first: from that moment the mount takes the file for one on the Drive only, and waits for it.
+                    var away = (state with { Free = false }).Placeholder(seen.Size, seen.LastWriteTimeUtc).InSyncAt(seen.Size, seen.LastWriteTimeUtc);
+                    away.Write(file, id);
+                    OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+                    SetTime(file, seen.LastWriteTimeUtc, id);
+                }
+
                 OnDemandStore.Check(Libc.FSync(file.Value), "fsync", id);
             }
 
             // One report of it as it now is.
-            if (OnDemandState.TryRead(file.Value, out var now))
-            {
-                now.Write(file, id);
-            }
-
+            Poke(file, id);
             _onDemand.OnChanged(0, string.Empty, id, gone: false);
         }
         finally
         {
             _ = Libc.Flock(file.Value, Libc.LOCK_UN);
+        }
+    }
+
+    /// <summary>Writes a file's state again as it is: the watcher sees a change of attributes, and reports the file.</summary>
+    private void Poke(SafeFd file, long id)
+    {
+        lock (_onDemand!.StateLockOf(id))
+        {
+            if (OnDemandState.TryRead(file.Value, out var now))
+            {
+                now.Write(file, id);
+            }
         }
     }
 
@@ -398,21 +449,24 @@ internal sealed partial class LinuxFileSystemClient
         {
             cancellationToken.ThrowIfCancellationRequested();
             var id = info.Id;
+            var store = client._onDemand!;
             using var file = Errors.Mapped(() => LinuxFs.Open(parent.Value, name, Libc.O_RDWR | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY, "open"), id);
-            var raw = LinuxFs.Describe(file);
-            ThrowIfIdentityMismatch(raw.Id, id);
-            if (!OnDemandState.TryRead(file.Value, out var state))
+            NodeStat first;
+            bool here;
+            lock (store.StateLockOf(id))
             {
-                throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
+                (var state, first) = client.LookAt(file, info);
+                here = !state.IsPlaceholder;
             }
 
-            ThrowIfMetadataMismatch(OnDemandView.Of(raw, readable: true, state), info);
             var time = lastWriteTime == DateTime.MinValue ? DateTime.UtcNow : lastWriteTime;
 
-            // Content that is here (its space was to be freed) is let go of only while no program has it open.
+            // Content that is here (its space was to be freed) is let go of only while no program has it open: the
+            // file's own lock first, then its state lock, and the file looked at again under both (as FreeSpace).
             var locked = false;
-            if (!state.IsPlaceholder)
+            if (here)
             {
+                store.BeforeLettingGo?.Invoke(id);
                 if (Libc.Flock(file.Value, Libc.LOCK_EX | Libc.LOCK_NB) != 0)
                 {
                     throw new FileSystemClientException<long>("A program has the file open", FileSystemErrorCode.SharingViolation, id);
@@ -423,17 +477,30 @@ internal sealed partial class LinuxFileSystemClient
 
             try
             {
-                using (client._onDemand!.Hold(id))
+                using (store.Hold(id))
                 {
-                    (state with { Free = false }).Placeholder(size, time).InSyncAt(size, time).Write(file, id);
-                    OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
-                    SetTime(file, time, id);
+                    lock (store.StateLockOf(id))
+                    {
+                        // A fetch writes into the file with no lock of its own: its content is not cut from under it.
+                        if (store.IsFetching(id))
+                        {
+                            throw new FileSystemClientException<long>("The file is being fetched", FileSystemErrorCode.SharingViolation, id);
+                        }
+
+                        var (state, seen) = client.LookAt(file, info);
+                        if ((!state.IsPlaceholder && !locked) || seen.Size != first.Size || seen.LastWriteTimeUtc != first.LastWriteTimeUtc)
+                        {
+                            // Fetched, or changed, since it was first looked at: not emptied unseen.
+                            throw new FileSystemClientException<long>("The file was changed while its newer version arrived", FileSystemErrorCode.SharingViolation, id);
+                        }
+
+                        (state with { Free = false }).Placeholder(size, time).InSyncAt(size, time).Write(file, id);
+                        OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+                        SetTime(file, time, id);
+                    }
                 }
 
-                if (OnDemandState.TryRead(file.Value, out var now))
-                {
-                    now.Write(file, id);
-                }
+                client.Poke(file, id);
             }
             finally
             {
@@ -443,7 +510,7 @@ internal sealed partial class LinuxFileSystemClient
                 }
             }
 
-            client._onDemand.OnChanged(0, string.Empty, id, gone: false);
+            store.OnChanged(0, string.Empty, id, gone: false);
             var stat = OnDemandView.Of(file, LinuxFs.Describe(file));
 
             return Task.FromResult(ToNodeInfo(stat, name).WithParentId(info.ParentId));

@@ -150,6 +150,41 @@ public sealed class OnDemandMountTests
         Assert.Equal(2, h.Drive.RevisionCountOf("a.txt"));
     }
 
+    /// <summary>
+    /// A file whose content is here is opened on the mount to be replaced (O_TRUNC) while DA Drive holds the file's
+    /// lock, as it does while it frees the file's space. The open fails as busy, and the file is as it was: it is cut
+    /// to nothing only once its lock is held. (The open itself cut it, before the lock: an open that failed had
+    /// emptied the file all the same.)
+    /// </summary>
+    [Fact]
+    public async Task An_open_to_replace_a_file_that_fails_as_busy_leaves_its_content_as_it_was()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "the Drive's version", SomeTime), onDemand: true);
+        await h.WaitUntilAsync(() => OnDemandTests.IsPlaceholder(h, "a.txt"), "the placeholder");
+        await h.OnDemand!.FetchAsync("a.txt", OnDemandTests.IdOf(h, "a.txt"), null, TestContext.Current.CancellationToken);
+
+        using var place = new TestFolder();
+        var shown = place.Combine("Drive");
+        await using var mount = new OnDemandMount(h.OnDemand!, shown, new Microsoft.Extensions.Logging.Abstractions.NullLogger<OnDemandMount>());
+        await mount.StartAsync(TestContext.Current.CancellationToken);
+
+        // Held alone, as DA Drive holds it (.NET takes the file's lock exclusively for a file shared with no one).
+        using (new FileStream(h.Local("a.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.False(await RunAsync("sh", "-c", ": > \"$1\"", "sh", Path.Combine(shown, "a.txt")), "the open went through a file held alone");
+        }
+
+        Assert.Equal("the Drive's version", File.ReadAllText(h.Local("a.txt")));
+        Assert.False(OnDemandTests.IsPlaceholder(h, "a.txt"));
+
+        // Free again: replaced as asked, and the empty file goes up as the edit it is.
+        Assert.True(await RunAsync("sh", "-c", ": > \"$1\"", "sh", Path.Combine(shown, "a.txt")));
+        Assert.Equal(0, new FileInfo(h.Local("a.txt")).Length);
+        await h.WaitUntilAsync(() => h.Drive.Snapshot().GetValueOrDefault("a.txt") == string.Empty, "the emptied file on the Drive");
+        await mount.StopAsync();
+    }
+
     [Fact]
     public async Task The_mount_program_has_the_kernel_ask_anew_about_everything_when_told_more_changed_than_was_said()
     {

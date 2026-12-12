@@ -236,6 +236,35 @@ public sealed class OnDemandStore
         }
     }
 
+    // ---- One file's state, changed by one at a time -----------------------------------------------------------------
+
+    private readonly Lock[] _stateLocks = [.. Enumerable.Range(0, 64).Select(_ => new Lock())];
+
+    /// <summary>
+    /// The lock under which a file's state is read and written, by its inode number (one of a fixed number of locks,
+    /// shared by the files it falls to). Every state is written by DA Drive's service alone (the mount only reads it):
+    /// the engine's file layer, a fetch, and the user's "Keep" and "Free up space". Each reads the state as it is now
+    /// under this lock and changes only its own part of it. They read it earlier and wrote it back later: a fetch
+    /// that ended put back the marks as they were when it began, and a mark written over a file being emptied said
+    /// its content was here (review of 12 December).
+    /// </summary>
+    /// <remarks>
+    /// Order: the file's own lock (flock: shared for a program's open in the mount, exclusive and never waited for by
+    /// what empties a file) is taken before this one. Nothing is waited for under it but the file's own system calls.
+    /// </remarks>
+    internal Lock StateLock(ulong inode) => _stateLocks[(int)(inode % (ulong)_stateLocks.Length)];
+
+    internal Lock StateLockOf(long id) => StateLock(InodeOf(id));
+
+    /// <summary>
+    /// For tests: called with a file's ID after a file whose content is to be let go of (its space freed, or a newer
+    /// version arriving as a placeholder) was first looked at, and before its lock is taken.
+    /// </summary>
+    internal Action<long>? BeforeLettingGo { get; set; }
+
+    /// <summary>For tests: called with a file's ID once its fetched content is checked, before its state says it is here.</summary>
+    internal Action<long>? BeforeFetchEnds { get; set; }
+
     // ---- What the watcher does not pass on --------------------------------------------------------------------------
 
     /// <summary>

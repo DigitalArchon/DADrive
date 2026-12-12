@@ -80,7 +80,18 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var file = OpenFile();
-        if (!OnDemandState.TryRead(file.Value, out var state))
+
+        // Under the state lock: what makes a placeholder a file of the user's, or gives it a newer version's size, looks
+        // under the same lock for a fetch under way (this one is, by now) before it changes anything. So the state read
+        // here is the one the fetch ends on.
+        OnDemandState state;
+        bool readable;
+        lock (store.StateLockOf(id))
+        {
+            readable = OnDemandState.TryRead(file.Value, out state);
+        }
+
+        if (!readable)
         {
             throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
         }
@@ -106,7 +117,7 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
         {
             using var noProgress = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             noProgress.CancelAfter(store.NoProgressLimit);
-            var demand = new Demand(file, info, state, bytes =>
+            var demand = new Demand(store, file, info, state, bytes =>
             {
                 // Something arrived: the limit starts again.
                 noProgress.CancelAfter(store.NoProgressLimit);
@@ -143,31 +154,38 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
     internal static void Empty(OnDemandStore store, string path, ulong inode)
     {
         using var file = Open(store.StorePath, path, expectedInode: inode, expectedId: null, out var id);
-        if (store.IsFetching(id))
-        {
-            throw new FileSystemClientException<long>("The file is being fetched", FileSystemErrorCode.SharingViolation, id);
-        }
 
-        if (!OnDemandState.TryRead(file.Value, out var state))
+        // Whether it is being fetched is looked at, and its state changed, under the state lock a fetch reads its first
+        // state under: a fetch that began in between would have written the Drive's content into a file the program
+        // was already writing.
+        lock (store.StateLockOf(id))
         {
-            throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
-        }
+            if (store.IsFetching(id))
+            {
+                throw new FileSystemClientException<long>("The file is being fetched", FileSystemErrorCode.SharingViolation, id);
+            }
 
-        if (!state.IsPlaceholder)
-        {
-            return;
-        }
+            if (!OnDemandState.TryRead(file.Value, out var state))
+            {
+                throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
+            }
 
-        // Here, and no longer in sync: in one step, before the time changes, so that nothing sees an empty file that
-        // still says it is the Drive's.
-        (state.Here() with { Free = false, InSyncSize = null, InSyncTicks = 0 }).Write(file, id);
-        OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
-        unsafe
-        {
-            var times = stackalloc Libc.Timespec[2];
-            times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
-            times[1] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_NOW };
-            OnDemandStore.Check(Libc.FUtimeNs(file.Value, times), "futimens", id);
+            if (!state.IsPlaceholder)
+            {
+                return;
+            }
+
+            // Here, and no longer in sync: in one step, before the time changes, so that nothing sees an empty file that
+            // still says it is the Drive's.
+            (state.Here() with { Free = false, InSyncSize = null, InSyncTicks = 0 }).Write(file, id);
+            OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+            unsafe
+            {
+                var times = stackalloc Libc.Timespec[2];
+                times[0] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_OMIT };
+                times[1] = new Libc.Timespec { Seconds = 0, Nanoseconds = Libc.UTIME_NOW };
+                OnDemandStore.Check(Libc.FUtimeNs(file.Value, times), "futimens", id);
+            }
         }
     }
 
@@ -237,24 +255,50 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
         var time = state.DriveTimeUtc;
         SetTime(file, time);
         OnDemandStore.Check(Libc.FSync(file.Value), "fsync", id);
+        store.BeforeFetchEnds?.Invoke(id);
 
-        // The content is here, whole and checked: in one step, so the mount never lets a program in before.
-        var after = (state.Here() with { Free = false }).InSyncAt(size, time);
-        after.Write(file, id);
+        lock (store.StateLockOf(id))
+        {
+            // The state as it is now, not as it was when the fetch began: "Keep" or "Free up space" chosen while the
+            // content arrived stays chosen (it was written over with the marks the fetch began with).
+            if (!OnDemandState.TryRead(file.Value, out var now))
+            {
+                throw new FileSystemClientException<long>("What DA Drive knows of the file cannot be read", FileSystemErrorCode.IntegrityFailure, id);
+            }
+
+            if (!now.IsPlaceholder || now.DriveTicks != state.DriveTicks)
+            {
+                // Nothing changes a file being fetched; should something have, its content is not said to be this.
+                throw new FileSystemClientException<long>("The file changed while it was fetched", FileSystemErrorCode.SharingViolation, id);
+            }
+
+            // The content is here, whole and checked: in one step, so the mount never lets a program in before. A wish
+            // to free its space that the fetch began with is done with (the file was opened since); one made while it
+            // arrived is the newer word, and stays.
+            var after = (now.Here() with { Free = now.Free && !state.Free }).InSyncAt(size, time);
+            after.Write(file, id);
+        }
 
         var stat = LinuxFs.Describe(file);
         store.ContentWitness?.Saw(id, stat.Size, stat.LastWriteTimeUtc, hashes);
         logger.LogInformation("A file of a folder with files on demand was fetched ({Size} bytes)", size);
     }
 
-    /// <summary>A fetch that failed: the file is empty again, with the Drive's time and the state it had.</summary>
+    /// <summary>
+    /// A fetch that failed: the file is empty again, with the Drive's time and the state it had (and the marks it has
+    /// now: they may have been changed while it was fetched).
+    /// </summary>
     private void Empty(SafeFd file, OnDemandState state)
     {
         try
         {
-            OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
-            SetTime(file, state.DriveTimeUtc);
-            state.Write(file, id);
+            lock (store.StateLockOf(id))
+            {
+                var back = OnDemandState.TryRead(file.Value, out var now) ? state with { Keep = now.Keep, Free = now.Free } : state;
+                OnDemandStore.Check(Libc.FTruncate(file.Value, 0), "truncate", id);
+                SetTime(file, state.DriveTimeUtc);
+                back.Write(file, id);
+            }
         }
         catch (Exception ex) when (ex is FileSystemClientException or LinuxIoException)
         {
@@ -273,21 +317,24 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
     /// <summary>Writes the file's state again as it is: the watcher sees a change of attributes, and reports the file.</summary>
     private void Poke(SafeFd file)
     {
-        if (OnDemandState.TryRead(file.Value, out var now))
+        lock (store.StateLockOf(id))
         {
-            try
+            if (OnDemandState.TryRead(file.Value, out var now))
             {
-                now.Write(file, id);
-            }
-            catch (FileSystemClientException ex)
-            {
-                logger.LogWarning("A fetched file's state could not be written again: {ExceptionType}", ex.GetType().Name);
+                try
+                {
+                    now.Write(file, id);
+                }
+                catch (FileSystemClientException ex)
+                {
+                    logger.LogWarning("A fetched file's state could not be written again: {ExceptionType}", ex.GetType().Name);
+                }
             }
         }
     }
 
     /// <summary>What the engine is given to fetch one file: the file, and a stream into it.</summary>
-    private sealed class Demand(SafeFd file, NodeInfo<long> given, OnDemandState state, Action<long> arrived) : IFileHydrationDemand<long>
+    private sealed class Demand(OnDemandStore store, SafeFd file, NodeInfo<long> given, OnDemandState state, Action<long> arrived) : IFileHydrationDemand<long>
     {
         private Into? _stream;
 
@@ -324,7 +371,12 @@ internal sealed class Hydration(OnDemandStore store, long id, string path, Actio
         {
             var size = _stream?.Length ?? ExpectedSize;
             ExpectedSize = size;
-            state.Placeholder(size, state.DriveTimeUtc).Write(file, Id);
+            lock (store.StateLockOf(Id))
+            {
+                // With the marks it has now: they may have been changed since the fetch began.
+                var marked = OnDemandState.TryRead(file.Value, out var now) ? state with { Keep = now.Keep, Free = now.Free } : state;
+                marked.Placeholder(size, state.DriveTimeUtc).Write(file, Id);
+            }
             FileInfo = FileInfo.Copy().WithSize(size);
 
             return FileInfo;

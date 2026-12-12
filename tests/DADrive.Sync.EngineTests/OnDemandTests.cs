@@ -125,6 +125,67 @@ public sealed class OnDemandTests
         Assert.DoesNotContain(h.Drive.EngineActions, a => a.StartsWith("upload", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A program opens, writes and closes a file after DA Drive looked at it (as synced, and to be freed) and before
+    /// DA Drive took the file's lock. The file is looked at again under the lock: the edit is kept and goes up, and
+    /// only then is the space freed. (The edit was emptied with the file, which then said it held the Drive's
+    /// version: review of 12 December.)
+    /// </summary>
+    [Fact]
+    public async Task An_edit_that_ends_just_before_a_files_space_is_freed_is_kept_and_goes_up()
+    {
+        await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "as synced", SomeTime), onDemand: true);
+        await h.WaitUntilAsync(() => IsPlaceholder(h, "a.txt"), "the placeholder");
+        await h.OnDemand!.FetchAsync("a.txt", IdOf(h, "a.txt"), null, TestContext.Current.CancellationToken);
+        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the engine idle");
+
+        var edits = 0;
+        h.OnDemand.BeforeLettingGo = _ =>
+        {
+            if (Interlocked.Increment(ref edits) == 1)
+            {
+                File.WriteAllText(h.Local("a.txt"), "edited in between");
+            }
+        };
+        SetState(h, "a.txt", State(h, "a.txt") with { Free = true });
+
+        await h.WaitUntilAsync(() => h.Drive.Snapshot().GetValueOrDefault("a.txt") == "edited in between", "the edit on the Drive");
+        Assert.True(Volatile.Read(ref edits) >= 1);
+
+        // Freed once it is as synced again: on the Drive only, at the edit's size.
+        await h.WaitUntilAsync(() => IsPlaceholder(h, "a.txt") && DriveSizeAndTime(h, "a.txt").Size == "edited in between".Length, "the space freed after the edit went up");
+        await h.SettleAsync();
+        Assert.Equal("edited in between", h.Drive.Snapshot()["a.txt"]);
+    }
+
+    /// <summary>
+    /// "Keep on this computer" chosen while a file's content arrives is still chosen when it has: the fetch ends on the
+    /// state as it is then. (It ended on the marks it began with.)
+    /// </summary>
+    [Fact]
+    public async Task A_mark_made_while_a_file_is_fetched_is_still_there_when_the_fetch_ends()
+    {
+        await using var h = await EngineHarness.StartAsync(prepare: harness => harness.Drive.PutFile("a.txt", "the content", SomeTime), onDemand: true);
+        await h.WaitUntilAsync(() => IsPlaceholder(h, "a.txt"), "the placeholder");
+        await h.WaitUntilAsync(() => h.Status == SyncStatus.Idle, "the engine idle");
+
+        var marked = 0;
+        h.OnDemand!.BeforeFetchEnds = _ =>
+        {
+            Interlocked.Increment(ref marked);
+            SetState(h, "a.txt", State(h, "a.txt") with { Keep = true });
+        };
+        await h.OnDemand.FetchAsync("a.txt", IdOf(h, "a.txt"), null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, marked);
+        Assert.False(IsPlaceholder(h, "a.txt"));
+        Assert.True(State(h, "a.txt").Keep);
+        Assert.Equal("the content", File.ReadAllText(h.Local("a.txt")));
+        await h.SettleAsync();
+        Assert.True(State(h, "a.txt").Keep);
+        Assert.DoesNotContain(h.Drive.EngineActions, a => a.StartsWith("upload", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Removals_and_renames_go_both_ways_and_a_placeholder_never_reaches_the_Trash()
     {

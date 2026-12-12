@@ -720,7 +720,7 @@ public sealed partial class DADriveService
         try
         {
             var beforeChild = BeforeMarkingChild;
-            var marked = await Task.Run(() => targets.Sum(target => MarkTarget(target.Folder.LocalPath, target.Path, availability, beforeChild, token)), token)
+            var marked = await Task.Run(() => targets.Sum(target => MarkTarget(StoreFor(target.Folder), target.Path, availability, beforeChild, token)), token)
                 .WaitAsync(token).ConfigureAwait(false);
             _logger.LogInformation("{Count} items of folders with files on demand marked {Availability}", marked, availability);
         }
@@ -733,13 +733,14 @@ public sealed partial class DADriveService
     /// <summary>For tests: called with a child's name after its folder was listed and before the child is opened.</summary>
     internal Action<string>? BeforeMarkingChild { get; set; }
 
-    private static int MarkTarget(string store, string path, string availability, Action<string>? beforeChild, CancellationToken cancellationToken)
+    private static int MarkTarget(OnDemandStore store, string path, string availability, Action<string>? beforeChild, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var root = store.StorePath;
         try
         {
-            using var parent = LinuxFs.OpenDirectoryBelow(store, path == store ? store : Path.GetDirectoryName(path)!);
-            return Mark(parent, path == store ? "." : Path.GetFileName(path), availability, asked: true, beforeChild, cancellationToken);
+            using var parent = LinuxFs.OpenDirectoryBelow(root, path == root ? root : Path.GetDirectoryName(path)!);
+            return Mark(store, parent, path == root ? "." : Path.GetFileName(path), availability, asked: true, beforeChild, cancellationToken);
         }
         catch (Exception ex) when (ex is LinuxIoException or Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
         {
@@ -754,7 +755,7 @@ public sealed partial class DADriveService
     /// between its folder's listing and its opening is no failure of the whole folder (it was one for a day, and
     /// "Keep" on a large folder that was syncing could end partway with an error).
     /// </summary>
-    private static int Mark(SafeFd parent, string name, string availability, bool asked, Action<string>? beforeChild, CancellationToken cancellationToken)
+    private static int Mark(OnDemandStore store, SafeFd parent, string name, string availability, bool asked, Action<string>? beforeChild, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         SafeFd fd;
@@ -770,22 +771,34 @@ public sealed partial class DADriveService
 
         using var opened = fd;
         var stat = LinuxFs.Describe(fd);
-        if (stat.Kind == NodeKind.Other || stat.MountRoot || !OnDemandState.TryRead(fd.Value, out var state))
+        if (stat.Kind == NodeKind.Other || stat.MountRoot)
         {
             return asked ? throw new ServiceException("The item is not a file or folder whose availability can be read.") : 0;
         }
 
         var isFolder = stat.Kind == NodeKind.Directory;
-        var marked = availability switch
-        {
-            "keep" => state with { Keep = true, Free = false },
-            "free" => state with { Keep = false, Free = !isFolder },
-            _ => state with { Keep = false, Free = false },
-        };
-
-        // Written even when unchanged: the engine reads marks from the watcher's reports, and the write is one.
         cancellationToken.ThrowIfCancellationRequested();
-        marked.Write(fd, 0);
+
+        // Read and written under the item's state lock: the sync engine and a fetch change other parts of the same
+        // state, and a mark written over what they wrote meanwhile said an emptied file's content was here.
+        lock (store.StateLock(LinuxFs.StatRaw(fd).Inode))
+        {
+            if (!OnDemandState.TryRead(fd.Value, out var state))
+            {
+                return asked ? throw new ServiceException("The item is not a file or folder whose availability can be read.") : 0;
+            }
+
+            var marked = availability switch
+            {
+                "keep" => state with { Keep = true, Free = false },
+                "free" => state with { Keep = false, Free = !isFolder },
+                _ => state with { Keep = false, Free = false },
+            };
+
+            // Written even when unchanged: the engine reads marks from the watcher's reports, and the write is one.
+            marked.Write(fd, 0);
+        }
+
         var count = 1;
         if (isFolder)
         {
@@ -795,7 +808,7 @@ public sealed partial class DADriveService
                 if (LinuxFs.TryDescribeAt(fd.Value, child, out var entry) && entry.Kind != NodeKind.Other && !entry.MountRoot)
                 {
                     beforeChild?.Invoke(child);
-                    count += Mark(fd, child, availability, asked: false, beforeChild, cancellationToken);
+                    count += Mark(store, fd, child, availability, asked: false, beforeChild, cancellationToken);
                 }
             }
         }
