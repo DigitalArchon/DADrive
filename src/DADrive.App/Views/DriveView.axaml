@@ -33,6 +33,9 @@
           <Button Classes="quiet" Command="{Binding RefreshCommand}" ToolTip.Tip="Look at the Drive again">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource RefreshIcon}" Width="15" Height="15" /><TextBlock Text="Refresh" /></StackPanel>
           </Button>
+          <Button Classes="quiet" Command="{Binding ShowPhotosCommand}" IsVisible="{Binding !InPhotos}" ToolTip.Tip="Your Proton Photos: the timeline, favourites and albums">
+            <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Photos" /></StackPanel>
+          </Button>
           <Button Classes="quiet" Command="{Binding ShowSharedCommand}" IsVisible="{Binding !InShared}" ToolTip.Tip="What others share with you, and invitations to more">
             <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon Data="{StaticResource CloudIcon}" Width="15" Height="15" /><TextBlock Text="Shared with me" /></StackPanel>
           </Button>
@@ -50,6 +53,49 @@
           </Button>
         </StackPanel>
       </Grid>
+
+      <!-- Proton Photos: which list, and what can be done with photos and albums. -->
+      <WrapPanel Orientation="Horizontal" IsVisible="{Binding InPhotos}">
+        <Button Margin="0,0,8,6" Classes="quiet" Content="All photos" Command="{Binding ShowPhotosCommand}" />
+        <Button Margin="0,0,8,6" Classes="quiet" Content="Favourites" Command="{Binding ShowFavouritesCommand}" />
+        <Button Margin="0,0,16,6" Classes="quiet" Content="Albums" Command="{Binding ShowAlbumsCommand}" />
+        <Button Margin="0,0,8,6" Content="Import photos…" Click="ImportPhotos" IsVisible="{Binding CanImportPhotos}" />
+        <Button Margin="0,0,8,6" Content="Import a folder…" Click="ImportPhotoFolder" IsVisible="{Binding CanImportPhotos}" />
+        <Button Margin="0,0,8,6" Content="★ Favourite" Command="{Binding FavouriteCommand}" IsVisible="{Binding InPhotoList}" IsEnabled="{Binding CanFavourite}" />
+        <Button Margin="0,0,8,6" Content="Not a favourite" Command="{Binding UnfavouriteCommand}" IsVisible="{Binding InPhotoList}" IsEnabled="{Binding CanUnfavourite}" />
+        <Button Margin="0,0,8,6" Content="Add to album…" Command="{Binding StartAddToAlbumCommand}" IsVisible="{Binding InPhotoList}" IsEnabled="{Binding HasSelectedPhotos}" />
+        <Button Margin="0,0,8,6" Content="Remove from album" Command="{Binding RemoveFromAlbumCommand}" IsVisible="{Binding InAlbum}" IsEnabled="{Binding CanRemoveFromAlbum}" />
+        <Button Margin="0,0,8,6" Content="New album" Command="{Binding StartNewAlbumCommand}" IsVisible="{Binding InAlbums}" />
+        <Button Margin="0,0,8,6" Content="Rename album" Command="{Binding StartRenameAlbumCommand}" IsVisible="{Binding InAlbums}" IsEnabled="{Binding SelectedAlbum, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        <Button Margin="0,0,8,6" Content="Delete album…" Command="{Binding AskToDeleteAlbumCommand}" IsVisible="{Binding InAlbums}" IsEnabled="{Binding SelectedAlbum, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </WrapPanel>
+
+      <Border Classes="notice" IsVisible="{Binding IsChoosingAlbum}">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="wrap" Text="Choose the album to put the photos in." />
+          <ListBox ItemsSource="{Binding AlbumChoices}" SelectedItem="{Binding ChosenAlbum}" MaxHeight="160">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="ipc:DriveItemInfo">
+                <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Add" Command="{Binding ConfirmAddToAlbumCommand}" IsEnabled="{Binding ChosenAlbum, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="notice" IsVisible="{Binding IsConfirmingDeleteAlbum}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="wrap" VerticalAlignment="Center" Text="{Binding DeleteAlbumQuestion}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+            <Button Content="Cancel" Command="{Binding CancelModeCommand}" />
+            <Button Classes="accent" Content="Delete album" Command="{Binding ConfirmDeleteAlbumCommand}" />
+          </StackPanel>
+        </Grid>
+      </Border>
 
       <WrapPanel Orientation="Horizontal" IsVisible="{Binding InFolder}">
         <Button Margin="0,0,8,6" Command="{Binding StartNewFolderCommand}" IsVisible="{Binding ShowsWriteActions}" IsEnabled="{Binding CanWriteHere}">
@@ -466,6 +512,7 @@
                   </Panel>
                   <DockPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock DockPanel.Dock="Right" Classes="small muted" Margin="8,0,8,0" Text="Shared" IsVisible="{Binding IsShared}" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Right" Margin="8,0,8,0" Text="★" ToolTip.Tip="A favourite" IsVisible="{Binding Info.Favourite}" Foreground="{DynamicResource SystemAccentColor}" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding Name, Converter={x:Static services:DisplayText.NameConverter}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                   </DockPanel>
                   <TextBlock Grid.Column="2" Classes="small muted" Text="{Binding SizeText}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,16,0" />

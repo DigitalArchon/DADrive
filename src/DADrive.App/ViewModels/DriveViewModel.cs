@@ -330,7 +330,7 @@ public sealed partial class DriveViewModel : PageViewModel
         MovePicker.Path.CollectionChanged += (_, _) => OnPropertyChanged(nameof(MoveHereText));
         Path.CollectionChanged += (_, _) =>
         {
-            foreach (var name in (string[])[nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion)])
+            foreach (var name in (string[])[nameof(InPhotos), nameof(InAlbums), nameof(InAlbum), nameof(InPhotoList), nameof(CanImportPhotos), nameof(InShared), nameof(InSharedTop), nameof(InOwnFolder), nameof(CanLeaveShared), nameof(InSharedByMe), nameof(AwayFromMyFiles), nameof(CanShareHere), nameof(CanWriteHere), nameof(ShowsWriteActions), nameof(SelectedCanRename), nameof(CanUploadSharedVersion)])
             {
                 OnPropertyChanged(name);
             }
@@ -352,6 +352,239 @@ public sealed partial class DriveViewModel : PageViewModel
         };
     }
 
+    // --- Proton Photos: the timeline, favourites and albums, listed as folders are.
+
+    /// <summary>Proton Photos are shown: the timeline, favourites, the albums, or an album.</summary>
+    public bool InPhotos => Path.Count > 0 && Path[0].Id is PhotosIds.Timeline or PhotosIds.Favourites or PhotosIds.Albums;
+
+    /// <summary>The list of albums is shown.</summary>
+    public bool InAlbums => InPhotos && CurrentId == PhotosIds.Albums;
+
+    /// <summary>An album's photos are shown.</summary>
+    public bool InAlbum => InPhotos && CurrentId.StartsWith(PhotosIds.AlbumPrefix, StringComparison.Ordinal);
+
+    /// <summary>Photos are shown (the timeline, favourites or an album), not the list of albums.</summary>
+    public bool InPhotoList => InPhotos && !InAlbums;
+
+    /// <summary>Photos can be imported here: into the timeline, or into the album shown.</summary>
+    public bool CanImportPhotos => InPhotoList && CurrentId != PhotosIds.Favourites;
+
+    private IReadOnlyList<DriveItemViewModel> SelectedPhotos =>
+        [.. Selection.Where(item => item.Info.Id.StartsWith(PhotosIds.PhotoPrefix, StringComparison.Ordinal) && !item.IsHeld)];
+
+    public bool CanFavourite => InPhotoList && SelectedPhotos.Any(photo => !photo.Info.Favourite);
+
+    public bool CanUnfavourite => InPhotoList && SelectedPhotos.Any(photo => photo.Info.Favourite);
+
+    public bool CanRemoveFromAlbum => InAlbum && SelectedPhotos.Count > 0;
+
+    public bool HasSelectedPhotos => InPhotoList && SelectedPhotos.Count > 0;
+
+    /// <summary>The one album selected in the list of albums, if one is.</summary>
+    public DriveItemViewModel? SelectedAlbum => InAlbums && !HasSeveralSelected && Selected is { IsHeld: false } album && album.Info.Id.StartsWith(PhotosIds.AlbumPrefix, StringComparison.Ordinal) ? album : null;
+
+    public bool IsChoosingAlbum => Mode == "album-pick";
+
+    public bool IsConfirmingDeleteAlbum => Mode == "delete-album";
+
+    /// <summary>The albums to put photos into, while one is being chosen.</summary>
+    public ObservableCollection<DriveItemInfo> AlbumChoices { get; } = [];
+
+    [ObservableProperty]
+    public partial DriveItemInfo? ChosenAlbum { get; set; }
+
+    public string DeleteAlbumQuestion => Target is { } album ? $"Delete the album \"{DisplayText.Safe(album.Name)}\"? Its photos stay in your Photos." : string.Empty;
+
+    [RelayCommand]
+    private Task ShowPhotosAsync() => ShowPhotosViewAsync(PhotosIds.Timeline, "Photos");
+
+    [RelayCommand]
+    private Task ShowFavouritesAsync() => ShowPhotosViewAsync(PhotosIds.Favourites, "Favourites");
+
+    [RelayCommand]
+    private Task ShowAlbumsAsync() => ShowPhotosViewAsync(PhotosIds.Albums, "Albums");
+
+    private async Task ShowPhotosViewAsync(string id, string name)
+    {
+        if (Path.Count == 0 || IsDeleting)
+        {
+            return;
+        }
+
+        CancelMode();
+        InTrash = false;
+        if (!AwayFromMyFiles)
+        {
+            _ownPath = [.. Path];
+        }
+
+        Path.Clear();
+        Path.Add(new Crumb(id, name));
+        await LoadAsync();
+    }
+
+    [RelayCommand]
+    private Task FavouriteAsync() => SetFavouriteAsync(true);
+
+    [RelayCommand]
+    private Task UnfavouriteAsync() => SetFavouriteAsync(false);
+
+    private async Task SetFavouriteAsync(bool favourite)
+    {
+        var photos = SelectedPhotos.Where(photo => photo.Info.Favourite != favourite).Select(photo => photo.Info.Id).ToList();
+        if (photos.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<string>? failed = null;
+        if (await TryAsync(async () => failed = await Service.CallAsync<IReadOnlyList<string>>(Methods.SetPhotosFavourite, new PhotosFavouriteRequest(photos, favourite), ChangeLimit)))
+        {
+            if (failed is { Count: > 0 })
+            {
+                Report($"{failed.Count:N0} of {photos.Count:N0} could not be changed. Try again in a moment.");
+            }
+
+            await LoadAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task StartAddToAlbumAsync()
+    {
+        var photos = SelectedPhotos;
+        if (!InPhotoList || photos.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<DriveItemInfo>? albums = null;
+        if (!await TryAsync(async () => albums = await Service.CallAsync<IReadOnlyList<DriveItemInfo>>(Methods.ListDrive, new RemoteIdRequest(PhotosIds.Albums), ChangeLimit)) || albums is null)
+        {
+            return;
+        }
+
+        CancelMode();
+        _targets = [.. photos];
+        foreach (var album in albums.Where(album => !album.Held && album.Id != CurrentId))
+        {
+            AlbumChoices.Add(album);
+        }
+
+        if (AlbumChoices.Count == 0)
+        {
+            Report("You have no albums to put them in yet. Make one under Albums first.");
+            return;
+        }
+
+        Mode = "album-pick";
+    }
+
+    [RelayCommand]
+    private async Task ConfirmAddToAlbumAsync()
+    {
+        if (!IsChoosingAlbum || ChosenAlbum is not { } album || _targets.Count == 0)
+        {
+            return;
+        }
+
+        var photos = _targets.Select(photo => photo.Info.Id).ToList();
+        IReadOnlyList<string>? failed = null;
+        if (await TryAsync(async () => failed = await Service.CallAsync<IReadOnlyList<string>>(Methods.AddToAlbum, new AlbumPhotosRequest(album.Id, photos), ChangeLimit)))
+        {
+            CancelMode();
+            Report(failed is { Count: > 0 }
+                ? $"{photos.Count - failed.Count:N0} of {photos.Count:N0} are in \"{DisplayText.Safe(album.Name)}\" now; the rest could not be put there."
+                : $"{Counted(photos.Count, "photo")} in \"{DisplayText.Safe(album.Name)}\" now.");
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveFromAlbumAsync()
+    {
+        var photos = SelectedPhotos.Select(photo => photo.Info.Id).ToList();
+        if (!InAlbum || photos.Count == 0)
+        {
+            return;
+        }
+
+        if (await TryAsync(() => Service.CallAsync<IReadOnlyList<string>>(Methods.RemoveFromAlbum, new AlbumPhotosRequest(CurrentId, photos), ChangeLimit)))
+        {
+            await LoadAsync();
+        }
+    }
+
+    [RelayCommand]
+    private void StartNewAlbum()
+    {
+        if (!InAlbums)
+        {
+            return;
+        }
+
+        CancelMode();
+        NameInput = string.Empty;
+        Mode = "new-album";
+    }
+
+    [RelayCommand]
+    private void StartRenameAlbum()
+    {
+        if (SelectedAlbum is not { } album)
+        {
+            return;
+        }
+
+        CancelMode();
+        Target = album;
+        NameInput = album.Name;
+        Mode = "rename-album";
+    }
+
+    [RelayCommand]
+    private void AskToDeleteAlbum()
+    {
+        if (SelectedAlbum is not { } album)
+        {
+            return;
+        }
+
+        CancelMode();
+        Target = album;
+        Mode = "delete-album";
+        OnPropertyChanged(nameof(DeleteAlbumQuestion));
+    }
+
+    [RelayCommand]
+    private async Task ConfirmDeleteAlbumAsync()
+    {
+        if (!IsConfirmingDeleteAlbum || Target is not { } album)
+        {
+            return;
+        }
+
+        if (await TryAsync(() => Service.CallAsync(Methods.DeleteAlbum, new RemoteIdRequest(album.Info.Id), ChangeLimit)))
+        {
+            CancelMode();
+            await LoadAsync();
+        }
+    }
+
+    /// <summary>Imports files and folders of this computer into Photos, or into the album shown; it runs as a transfer.</summary>
+    public async Task ImportPhotosAsync(IReadOnlyList<string> paths)
+    {
+        if (!CanImportPhotos || paths.Count == 0)
+        {
+            return;
+        }
+
+        var album = InAlbum ? CurrentId : null;
+        if (await TryAsync(() => Service.CallAsync<int>(Methods.ImportPhotos, new PhotosImportRequest([.. paths], album), ChangeLimit)))
+        {
+            Report("Importing into Photos; it shows among the transfers below. Photos already there are not uploaded again.");
+        }
+    }
+
     // --- What others share with the user: read and downloaded only
 
     /// <summary>What stands for "Shared with me" at the start of the path: no item of a Drive has this ID.</summary>
@@ -363,7 +596,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool InSharedTop => InShared && Path.Count == 1;
 
     /// <summary>A folder of the user's own Drive is shown: everything can be done in it.</summary>
-    public bool InOwnFolder => !InTrash && !InShared && !InSharedByMe;
+    public bool InOwnFolder => !InTrash && !InShared && !InSharedByMe && !InPhotos;
 
     /// <summary>What stands for "Shared by me" at the start of the path: no item of a Drive has this ID.</summary>
     internal const string SharedByMeRoot = "shared-by-me";
@@ -372,7 +605,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool InSharedByMe => Path.Count > 0 && Path[0].Id == SharedByMeRoot;
 
     /// <summary>"Shared with me" or "Shared by me" is shown: "My files" leads back.</summary>
-    public bool AwayFromMyFiles => InShared || InSharedByMe;
+    public bool AwayFromMyFiles => InShared || InSharedByMe || InPhotos;
 
     /// <summary>Share… is offered: in a folder of the user's own, and in "Shared by me".</summary>
     public bool CanShareHere => InOwnFolder || InSharedByMe;
@@ -716,7 +949,7 @@ public sealed partial class DriveViewModel : PageViewModel
     /// item alone. What is done to one item only (a new name, its versions) goes by this.
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport))]
+    [NotifyPropertyChangedFor(nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedIsNotEncrypted), nameof(SelectedIsOwnFile), nameof(SelectedCanShare), nameof(SelectedIsOwn), nameof(SelectedCanRename), nameof(CanUploadSharedVersion), nameof(SelectedCanMove), nameof(NotEncryptedText), nameof(ShowsNotEncrypted), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum))]
     public partial DriveItemViewModel? Selected { get; set; }
 
     /// <summary>
@@ -747,7 +980,7 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         // Also where the one item selected stays what it was (none before, several now): what goes by all of them changes.
-        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion)])
+        foreach (var name in (string[])[nameof(Selection), nameof(SelectionText), nameof(HasSeveralSelected), nameof(HasSelection), nameof(SelectedIsFile), nameof(CanDownload), nameof(SelectedCanMove), nameof(CanActOnTrashed), nameof(SelectedIsDocument), nameof(SelectedCanExport), nameof(SelectedCanShare), nameof(CanLeaveShared), nameof(CanUploadSharedVersion), nameof(CanFavourite), nameof(CanUnfavourite), nameof(CanRemoveFromAlbum), nameof(HasSelectedPhotos), nameof(SelectedAlbum)])
         {
             OnPropertyChanged(name);
         }
@@ -768,7 +1001,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "share", "encrypt", "delete", "empty" or "visit" (a public link someone gave).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
+    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash), nameof(IsChoosingAlbum), nameof(IsConfirmingDeleteAlbum))]
     public partial string Mode { get; set; } = string.Empty;
 
     /// <summary>The Drive's trash is shown, not a folder.</summary>
@@ -778,7 +1011,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public bool InFolder => !InTrash;
 
-    public string EmptyText => InTrash ? "The trash is empty." : InSharedTop ? "Nobody shares anything with you yet." : "This folder is empty.";
+    public string EmptyText => InTrash ? "The trash is empty." : InSharedTop ? "Nobody shares anything with you yet." : InAlbums ? "You have no albums yet." : InPhotos ? "No photos here yet." : "This folder is empty.";
 
     /// <summary>What is being deleted for good and how far it has got, while it is; null otherwise.</summary>
     [ObservableProperty]
@@ -1504,7 +1737,7 @@ public sealed partial class DriveViewModel : PageViewModel
 
     public bool IsConfirmingEncrypt => Mode == "encrypt";
 
-    public bool IsNaming => Mode is "new-folder" or "rename";
+    public bool IsNaming => Mode is "new-folder" or "rename" or "new-album" or "rename-album";
 
     // --- A public link someone gave: opened as a visitor, and what it gives downloaded.
 
@@ -2340,6 +2573,8 @@ public sealed partial class DriveViewModel : PageViewModel
         VisitPassword = string.Empty;
         _visitAskedPassword = false;
         Visit = null;
+        AlbumChoices.Clear();
+        ChosenAlbum = null;
     }
 
     [RelayCommand]
@@ -2352,9 +2587,13 @@ public sealed partial class DriveViewModel : PageViewModel
         }
 
         var folderId = _targetFolderId;
-        var ok = Mode == "new-folder"
-            ? await OneAsync(stop => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(folderId, name), ChangeLimit, stop))
-            : Target is { } item && await OneAsync(stop => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit, stop));
+        var ok = Mode switch
+        {
+            "new-folder" => await OneAsync(stop => Service.CallAsync(Methods.CreateDriveFolder, new CreateFolderRequest(folderId, name), ChangeLimit, stop)),
+            "new-album" => await OneAsync(stop => Service.CallAsync(Methods.CreateAlbum, new AlbumNameRequest(null, name), ChangeLimit, stop)),
+            "rename-album" => Target is { } album && await OneAsync(stop => Service.CallAsync(Methods.RenameAlbum, new AlbumNameRequest(album.Info.Id, name), ChangeLimit, stop)),
+            _ => Target is { } item && await OneAsync(stop => Service.CallAsync(Methods.RenameDriveItem, new RenameRequest(item.Info.Id, name), ChangeLimit, stop)),
+        };
 
         if (ok)
         {
@@ -2589,6 +2828,8 @@ public sealed partial class DriveViewModel : PageViewModel
             // then by name. The trash: what went there last first.
             var sorted = inTrash
                 ? Items.OrderByDescending(i => i.Info.TrashedUtc ?? DateTime.MinValue).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
+                : InPhotoList
+                ? Items.OrderByDescending(i => i.Info.ModifiedUtc ?? DateTime.MinValue).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
                 : Items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             Items.Clear();
             foreach (var item in sorted)

@@ -258,7 +258,8 @@ earlier:
   release publicly we can reconsider").
 - Encrypting modification times in encrypted folders ("a maybe for the future").
 - Syncing items shared with you as sync folders, and shared folders on the on-demand drive.
-- Photos.
+- Photos: built on 12 December 2026 (the timeline, favourites, albums and imports that skip what is there already, on
+  the Drive page), with Proton Docs written as Markdown and downloads from someone else's public link.
 - Already decided against: a periodic check of every copy on the Drive; marks in more file
   managers; packages other than the AppImage, signed releases and CI.
 

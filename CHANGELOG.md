@@ -22,6 +22,12 @@ then is listed under it.
   not all arrive now knows every file that did not, not only the first. The list saved is the one that was on show
   when you pressed the button: if another put-back or copy has ended by the time you chose a place, nothing is saved
   and DA Drive says so.
+- **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
+  folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
+  into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and
+  content), into the timeline or an album, with when each photo was taken read from its EXIF. Proton's SDK, in
+  its Photos operations, disposed the address key that every other check of your address uses; DA Drive gives it
+  a copy of its own (engine patch 35), found when Photos were tried on a real account.
 - **A Proton Doc can be written as Markdown**: **Export as Markdown…** on the Drive page, for a Doc of your own Drive.
   The document is read here, from Proton's Docs service, and written the way Proton's own "Download as Markdown"
   writes it (images whose address can be shown are kept, where Proton's leaves them out). Its key is taken only if

@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+
+namespace DADrive.Core.Backend.ProtonAccount;
+
+/// <summary>
+/// When a photo was taken, as its camera wrote it (EXIF's DateTimeOriginal, with OffsetTimeOriginal where there is one),
+/// for the timeline of Proton Photos, which is ordered by it. Read from a JPEG's APP1 segment, a TIFF-based file
+/// (TIFF itself, and the raw formats built on it: DNG, CR2, NEF, ARW and others) or a PNG's eXIf chunk; null for any
+/// other file, or one that does not say, and the import then takes the file's modification time, as Proton's SDK does.
+/// </summary>
+/// <remarks>
+/// Only the start of the file is read, and every offset is checked against what was read: a file made to point
+/// elsewhere is read as one that does not say. A time with no offset is the camera's own clock, taken as this
+/// computer's time zone.
+/// </remarks>
+internal static class PhotoCaptureTime
+{
+    /// <summary>How much of a file is read: where cameras put the EXIF block, with room to spare.</summary>
+    private const int ReadAtMost = 1024 * 1024;
+
+    private const ushort ExifIfdPointer = 0x8769;
+    private const ushort DateTimeOriginal = 0x9003;
+    private const ushort OffsetTimeOriginal = 0x9011;
+
+    public static DateTime? Read(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var start = new byte[(int)Math.Min(ReadAtMost, file.Length)];
+            file.ReadExactly(start);
+
+            return Parse(start);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The capture time in the start of a file; null if it says none that can be read.</summary>
+    public static DateTime? Parse(ReadOnlySpan<byte> data)
+    {
+        if (IsTiff(data))
+        {
+            return FromTiff(data);
+        }
+
+        if (data.Length > 4 && data[0] == 0xFF && data[1] == 0xD8)
+        {
+            // JPEG: segments to the first APP1 that holds "Exif\0\0".
+            var at = 2;
+            while (at + 4 <= data.Length && data[at] == 0xFF)
+            {
+                var marker = data[at + 1];
+                if (marker is 0xD9 or 0xDA)
+                {
+                    break;
+                }
+
+                var length = BinaryPrimitives.ReadUInt16BigEndian(data[(at + 2)..]);
+                if (length < 2 || at + 2 + length > data.Length)
+                {
+                    break;
+                }
+
+                var segment = data.Slice(at + 4, length - 2);
+                if (marker == 0xE1 && segment.Length > 6 && segment[..6].SequenceEqual("Exif\0\0"u8))
+                {
+                    return FromTiff(segment[6..]);
+                }
+
+                at += 2 + length;
+            }
+
+            return null;
+        }
+
+        if (data.Length > 8 && data[..8].SequenceEqual((ReadOnlySpan<byte>)[0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A]))
+        {
+            var at = 8;
+            while (at + 8 <= data.Length)
+            {
+                var length = BinaryPrimitives.ReadUInt32BigEndian(data[at..]);
+                if (length > int.MaxValue || at + 12 + (long)length > data.Length)
+                {
+                    break;
+                }
+
+                if (data.Slice(at + 4, 4).SequenceEqual("eXIf"u8))
+                {
+                    return FromTiff(data.Slice(at + 8, (int)length));
+                }
+
+                at += 12 + (int)length;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsTiff(ReadOnlySpan<byte> data) =>
+        data.Length >= 8 && (data[..4].SequenceEqual("II*\0"u8) || data[..4].SequenceEqual("MM\0*"u8));
+
+    private static DateTime? FromTiff(ReadOnlySpan<byte> tiff)
+    {
+        if (tiff.Length < 8)
+        {
+            return null;
+        }
+
+        var little = tiff[0] == (byte)'I';
+        if (!little && tiff[0] != (byte)'M')
+        {
+            return null;
+        }
+
+        var ifd0 = UInt32(tiff, 4, little);
+        if (Entry(tiff, ifd0, ExifIfdPointer, little) is not { } exif)
+        {
+            return null;
+        }
+
+        var exifIfd = UInt32(tiff, exif + 8, little);
+
+        if (Text(tiff, exifIfd, DateTimeOriginal, little) is not { } taken
+            || !DateTime.TryParseExact(taken, "yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local)
+            || local.Year < 1900)
+        {
+            return null;
+        }
+
+        if (Text(tiff, exifIfd, OffsetTimeOriginal, little) is { Length: 6 } offsetText && offsetText[0] is '+' or '-'
+            && TimeSpan.TryParseExact(offsetText[1..], @"hh\:mm", CultureInfo.InvariantCulture, out var offset) && offset <= TimeSpan.FromHours(14))
+        {
+            return new DateTimeOffset(local, offsetText[0] == '-' ? -offset : offset).UtcDateTime;
+        }
+
+        return DateTime.SpecifyKind(local, DateTimeKind.Local).ToUniversalTime();
+    }
+
+    /// <summary>Where an IFD's entry of a tag is (the offset of the entry), or null.</summary>
+    private static uint? Entry(ReadOnlySpan<byte> tiff, uint ifd, ushort tag, bool little)
+    {
+        if (ifd == 0 || ifd + 2 > tiff.Length)
+        {
+            return null;
+        }
+
+        var count = UInt16(tiff, ifd, little);
+        for (uint i = 0; i < count; i++)
+        {
+            var entry = ifd + 2 + (i * 12);
+            if (entry + 12 > tiff.Length)
+            {
+                return null;
+            }
+
+            if (UInt16(tiff, entry, little) == tag)
+            {
+                return entry;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>An ASCII value of a tag, without its terminating NUL; null if it is not there or not ASCII.</summary>
+    private static string? Text(ReadOnlySpan<byte> tiff, uint ifd, ushort tag, bool little)
+    {
+        if (Entry(tiff, ifd, tag, little) is not { } entry || UInt16(tiff, entry + 2, little) != 2)
+        {
+            return null;
+        }
+
+        var length = UInt32(tiff, entry + 4, little);
+        if (length is 0 or > 64)
+        {
+            return null;
+        }
+
+        var at = length <= 4 ? entry + 8 : UInt32(tiff, entry + 8, little);
+        if (at + length > tiff.Length)
+        {
+            return null;
+        }
+
+        return Encoding.ASCII.GetString(tiff.Slice((int)at, (int)length)).TrimEnd('\0', ' ');
+    }
+
+    private static ushort UInt16(ReadOnlySpan<byte> data, uint at, bool little) =>
+        at + 2 > data.Length ? (ushort)0 : little ? BinaryPrimitives.ReadUInt16LittleEndian(data[(int)at..]) : BinaryPrimitives.ReadUInt16BigEndian(data[(int)at..]);
+
+    private static uint UInt32(ReadOnlySpan<byte> data, uint at, bool little) =>
+        at + 4 > data.Length ? 0 : little ? BinaryPrimitives.ReadUInt32LittleEndian(data[(int)at..]) : BinaryPrimitives.ReadUInt32BigEndian(data[(int)at..]);
+}

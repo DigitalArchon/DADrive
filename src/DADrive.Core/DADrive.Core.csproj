@@ -5,6 +5,8 @@
     <RootNamespace>DADrive.Core</RootNamespace>
     <!-- For the source-generated calls into the reader of Proton Docs (Docs/DocsNative.cs), which pin what they pass. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Proton's SDK marks its Photos client experimental; DA Drive uses it for Photos (Backend/ProtonAccount/ProtonPhotos.cs). -->
+    <NoWarn>$(NoWarn);Photos</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

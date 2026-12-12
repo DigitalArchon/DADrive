@@ -23,8 +23,12 @@ internal sealed class ProtonDriveBrowser(
     IDriveTrash? trash = null,
     Func<string, CancellationToken, Task<string?>>? documentKindAsync = null,
     ProtonDriveSharing? sharing = null,
-    ProtonDocsReader? docs = null) : IDriveBrowser
+    ProtonDocsReader? docs = null,
+    ProtonPhotos? photos = null) : IDriveBrowser
 {
+    /// <summary>Proton Photos, for the IDs that are its (see <see cref="ProtonPhotos.Owns"/>).</summary>
+    internal ProtonPhotos Photos => photos ?? throw new NotSupportedException("This Drive has no Photos");
+
     public async Task<DocumentContent> ReadDocumentAsync(string id, CancellationToken cancellationToken)
     {
         if (docs is null || IsSharedWithMe(id))
@@ -163,7 +167,7 @@ internal sealed class ProtonDriveBrowser(
     private ProtonDriveSharing Sharing() => sharing ?? throw new NotSupportedException("This Drive cannot share");
 
     public Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) =>
-        documentKindAsync is null ? Task.FromResult<string?>(null) : documentKindAsync(id, cancellationToken);
+        documentKindAsync is null || ProtonPhotos.Owns(id) ? Task.FromResult<string?>(null) : documentKindAsync(id, cancellationToken);
 
     /// <summary>Deeper than any real Drive; the server could otherwise describe a loop.</summary>
     private const int MaxDepth = 256;
@@ -460,6 +464,11 @@ internal sealed class ProtonDriveBrowser(
     public async Task<byte[]?> ThumbnailAsync(string id, CancellationToken cancellationToken)
     {
         await clientAsync(cancellationToken).ConfigureAwait(false);
+        if (ProtonPhotos.Owns(id))
+        {
+            return id.StartsWith(ProtonPhotos.PhotoPrefix, StringComparison.Ordinal) ? await Photos.ThumbnailAsync(id, cancellationToken).ConfigureAwait(false) : null;
+        }
+
         return sharing is null ? null : await sharing.ThumbnailAsync(id, cancellationToken).ConfigureAwait(false);
     }
 
@@ -493,6 +502,16 @@ internal sealed class ProtonDriveBrowser(
     public async IAsyncEnumerable<DriveItem> EnumerateAsync(string folderId, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        if (ProtonPhotos.Owns(folderId))
+        {
+            await foreach (var photo in Photos.EnumerateAsync(folderId, cancellationToken).ConfigureAwait(false))
+            {
+                yield return photo;
+            }
+
+            yield break;
+        }
+
         if (IsSharedWithMe(folderId))
         {
             foreach (var shared in await Sharing().SharedFolderItemsAsync(folderId, cancellationToken).ConfigureAwait(false))
@@ -522,6 +541,11 @@ internal sealed class ProtonDriveBrowser(
 
     public async Task<bool?> IsFolderAsync(string id, CancellationToken cancellationToken)
     {
+        if (ProtonPhotos.Owns(id))
+        {
+            return !id.StartsWith(ProtonPhotos.PhotoPrefix, StringComparison.Ordinal);
+        }
+
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
 
         return (await CurrentAsync(client, id, cancellationToken).ConfigureAwait(false)).Attributes.HasFlag(FileAttributes.Directory);
@@ -655,6 +679,11 @@ internal sealed class ProtonDriveBrowser(
     public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
     {
         var client = await clientAsync(cancellationToken).ConfigureAwait(false);
+        if (ProtonPhotos.Owns(id))
+        {
+            return await Photos.DownloadAsync(id, localFilePath, progress, cancellationToken, named).ConfigureAwait(false);
+        }
+
         if (IsSharedWithMe(id))
         {
             return await Sharing().DownloadSharedAsync(id, localFilePath, progress, cancellationToken, named).ConfigureAwait(false);

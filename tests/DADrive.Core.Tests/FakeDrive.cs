@@ -197,7 +197,8 @@ internal sealed partial class FakeDrive
     {
         var path = uri.AbsolutePath;
         var query = Query(uri);
-        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToArray();
+        // Photos have a volume of their own, as on Proton; the stand-in keeps their items with the rest, by the same routes.
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).Select(p => p == PhotosVolumeId ? VolumeId : p).ToArray();
 
         if (uri.Host == StorageHost)
         {
@@ -211,7 +212,7 @@ internal sealed partial class FakeDrive
 
         var json = body is { Length: > 0 } ? JsonNode.Parse(body) as JsonObject : null;
 
-        if ((FriendAnswer(method, parts, query, json) ?? SharingAnswer(method, parts, query, json) ?? DocsAnswer(method, parts)) is { } sharing)
+        if ((PhotosAnswer(method, parts, query, json) ?? FriendAnswer(method, parts, query, json) ?? SharingAnswer(method, parts, query, json) ?? DocsAnswer(method, parts)) is { } sharing)
         {
             return sharing;
         }
@@ -813,7 +814,16 @@ internal sealed partial class FakeDrive
                 ["ThirdParty"] = false,
                 ["Sdk"] = true,
             }, n),
-            ["File"] = n.Type != LinkType.File ? null : new JsonObject
+            ["File"] = n.Type != LinkType.File || n.Photo is not null ? null : FileDetails(n, active),
+            ["Photo"] = n.Photo is null ? null : PhotoDetails(n, FileDetails(n, active)),
+            ["Album"] = n.Type != LinkType.Album ? null : AlbumDetails(n),
+            ["Folder"] = n.Type != LinkType.Folder ? null : WithExtra(new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr }, n),
+            ["Sharing"] = SharingOf(n.Id) ?? ((n.SharedAs ?? (n.Id == RootId ? ShareId : n.Id == PhotosRootId ? PhotosShareId : null)) is { } sharedAs ? new JsonObject { ["ShareID"] = sharedAs, ["ShareURLID"] = null } : null),
+            ["Membership"] = null,
+        };
+    }
+
+    private JsonObject FileDetails(Node n, Revision? active) => new JsonObject
             {
                 ["MediaType"] = n.MediaType ?? "application/octet-stream",
                 ["TotalEncryptedSize"] = n.Revisions.Where(r => r.State != RevisionState.Draft).Sum(r => r.EncryptedSize),
@@ -838,14 +848,7 @@ internal sealed partial class FakeDrive
                         ["EncryptedSize"] = t.EncryptedSize,
                     })]),
                 },
-            },
-            ["Folder"] = n.Type != LinkType.Folder ? null : WithExtra(new JsonObject { ["NodeHashKey"] = n.NodeHashKey, ["XAttr"] = n.FolderXAttr }, n),
-            ["Photo"] = null,
-            ["Album"] = null,
-            ["Sharing"] = SharingOf(n.Id) ?? ((n.SharedAs ?? (n.Id == RootId ? ShareId : null)) is { } sharedAs ? new JsonObject { ["ShareID"] = sharedAs, ["ShareURLID"] = null } : null),
-            ["Membership"] = null,
-        };
-    }
+            };
 
     private HttpResponseMessage LinkDetails(JsonObject json)
     {
@@ -867,7 +870,8 @@ internal sealed partial class FakeDrive
         }
 
         var hash = Text(json, "Hash");
-        if (_order.FirstOrDefault(n => n.ParentId == parentId && n.Hash == hash && n.State is LinkState.Active or LinkState.Draft) is { } existing)
+        // Photos may share a name (two cameras' IMG_0001.JPG): Proton tells them apart by their content.
+        if (parentId != PhotosRootId && _order.FirstOrDefault(n => n.ParentId == parentId && n.Hash == hash && n.State is LinkState.Active or LinkState.Draft) is { } existing)
         {
             var draft = existing.Revisions.FirstOrDefault(r => r.State == RevisionState.Draft);
 
@@ -1053,6 +1057,14 @@ internal sealed partial class FakeDrive
         revision.SignatureEmail = Text(json, "SignatureAddress");
         revision.XAttr = Text(json, "XAttr");
         revision.ChecksumVerified = json["ChecksumVerified"]?.GetValue<bool>() ?? false;
+        if (json["Photo"] is JsonObject photo)
+        {
+            file.Photo = (JsonObject)photo.DeepClone();
+            foreach (var tag in photo["Tags"]?.AsArray() ?? [])
+            {
+                file.Tags.Add(tag!.GetValue<int>());
+            }
+        }
         revision.EncryptedSize = revision.Blocks.Values.Sum(b => _blobs.Length(b.BlobId)) + revision.Thumbnails.Values.Sum(t => (long)t.EncryptedSize);
         file.ActiveRevisionId = revision.Id;
         file.State = LinkState.Active;
@@ -1211,6 +1223,7 @@ internal sealed partial class FakeDrive
     {
         Folder = 1,
         File = 2,
+        Album = 3,
     }
 
     /// <summary>Proton's numbers for an item's state.</summary>
@@ -1258,6 +1271,15 @@ internal sealed partial class FakeDrive
     public sealed class Node
     {
         public required string Id { get; init; }
+
+        /// <summary>A photo's attributes, as its upload's commit gave them (capture time, content hash); null for any other item.</summary>
+        public JsonObject? Photo { get; set; }
+
+        /// <summary>A photo's tags (0: favourite).</summary>
+        public SortedSet<int> Tags { get; } = [];
+
+        /// <summary>An album's photos, by their IDs, in the order they were added.</summary>
+        public List<string> AlbumPhotos { get; } = [];
 
         public string? ParentId { get; set; }
 

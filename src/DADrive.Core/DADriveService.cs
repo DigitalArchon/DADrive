@@ -1951,9 +1951,8 @@ public sealed partial class DADriveService : IAsyncDisposable
             await MarkTopFoldersAsync(backend.Browser, [.. items.Where(i => i.IsFolder && !i.Held).Select(i => i.Id)], cancellationToken).ConfigureAwait(false);
         }
 
-        return items
-            .OrderByDescending(i => i.IsFolder)
-            .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
+        // Photos as Proton lists them, newest first; a folder's items by name.
+        return (Backend.ProtonAccount.ProtonPhotos.Owns(folderId) ? (IEnumerable<DriveItem>)items : items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase))
             .Select(i => InfoOf(i))
             .ToList();
     }

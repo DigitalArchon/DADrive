@@ -169,6 +169,35 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    private async void ImportPhotos(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { CanImportPhotos: true } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanOpen: true } storage)
+        {
+            return;
+        }
+
+        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Choose the photos and videos to import", AllowMultiple = true });
+        var paths = files.Select(file => file.TryGetLocalPath()).OfType<string>().ToList();
+        if (paths.Count > 0)
+        {
+            await model.ImportPhotosAsync(paths);
+        }
+    }
+
+    private async void ImportPhotoFolder(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { CanImportPhotos: true } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
+        {
+            return;
+        }
+
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose a folder of photos to import (with the folders in it)", AllowMultiple = false });
+        if (folders.Count == 1 && folders[0].TryGetLocalPath() is { } folder)
+        {
+            await model.ImportPhotosAsync([folder]);
+        }
+    }
+
     private async void Download(object? sender, RoutedEventArgs e)
     {
         if (Model is not { } model || !model.CanDownload)

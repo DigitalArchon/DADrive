@@ -485,7 +485,7 @@ public sealed record HeldChangeInfo(string Id, int FolderId, string Folder, stri
 /// <param name="TrashedUtc">For an item in the Drive's trash: when it was moved there, as Proton says.</param>
 /// <param name="Location">For an item in the Drive's trash, where the listing knows it: the folder it was in and goes back to, as a path from "My files". Null where it is to be asked for with <see cref="Methods.DrivePath"/> of <paramref name="ParentId"/> (which is refused if that folder is gone, or in the trash itself).</param>
 /// <param name="Document">"doc" or "sheet" for what looks like a Proton Doc or Sheet (an empty file with the ending Proton's engine gives one): shown as one, and offered to be opened in the browser. Whether it is one is asked of the Drive when it is opened.</param>
-public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false);
+public sealed record DriveItemInfo(string Id, string ParentId, string Name, bool IsFolder, long? Size, DateTime? ModifiedUtc, bool Held = false, bool Encrypted = false, bool NotEncrypted = false, bool ContentNotOurs = false, DateTime? TrashedUtc = null, string? Location = null, string? Document = null, bool SharedEditor = false, bool Favourite = false);
 
 /// <summary>What became of items in the Drive's trash that were to be put back, or deleted for good.</summary>
 /// <param name="Done">How many were.</param>
@@ -625,6 +625,33 @@ public static class Methods
     /// with everything in it. Answers with the transfer's number.
     /// </summary>
     public const string DownloadPublicLink = "downloadPublicLink";
+    /// Marks photos of Proton Photos as favourites, or not (<see cref="PhotosFavouriteRequest"/>). Photos are listed with
+    /// <see cref="StartListing"/>, by the IDs <c>photos:timeline</c>, <c>photos:favourites</c>, <c>photos:albums</c> and an
+    /// album's (<c>album:…</c>); a photo's is <c>photo:…</c>, and it is previewed and downloaded as a file of the Drive is.
+    /// Answers with the IDs of those that could not be changed.
+    /// </summary>
+    public const string SetPhotosFavourite = "setPhotosFavourite";
+
+    /// <summary>Makes a new album (<see cref="AlbumNameRequest"/>, no ID); answers with its ID.</summary>
+    public const string CreateAlbum = "createAlbum";
+
+    /// <summary>Renames an album (<see cref="AlbumNameRequest"/>).</summary>
+    public const string RenameAlbum = "renameAlbum";
+
+    /// <summary>Deletes an album (<see cref="RemoteIdRequest"/>); its photos stay in Photos.</summary>
+    public const string DeleteAlbum = "deleteAlbum";
+
+    /// <summary>Puts photos into an album (<see cref="AlbumPhotosRequest"/>); answers with the IDs of those that could not be.</summary>
+    public const string AddToAlbum = "addToAlbum";
+
+    /// <summary>Takes photos out of an album (<see cref="AlbumPhotosRequest"/>); they stay in Photos. Answers as <see cref="AddToAlbum"/>.</summary>
+    public const string RemoveFromAlbum = "removeFromAlbum";
+
+    /// <summary>
+    /// Imports files from this computer into Proton Photos (<see cref="PhotosImportRequest"/>), skipping those already
+    /// there; answers with the transfer's number.
+    /// </summary>
+    public const string ImportPhotos = "importPhotos";
 
     /// <summary>The sync folders, for a file manager's extension: an array of <see cref="SyncRootInfo"/>.</summary>
     public const string SyncRoots = "syncRoots";
@@ -1005,6 +1032,25 @@ public sealed record PublicLinkDownloadRequest(string Url, string? Password, str
 {
     public override string ToString() => nameof(PublicLinkDownloadRequest);
 }
+/// <summary>The IDs Proton Photos' lists, albums and photos have on the Drive page: no item of a Drive has them.</summary>
+public static class PhotosIds
+{
+    public const string Timeline = "photos:timeline";
+    public const string Favourites = "photos:favourites";
+    public const string Albums = "photos:albums";
+    public const string PhotoPrefix = "photo:";
+    public const string AlbumPrefix = "album:";
+}
+
+public sealed record PhotosFavouriteRequest(IReadOnlyList<string> Ids, bool Favourite);
+
+/// <param name="Id">The album's ID; null for a new one.</param>
+public sealed record AlbumNameRequest(string? Id, string Name);
+
+public sealed record AlbumPhotosRequest(string AlbumId, IReadOnlyList<string> PhotoIds);
+
+/// <summary>Files and folders of this computer to import into Photos (a folder's photos and videos, below it too), and an album to put them in.</summary>
+public sealed record PhotosImportRequest(IReadOnlyList<string> Paths, string? AlbumId);
 
 /// <summary>A file or folder on this computer, by its full path.</summary>
 public sealed record LocalPathRequest(string Path);

@@ -487,6 +487,44 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return JsonValue.Create(await service.StartDownloadPublicLinkAsync(request.Url, request.Password, request.LocalFolder, ct));
             }
 
+            case Methods.SetPhotosFavourite:
+            {
+                var request = Params<PhotosFavouriteRequest>();
+                return Protocol.ToNode(await service.SetPhotosFavouriteAsync(request.Ids, request.Favourite, ct));
+            }
+
+            case Methods.CreateAlbum:
+                return JsonValue.Create(await service.CreateAlbumAsync(Params<AlbumNameRequest>().Name, ct));
+
+            case Methods.RenameAlbum:
+            {
+                var request = Params<AlbumNameRequest>();
+                await service.RenameAlbumAsync(request.Id ?? "", request.Name, ct);
+                return null;
+            }
+
+            case Methods.DeleteAlbum:
+                await service.DeleteAlbumAsync(Params<RemoteIdRequest>().Id, ct);
+                return null;
+
+            case Methods.AddToAlbum:
+            {
+                var request = Params<AlbumPhotosRequest>();
+                return Protocol.ToNode(await service.AddToAlbumAsync(request.AlbumId, request.PhotoIds, ct));
+            }
+
+            case Methods.RemoveFromAlbum:
+            {
+                var request = Params<AlbumPhotosRequest>();
+                return Protocol.ToNode(await service.RemoveFromAlbumAsync(request.AlbumId, request.PhotoIds, ct));
+            }
+
+            case Methods.ImportPhotos:
+            {
+                var request = Params<PhotosImportRequest>();
+                return JsonValue.Create(service.StartImportPhotos(request.Paths, request.AlbumId));
+            }
+
             case Methods.SyncRoots:
                 return Protocol.ToNode(await service.SyncRootsAsync(ct));
 

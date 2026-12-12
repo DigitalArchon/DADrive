@@ -723,6 +723,34 @@ the Drive's trash) brought the placeholder back. Not seen from here: the page th
 shows for the address. The servers were never sent content or a new type for a document, so
 what they would have done with either is not known.
 
+### Proton Photos
+
+**Photos**, at the top of the Drive page, shows your Proton Photos: **All photos** (newest
+first, by when each was taken), **Favourites**, and **Albums**. They are listed, previewed and
+downloaded as files and folders of your Drive are: a photo downloads under its name, and an
+album as a folder with its photos in it. Nothing of a folder's own (New folder, Rename, Move…) is
+offered there.
+
+- **Import photos…** and **Import a folder…** upload photos and videos from this computer (a
+  folder's, the folders in it included). In an album, they go into that album too. A photo
+  already in your Photos, of the same name and the same content (Proton's own check: its name
+  and its content, hashed with your Photos folder's key, compared by Proton), is not uploaded
+  again; in an album it is put there all the same. So an import can be run again over the same
+  folder: only what is new goes up. When a photo was taken is read from its EXIF (JPEG, the raw
+  formats built on TIFF, PNG), with its time zone where the camera wrote one; otherwise its file's
+  time is taken, as Proton's apps do. The import is one transfer, which can be stopped; its line
+  says how many went up and how many were there already. Other files in a folder are left out.
+- **★ Favourite** and **Not a favourite** mark the selected photos.
+- **Add to album…** puts the selected photos into an album you choose; in an album, **Remove
+  from album** takes them out (they stay in your Photos). Under Albums: **New album**, **Rename
+  album**, and **Delete album…**, which keeps its photos in your Photos.
+- Your first import or album makes your Photos on Proton, as Proton's apps do; only looking at
+  an empty Photos makes nothing.
+- What is checked is what is checked for a file of your Drive: each photo's name and keys
+  against their signatures, its content as it is downloaded, its preview before it is shown. A
+  photo that does not check out is listed as an unreadable item, and nothing of it is downloaded.
+  (Accepting it, as held items of your Drive can be, is not offered for photos yet.)
+
 ### Checking your Drive
 
 The Account page has **Check my Drive**. It reads every file and folder on your Drive the way
