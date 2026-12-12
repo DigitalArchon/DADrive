@@ -146,6 +146,57 @@ public sealed class PhotosTests : IDisposable
         Assert.Equal(3, Server.PhotosItems.Count(n => n.Photo is not null));
     }
 
+    /// <summary>
+    /// An import opens its files well after it found them. A photo whose name leads to another file by then (a link
+    /// put in its place, or its folder swapped for another) is not imported: what goes up is the file that was found,
+    /// or nothing. (The name was opened again as it was: a private file elsewhere went up as the photo. Review of
+    /// 12 December, finding 5.)
+    /// </summary>
+    [Fact]
+    public async Task A_photo_swapped_for_another_file_after_it_was_found_is_not_imported_in_its_place()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var source = Folder("camera");
+        var inner = Directory.CreateDirectory(Path.Combine(source, "day 2")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(source, "beach.jpg"), Jpeg("2025:07:14 09:30:00", "+02:00"), Ct);
+        await File.WriteAllBytesAsync(Path.Combine(source, "kept.jpg"), Jpeg("2025:07:14 10:30:00", "+02:00"), Ct);
+        await File.WriteAllBytesAsync(Path.Combine(inner, "dinner.jpg"), Jpeg("2025:07:15 20:00:00", "-05:00"), Ct);
+        var elsewhere = Folder("private");
+        await File.WriteAllBytesAsync(Path.Combine(elsewhere, "passport.jpg"), Jpeg("2024:01:01 12:00:00", "+00:00"), Ct);
+        await File.WriteAllBytesAsync(Path.Combine(elsewhere, "dinner.jpg"), Jpeg("2024:02:02 12:00:00", "+00:00"), Ct);
+        service.AfterPhotosFound = () =>
+        {
+            // A link in a photo's place, and a folder's place taken by a link to another folder.
+            File.Delete(Path.Combine(source, "beach.jpg"));
+            File.CreateSymbolicLink(Path.Combine(source, "beach.jpg"), Path.Combine(elsewhere, "passport.jpg"));
+            Directory.Move(inner, inner + " moved");
+            Directory.CreateSymbolicLink(inner, elsewhere);
+        };
+
+        var transfer = await ImportAsync(service, [source]);
+
+        Assert.Equal(ActivityStatus.Failed, Line(service, transfer).Status);
+        Assert.Contains("2 of 3 could not be imported", Line(service, transfer).Error, StringComparison.Ordinal);
+        Assert.Equal(["kept.jpg"], (await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct)).Select(p => p.Name));
+        Assert.Equal(1, Server.PhotosItems.Count(n => n.Photo is not null));
+    }
+
+    /// <summary>A photo the user names is imported through a link to it: the link is their own word for the file.</summary>
+    [Fact]
+    public async Task A_photo_named_by_a_link_to_it_is_imported()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var source = Folder("camera");
+        await File.WriteAllBytesAsync(Path.Combine(source, "beach.jpg"), Jpeg("2025:07:14 09:30:00", "+02:00"), Ct);
+        var link = Path.Combine(Folder("links"), "by link.jpg");
+        File.CreateSymbolicLink(link, Path.Combine(source, "beach.jpg"));
+
+        var transfer = await ImportAsync(service, [link]);
+
+        Assert.True(Line(service, transfer).Status == ActivityStatus.Done, Line(service, transfer).Error);
+        Assert.Equal(["by link.jpg"], (await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct)).Select(p => p.Name));
+    }
+
     [Fact]
     public async Task A_photo_is_a_favourite_and_then_not()
     {

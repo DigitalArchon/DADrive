@@ -557,11 +557,23 @@ internal sealed class ProtonPhotos(ProtonApi api)
     /// name's and its content's hashes, made with the Photos folder's key, compared by the server); either way it goes
     /// into the album, if one is given. Answers with what it came to, and the photo's ID.
     /// </summary>
-    public async Task<(Imported What, string PhotoId)> ImportAsync(string path, string? albumId, IProgress<double>? progress, CancellationToken cancellationToken)
+    /// <param name="expected">
+    /// The file the path named when it was chosen for import (its device and inode number), if known. What is opened
+    /// must be that file, and a regular one: a long import opens its files well after it found them, and a folder or
+    /// file put in a name's place meanwhile (a link to a file elsewhere, say) would have gone up in the photo's stead.
+    /// </param>
+    public async Task<(Imported What, string PhotoId)> ImportAsync(string path, string? albumId, IProgress<double>? progress, CancellationToken cancellationToken, (ulong Device, ulong Inode)? expected = null)
     {
         var client = Client();
         var name = Path.GetFileName(path);
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var opened = DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw((int)stream.SafeFileHandle.DangerousGetHandle());
+        if ((opened.Mode & DADrive.Sync.Linux.Interop.Libc.S_IFMT) != DADrive.Sync.Linux.Interop.Libc.S_IFREG
+            || (expected is { } chosen && chosen != (opened.Device, opened.Inode)))
+        {
+            throw new ServiceException($"\"{name}\" is not the file it was when the import began, so it was not imported.");
+        }
+
 #pragma warning disable CA5350 // SHA-1: the digest Proton's Drive keeps, and the one its duplicate check is made of.
         var sha1 = await SHA1.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
 #pragma warning restore CA5350
@@ -579,8 +591,9 @@ internal sealed class ProtonPhotos(ProtonApi api)
         }
         else
         {
+            // Of the file that is open, not of what its name leads to by now.
             var info = new FileInfo(path);
-            var modified = info.LastWriteTimeUtc;
+            var modified = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
 
             // From the file as it is open here, into a buffer used again for the next photo (it was opened a second
             // time, and a megabyte made anew for every photo).

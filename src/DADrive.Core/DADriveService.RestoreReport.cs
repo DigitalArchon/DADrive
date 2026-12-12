@@ -115,13 +115,50 @@ public sealed partial class DADriveService
     }
 
     /// <returns>Whether the disk said the list, under its name, was written through.</returns>
+    /// <remarks>
+    /// The folder the list goes into is opened once and held: where it is, what is in it, the temporary file, its name
+    /// and the write-through are all of the folder that is open. They were each asked for by the folder's path, at
+    /// different moments: a folder put in its place meanwhile (a link into a sync folder that is not encrypted, say)
+    /// got the list, with an encrypted folder's names in plain, though the place had been checked (review of
+    /// 12 December, finding 5).
+    /// </remarks>
     private bool WriteReport(string path, string summary, IReadOnlyList<ReportEntry> entries, bool encrypted, ReportSave save, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        var name = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(directory) || name.Length == 0)
         {
             throw new ServiceException("The folder to save the list in is not there.");
+        }
+
+        DADrive.Sync.Linux.FileSystem.SafeFd held;
+        try
+        {
+            held = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, directory, DADrive.Sync.Linux.Interop.Libc.O_PATH | DADrive.Sync.Linux.Interop.Libc.O_DIRECTORY, "open");
+        }
+        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+        {
+            throw new ServiceException("The folder to save the list in is not there.");
+        }
+
+        using var folder = held;
+
+        // The open folder, as a path: what is named through it is in that folder, wherever its own name leads by now.
+        var through = $"/proc/self/fd/{folder.Value}";
+        var named = Path.Combine(through, name);
+
+        // Where the open folder is now (it may have been reached through a link, or moved since).
+        string Place()
+        {
+            try
+            {
+                return File.ResolveLinkTarget(through, returnFinalTarget: false)?.FullName ?? directory;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return directory;
+            }
         }
 
         // The list of an encrypted folder names its files in plain: into a sync folder that is not encrypted it would go
@@ -129,7 +166,8 @@ public sealed partial class DADriveService
         // with files on demand is shown.
         void CheckDestination()
         {
-            if (encrypted && _folders.Folders.FirstOrDefault(f => !f.Encrypted && PlacesOf(f).Any(its => IsWithin(directory, its))) is { } plain)
+            var place = Place();
+            if (encrypted && _folders.Folders.FirstOrDefault(f => !f.Encrypted && PlacesOf(f).Any(its => IsWithin(place, its) || IsWithin(directory, its))) is { } plain)
             {
                 throw new ServiceException($"The list names the files of an encrypted folder in plain, and the place you chose is in a sync folder that is not encrypted ({plain.ShownPath}): it would be synced to the Drive as it is. Choose a place outside it.");
             }
@@ -138,12 +176,12 @@ public sealed partial class DADriveService
         }
 
         CheckDestination();
-        if (File.Exists(path) || Directory.Exists(path))
+        if (File.Exists(named) || Directory.Exists(named))
         {
             throw new ServiceException("There is already something of that name there, and DA Drive does not write over it. Choose another name.");
         }
 
-        var temporary = DownloadTemporary.For(path);
+        var temporary = Path.Combine(through, Path.GetFileName(DownloadTemporary.For(path)));
         var created = false;
         try
         {
@@ -159,7 +197,7 @@ public sealed partial class DADriveService
             // A stalled write may return after its caller gave up, or after the destination started syncing.
             BeforeNamingReport?.Invoke();
             CheckDestination();
-            DownloadTemporary.GiveName(temporary, path, () =>
+            DownloadTemporary.GiveName(temporary, named, () =>
             {
                 save.Named = true;
                 AfterNamingReport?.Invoke();
@@ -178,7 +216,7 @@ public sealed partial class DADriveService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new ServiceException(File.Exists(path) || Directory.Exists(path)
+            throw new ServiceException(File.Exists(named) || Directory.Exists(named)
                 ? "There is already something of that name there, and DA Drive does not write over it. Choose another name."
                 : $"The list could not be saved there: {Failures.Describe(ex, toDrive: false)}");
         }

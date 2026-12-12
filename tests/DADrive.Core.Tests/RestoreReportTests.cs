@@ -48,6 +48,38 @@ public sealed class RestoreReportTests : IDisposable
     }
 
     /// <summary>
+    /// The list goes into the folder that was chosen and checked, also when that folder's name leads elsewhere by the
+    /// time the list is whole (a link put in its place): the folder is opened once and held. (Each step asked for it
+    /// by its path again: the list went wherever the name led last. Review of 12 December, finding 5.)
+    /// </summary>
+    [Fact]
+    public async Task The_list_goes_into_the_folder_that_was_chosen_whatever_is_put_in_its_place_meanwhile()
+    {
+        var (service, _, _, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["a.txt"] = "a" });
+        await using var lifetime = service;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, id, moment, copies, r => !r.NothingToPutBack);
+        service.StartCopy(id, moment, copies);
+        await RestoreSteps.RestoreReachesAsync(_drive, service, "done");
+
+        var lists = Directory.CreateDirectory(_drive.Folder.Combine("Lists")).FullName;
+        var moved = _drive.Folder.Combine("Lists moved away");
+        var other = Directory.CreateDirectory(_drive.Folder.Combine("Another folder")).FullName;
+        service.BeforeNamingReport = () =>
+        {
+            Directory.Move(lists, moved);
+            Directory.CreateSymbolicLink(lists, other);
+        };
+
+        var saved = await service.SaveListAsync(Path.Combine(lists, "list.csv"), Ct);
+
+        Assert.True(saved.WrittenThrough);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(other));
+        Assert.Equal(["list.csv"], Directory.EnumerateFileSystemEntries(moved).Select(Path.GetFileName));
+        Assert.StartsWith("\"Path\",\"What\",\"Why\"", await File.ReadAllTextAsync(Path.Combine(moved, "list.csv"), Ct), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The list has its name, and the disk does not say that its folder was written through (a folder that may be written
     /// to and not read cannot be opened for that; a share stops answering just then): it is saved, and said to be, with
     /// what is not known of it. Said to have failed, it was "already something of that name" (review of the changes

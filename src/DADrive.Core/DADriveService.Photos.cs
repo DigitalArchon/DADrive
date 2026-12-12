@@ -106,6 +106,7 @@ public sealed partial class DADriveService
                 ct,
                 soFar: count => UpdateTransfer(line, t => t with { Name = $"Importing into Photos: looking for photos, {count:N0} found" }));
             var files = found.Files;
+            AfterPhotosFound?.Invoke();
             if (files.Count == 0)
             {
                 throw new ServiceException(found.LeftOut is { } nothing
@@ -124,7 +125,7 @@ public sealed partial class DADriveService
                 var path = Path.Combine(files[i].Folder, files[i].Name);
                 try
                 {
-                    var (what, _) = await photos.ImportAsync(path, albumId, each, ct).ConfigureAwait(false);
+                    var (what, _) = await photos.ImportAsync(path, albumId, each, ct, files[i].File).ConfigureAwait(false);
                     if (what == ProtonPhotos.Imported.Uploaded)
                     {
                         uploaded++;
@@ -167,6 +168,9 @@ public sealed partial class DADriveService
         return id;
     }
 
+    /// <summary>For tests: called once an import has found its photos, before it opens the first.</summary>
+    internal Action? AfterPhotosFound { get; set; }
+
     /// <summary>How often the import's line is written at most, in milliseconds.</summary>
     private const int ImportLineEveryMs = 250;
 
@@ -180,7 +184,11 @@ public sealed partial class DADriveService
     /// </summary>
     internal sealed class PhotosFound
     {
-        public List<(string Folder, string Name)> Files { get; } = [];
+        /// <summary>
+        /// Each with the file it was when it was found (its device and inode number; null where that could not be
+        /// read): an import of thousands of photos takes a while, and the file that is opened then must be this one.
+        /// </summary>
+        public List<(string Folder, string Name, (ulong Device, ulong Inode)? File)> Files { get; } = [];
 
         public int Unreadable { get; set; }
 
@@ -249,7 +257,7 @@ public sealed partial class DADriveService
 
             // Names only are kept of a folder while it is read, and a folder of more files than are taken is not read
             // to its end.
-            var names = new List<string>();
+            var names = new List<(string Name, (ulong Device, ulong Inode)? File)>();
             var folders = new List<string>();
             try
             {
@@ -260,7 +268,7 @@ public sealed partial class DADriveService
                     {
                         folders.Add(entry.Name);
                     }
-                    else if (IsPhoto(entry.Name) && IsRegularFile(entry.FullName))
+                    else if (IsPhoto(entry.Name) && IsRegularFile(entry.FullName, followLink: false, out var file))
                     {
                         if (found.Files.Count + names.Count >= most)
                         {
@@ -269,7 +277,7 @@ public sealed partial class DADriveService
                             break;
                         }
 
-                        names.Add(entry.Name);
+                        names.Add((entry.Name, file));
                     }
                 }
             }
@@ -279,10 +287,10 @@ public sealed partial class DADriveService
                 found.Unreadable++;
             }
 
-            names.Sort(StringComparer.Ordinal);
-            foreach (var name in names)
+            names.Sort((one, other) => StringComparer.Ordinal.Compare(one.Name, other.Name));
+            foreach (var (name, file) in names)
             {
-                found.Files.Add((folder, name));
+                found.Files.Add((folder, name, file));
             }
 
             if (soFar is not null && Environment.TickCount64 - said >= ImportLineEveryMs)
@@ -317,7 +325,7 @@ public sealed partial class DADriveService
             {
                 Look(path, 0);
             }
-            else if (IsPhoto(Path.GetFileName(path)) && IsRegularFile(path))
+            else if (IsPhoto(Path.GetFileName(path)) && IsRegularFile(path, followLink: true, out var file))
             {
                 if (found.Files.Count >= most)
                 {
@@ -326,7 +334,7 @@ public sealed partial class DADriveService
                     break;
                 }
 
-                found.Files.Add((Path.GetDirectoryName(path) ?? "/", Path.GetFileName(path)));
+                found.Files.Add((Path.GetDirectoryName(path) ?? "/", Path.GetFileName(path), file));
             }
         }
 
