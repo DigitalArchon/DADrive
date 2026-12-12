@@ -284,36 +284,15 @@ public sealed partial class DADriveService
         return path;
     }
 
-    /// <summary>The items of a folder of a store, with where each one's content is (on the Drive only, here, kept).</summary>
-    private static IReadOnlyDictionary<string, ItemStateInfo> WithAvailability(string storeFolder, IReadOnlyDictionary<string, ItemStateInfo> items)
-    {
-        var result = new Dictionary<string, ItemStateInfo>(items.Count, StringComparer.Ordinal);
-        foreach (var (name, item) in items)
-        {
-            result[name] = item with { Availability = AvailabilityOf(Path.Combine(storeFolder, name)) };
-        }
-
-        return result;
-    }
-
-    private static string? AvailabilityOf(string path)
-    {
-        try
-        {
-            var folder = Directory.Exists(path);
-            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_RDONLY | Libc.O_NOFOLLOW | Libc.O_NONBLOCK | Libc.O_NOCTTY | (folder ? Libc.O_DIRECTORY : 0), "open");
-            if (!OnDemandState.TryRead(fd.Value, out var state))
-            {
-                return null;
-            }
-
-            return state.Keep ? "kept" : folder ? null : state.IsPlaceholder ? "away" : "here";
-        }
-        catch (LinuxIoException)
-        {
-            return null;
-        }
-    }
+    /// <summary>
+    /// An item of a folder of a store, with where its content is (on the Drive only, here, kept) when that is asked for.
+    /// From the state the listing read with the item: nothing is opened here. An item whose state could not be read
+    /// says nothing of it, which is not what one with no state says (a file that is simply here).
+    /// </summary>
+    private static ItemStateInfo WithAvailability(ItemStateInfo item, FolderEntries.Entry entry, bool availability) =>
+        availability && entry.OnDemand is { } state
+            ? item with { Availability = state.Keep ? "kept" : entry.IsDirectory ? null : state.IsPlaceholder ? "away" : "here" }
+            : item;
 
     // ---- Adding ------------------------------------------------------------------------------------------------------
 

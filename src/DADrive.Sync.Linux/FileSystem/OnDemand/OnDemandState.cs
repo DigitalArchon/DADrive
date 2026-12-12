@@ -80,40 +80,49 @@ internal readonly record struct OnDemandState(long? DriveSize = null, long Drive
         return text.ToString();
     }
 
+    /// <summary>Reads a state from the attribute's bytes as they are: it is read for every item listed, and holds nothing but ASCII.</summary>
     public static bool TryParse(ReadOnlySpan<byte> value, out OnDemandState state)
     {
         state = default;
-        string text;
-        try
+        if (!TryParseWords(value, ref state))
         {
-            text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(value);
-        }
-        catch (DecoderFallbackException)
-        {
+            state = default;
+
             return false;
         }
 
-        var words = text.Split(' ');
-        if (words.Length == 0 || words[0] != "v1")
-        {
-            return false;
-        }
+        return true;
+    }
 
-        foreach (var word in words.AsSpan(1))
+    private static bool TryParseWords(ReadOnlySpan<byte> value, ref OnDemandState state)
+    {
+        var first = true;
+        while (true)
         {
-            if (word == "k" && !state.Keep)
+            var space = value.IndexOf((byte)' ');
+            var word = space < 0 ? value : value[..space];
+            if (first)
+            {
+                if (!word.SequenceEqual("v1"u8))
+                {
+                    return false;
+                }
+
+                first = false;
+            }
+            else if (word.SequenceEqual("k"u8) && !state.Keep)
             {
                 state = state with { Keep = true };
             }
-            else if (word == "f" && !state.Free)
+            else if (word.SequenceEqual("f"u8) && !state.Free)
             {
                 state = state with { Free = true };
             }
-            else if (word.StartsWith("p=", StringComparison.Ordinal) && state.DriveSize is null && TryParsePair(word.AsSpan(2), out var size, out var driveTicks))
+            else if (word.StartsWith("p="u8) && state.DriveSize is null && TryParsePair(word[2..], out var size, out var driveTicks))
             {
                 state = state with { DriveSize = size, DriveTicks = driveTicks };
             }
-            else if (word.StartsWith("s=", StringComparison.Ordinal) && state.InSyncSize is null && TryParsePair(word.AsSpan(2), out var inSync, out var ticks))
+            else if (word.StartsWith("s="u8) && state.InSyncSize is null && TryParsePair(word[2..], out var inSync, out var ticks))
             {
                 state = state with { InSyncSize = inSync, InSyncTicks = ticks };
             }
@@ -121,17 +130,22 @@ internal readonly record struct OnDemandState(long? DriveSize = null, long Drive
             {
                 return false;
             }
-        }
 
-        return true;
+            if (space < 0)
+            {
+                return true;
+            }
+
+            value = value[(space + 1)..];
+        }
     }
 
     /// <summary>A size and a time in ticks, "SIZE:TICKS".</summary>
-    private static bool TryParsePair(ReadOnlySpan<char> text, out long size, out long ticks)
+    private static bool TryParsePair(ReadOnlySpan<byte> text, out long size, out long ticks)
     {
         ticks = 0;
         size = 0;
-        var colon = text.IndexOf(':');
+        var colon = text.IndexOf((byte)':');
 
         return colon > 0
                && long.TryParse(text[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out size)

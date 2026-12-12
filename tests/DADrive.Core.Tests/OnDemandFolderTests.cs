@@ -43,6 +43,17 @@ public sealed class OnDemandFolderTests : IDisposable
         await _drive.WaitUntilAsync(() => service.GetState().Status == OverallStatus.UpToDate, "up to date");
         Assert.Empty(_drive.Proton.Unexpected);
 
+        // A file manager asking about the folder where it is shown is told where each file's content is, with its mark,
+        // from the one look at the store's folder; asked about the store itself, only the marks.
+        ItemStatesInfo? states = null;
+        await _drive.WaitUntilAsync(async () => (states = await service.ItemStatesAsync(shown, Ct)).Items.Count == 2, "both files known to the engine");
+        Assert.Equal(shown, states!.Folder);
+        Assert.Equal((ItemState.Synced, "away"), (states.Items["left.txt"].State, states.Items["left.txt"].Availability));
+        Assert.Equal((ItemState.Synced, "here"), (states.Items["opened.txt"].State, states.Items["opened.txt"].Availability));
+        var stored = await service.ItemStatesAsync(_drive.Paths.OnDemandStoreOf(added.Id), Ct);
+        Assert.All(stored.Items.Values, i => Assert.Null(i.Availability));
+        Assert.Equal(2, stored.Items.Count);
+
         // Removed, keeping what was fetched: the place is an ordinary folder holding it, and nothing else.
         await service.RemoveFolderAsync(added.Id, Ct, keepFetched: true);
         Assert.Null(MountTable.TypeAt(shown));

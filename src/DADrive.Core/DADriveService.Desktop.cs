@@ -83,14 +83,18 @@ public sealed partial class DADriveService
             throw new ServiceException("That is not a path DA Drive can use.");
         }
 
-        // A folder of a folder with files on demand is asked by where it is shown, and answered from its store.
-        if (StorePathOf(full) is { } store)
-        {
-            var stored = await ItemStatesAsync(store.Path, cancellationToken).ConfigureAwait(false);
+        // A folder of a folder with files on demand is asked by where it is shown, and answered from its store: with
+        // where each item's content is, which the one look at the store's folder read with the rest.
+        return StorePathOf(full) is { } store
+            ? await ItemStatesAsync(folderPath, store.Path, availability: true, cancellationToken).ConfigureAwait(false)
+            : await ItemStatesAsync(folderPath, full, availability: false, cancellationToken).ConfigureAwait(false);
+    }
 
-            return new ItemStatesInfo(folderPath, WithAvailability(store.Path, stored.Items));
-        }
-
+    /// <param name="folderPath">The folder as asked for, which the answer names.</param>
+    /// <param name="full">The folder looked at: itself, or the folder of a store it shows.</param>
+    /// <param name="availability">Whether each item is to say where its content is (a folder with files on demand, asked by where it is shown).</param>
+    private async Task<ItemStatesInfo> ItemStatesAsync(string folderPath, string full, bool availability, CancellationToken cancellationToken)
+    {
         Sync.FolderSync? engine;
         SyncFolder? folder;
         List<SyncFolder>? rootsIn;
@@ -169,7 +173,7 @@ public sealed partial class DADriveService
             // Nothing in it is synced while its sync folder is paused: what is left out says why, and the rest says that.
             foreach (var entry in entries)
             {
-                items[entry.Name] = LeftOutState(entry) ?? new ItemStateInfo(ItemState.NotSynced, "Not synced: its sync folder is paused.");
+                items[entry.Name] = WithAvailability(LeftOutState(entry) ?? new ItemStateInfo(ItemState.NotSynced, "Not synced: its sync folder is paused."), entry, availability);
             }
 
             return new ItemStatesInfo(folderPath, items);
@@ -197,7 +201,7 @@ public sealed partial class DADriveService
                 var path = relative.Length == 0 ? entry.Name : relative + "/" + entry.Name;
                 if (StateOf(folder.Id, syncRoot, path, entry, synced, heldNames) is { } state)
                 {
-                    items[entry.Name] = state;
+                    items[entry.Name] = WithAvailability(state, entry, availability);
                 }
             }
         }
@@ -421,7 +425,7 @@ public sealed partial class DADriveService
                 _itemQueries.Remove(old);
             }
 
-            var query = RunItemQueryAsync(folder.Id, folder.LocalPath, engine, full);
+            var query = RunItemQueryAsync(folder.Id, folder.LocalPath, engine, full, folder.OnDemand);
             _ = query.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             _itemQueries[key] = (now, query);
 
@@ -434,10 +438,11 @@ public sealed partial class DADriveService
     /// and the disk's is let go of and remembered (the folder may be on a share that has gone).
     /// </summary>
     /// <exception cref="TimeoutException">Not answered within the limit.</exception>
-    private async Task<ItemQuery> RunItemQueryAsync(int folderId, string syncRoot, Sync.FolderSync? engine, string full)
+    /// <param name="onDemand">The sync folder is the store of a folder with files on demand: where each item's content is is read with the listing.</param>
+    private async Task<ItemQuery> RunItemQueryAsync(int folderId, string syncRoot, Sync.FolderSync? engine, string full, bool onDemand)
     {
         using var limit = new CancellationTokenSource(ItemStatesLimit);
-        var listing = Task.Run(() => FolderEntries.List(syncRoot, full, ItemStatesAtMost), CancellationToken.None);
+        var listing = Task.Run(() => FolderEntries.List(syncRoot, full, ItemStatesAtMost, onDemand), CancellationToken.None);
         var asking = engine?.ItemStatesAsync(full, ItemStatesAtMost, limit.Token) ?? Task.FromResult<IReadOnlyList<Proton.Drive.Sdk.Sync.Agent.ItemSyncState>?>(null);
         try
         {
