@@ -3301,6 +3301,8 @@ public sealed partial class DADriveService : IAsyncDisposable
                     _backend = backend;
                     _backendReady = ready.IsCompletedSuccessfully;
                 }
+
+                QueueMountsOfSession();
             }
 
             if (ready.IsCompletedSuccessfully)

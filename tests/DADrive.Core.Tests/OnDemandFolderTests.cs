@@ -242,6 +242,94 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal(["left.txt", "opened.txt"], (await service.ListDriveAsync(remote, Ct)).Select(i => i.Name).Order(StringComparer.Ordinal).ToArray());
     }
 
+    /// <summary>A folder with files on demand holding one file that was read (so it is here) and one that never was.</summary>
+    private async Task<(string Shown, int Id)> SetUpWithOneFileReadAsync(DADriveService service)
+    {
+        var remote = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Sync", Ct);
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources")).FullName;
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "read.txt"), "read once");
+        await ProtonDriveHarness.WriteOldAsync(Path.Combine(sources, "unread.txt"), "never read");
+        service.StartUpload(Path.Combine(sources, "read.txt"), remote);
+        service.StartUpload(Path.Combine(sources, "unread.txt"), remote);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Count(t => t.Status == ActivityStatus.Done) == 2, "the uploads");
+
+        var shown = _drive.Folder.Combine("Drive");
+        var added = await service.AddOnDemandFolderAsync(shown, remote, "Sync", Ct);
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted && File.Exists(Path.Combine(shown, "read.txt")) && File.Exists(Path.Combine(shown, "unread.txt")),
+            "mounted, with both files listed");
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+
+        return (shown, added.Id);
+    }
+
+    private static string[] NamesIn(string folder) => [.. Directory.EnumerateFileSystemEntries(folder).Select(e => Path.GetFileName(e)!).Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// DA Drive started without a connection: the folder is shown all the same, listing everything in it, and what was
+    /// downloaded opens. What is on the Drive only is refused at once, and comes when the connection is back. (The
+    /// folder was mounted by the start of its engine, which needs Proton's answer: started without a connection it
+    /// stayed an empty folder, and the files kept on the computer for just that could not be reached.)
+    /// </summary>
+    [Fact]
+    public async Task Started_without_a_connection_the_folder_is_shown_and_what_was_downloaded_opens()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        string shown;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            (shown, _) = await SetUpWithOneFileReadAsync(service);
+        }
+
+        Assert.Null(MountTable.TypeAt(shown));
+        _drive.Proton.AnswerWith = _ => throw new HttpRequestException("No route to host");
+        await using var offline = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => offline.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted, "mounted without a connection");
+        Assert.True(offline.GetState().Account.SignedIn);
+        Assert.Equal(["read.txt", "unread.txt"], NamesIn(shown));
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+
+        // On the Drive only: refused, not waited for.
+        var unread = Path.Combine(shown, "unread.txt");
+        await Assert.ThrowsAnyAsync<IOException>(() => Task.Run(() => File.ReadAllText(unread), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+
+        _drive.Proton.AnswerWith = null;
+        await _drive.WaitUntilAsync(
+            () =>
+            {
+                try
+                {
+                    return File.ReadAllText(unread) == "never read";
+                }
+                catch (IOException)
+                {
+                    return false;
+                }
+            },
+            "the file on the Drive only opens once Proton answers again");
+    }
+
+    /// <summary>A folder paused before DA Drive started is shown too, as one paused while it ran stays shown.</summary>
+    [Fact]
+    public async Task A_folder_paused_before_the_start_is_shown_with_what_was_downloaded()
+    {
+        Assert.SkipUnless(CanMount, "Needs /dev/fuse, fusermount3 and the built mount program");
+        string shown;
+        await using (var service = await _drive.StartServiceAsync())
+        {
+            (shown, var id) = await SetUpWithOneFileReadAsync(service);
+            await service.SetFolderPausedAsync(id, true, Ct);
+            Assert.Equal(MountState.Mounted, service.GetState().Folders.Single().OnDemand?.Mount);
+        }
+
+        Assert.Null(MountTable.TypeAt(shown));
+        await using var again = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => again.GetState().Folders.Single().OnDemand?.Mount == MountState.Mounted, "mounted while paused");
+        Assert.True(again.GetState().Folders.Single().Paused);
+        Assert.Equal(["read.txt", "unread.txt"], NamesIn(shown));
+        Assert.Equal("read once", await File.ReadAllTextAsync(Path.Combine(shown, "read.txt"), Ct));
+    }
+
     [Fact]
     public async Task Forgetting_an_on_demand_folder_waits_for_the_engine_without_holding_up_sign_out()
     {

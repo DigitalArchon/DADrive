@@ -143,9 +143,9 @@ public sealed partial class DADriveService
 
         if (!_mounts.TryGetValue(folder.Id, out var keeper))
         {
-            // Mounted once its engine runs. While none is to run (signed out, paused since the start, being removed)
-            // it is not "being mounted": it said so for as long as that lasted.
-            return new OnDemandInfo(_backend is null || folder.Paused || folder.Removing is not null ? MountState.Stopped : MountState.Starting);
+            // Mounted once its account is signed in. While it is not to be (signed out, another account signed in,
+            // being removed) it is not "being mounted": it said so for as long as that lasted.
+            return new OnDemandInfo(_backend is null || _otherAccount is not null || folder.Removing is not null ? MountState.Stopped : MountState.Starting);
         }
 
         return new OnDemandInfo(
@@ -187,6 +187,26 @@ public sealed partial class DADriveService
         return [.. keepers.OrderBy(k => k.Key).Select(k => k.Value.Report(k.Key))];
     }
 
+    /// <summary>
+    /// The folders with files on demand are shown from when their account's session is taken into use (signed in, or
+    /// kept from before at the start) until it ends, whether or not they sync just then: started without a connection,
+    /// paused, or waiting for a clock to be set, a folder still lists everything in it and opens what was downloaded.
+    /// What is on the Drive only is refused meanwhile, with the reason (the store has no engine to fetch it). Called
+    /// holding <see cref="_changes"/>, with the session in <see cref="_backend"/>.
+    /// </summary>
+    /// <remarks>
+    /// They were mounted by the start of their engine only. That needs Proton's answer, so a computer started without
+    /// a connection showed an empty folder, the files kept on it for exactly that out of reach; so did a folder paused
+    /// before the start (one paused later stayed mounted).
+    /// </remarks>
+    private void QueueMountsOfSession()
+    {
+        foreach (var folder in _folders.Folders.Where(f => f is { OnDemand: true, Removing: null }))
+        {
+            QueueMount(folder);
+        }
+    }
+
     // Capture the session before queueing work. Sign-out, account changes and folder removal
     // all hold _changes. A request that outlives its session cannot register a new keeper.
     private void QueueMount(SyncFolder folder)
@@ -196,6 +216,13 @@ public sealed partial class DADriveService
         {
             try
             {
+                // As an engine looks before it starts: a store that is no longer the folder that was set up is not
+                // shown either. Looked at here, on no lock (it is the disk's time).
+                if (!new LinuxRootInspector().IsInPlace(folder.Root))
+                {
+                    return;
+                }
+
                 if (await MountForSessionAsync(folder.Id, session, _stopping.Token).ConfigureAwait(false) is { } keeper)
                 {
                     await keeper.EnsureAsync(_stopping.Token).ConfigureAwait(false);
@@ -214,7 +241,8 @@ public sealed partial class DADriveService
         {
             lock (_lock)
             {
-                if (session is null || _backend != session || !_backendReady || _otherAccount is not null
+                // Whose session it is, not whether Proton has answered it yet: see QueueMountsOfSession.
+                if (session is null || _backend != session || _otherAccount is not null
                     || _folders.AccountId != session.AccountId || _stopping.IsCancellationRequested
                     || _folders.Folders.FirstOrDefault(f => f.Id == folderId) is not { OnDemand: true, Removing: null } folder)
                 {
