@@ -91,6 +91,14 @@ public sealed class OnDemandRemovalTests : IDisposable
     [DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
     private static extern int SetXAttr([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size, int flags);
 
+    /// <summary>
+    /// Whether nothing was kept where the folder is shown. The place itself may be there, empty: a folder is mounted
+    /// there while its account is signed in (where this machine can mount), which makes it. Mounted, it shows the
+    /// store, which is not something kept.
+    /// </summary>
+    private static bool NothingKeptAt(string shown) =>
+        !Directory.Exists(shown) || !Directory.EnumerateFileSystemEntries(shown).Any() || MountTable.TypeAt(shown) is not null;
+
     private static string[] FilesBelow(string folder) => Directory.Exists(folder)
         ? [.. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f)).Order(StringComparer.Ordinal)]
         : [];
@@ -276,6 +284,72 @@ public sealed class OnDemandRemovalTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A disk that has no way to write a folder's names (it says the call is not valid, or not there) is not a disk
+    /// that failed: the files are kept on it all the same. What a disk refuses (an error writing) stops it, with the
+    /// store's copy kept. (Each was a failure: a folder kept on such a disk could never be removed, every go copying
+    /// its files again and stopping at the same place.)
+    /// </summary>
+    [Theory]
+    [InlineData(22)] // EINVAL
+    [InlineData(38)] // ENOSYS
+    [InlineData(95)] // EOPNOTSUPP
+    public void A_disk_that_cannot_write_a_folders_names_does_not_stop_files_being_kept_on_it(int answered)
+    {
+        Assert.SkipUnless(Directory.Exists("/dev/shm"), "Needs a second file system");
+        var shown = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            PutEdited(Path.Combine(Store, "sub", "edit.txt"), "edited");
+            PutSynced(Path.Combine(Store, "top.txt"), "synced");
+
+            // The disk fails outright first: nothing of the store is let go of.
+            var failed = Assert.Throws<LinuxIoException>(() => StoreRemoval.Keep(Store, shown, true, null, Ct, () => 5));
+            Assert.Equal(5, failed.Errno);
+            Assert.Equal(["sub/edit.txt", "top.txt"], FilesBelow(Store));
+
+            Assert.Equal(2, StoreRemoval.Keep(Store, shown, true, null, Ct, () => answered));
+            Assert.Empty(FilesBelow(Store));
+            Assert.Equal("edited", File.ReadAllText(Path.Combine(shown, "sub", "edit.txt")));
+            Assert.Equal("synced", File.ReadAllText(Path.Combine(shown, "top.txt")));
+        }
+        finally
+        {
+            Directory.Delete(shown, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The folders above where the files are kept are written to the disk too, as far up as they can be opened. One
+    /// the user may pass through and not read (a /home that others cannot list) cannot be, and ends the walk; it does
+    /// not stop the files being kept. (It did: every go copied them again and failed there.)
+    /// </summary>
+    [Fact]
+    public void A_folder_above_that_cannot_be_read_does_not_stop_files_being_kept_below_it()
+    {
+        Assert.SkipUnless(Directory.Exists("/dev/shm"), "Needs a second file system");
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "Root reads every folder");
+        var outer = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var shown = Directory.CreateDirectory(Path.Combine(outer, "Shown")).FullName;
+            PutEdited(Path.Combine(Store, "sub", "edit.txt"), "edited");
+
+            // Passed through and written in, not listed.
+            File.SetUnixFileMode(outer, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(outer));
+
+            Assert.Equal(1, StoreRemoval.Keep(Store, shown, true, null, Ct));
+            Assert.Empty(FilesBelow(Store));
+            Assert.Equal("edited", File.ReadAllText(Path.Combine(shown, "sub", "edit.txt")));
+        }
+        finally
+        {
+            File.SetUnixFileMode(outer, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(outer, recursive: true);
+        }
+    }
+
     [Fact]
     public void A_cross_device_removal_reuses_its_buffer_for_small_files_and_subfolders()
     {
@@ -433,7 +507,8 @@ public sealed class OnDemandRemovalTests : IDisposable
         await service.RemoveFolderAsync(1, Ct, keepFetched: false);
 
         Assert.Empty(service.GetState().Folders);
-        Assert.False(Directory.Exists(Shown));
+        Assert.Null(MountTable.TypeAt(Shown));
+        Assert.True(NothingKeptAt(Shown));
         Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
     }
 
@@ -491,7 +566,7 @@ public sealed class OnDemandRemovalTests : IDisposable
                 Assert.Null(Listed()!.Removing);
                 Assert.Equal(["a.txt", "sub/b.txt"], FilesBelow(Store).Where(f => !f.StartsWith("sub/mounted/", StringComparison.Ordinal)));
                 Assert.True(File.Exists(Path.Combine(elsewhere, "not the store's.txt")));
-                Assert.False(Directory.Exists(Shown) && Directory.EnumerateFileSystemEntries(Shown).Any());
+                Assert.True(NothingKeptAt(Shown));
             }
 
             await inside.StopAsync();
@@ -517,7 +592,8 @@ public sealed class OnDemandRemovalTests : IDisposable
 
         Assert.Empty(service.GetState().Folders);
         Assert.Equal("not DA Drive's", await File.ReadAllTextAsync(beside, Ct));
-        Assert.False(Directory.Exists(Shown));
+        Assert.Null(MountTable.TypeAt(Shown));
+        Assert.True(NothingKeptAt(Shown));
     }
 
     // ---- Whose the folders are ----------------------------------------------------------------------------------------

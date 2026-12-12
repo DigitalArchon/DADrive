@@ -96,8 +96,11 @@ internal static class StoreRemoval
     /// <returns>How many files were kept.</returns>
     /// <exception cref="KeptPlaceTakenException">Something else is where a file or folder was to go.</exception>
     /// <exception cref="StoreNotOwnException">Something is mounted inside the store.</exception>
-    /// <param name="beforeDirectorySync">For tests: simulate failure to persist the destination directory.</param>
-    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Action? beforeDirectorySync = null)
+    /// <param name="beforeDirectorySync">
+    /// For tests: called before the folder a file was kept in is written to its disk, and gives the error the disk is
+    /// to have answered with (0: none, the disk is asked), or throws.
+    /// </param>
+    public static int Keep(string store, string shown, bool all, Action<string>? afterEach, CancellationToken cancellationToken, Func<int>? beforeDirectorySync = null)
     {
         using var from = LinuxFs.OpenDirectory(Libc.AT_FDCWD, store);
         using var to = LinuxFs.OpenDirectory(Libc.AT_FDCWD, shown);
@@ -287,7 +290,7 @@ internal static class StoreRemoval
         return state.IsInSyncAt(stat.Size, stat.LastWriteTimeUtc) ? Content.Synced : Content.Unsynced;
     }
 
-    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, ref byte[]? copyBuffer, ref bool parentsSynced, CancellationToken cancellationToken, Action? beforeDirectorySync)
+    private static void Move(SafeFd folder, string name, SafeFd file, SafeFd target, ref byte[]? copyBuffer, ref bool parentsSynced, CancellationToken cancellationToken, Func<int>? beforeDirectorySync)
     {
         if (Libc.RenameAt2(folder.Value, name, target.Value, name, Libc.RENAME_NOREPLACE) == 0)
         {
@@ -316,8 +319,7 @@ internal static class StoreRemoval
         // A flushed file alone is not enough on another disk. The final name and every folder
         // leading to it must survive a power failure before the store gives up its copy. A previous
         // attempt may have stopped just after rename, so the matching-file path needs this too.
-        beforeDirectorySync?.Invoke();
-        Sync(target);
+        SyncFolder(target, beforeDirectorySync?.Invoke() ?? 0);
         if (!parentsSynced)
         {
             SyncParents(target);
@@ -336,6 +338,22 @@ internal static class StoreRemoval
         }
     }
 
+    /// <summary>
+    /// Has a folder's names written to its disk. A file system that has no such thing for a folder (it says so: not
+    /// valid, not supported, no such call) keeps names no other way, and is not a failure: taken for one, a folder
+    /// kept on such a disk could never be removed, each go copying its files again and stopping here. What the disk
+    /// itself refuses (an error writing, no room) still stops it, with the store's copy kept.
+    /// </summary>
+    /// <param name="answered">For tests: the error the disk is taken to have answered with, in place of asking it.</param>
+    private static void SyncFolder(SafeFd folder, int answered = 0)
+    {
+        var errno = answered != 0 ? answered : Libc.FSync(folder.Value) != 0 ? Marshal.GetLastPInvokeError() : 0;
+        if (errno is not (0 or Libc.EINVAL or Libc.EOPNOTSUPP or Libc.ENOSYS))
+        {
+            throw new LinuxIoException(errno, "fsync");
+        }
+    }
+
     // Prepare may have created several enclosing folders. Walk up from the open destination,
     // stopping at the root of this file system. No per-file walk for siblings.
     private static void SyncParents(SafeFd target)
@@ -346,7 +364,20 @@ internal static class StoreRemoval
         {
             while (true)
             {
-                var parent = LinuxFs.OpenDirectory((current ?? target).Value, "..");
+                SafeFd parent;
+                try
+                {
+                    parent = LinuxFs.OpenDirectory((current ?? target).Value, "..");
+                }
+                catch (LinuxIoException ex) when (ex.Errno is Libc.EACCES or Libc.EPERM)
+                {
+                    // A folder above that the user may pass through and not read (a /home others cannot list, the
+                    // top of a disk someone else owns) cannot be opened, so it cannot be asked, and the walk ends
+                    // there. The folders DA Drive made on the way down are the user's own, and were opened. (It
+                    // stopped the removal, at every go: the files were copied again each time and never let go of.)
+                    return;
+                }
+
                 current?.Dispose();
                 current = parent;
                 var above = LinuxFs.StatRaw(parent);
@@ -355,7 +386,7 @@ internal static class StoreRemoval
                     return;
                 }
 
-                Sync(parent);
+                SyncFolder(parent);
                 here = above;
             }
         }
