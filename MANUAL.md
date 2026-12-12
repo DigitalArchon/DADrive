@@ -1,6 +1,6 @@
 # DA Drive manual
 
-This manual describes DA Drive 1.0.0-beta.3, as of 2026-12-10. DA Drive is a public beta: the
+This manual describes DA Drive 1.1.0-beta.1, as of 2026-12-12. DA Drive is a public beta: the
 features below work in the tests and were tried on two different Proton accounts, but there
 is no track record yet. Use it with files you also keep elsewhere, and not yet with an account
 that holds data you cannot afford to lose.
@@ -27,8 +27,9 @@ DA Drive has two purposes.
 
 **Proton Drive on Linux.** DA Drive is a desktop client for Linux: it syncs folders on your
 computer with your Drive in both directions, and lets you browse the whole Drive without
-syncing all of it. Files are real files on disk. There is no virtual drive with files on
-demand yet; one is planned.
+syncing all of it. Files are real files on disk, unless you add a folder with files on
+demand: it is then listed in full, and a file is downloaded when a program opens it (see
+[Folders with files on demand](#folders-with-files-on-demand)).
 
 **A client that assumes a compromised server.** Proton Drive is end-to-end encrypted: files,
 names and keys are encrypted and signed on your computer, and Proton's servers only ever
@@ -2072,7 +2073,7 @@ Only the requests the work needs, to Proton, over HTTPS:
   there is one, so that its address, which carries a key, is not on a command line other
   users of the computer can read.
 - Requests carry `x-pm-appversion: external-drive-dadrive@<version>-<channel>+<build>`
-  (1.0.0-beta.3 sends `external-drive-dadrive@1.0.0-beta+3`, and stable releases use `-stable`), as Proton asks of
+  (1.1.0-beta.1 sends `external-drive-dadrive@1.1.0-beta+1`, and stable releases use `-stable`), as Proton asks of
   third-party apps, and those made through Proton's Drive SDK also `x-pm-drive-sdk-version`
   (the SDK's own version). No operating system, time zone, computer or user name is sent.
 - Besides the work itself, the one request that is always made is the Drive's change feed:

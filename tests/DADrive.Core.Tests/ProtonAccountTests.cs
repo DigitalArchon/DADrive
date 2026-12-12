@@ -94,6 +94,7 @@ public sealed class ProtonAccountTests : IDisposable
     [InlineData("1.0.0-beta.1", "external-drive-dadrive@1.0.0-beta+1")]
     [InlineData("1.0.0-beta.2", "external-drive-dadrive@1.0.0-beta+2")]
     [InlineData("1.0.0-beta.3", "external-drive-dadrive@1.0.0-beta+3")]
+    [InlineData("1.1.0-beta.1", "external-drive-dadrive@1.1.0-beta+1")]
     [InlineData("1.0.0-beta", "external-drive-dadrive@1.0.0-beta")]
     [InlineData("1.2.0-alpha.3", "external-drive-dadrive@1.2.0-alpha+3")]
     public void The_build_version_selects_the_request_header(string version, string header)

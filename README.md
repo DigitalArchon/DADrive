@@ -6,7 +6,7 @@
 > It is not made, endorsed or supported by Proton AG. "Proton" and "Proton Drive"
 > are trademarks of Proton AG.
 
-> **Status: public beta (1.0.0-beta.3).** It runs, its tests pass on six Linux machines, and
+> **Status: public beta (1.1.0-beta.1).** It runs, its tests pass on six Linux machines, and
 > it has synced two real Proton accounts on three of them, but it has no track record yet.
 > Use it with files you also keep elsewhere, and not yet with an account that holds data you
 > cannot afford to lose.
@@ -20,7 +20,7 @@ be on ext4 or btrfs. In the folder holding both files, run the following in a te
 only if the checksum command prints `OK`.
 
 ```sh
-image=DADrive-1.0.0-beta.3-x86_64.AppImage
+image=DADrive-1.1.0-beta.1-x86_64.AppImage
 sha256sum --check "$image.sha256" &&
     chmod +x "$image" &&
     DADRIVE_BACKEND=test "./$image"
@@ -37,8 +37,8 @@ was checked against, and what was not tried.
 ## Two goals
 
 **1. Proton Drive on Linux.** DA Drive syncs folders on your computer with your Drive in
-both directions, as real files on disk (no virtual drive), and lets you browse the whole
-Drive without syncing all of it. It is built for Linux Mint
+both directions, as real files on disk or with files on demand (listed in full, downloaded
+when opened), and lets you browse the whole Drive without syncing all of it. It is built for Linux Mint
 and CachyOS first, on ext4 and btrfs.
 
 **2. A client that assumes the server is compromised.** Proton Drive encrypts and signs
@@ -170,8 +170,9 @@ two-way sync, the Drive browser, held removals, conflicts, sign-in and sign-out,
 corruption check with Restore and Keep, the protections listed above except where the manual
 says otherwise.
 
-New, and tried less than the rest: folders with files on demand (listed in full, downloaded when
-opened). Not there yet: long runs on real accounts. The
+New in 1.1, and tried less than the rest: folders with files on demand (listed in full,
+downloaded when opened), Proton Photos, Proton Docs written as Markdown, and downloads from a
+public link someone gave you. Not there yet: long runs on real accounts. The
 [manual](MANUAL.md#what-is-not-done-yet) says what is planned and what is not, and
 [docs/roadmap.md](docs/roadmap.md) how it is to be built.
 
@@ -220,7 +221,7 @@ records how to port these patches across Proton releases and verify the resultin
 
 DA Drive tells Proton what it is, as Proton asks of third-party apps: its requests carry
 `x-pm-appversion: external-drive-dadrive@<version>-<channel>+<build>` in the form Proton gives:
-1.0.0-beta.3 sends `external-drive-dadrive@1.0.0-beta+3`, and a stable release
+1.1.0-beta.1 sends `external-drive-dadrive@1.1.0-beta+1`, and a stable release
 `external-drive-dadrive@<version>-stable`. Besides the work itself, the only
 regular request is the Drive's change feed, at the pace Proton's own app uses: every 90
 seconds or so, one request for all the sync folders on the Drive.

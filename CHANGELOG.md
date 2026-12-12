@@ -8,6 +8,12 @@ then is listed under it.
 
 ## [Unreleased]
 
+## [1.1.0-beta.1] - 2026-12-12
+
+The first beta of 1.1: folders with files on demand, Proton Photos, Proton Docs written as Markdown, and downloads
+from a public link someone gave you, besides a copy of a folder as it was. Everything two reviews of the work since
+beta.3 found is fixed. Proton is told `external-drive-dadrive@1.1.0-beta+1`.
+
 ### Added
 
 - **A copy of a sync folder as it was, in another folder.** "Put back as it was…" on a folder's card now also offers
@@ -33,7 +39,9 @@ then is listed under it.
   folder. Some ways of doing it follow kosidhar/proton-drive-linux (MIT): which programs are background readers, how
   file managers are told of what arrives behind the mount, and GNOME's record of a failed thumbnail. The place such
   a folder is shown at counts as a sync folder where it matters: a copy of a folder as it was is not made there, the
-  full list of an encrypted folder is not saved there, and no folder is shown where a copy is being made.
+  full list of an encrypted folder is not saved there, and no folder is shown where a copy is being made. A walk
+  through a large Drive on the mount (a search, a backup) stays within the files a program may hold open, which it
+  ran into past about half a million items.
 - **Proton Photos on the Drive page**: the timeline, favourites and albums, previewed and downloaded as files and
   folders are (an album as a folder); favourites marked and unmarked; albums made, renamed, deleted, and photos put
   into and taken out of them; and **imports that skip what is there already** (Proton's own check by name and
