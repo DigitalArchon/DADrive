@@ -385,7 +385,8 @@ internal sealed class ProtonPublicLink : IPublicLink
                 // (still being uploaded, in the trash, moved elsewhere since it was listed). An answer that is short
                 // (fewer at once than were asked for) is asked for the rest, so a download does not end as whole
                 // without them. Those Proton says nothing of even when asked again were deleted after they were
-                // listed, which is how Proton's own apps read it: a folder its owner is changing is still downloaded.
+                // listed: Proton's own SDK gives such an item as not found and goes on with the rest (its
+                // NodeProvider, EnumerateFetchResults). A folder its owner is changing is still downloaded.
                 IReadOnlyList<string> ask = chunk;
                 while (ask.Count > 0)
                 {
