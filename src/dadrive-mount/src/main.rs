@@ -5,11 +5,16 @@
 //! over its standard input and output (see `link`); it ends, and unmounts, when the service says so or ends itself.
 //!
 //! Usage: `dadrive-mount <store> <mount point>`
+//!
+//! Ends with 0 when told to (by the service, or a signal), 10 when the mount was ended from outside (ejected in a file
+//! manager, or `fusermount3 -u`): the service does not mount it again by itself then. Anything else is a failure.
 
 mod fs;
 mod link;
 mod sys;
 
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -20,10 +25,35 @@ use fuser::{Config, MountOption, SessionACL};
 /// How many kernel requests are answered at once. A fetch never holds one: it waits on a thread of its own.
 const REQUEST_THREADS: usize = 4;
 
+/// The exit code when the mount was ended from outside.
+const EJECTED: i32 = 10;
+
+/// Says something on standard error, for the service's log. Never fails: a full disk under the log must not end the
+/// mount (a write that fails would make `eprintln!` panic).
+pub fn say(what: &str) {
+    let _ = writeln!(std::io::stderr(), "dadrive-mount: {what}");
+}
+
+/// Whether something is mounted at the place already (another mount stacked on it would hide the first), or a mount
+/// there is dead: either way, nothing is mounted on top.
+fn taken(mount_point: &std::path::Path) -> Option<String> {
+    let place = match std::fs::symlink_metadata(mount_point) {
+        Ok(place) if place.is_dir() => place,
+        Ok(_) => return Some("the place is not a folder".into()),
+        Err(error) => return Some(format!("the place cannot be looked at ({error})")),
+    };
+    let parent = mount_point.parent().and_then(|p| std::fs::metadata(p).ok());
+    match parent {
+        Some(parent) if parent.dev() != place.dev() || parent.ino() == place.ino() => Some("something is mounted there already".into()),
+        Some(_) => None,
+        None => Some("the place's folder cannot be looked at".into()),
+    }
+}
+
 fn main() {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let [store, mount_point] = arguments.as_slice() else {
-        eprintln!("usage: dadrive-mount <store> <mount point>");
+        say("usage: dadrive-mount <store> <mount point>");
         std::process::exit(2);
     };
 
@@ -41,11 +71,20 @@ fn main() {
 
     sys::raise_descriptor_limit();
 
+    // The kernel gives each new item the mode the program asked for and its umask apart: this process's own umask must
+    // not narrow it again.
+    unsafe { libc::umask(0) };
+
+    if let Some(why) = taken(mount_point) {
+        say(&format!("not mounted: {why}"));
+        std::process::exit(2);
+    }
+
     let link = link::Link::new();
     let store = match fs::Store::open(store, link.clone()) {
         Ok(store) => Arc::new(store),
         Err(error) => {
-            eprintln!("dadrive-mount: the store cannot be opened: {error}");
+            say(&format!("the store cannot be opened: {error}"));
             std::process::exit(3);
         }
     };
@@ -64,10 +103,12 @@ fn main() {
     config.n_threads = Some(REQUEST_THREADS);
     config.clone_fd = true;
 
-    let session = match fuser::Session::new(fs::Mount(store.clone()), mount_point, &config) {
+    let (end, ended) = mpsc::channel::<&'static str>();
+
+    let session = match fuser::Session::new(fs::Mount(store.clone(), end.clone()), mount_point, &config) {
         Ok(session) => session,
         Err(error) => {
-            eprintln!("dadrive-mount: the folder cannot be mounted: {error}");
+            say(&format!("the folder cannot be mounted: {error}"));
             std::process::exit(4);
         }
     };
@@ -75,13 +116,12 @@ fn main() {
     let background = match session.spawn() {
         Ok(background) => background,
         Err(error) => {
-            eprintln!("dadrive-mount: the mount cannot be served: {error}");
+            say(&format!("the mount cannot be served: {error}"));
             std::process::exit(5);
         }
     };
     let notifier = background.notifier();
-
-    let (end, ended) = mpsc::channel::<&'static str>();
+    store.set_notifier(background.notifier());
 
     {
         let end = end.clone();
@@ -111,7 +151,12 @@ fn main() {
     link.mounted();
 
     let why = ended.recv().unwrap_or("unknown");
-    eprintln!("dadrive-mount: unmounting ({why})");
+    if why == "unmounted" {
+        say("the mount was ended from outside");
+        drop(background);
+        std::process::exit(EJECTED);
+    }
+    say(&format!("unmounting ({why})"));
 
     // Unmounted lazily: a program still in the folder keeps it until it leaves, but nothing new reaches it. The
     // session is waited for a few seconds at most.
@@ -122,11 +167,11 @@ fn main() {
     match finished.recv_timeout(Duration::from_secs(8)) {
         Ok(Ok(())) => std::process::exit(0),
         Ok(Err(error)) => {
-            eprintln!("dadrive-mount: unmounted, not ended cleanly: {error}");
+            say(&format!("unmounted, not ended cleanly: {error}"));
             std::process::exit(0);
         }
         Err(_) => {
-            eprintln!("dadrive-mount: the mount did not end in time");
+            say("the mount did not end in time");
             std::process::exit(6);
         }
     }

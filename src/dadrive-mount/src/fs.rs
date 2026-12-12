@@ -20,8 +20,10 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use std::sync::OnceLock;
+
 use fuser::{
-    AccessFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig,
+    AccessFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, InitFlags, KernelConfig,
     LockOwner, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
     ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
@@ -74,6 +76,8 @@ pub struct Store {
     link: Arc<Link>,
     uid: u32,
     gid: u32,
+    /// Tells the kernel to drop what it knows of an item; set once the mount is served.
+    notifier: OnceLock<fuser::Notifier>,
 }
 
 fn errno(error: io::Error) -> Errno {
@@ -237,7 +241,12 @@ impl Store {
             link,
             uid: unsafe { libc::geteuid() },
             gid: unsafe { libc::getegid() },
+            notifier: OnceLock::new(),
         })
+    }
+
+    pub fn set_notifier(&self, notifier: fuser::Notifier) {
+        let _ = self.notifier.set(notifier);
     }
 
     /// The number the kernel knows a store inode by: its own, but the store's top is always 1, and an item whose
@@ -364,7 +373,15 @@ impl Store {
         let store = self.clone();
         let pid = req.pid();
         let spawned = std::thread::Builder::new().name("fetch".into()).spawn(move || {
-            let result = store.fetch(&node, pid).and_then(|()| match store.open_present(&node, flags) {
+            let fetched = store.fetch(&node, pid);
+            if fetched.is_ok() {
+                // What the kernel holds of the file's attributes is dropped: should the Drive's file have turned out longer
+                // or shorter than it said, the first read is not cut to the size shown before.
+                if let (Some(notifier), Ok(st)) = (store.notifier.get(), sys::stat_fd(node.as_raw_fd())) {
+                    let _ = notifier.inval_inode(INodeNo(store.to_kernel(st.st_ino)), -1, 0);
+                }
+            }
+            let result = fetched.and_then(|()| match store.open_present(&node, flags) {
                 Ok(Some(fd)) => Ok(fd),
                 // Emptied again at once (space freed): the program is told, rather than waiting on.
                 Ok(None) => Err(Errno::EAGAIN),
@@ -435,9 +452,10 @@ impl Store {
     }
 
     /// The kernel's knowledge of an item DA Drive changed in the store is dropped, so that it is asked anew.
+    /// `name` empty: only the item itself changed (its content was let go of), not its place.
     pub fn forget_changed(&self, notifier: &fuser::Notifier, parent: u64, name: &[u8], inode: u64, gone: bool) {
         let name = OsStr::from_bytes(name);
-        let parent = if parent == 0 { Some(INodeNo::ROOT) } else { self.known(parent) };
+        let parent = if name.is_empty() { None } else if parent == 0 { Some(INodeNo::ROOT) } else { self.known(parent) };
         let child = if inode == 0 { None } else { self.known(inode) };
         if let Some(parent) = parent {
             match (gone, child) {
@@ -474,14 +492,21 @@ fn passed_name(name: &OsStr) -> bool {
     name.as_bytes().starts_with(b"user.") && !own_name(name)
 }
 
-/// The filesystem the kernel is given: the store, shared by every request thread.
-pub struct Mount(pub Arc<Store>);
+/// The filesystem the kernel is given: the store, shared by every request thread; and who is told when the kernel
+/// ends the mount (an unmount from outside: the user ejected it).
+pub struct Mount(pub Arc<Store>, pub std::sync::mpsc::Sender<&'static str>);
 
 impl Filesystem for Mount {
     fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
         let _ = config.set_max_write(1024 * 1024);
         let _ = config.set_max_readahead(1024 * 1024);
+        // Lookups and listings in one folder at once: a program reading a folder does not wait on another's.
+        let _ = config.add_capabilities(InitFlags::FUSE_PARALLEL_DIROPS);
         Ok(())
+    }
+
+    fn destroy(&mut self) {
+        let _ = self.1.send("unmounted");
     }
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {

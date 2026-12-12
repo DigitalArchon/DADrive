@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
+using Proton.Drive.Sdk.Sync.Shared.FileSystem;
+using DADrive.Sync.Linux.FileSystem.OnDemand;
+
+namespace DADrive.Core.OnDemand;
+
+/// <summary>What a program that opened a file on the mount is, as the mount saw it.</summary>
+/// <param name="Path">The file, below the folder.</param>
+/// <param name="ProcessId">The program's process (a thread of it).</param>
+/// <param name="Program">Its name, as the kernel has it (at most 15 characters).</param>
+public sealed record MountOpen(string Path, int ProcessId, string Program);
+
+/// <summary>
+/// The mount of one folder with files on demand: dadrive-mount, started on the folder's store at the place the user
+/// chose, and the service's side of its line (its standard input and output). A program that opens a file whose content
+/// is not here waits while the store fetches it (<see cref="OnDemandStore.FetchAsync"/>); what the file layer changes in
+/// the store behind the mount is passed on, so that the mount drops what it knew of it.
+/// </summary>
+/// <remarks>
+/// <para>
+/// While nothing is mounted, the place is an empty folder nothing can be written into (it is made read-only), so that a
+/// program never saves beside the drive believing it saved into it. A mount left by a helper that ended (a crash, a
+/// killed service) is cleared before the next. Every wait has a limit: the helper must say it has mounted within
+/// <see cref="StartLimit"/>, and must end within <see cref="StopLimit"/> once told to; past that it is killed, and the
+/// mount let go of lazily (a program still in it keeps it until it leaves; nothing new reaches it).
+/// </para>
+/// </remarks>
+public sealed class OnDemandMount : IAsyncDisposable
+{
+    public static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(10);
+
+    public static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>How often a fetch under way tells the mount it goes on (the mount gives up after a minute without word).</summary>
+    private static readonly TimeSpan ProgressEvery = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest line taken from the helper: a fetch request is a path and a few numbers.</summary>
+    private const int MostLine = 64 * 1024;
+
+    private readonly OnDemandStore _store;
+    private readonly string _mountPath;
+    private readonly string _helperPath;
+    private readonly ILogger _logger;
+    private readonly ConcurrentDictionary<long, CancellationTokenSource> _fetches = new();
+    private readonly SemaphoreSlim _writing = new(1, 1);
+    private readonly TaskCompletionSource _mounted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Process? _process;
+    private int _stopping;
+
+    /// <param name="helperPath">dadrive-mount; next to the service's own program when not given.</param>
+    public OnDemandMount(OnDemandStore store, string mountPath, ILogger logger, string? helperPath = null)
+    {
+        if (!Path.IsPathRooted(mountPath))
+        {
+            throw new ArgumentException("A mount's place must be a full path", nameof(mountPath));
+        }
+
+        _store = store;
+        _mountPath = Path.TrimEndingDirectorySeparator(mountPath);
+        _logger = logger;
+        _helperPath = helperPath ?? Path.Combine(AppContext.BaseDirectory, "dadrive-mount");
+    }
+
+    /// <summary>
+    /// Says whether a program may have a file fetched by opening it, and if not why: a refusal is given to the program as
+    /// "permission denied", and nothing is downloaded. Everything is allowed when not set.
+    /// </summary>
+    public Func<MountOpen, string?>? Refuse { get; init; }
+
+    /// <summary>Told of each file fetched for a program, and of each refused: the open, and the refusal (null when fetched).</summary>
+    public event Action<MountOpen, string?>? Opened;
+
+    /// <summary>Completes when the helper has ended, for whatever reason: its exit code, or null if it was let go of.</summary>
+    public Task Ended => _ended.Task;
+
+    /// <summary>Whether the helper ended without being told to.</summary>
+    public bool EndedByItself { get; private set; }
+
+    /// <summary>
+    /// Whether the mount was ended from outside (ejected in a file manager, or <c>fusermount3 -u</c>): the user's doing,
+    /// and so never undone by mounting it again unasked.
+    /// </summary>
+    public bool Ejected { get; private set; }
+
+    /// <summary>The helper's exit code when the mount was ended from outside.</summary>
+    private const int EjectedExitCode = 10;
+
+    /// <summary>
+    /// Mounts the store at the place: clears a mount left there before, starts the helper, and waits for it to say it is
+    /// mounted. Throws, with why in words, if it cannot.
+    /// </summary>
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(_helperPath))
+        {
+            throw new MountException("DA Drive's mount program is missing from this installation.");
+        }
+
+        if (MountTable.FindFuse3() is null)
+        {
+            throw new MountException("fusermount3 is not installed: install your distribution's fuse3 package to use folders with files on demand.");
+        }
+
+        await MountTable.ClearLeftOverAsync(_mountPath, _logger, cancellationToken).ConfigureAwait(false);
+        MountPoint.Prepare(_mountPath);
+
+        var start = new ProcessStartInfo(_helperPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardInputEncoding = new UTF8Encoding(false),
+        };
+        start.ArgumentList.Add(_store.StorePath);
+        start.ArgumentList.Add(_mountPath);
+        start.Environment.Clear();
+        start.Environment["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+        start.Environment["LANG"] = "C.UTF-8";
+
+        Process process;
+        try
+        {
+            process = Process.Start(start) ?? throw new MountException("DA Drive's mount program could not be started.");
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            MountPoint.Protect(_mountPath);
+            throw new MountException($"DA Drive's mount program could not be started (error {ex.NativeErrorCode}).");
+        }
+
+        _process = process;
+        _store.Changed += OnStoreChanged;
+        _ = Task.Run(() => ReadAsync(process));
+        _ = Task.Run(() => LogErrorsAsync(process));
+        _ = Task.Run(() => WatchAsync(process));
+
+        try
+        {
+            await Task.WhenAny(_mounted.Task, _ended.Task).WaitAsync(StartLimit, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+        {
+            await StopAsync().ConfigureAwait(false);
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
+            throw new MountException("The folder could not be mounted in time.");
+        }
+
+        if (!_mounted.Task.IsCompleted)
+        {
+            await StopAsync().ConfigureAwait(false);
+            throw new MountException("The folder could not be mounted: " + (_lastError ?? "the mount program ended."));
+        }
+
+        _store.MountPath = _mountPath;
+        _logger.LogInformation("A folder with files on demand is mounted");
+    }
+
+    /// <summary>Unmounts and ends the helper, within <see cref="StopLimit"/>; then the place is made read-only again.</summary>
+    public async Task StopAsync()
+    {
+        if (Interlocked.Exchange(ref _stopping, 1) == 1)
+        {
+            await _ended.Task.WaitAsync(StopLimit + StopLimit).ConfigureAwait(false);
+
+            return;
+        }
+
+        _store.Changed -= OnStoreChanged;
+        _store.MountPath = null;
+        foreach (var fetch in _fetches.Values)
+        {
+            Cancel(fetch);
+        }
+
+        if (_process is { } process)
+        {
+            await SendAsync(new JsonObject { ["quit"] = true }).ConfigureAwait(false);
+            try
+            {
+                await process.WaitForExitAsync().WaitAsync(StopLimit).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogWarning("DA Drive's mount program did not end when told to; it is ended");
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+        }
+
+        // Whatever the helper did or did not do on its way out: nothing of the mount is left to hang anyone.
+        await MountTable.ClearLeftOverAsync(_mountPath, _logger, CancellationToken.None).ConfigureAwait(false);
+        MountPoint.Protect(_mountPath);
+        _ended.TrySetResult();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _process?.Dispose();
+    }
+
+    private string? _lastError;
+
+    private async Task LogErrorsAsync(Process process)
+    {
+        try
+        {
+            while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                // The helper's own words; it names no file.
+                _lastError = line.Length > 300 ? line[..300] : line;
+                _logger.LogInformation("Mount: {Line}", _lastError);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task WatchAsync(Process process)
+    {
+        try
+        {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+
+        if (Volatile.Read(ref _stopping) == 0)
+        {
+            EndedByItself = true;
+            Ejected = SafeExitCode(process) == EjectedExitCode;
+            if (Ejected)
+            {
+                _logger.LogInformation("A folder with files on demand was unmounted from outside DA Drive");
+            }
+            else
+            {
+                _logger.LogWarning("DA Drive's mount program ended by itself (exit code {ExitCode})", SafeExitCode(process));
+            }
+            _store.Changed -= OnStoreChanged;
+            _store.MountPath = null;
+            foreach (var fetch in _fetches.Values)
+            {
+                Cancel(fetch);
+            }
+
+            await MountTable.ClearLeftOverAsync(_mountPath, _logger, CancellationToken.None).ConfigureAwait(false);
+            MountPoint.Protect(_mountPath);
+        }
+
+        _ended.TrySetResult();
+    }
+
+    private static int? SafeExitCode(Process process)
+    {
+        try
+        {
+            return process.ExitCode;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private async Task ReadAsync(Process process)
+    {
+        try
+        {
+            var reader = process.StandardOutput;
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                if (line.Length > MostLine)
+                {
+                    _logger.LogWarning("A line from the mount program was too long; it is ended");
+                    break;
+                }
+
+                Take(line);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
+    private void Take(string line)
+    {
+        JsonObject? message;
+        try
+        {
+            message = JsonNode.Parse(line) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            message = null;
+        }
+
+        if (message is null)
+        {
+            _logger.LogWarning("A line from the mount program was not understood");
+
+            return;
+        }
+
+        if (message["mounted"] is not null)
+        {
+            _mounted.TrySetResult();
+        }
+        else if (message["givenUp"]?.GetValueKind() == JsonValueKind.Number && message["givenUp"]!.GetValue<long>() is var given)
+        {
+            if (_fetches.TryRemove(given, out var fetch))
+            {
+                Cancel(fetch);
+            }
+        }
+        else if (message["fetch"]?.GetValueKind() == JsonValueKind.Number)
+        {
+            var id = message["fetch"]!.GetValue<long>();
+            var path = message["path"]?.GetValue<string>();
+            var inode = message["inode"]?.GetValueKind() == JsonValueKind.Number ? message["inode"]!.GetValue<ulong>() : 0;
+            var pid = message["pid"]?.GetValueKind() == JsonValueKind.Number ? message["pid"]!.GetValue<int>() : 0;
+            var program = message["program"]?.GetValue<string>() ?? string.Empty;
+            if (path is null || inode == 0)
+            {
+                _ = AnswerAsync(id, Errno.Invalid);
+
+                return;
+            }
+
+            var cancel = new CancellationTokenSource();
+            if (!_fetches.TryAdd(id, cancel))
+            {
+                cancel.Dispose();
+
+                return;
+            }
+
+            _ = FetchAsync(id, new MountOpen(path, pid, program), inode, cancel);
+        }
+    }
+
+    private async Task FetchAsync(long id, MountOpen open, ulong inode, CancellationTokenSource cancel)
+    {
+        var answer = 0;
+        try
+        {
+            if (Refuse?.Invoke(open) is { } refusal)
+            {
+                answer = Errno.Denied;
+                Opened?.Invoke(open, refusal);
+
+                return;
+            }
+
+            var lastWord = Stopwatch.GetTimestamp();
+            var progress = new Progress(() =>
+            {
+                if (Stopwatch.GetElapsedTime(Interlocked.Read(ref lastWord)) >= ProgressEvery)
+                {
+                    Interlocked.Exchange(ref lastWord, Stopwatch.GetTimestamp());
+                    _ = SendAsync(new JsonObject { ["id"] = id, ["progress"] = true });
+                }
+            });
+
+            // Word goes on while the fetch waits for the engine to take it up, as while bytes arrive.
+            using var heartbeat = new Timer(_ => _ = SendAsync(new JsonObject { ["id"] = id, ["progress"] = true }), null, ProgressEvery, ProgressEvery);
+            await _store.FetchAsync(open.Path, inode, progress, cancel.Token).ConfigureAwait(false);
+            Opened?.Invoke(open, null);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            answer = Errno.Interrupted;
+        }
+        catch (FileSystemClientException ex)
+        {
+            answer = Errno.Of(ex.ErrorCode);
+            _logger.LogWarning("A file opened on a mount could not be fetched: {ErrorCode}", ex.ErrorCode);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            answer = Errno.IO;
+            _logger.LogWarning("A file opened on a mount could not be fetched: {ExceptionType}", ex.GetType().Name);
+        }
+        finally
+        {
+            _fetches.TryRemove(id, out _);
+            cancel.Dispose();
+            await AnswerAsync(id, answer).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class Progress(Action report) : IProgress<long>
+    {
+        public void Report(long value) => report();
+    }
+
+    private Task AnswerAsync(long id, int errno) =>
+        SendAsync(errno == 0 ? new JsonObject { ["id"] = id, ["done"] = true } : new JsonObject { ["id"] = id, ["errno"] = errno });
+
+    private void OnStoreChanged(long parentId, string name, long id, bool gone)
+    {
+        // The mount knows items by their inode numbers: the low half of a file ID on ext4 (see FileId), all of it on btrfs.
+        _ = SendAsync(new JsonObject
+        {
+            ["changed"] = new JsonObject
+            {
+                ["parent"] = InodeOf(parentId),
+                ["name"] = name,
+                ["inode"] = InodeOf(id),
+                ["gone"] = gone,
+            },
+        });
+    }
+
+    private ulong InodeOf(long id) => id == 0 ? 0 : _store.InodeOf(id);
+
+    private async Task SendAsync(JsonObject message)
+    {
+        if (_process is not { } process)
+        {
+            return;
+        }
+
+        var line = message.ToJsonString() + "\n";
+        try
+        {
+            await _writing.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await process.StandardInput.WriteAsync(line.AsMemory(), limit.Token).ConfigureAwait(false);
+                await process.StandardInput.FlushAsync(limit.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _writing.Release();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+        {
+            // The helper is gone or not reading: WatchAsync sees it end.
+        }
+    }
+
+    private static void Cancel(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>What a program is told when its file is not fetched: the numbers of Linux's errors.</summary>
+    private static class Errno
+    {
+        public const int IO = 5;
+        public const int Interrupted = 4;
+        public const int Denied = 13;
+        public const int Invalid = 22;
+        private const int NotFound = 2;
+        private const int TryAgain = 11;
+        private const int NoSpace = 28;
+        private const int TimedOut = 110;
+
+        public static int Of(FileSystemErrorCode code) => code switch
+        {
+            FileSystemErrorCode.FreeSpaceExceeded => NoSpace,
+            FileSystemErrorCode.PathNotFound or FileSystemErrorCode.ObjectNotFound or FileSystemErrorCode.DirectoryNotFound => NotFound,
+            FileSystemErrorCode.IdentityMismatch or FileSystemErrorCode.MetadataMismatch or FileSystemErrorCode.SharingViolation => TryAgain,
+            FileSystemErrorCode.TimedOut => TimedOut,
+            FileSystemErrorCode.Cancelled => Interrupted,
+            FileSystemErrorCode.UnauthorizedAccess => Denied,
+            _ => IO,
+        };
+    }
+}
+
+/// <summary>Why a folder with files on demand could not be mounted, in words for the user.</summary>
+public sealed class MountException(string message) : Exception(message);

@@ -38,6 +38,21 @@ public sealed class OnDemandStore
         _logger = logger;
         ContentWitness = contentWitness;
         NoProgressLimit = noProgressLimit ?? DefaultNoProgressLimit;
+        _fileSystem = new Lazy<bool>(() => !IsBtrfs(StorePath));
+    }
+
+    private static bool IsBtrfs(string path)
+    {
+        try
+        {
+            using var fd = LinuxFs.Open(Libc.AT_FDCWD, path, Libc.O_PATH | Libc.O_DIRECTORY, "open");
+
+            return SupportedFileSystem.Describe(LinuxFs.GetFileSystemType(fd, out _)) == "btrfs";
+        }
+        catch (LinuxIoException)
+        {
+            return false;
+        }
     }
 
     /// <summary>The store's full path.</summary>
@@ -55,6 +70,16 @@ public sealed class OnDemandStore
     public event Action<long, string, long, bool>? Changed;
 
     internal void OnChanged(long parentId, string name, long id, bool gone) => Changed?.Invoke(parentId, name, id, gone);
+
+    /// <summary>
+    /// The inode number of an item by its file ID, as the mount knows items: on ext4 the ID holds the inode number in its
+    /// low half and the inode's generation above it (see FileId); on btrfs the ID is the object ID, which is the inode number.
+    /// </summary>
+    public ulong InodeOf(long id) => _idHoldsGeneration ? (ulong)id & 0xFFFF_FFFF : (ulong)id;
+
+    private bool _idHoldsGeneration => _fileSystem.Value;
+
+    private readonly Lazy<bool> _fileSystem;
 
     /// <summary>Where the store is shown, while it is; null while it is not.</summary>
     public string? MountPath { get; set; }

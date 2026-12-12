@@ -1,3 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# DA Drive's mount of a folder with files on demand: shows the folder's store (DA Drive's own copy, which Proton's
+# engine syncs) where the user chose, through FUSE without libfuse (the distribution's fusermount3 mounts it), and
+# waits for the service to fetch a file a program opens. One small program, started and watched by DA Drive's service
+# (DADrive.Core). Built by build/build-upstream.sh in the pinned builder, its crates pinned by checksum in Cargo.lock
+# next to this file.
+
 [package]
 name = "dadrive-mount"
 version = "1.0.0"

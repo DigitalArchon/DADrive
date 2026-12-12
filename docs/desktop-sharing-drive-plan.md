@@ -358,6 +358,63 @@ is added; folders with real files stay the default and work as now.
   - their plan warns that an older version started on the new layout would see an empty
     folder and **trash every copy on the Drive**.
 
+### The other client read again (12 December 2026, at `cc3511b`, release 0.2.0)
+
+Read again when the drive was built, 108 commits on: their Rust helper (`native-vfs`, 11,000 lines with 2,600 of
+mount tests) and the daemon side, plans and changelog. Their design differs at the root: the helper shows a merged
+view (their daemon's table of the Drive plus a store of downloaded files), a file not downloaded has no file on disk,
+and downloads go to a staging file that is renamed into place. DA Drive's runs Proton's engine over a store in which
+every Drive file has an inode (a placeholder until fetched), which the engine needs: it knows files by their file IDs.
+
+**Taken over, as built or to be built:**
+
+- *Who is reading* (`readers.rs`): known thumbnailers and indexers by program name (18 prefixes), KDE's `kioworker`
+  only when its command line says thumbnail, and any open with `O_NOATIME`, which is how GIO sniffs a file's type:
+  refused before anything is downloaded. To build, with the brake below.
+- *The brake* (`downloadWatch.ts`): more than 20 downloads by one program in a minute brings a notice with "Block this
+  app"; a list of blocked programs in Settings. To build, as the design already had it.
+- *GNOME's failed-thumbnail record* (`thumbnailCache.ts`): a thumbnailer that was refused leaves a record that keeps the
+  file without a thumbnail for good; it is removed once the file is fetched. To build.
+- *Changes made behind the mount* (`unlinker.rs`): the kernel tells programs watching the mount only of what goes through
+  it (our own trial found the same). They have a child process of the helper make or remove the name through the mount,
+  the helper recognising the child and answering it without touching the store, so the kernel raises the event. This
+  replaces our first idea (the engine making its changes through the mount, which would make the engine wait on the
+  mount). To build.
+- *Move to Trash on the mount* (`trash.rs`): GIO trashes into `<mount>/.Trash-<uid>`; they show a made-up one, and an item
+  moved into it goes to the Drive's trash. To be decided for DA Drive in the lab trial (a placeholder in a real desktop
+  Trash would come back as a file that holds nothing).
+- *Small things, done now in dadrive-mount:* the helper's own umask set to nought (the kernel gives a program's mode and
+  umask apart; masked twice, a new file lost its group's write permission); logging that never fails (a full disk under
+  the log ended their mount); no mount stacked on one already there; the kernel's cached size dropped once a file is
+  fetched; `FUSE_PARALLEL_DIROPS`; an unmount from outside (eject) ends the helper with its own code, and the service
+  does not mount again by itself.
+- *Supervision* (`vfsSupervisor.ts`), as the design had it, with their detail: their own left-over mounts cleared with
+  `fusermount3 -u -z`, another file system's never touched; the mount point read-only while nothing is mounted; restart
+  after 1, 5 and 30 seconds, then ask; a mount that does not come up in time killed; a mount point inside DA Drive's own
+  folders refused. Two to try in the lab: GLib's mount monitor misses mounts made by fusermount3 (they mount and unmount
+  a throwaway one to wake it), and `.xdg-volume-info` names the drive in the file manager's side bar.
+- *Writes* (`notices.rs`, issue #64 there): a file still open for writing was uploaded half written; they upload on the
+  last close. The engine waits four seconds after the last write, which a slow writer can outlast: the mount knows which
+  files are open for writing and can hold their upload. To build.
+- *`O_TRUNC`*: opening a file not here only to replace it downloads it for nothing; they make it empty instead. To build,
+  as a change of the user's (the engine must see it as an edit).
+
+**Different on purpose:**
+
+- *A reader that gives up* ends the fetch unless another waits for the file (theirs goes on downloading); *a fetch with no
+  progress for a minute* fails (theirs waits up to 30 minutes whatever happens), as every wait in DA Drive has a limit
+  that follows progress.
+- *Checks:* a fetch is a download of the engine's, checked as every download (the signed digest, the blocks, the size
+  limits); theirs compares a SHA-1 when there is a verified one.
+- *Inodes:* one `O_PATH` descriptor per item the kernel knows, inode numbers the store's (a rename behind the mount is
+  followed); theirs numbers paths, never frees them, and resolves paths on each request.
+- *Free up space* is refused while a program has the file open (the space is in the file's own inode, which the engine
+  knows it by); theirs unlinks the copy and the program keeps reading the old inode.
+- *Older versions:* DA Drive keeps such folders in a list and a store no earlier version reads; they rely on a warning.
+- *A floor on writes* (theirs refuses writes that would leave under 5 GB): not taken. A download leaves 512 MB free
+  (`DiskReserve`); a program's own writes fill the disk as anywhere else.
+- *While paused* their opens still download; DA Drive's engine is stopped then, and an open is refused with a notice.
+
 ### What Proton's engine already has
 
 The engine DA Drive runs has a second mode, "on demand", which is how the Windows app does

@@ -46,6 +46,20 @@
     <Error Text="The reader of Proton Docs is not built: run build/build-upstream.sh (or, for a build of your own, cargo build --release --locked --target x86_64-unknown-linux-gnu in src/dadrive-docs)." />
   </Target>
 
+  <!--
+    The mount of folders with files on demand (src/dadrive-mount): a Rust program, built as the reader of Proton Docs is,
+    copied next to the service, which starts one for each such folder.
+  -->
+  <PropertyGroup>
+    <MountHelperProgram>$(MSBuildThisFileDirectory)../dadrive-mount/target/x86_64-unknown-linux-gnu/release/dadrive-mount</MountHelperProgram>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MountHelperProgram)" Link="dadrive-mount" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <Target Name="RequireMountHelper" BeforeTargets="BeforeBuild" Condition="!Exists('$(MountHelperProgram)')">
+    <Error Text="The mount of folders with files on demand is not built: run build/build-upstream.sh (or, for a build of your own, cargo build --release --locked --target x86_64-unknown-linux-gnu in src/dadrive-mount)." />
+  </Target>
+
   <ItemGroup>
     <InternalsVisibleTo Include="DADrive.Sync.EngineTests" />
     <InternalsVisibleTo Include="DADrive.Core.Tests" />

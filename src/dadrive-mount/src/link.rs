@@ -110,7 +110,7 @@ impl Link {
             }
 
             let Ok(message) = serde_json::from_slice::<Value>(&line) else {
-                eprintln!("dadrive-mount: a line from the service was not understood");
+                crate::say("a line from the service was not understood");
                 continue;
             };
 

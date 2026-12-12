@@ -6,7 +6,8 @@
 #   2. Proton.Cryptography, its .NET wrapper, and Proton's test suite for it
 #   3. the Drive SDK, packed into upstream/feed
 #   4. the Windows app's sync engine and app logic
-#   5. DA Drive's own reader of Proton Docs (src/dadrive-docs: Rust, its crates locked by checksum in its Cargo.lock)
+#   5. DA Drive's own Rust parts, their crates locked by checksum in their Cargo.lock: the reader of Proton Docs
+#      (src/dadrive-docs) and the mount of folders with files on demand (src/dadrive-mount)
 #
 # Run build/fetch-upstream.sh first. Runs itself in the builder (build/in-builder.sh: podman), which has the pinned
 # Rust, .NET SDK and C compiler: the crypto library goes into a package the lock files pin by hash, so it must be the
@@ -53,6 +54,7 @@ cd "$root"
 
 ffi="$up/dotnet-crypto/src/rust/proton-crypto-ffi"
 docs="$root/src/dadrive-docs"
+mount="$root/src/dadrive-mount"
 
 # Every restore of Proton's projects: their lock files (build/msbuild/dadrive-build.targets puts them in
 # build/nuget-locks), in locked mode, so that a package other than the one pinned by hash is refused; and NuGet's audit
@@ -69,6 +71,7 @@ if [ "${DADRIVE_STEP:-}" = fetch ]; then
     # Each with a hard limit and a fixed number of attempts (build/retry.sh), as every download of the build.
     "$root/build/retry.sh" 5 900 cargo fetch --locked --manifest-path "$ffi/Cargo.toml" --config "$ffi/.cargo/config.toml"
     "$root/build/retry.sh" 5 900 cargo fetch --locked --manifest-path "$docs/Cargo.toml" --target x86_64-unknown-linux-gnu
+    "$root/build/retry.sh" 5 900 cargo fetch --locked --manifest-path "$mount/Cargo.toml" --target x86_64-unknown-linux-gnu
     mapfile -d '' locks < <(find "$root/build/nuget-locks" -name packages.lock.json -print0 2>/dev/null | LC_ALL=C sort -z)
     # And the runtime packs pinned in build/toolchain.lock: the engine is restored for linux-x64 (step 4), which asks
     # for them.
@@ -163,12 +166,14 @@ echo "== 4/5 Sync engine and app logic"
 "$dotnet" build "$up/windows-drive/src/Proton.Drive.App/Proton.Drive.App.csproj" "${dotnet_options[@]}" \
     -p:RuntimeIdentifiers=linux-x64 -c Debug -v q
 
-echo "== 5/5 Reader of Proton Docs"
-# Built as the crypto library is: the builder's pinned Rust, offline from the crates fetched by the lock file's
+echo "== 5/5 DA Drive's Rust parts: the reader of Proton Docs, the mount"
+# Built as the crypto library is: the builder's pinned Rust, offline from the crates fetched by each lock file's
 # checksums, the build paths mapped away. Copied next to DA Drive's programs by DADrive.Core.csproj.
-cargo build --release --locked "${cargo_offline[@]}" --target x86_64-unknown-linux-gnu --manifest-path "$docs/Cargo.toml" \
-    --config "build.rustflags=['--remap-path-prefix=$cargo_home/registry/src=/cargo/registry/src', '--remap-path-prefix=$root=/dadrive']"
-cargo metadata --format-version 1 --locked "${cargo_offline[@]}" --manifest-path "$docs/Cargo.toml" \
-    --filter-platform x86_64-unknown-linux-gnu > "$docs/target/dadrive-docs.metadata.json"
+for crate in "$docs" "$mount"; do
+    cargo build --release --locked "${cargo_offline[@]}" --target x86_64-unknown-linux-gnu --manifest-path "$crate/Cargo.toml" \
+        --config "build.rustflags=['--remap-path-prefix=$cargo_home/registry/src=/cargo/registry/src', '--remap-path-prefix=$root=/dadrive']"
+    cargo metadata --format-version 1 --locked "${cargo_offline[@]}" --manifest-path "$crate/Cargo.toml" \
+        --filter-platform x86_64-unknown-linux-gnu > "$crate/target/$(basename "$crate").metadata.json"
+done
 
 echo "upstream chain built"
