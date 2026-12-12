@@ -402,12 +402,19 @@ class Marks:
                 self._stale.add(folder)
                 self._ask(folder)
 
+    def _clear_marks(self):
+        folders = list(self._folders.items())
+        self._folders.clear()
+        self._availability.clear()
+        self._stale.clear()
+        self._roots = None
+        self._on_demand.clear()
+        return folders
+
     def forget(self):
         """The service is (back) on a new connection: nothing remembered from before is certain, and what Nemo has
         shown is asked for again (but for what is being asked on this connection already)."""
-        folders = list(self._folders.items())
-        self._folders.clear()
-        self._stale.clear()
+        folders = self._clear_marks()
         self._looking = False
         if self._asking is not None:
             self._roots_stale = True
@@ -420,9 +427,7 @@ class Marks:
 
     def lost(self):
         """The service is gone: no mark stays (nothing says what changes meanwhile), and it is looked for again."""
-        folders = list(self._folders.items())
-        self._folders.clear()
-        self._stale.clear()
+        folders = self._clear_marks()
         self._looking = True
         self._look_later()
         for folder, items in folders:
@@ -482,6 +487,7 @@ class Marks:
         if not isinstance(answer, dict) or not isinstance(answer.get("items"), dict):
             # Nothing to go by: the folder keeps no marks it may have had, and is asked again when Nemo next shows it.
             known = self._folders.pop(folder, None)
+            self._availability.pop(folder, None)
             self._stale.discard(folder)
             if known:
                 self._ready(folder, sorted(known))

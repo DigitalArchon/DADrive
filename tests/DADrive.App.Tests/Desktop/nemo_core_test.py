@@ -134,6 +134,21 @@ class MarksTests(unittest.TestCase):
         self.assertTrue(self.until(lambda: marks.availability(drive, "film.mkv") == "here"))
         self.assertIn((drive, ["film.mkv"]), self.ready)
 
+    def test_availability_is_forgotten_with_the_marks_and_on_demand_roots_with_the_connection(self):
+        marks, _ = self.marks()
+        item = {"items": {"notes.txt": {"state": "Synced", "availability": "kept"}}}
+        for clear in (marks.forget, marks.lost):
+            marks._roots_came([{"localPath": self.root, "onDemand": True}])
+            marks._states_came(self.root, item)
+            self.assertEqual("kept", marks.availability(self.root, "notes.txt"))
+            self.assertTrue(marks.on_demand(self.root))
+            clear()
+            self.assertIsNone(marks.availability(self.root, "notes.txt"))
+            self.assertFalse(marks.on_demand(self.root))
+        marks._states_came(self.root, item)
+        marks._states_came(self.root, None)
+        self.assertIsNone(marks.availability(self.root, "notes.txt"))
+
     def test_an_answer_that_comes_in_pieces_is_read_whole(self):
         self.service.in_pieces = True
         marks, _ = self.marks()
