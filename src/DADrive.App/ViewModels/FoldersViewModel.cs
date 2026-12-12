@@ -353,15 +353,10 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     public string? CopyTo
     {
         get => owner.CopyTo;
-        set
-        {
-            owner.CopyTo = value;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(CopyToText));
-        }
+        set => owner.SetCopyTo(Info.Id, value);
     }
 
-    public string CopyToText => CopyTo is { } place ? $"Into a new folder in {place}" : "Choose the folder to make the copy in.";
+    public string CopyToText => CopyTo is { } place ? $"Into a new folder in {DisplayText.Safe(place)}" : "Choose the folder to make the copy in.";
 
     public string StartRestoreLabel => Restore?.CopyTo is null ? "Put back" : "Make the copy";
 
@@ -384,9 +379,19 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
         get
         {
             var moment = (Restore?.MomentUtc ?? DateTime.UtcNow).ToLocalTime();
-            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Info.LocalPath));
+            var name = new System.Globalization.StringInfo(DisplayText.Safe(Path.GetFileName(Path.TrimEndingDirectorySeparator(Info.LocalPath))));
+            var suffix = $" as it was on {moment.ToString("d MMM yyyy", System.Globalization.CultureInfo.CurrentCulture)} at {moment.ToString("HH.mm", System.Globalization.CultureInfo.InvariantCulture)} - {(Restore?.CopyTo is null ? "put back" : "copy")}, the full list.csv";
+            // Keep the moment and extension, shortening only the folder name and only at a character boundary.
+            for (var length = name.LengthInTextElements; length > 0; length--)
+            {
+                var suggestion = name.SubstringByTextElements(0, length) + suffix;
+                if (System.Text.Encoding.UTF8.GetByteCount(suggestion) <= 255)
+                {
+                    return suggestion;
+                }
+            }
 
-            return $"{(name.Length > 0 ? name : "Sync folder")} as it was on {moment.ToString("d MMM yyyy", System.Globalization.CultureInfo.CurrentCulture)} at {moment.ToString("HH.mm", System.Globalization.CultureInfo.InvariantCulture)} - {(Restore?.CopyTo is null ? "put back" : "copy")}, the full list.csv";
+            return "Sync folder" + suffix;
         }
     }
 
@@ -733,7 +738,17 @@ public sealed partial class FoldersViewModel : PageViewModel
     internal bool MakesCopy { get; set; }
 
     /// <summary>Where the copy is made: kept from one look to the next.</summary>
-    internal string? CopyTo { get; set; }
+    internal string? CopyTo { get; private set; }
+
+    internal void SetCopyTo(int folderId, string? path)
+    {
+        // A status update can replace the card while the system picker is open.
+        if (PickingFor == folderId)
+        {
+            CopyTo = path;
+            Folders.FirstOrDefault(card => card.Info.Id == folderId)?.PickingChanged();
+        }
+    }
 
     /// <summary>
     /// The look the user ticked "give the oldest" for, if any: by folder, moment and what it says. Here, not on the card,

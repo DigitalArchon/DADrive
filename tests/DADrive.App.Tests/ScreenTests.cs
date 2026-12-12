@@ -1422,7 +1422,16 @@ public sealed class ScreenTests
         await card.LookCommand.ExecuteAsync(null);
         Assert.Equal("Choose the folder to make the copy in.", model.Message);
         Assert.NotEqual(Methods.LookForCopy, service.Calls.LastOrDefault().Method);
-        card.CopyTo = "/media/jamie/Backup";
+        // The folder's status changes while the system picker is open. The old card receives
+        // the picker result, but the replacement card must show the destination it will use.
+        var picker = card;
+        service.Set(busy with { Settings = history, Folders = [busy.Folders[0] with { Status = FolderStatus.UpToDate }, .. busy.Folders.Skip(1)] });
+        card = model.Folders.Folders[0];
+        Assert.NotSame(picker, card);
+        var notified = false;
+        card.PropertyChanged += (_, e) => notified |= e.PropertyName == nameof(card.CopyToText);
+        picker.CopyTo = "/media/jamie/Backup";
+        Assert.True(notified);
         Assert.Equal("Into a new folder in /media/jamie/Backup", card.CopyToText);
         Headless.Settle();
         Headless.Screenshot(window, "06e-folder-copy-moment");
@@ -1459,6 +1468,12 @@ public sealed class ScreenTests
         card = model.Folders.Folders[0];
         Assert.Equal((true, false, true), (card.HasCopy, card.CanResumeCopy, card.CanSaveReport));
         Assert.Equal("Documents as it was on 1 Dec 2026 at 09.30 - copy, the full list.csv", card.ReportFileName);
+        foreach (var longName in new[] { new string('界', 85), "a" + new string('\u0301', 127) })
+        {
+            var longCard = new FolderItemViewModel(card.Info with { LocalPath = "/home/jamie/" + longName }, model.Folders) { Restore = card.Restore };
+            Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(longCard.ReportFileName), 1, 255);
+            Assert.EndsWith(" at 09.30 - copy, the full list.csv", longCard.ReportFileName, StringComparison.Ordinal);
+        }
         Headless.Settle();
         Headless.Screenshot(window, "06g-folder-copy-done");
         await card.SaveReportAsync("/media/jamie/Backup/list.csv");
