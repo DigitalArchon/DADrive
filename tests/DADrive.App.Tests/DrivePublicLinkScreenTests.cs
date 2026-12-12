@@ -12,6 +12,32 @@ public sealed class DrivePublicLinkScreenTests
     private const string Address = "https://drive.proton.me/urls/ABCDEF1234#Abc123def456";
 
     [Fact]
+    public Task Changing_a_link_forgets_its_password_and_ignores_a_late_answer() => Headless.RunAsync(async () =>
+    {
+        var service = new FakeService { State = FakeService.Busy() };
+        service.PublicLinks[Address] = (new PublicLinkInfo(false, "Holiday", true, null), "first");
+        var (_, model) = Headless.Open(service);
+        var drive = model.Drive;
+        model.SelectedPage = drive;
+        await drive.ShownAsync();
+        drive.StartVisitCommand.Execute(null);
+        drive.VisitAddress = Address;
+        await drive.OpenVisitCommand.ExecuteAsync(null);
+        drive.VisitPassword = "first";
+        var answer = service.Held[Methods.OpenPublicLink] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opening = drive.OpenVisitCommand.ExecuteAsync(null);
+        drive.VisitAddress = "https://drive.proton.me/urls/OTHER#second";
+        Assert.Empty(drive.VisitPassword);
+        Assert.False(drive.VisitNeedsPassword);
+        answer.SetResult();
+        await opening;
+        Assert.Null(drive.Visit);
+        Assert.False(drive.CanDownloadVisit);
+        await drive.DownloadVisitAsync("/home/jamie/Downloads");
+        Assert.Empty(service.LinkDownloads);
+    });
+
+    [Fact]
     public Task A_link_is_opened_its_password_asked_for_only_when_it_needs_one_and_what_it_gives_downloaded() => Headless.RunAsync(async () =>
     {
         var service = new FakeService { State = FakeService.Busy() };

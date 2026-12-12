@@ -508,8 +508,14 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
-        if (await TryAsync(() => Service.CallAsync<IReadOnlyList<string>>(Methods.RemoveFromAlbum, new AlbumPhotosRequest(CurrentId, photos), ChangeLimit)))
+        IReadOnlyList<string>? failed = null;
+        if (await TryAsync(async () => failed = await Service.CallAsync<IReadOnlyList<string>>(Methods.RemoveFromAlbum, new AlbumPhotosRequest(CurrentId, photos), ChangeLimit)))
         {
+            if (failed is { Count: > 0 })
+            {
+                Report($"{failed.Count:N0} of {photos.Count:N0} could not be removed from the album. Try again in a moment.");
+            }
+
             await LoadAsync();
         }
     }
@@ -1767,6 +1773,7 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool VisitNeedsPassword => Visit is { NeedsPassword: true } || _visitAskedPassword;
 
     private bool _visitAskedPassword;
+    private int _visitRevision;
 
     public bool CanDownloadVisit => Visit is { NeedsPassword: false, Name: not null };
 
@@ -1780,12 +1787,16 @@ public sealed partial class DriveViewModel : PageViewModel
 
     partial void OnVisitAddressChanged(string value)
     {
+        _visitRevision++;
         _visitAskedPassword = false;
+        VisitPassword = string.Empty;
         Visit = null;
+        OnPropertyChanged(nameof(VisitNeedsPassword));
     }
 
     partial void OnVisitPasswordChanged(string value)
     {
+        _visitRevision++;
         if (Visit is { NeedsPassword: false })
         {
             Visit = null;
@@ -1808,8 +1819,12 @@ public sealed partial class DriveViewModel : PageViewModel
             return;
         }
 
+        // The text boxes stay editable while Proton answers. Only the exact request still on screen can enable Download.
+        var revision = _visitRevision;
+        var request = new PublicLinkRequest(VisitAddress.Trim(), VisitPassword.Length > 0 ? VisitPassword : null);
         PublicLinkInfo? info = null;
-        if (await TryAsync(async () => info = await Service.CallAsync<PublicLinkInfo>(Methods.OpenPublicLink, new PublicLinkRequest(VisitAddress.Trim(), VisitPassword.Length > 0 ? VisitPassword : null), TimeSpan.FromSeconds(75))) && info is not null)
+        if (await TryAsync(async () => info = await Service.CallAsync<PublicLinkInfo>(Methods.OpenPublicLink, request, TimeSpan.FromSeconds(75)))
+            && info is not null && IsVisiting && revision == _visitRevision)
         {
             _visitAskedPassword |= info.NeedsPassword;
             Visit = info;

@@ -141,7 +141,8 @@ internal sealed class FakeService : IServiceClient
             Methods.ExportDocument => DocumentExports.GetValueOrDefault(((DocumentExportRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
             Methods.OpenPublicLink => OpenLink((PublicLinkRequest)parameters!),
             Methods.DownloadPublicLink => DownloadLink((PublicLinkDownloadRequest)parameters!),
-            Methods.SetPhotosFavourite or Methods.AddToAlbum or Methods.RemoveFromAlbum => Array.Empty<string>(),
+            Methods.SetPhotosFavourite or Methods.AddToAlbum => Array.Empty<string>(),
+            Methods.RemoveFromAlbum => FailedAlbumRemovals,
             Methods.CreateAlbum => "album:new",
             Methods.RenameAlbum or Methods.DeleteAlbum => null,
             Methods.ImportPhotos => 78,
@@ -354,6 +355,8 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>Requests the service does not answer until the test says so (it is busy with them), by their method.</summary>
     public Dictionary<string, TaskCompletionSource> Held { get; } = [];
+
+    public string[] FailedAlbumRemovals { get; set; } = [];
 
     /// <summary>The requests the app gave up while they were out: the service is told, and gives them up too.</summary>
     public List<string> GivenUp { get; } = [];

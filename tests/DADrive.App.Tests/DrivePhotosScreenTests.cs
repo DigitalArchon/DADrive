@@ -71,8 +71,10 @@ public sealed class DrivePhotosScreenTests
         Assert.Contains(service.Calls, call => call.Method == Methods.ImportPhotos && call.Parameters is PhotosImportRequest { AlbumId: "album:a1", Paths: ["/home/jamie/Pictures/trip"] });
         drive.Selected = Item("beach.jpg");
         Headless.Settle();
+        service.FailedAlbumRemovals = ["photo:p1"];
         await drive.RemoveFromAlbumCommand.ExecuteAsync(null);
         Assert.Contains(service.Calls, call => call.Method == Methods.RemoveFromAlbum && call.Parameters is AlbumPhotosRequest { AlbumId: "album:a1", PhotoIds: ["photo:p1"] });
+        Assert.Contains("1 of 1 could not be removed from the album", model.Message, StringComparison.Ordinal);
 
         // Back to the user's own files.
         await drive.ShowMyFilesCommand.ExecuteAsync(null);
