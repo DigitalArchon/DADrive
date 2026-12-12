@@ -366,23 +366,26 @@ view (their daemon's table of the Drive plus a store of downloaded files), a fil
 and downloads go to a staging file that is renamed into place. DA Drive's runs Proton's engine over a store in which
 every Drive file has an inode (a placeholder until fetched), which the engine needs: it knows files by their file IDs.
 
-**Taken over, as built or to be built:**
+**Taken over, and built (looked at again against the code on 12 December 2026):**
 
 - *Who is reading* (`readers.rs`): known thumbnailers and indexers by program name (18 prefixes), KDE's `kioworker`
   only when its command line says thumbnail, and any open with `O_NOATIME`, which is how GIO sniffs a file's type:
-  refused before anything is downloaded. To build, with the brake below.
+  refused before anything is downloaded. Built (`dadrive-mount`'s `readers.rs`): the mount refuses them itself, before
+  the service is asked.
 - *The brake* (`downloadWatch.ts`): more than 20 downloads by one program in a minute brings a notice with "Block this
-  app"; a list of blocked programs in Settings. To build, as the design already had it.
+  app"; a list of blocked programs in Settings. Built (`ProgramBrake`), with one difference: the program's opens wait
+  for the answer (ten minutes at most) instead of going on meanwhile, and Settings keeps the allowed and the blocked.
 - *GNOME's failed-thumbnail record* (`thumbnailCache.ts`): a thumbnailer that was refused leaves a record that keeps the
-  file without a thumbnail for good; it is removed once the file is fetched. To build.
+  file without a thumbnail for good; it is removed once the file is fetched. Built (`FailedThumbnails`).
 - *Changes made behind the mount* (`unlinker.rs`): the kernel tells programs watching the mount only of what goes through
   it (our own trial found the same). They have a child process of the helper make or remove the name through the mount,
   the helper recognising the child and answering it without touching the store, so the kernel raises the event. This
   replaces our first idea (the engine making its changes through the mount, which would make the engine wait on the
-  mount). To build.
+  mount). Built (`announce.rs`).
 - *Move to Trash on the mount* (`trash.rs`): GIO trashes into `<mount>/.Trash-<uid>`; they show a made-up one, and an item
-  moved into it goes to the Drive's trash. To be decided for DA Drive in the lab trial (a placeholder in a real desktop
-  Trash would come back as a file that holds nothing).
+  moved into it goes to the Drive's trash. Decided against for DA Drive, and built so: the mount shows no Trash and
+  lets none be made at its top (a placeholder in a real desktop Trash would come back as a file that holds nothing);
+  what each desktop then does is under "Found while building it".
 - *Small things, done now in dadrive-mount:* the helper's own umask set to nought (the kernel gives a program's mode and
   umask apart; masked twice, a new file lost its group's write permission); logging that never fails (a full disk under
   the log ended their mount); no mount stacked on one already there; the kernel's cached size dropped once a file is
@@ -391,15 +394,20 @@ every Drive file has an inode (a placeholder until fetched), which the engine ne
 - *Supervision* (`vfsSupervisor.ts`), as the design had it, with their detail: their own left-over mounts cleared with
   `fusermount3 -u -z`, another file system's never touched; the mount point read-only while nothing is mounted; restart
   after 1, 5 and 30 seconds, then ask; a mount that does not come up in time killed; a mount point inside DA Drive's own
-  folders refused. Two to try in the lab: GLib's mount monitor misses mounts made by fusermount3 (they mount and unmount
-  a throwaway one to wake it), and `.xdg-volume-info` names the drive in the file manager's side bar.
+  folders refused. All built (`MountKeeper`, `MountTable`, `MountPoint`). Two were to be tried in the lab: GLib's mount
+  monitor missing mounts made by fusermount3 (they mount and unmount a throwaway one to wake it), and
+  `.xdg-volume-info` naming the drive in the file manager's side bar. Tried on 12 December: neither is needed (see
+  "Found while building it"), and neither is built.
 - *Writes* (`notices.rs`, issue #64 there): a file still open for writing was uploaded half written; they upload on the
   last close. The engine waits four seconds after the last write, which a slow writer can outlast: the mount knows which
-  files are open for writing and can hold their upload. To build.
-- *`O_TRUNC`*: opening a file not here only to replace it downloads it for nothing; they make it empty instead. To build,
-  as a change of the user's (the engine must see it as an edit).
+  files are open for writing and can hold their upload. Built: the mount tells the service of a file's first writer
+  and of its last one closing, and the file layer refuses to read it for an upload meanwhile (two minutes at most, for
+  a program that keeps a file open).
+- *`O_TRUNC`*: opening a file not here only to replace it downloads it for nothing; they make it empty instead. Built,
+  as a change of the user's (the engine sees it as an edit): the kernel is asked to send the flag with the open
+  (`FUSE_ATOMIC_O_TRUNC`).
 
-**Different on purpose:**
+**Different on purpose** (each is in the code as said here; looked at again on 12 December 2026):
 
 - *A reader that gives up* ends the fetch unless another waits for the file (theirs goes on downloading); *a fetch with no
   progress for a minute* fails (theirs waits up to 30 minutes whatever happens), as every wait in DA Drive has a limit
@@ -543,20 +551,87 @@ The trial was folded into the building, each question answered by a test or on t
 - **A reader that gives up:** the kernel waits for the mount's answer even to `SIGKILL` once an
   open is with it (FUSE's interrupts are not passed on by fuser): the mount looks at the waiting
   program's pending signals four times a second, and answers when it is killed.
+- **GLib's mount monitor sees the mount by itself** (tried 12 December with a scratch mount of
+  `dadrive-mount` and `gio mount -o` on the desktop session's bus: Mint 22.3 with GLib 2.80,
+  Fedora 44 with 2.88.4 and Ubuntu 26.04 with 2.88.0, the same on each): "Mount added" the
+  moment fusermount3 has mounted, "Mount removed" when it ends. No throwaway mount is needed to
+  wake it, and none is made. KDE's Places (Solid, on CachyOS) was not looked at.
+- **GIO names the mount by its folder** (the same trial: `gio mount -l` lists it under the name
+  of the folder it is mounted on, which is the name the user chose; the side bars of Files and
+  Nemo show that list, and were not themselves looked at). An `.xdg-volume-info` file would
+  have to be made up by the mount (in the store it would be synced to the Drive) for a name the
+  user already gave: not built.
+- **Move to Trash on Mint** (GIO 2.80, which Nemo uses; the same scratch mount): "Unable to find
+  or create trash directory …/.Trash-1000", the file stays, and nothing goes to the home Trash,
+  as on GNOME and with KIO. The same again on Fedora 44 and Ubuntu 26.04 with this build's mount.
+- **What the service and the mount hold for each other is bounded** (12 December, after a review
+  of the code found none of it was): the service writes to the mount through one writer, answers
+  to opens before changes, at most 4,096 changes and 1 MiB waiting, and past that one word that
+  everything may have changed, at which the mount has the kernel ask anew about every item it
+  knows (names are asked anew within a second anyway; programs watching a folder are not told of
+  what changed in that case, and see it when they read the folder again). A mount that takes
+  nothing said to it for ten seconds is ended and mounted again. The mount holds at most 1,024
+  requests and 1 MiB for a service that does not read (an open past that is told to try again),
+  and at most 4,096 changes and 1 MiB still to announce. A file's close makes the engine try
+  again only when an upload of it was refused while it was written, and files closed within 0.3
+  seconds of each other ask once. Where each item's content is (for a file manager's marks) is
+  read with the folder's listing, once, within that listing's limit.
+- **A file can be opened before the engine knows it** (found by the first run of the suites on
+  the lab's machines, 12 December: under load, on three of four): the engine makes a placeholder
+  and then writes down that it has, and refuses to fetch a file in between ("File with Adapter
+  Tree node Id=… is not mapped", an exception of its own). The store now asks the engine again
+  until it knows the file (ten seconds at most, and no longer than the program waits), and the
+  service says "done" to the mount only of a fetch that returned; before, that refusal was
+  answered as done, and the program was told to try again by the mount, which looks at the file
+  itself before it lets anyone in.
 
 ### Phases after the trial (for A)
 
+As planned, with where each stands on 12 December 2026 (branch `files-on-demand`, not yet in a
+release):
+
 1. **The Linux on-demand file layer**, with the engine's existing scenario tests run against
-   it as well as against the classic one.
+   it as well as against the classic one. *Built. Its own tests are six scenarios of the engine
+   over a store (placeholders, fetch, keep and free, a restart, edits and renames both ways),
+   three of the engine's through the real mount and three of the whole service's; the engine's
+   other scenario tests still run in the classic mode only: open.*
 2. **The helper:** mounting, restarting (three times in five minutes at most, as for the
-   service), clearing a mount left by a crash, limits, the list of background readers.
+   service), clearing a mount left by a crash, limits, the list of background readers. *Built
+   (`dadrive-mount`, `OnDemandMount`, `MountKeeper`).*
 3. **Service and app:** adding a folder "with files on demand", the states, Keep on this
    computer and Free up space, progress and notices for opens, the brake, the format number.
+   *Built. In place of a format number, such folders are kept in a list of their own
+   (`ondemand-folders.json`) and a store no earlier version reads.*
 4. **Attack tests through the mount:** each download attack the suite has, by opening the
    file on the mount. Encrypted folders. A Drive of 500,000 items. Live on the test account on
-   every lab machine.
+   every lab machine. *Open, all four: see below.*
 5. **File managers:** the on-demand states (on the Drive only, on this computer, always kept)
-   and the Keep and Free menu entries, added to Part 2's extensions.
+   and the Keep and Free menu entries, added to Part 2's extensions. *Built for Nemo, Files and
+   Dolphin, and on the command line (`dadrive keep|free|auto`).*
+
+**What remains open** (nothing here is started):
+
+- *Attack tests through the mount.* A fetch is a download of the engine's and is checked as
+  one, and the suite attacks those downloads; no test yet makes each attack by opening the file
+  on the mount and looks at what the program was given.
+- *The engine's other scenario tests in the on-demand mode* (phase 1).
+- *Encrypted folders with files on demand*, and *folders shared with you* shown this way.
+- *Video that plays while it is still downloading* (decision 3's exception): a file opens once
+  it is whole. The check that each block can be held against the signed list before the end,
+  which the exception depends on, has not been tried.
+- *Size:* a Drive of 500,000 items, and how long a folder of 100,000 placeholders takes to
+  list, have not been measured. Three things the performance review of 12 December asked to be
+  measured on a large mounted folder before they are changed are as they were: each program
+  waiting for a file has a thread of its own in the mount (256 at most; the 257th is told to try
+  again), a folder a program has open is held as its whole listing until it is closed, and each
+  item the kernel knows holds a descriptor until the kernel forgets it.
+- *Live on the test account* it was tried on Fedora (GNOME Files) only. The suites, with their
+  tests through the real mount, were run on 12 December on the five lab machines against the
+  stand-in Drive (Mint 22.3 on ext4, Ubuntu 26.04 on ext4, Fedora 44, CachyOS and Omarchy on
+  btrfs): all passed, none of the mount's tests skipped anywhere (the first run found the
+  refusal of a file the engine does not know yet, above; the second, with that mended, was
+  clean). Live with Nemo on Mint, Dolphin on CachyOS and Files on Ubuntu, and which programs
+  open files unasked on each desktop (only GNOME's were looked at), are open.
 
 ## Decisions
 
