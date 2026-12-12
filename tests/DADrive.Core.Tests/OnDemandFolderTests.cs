@@ -111,6 +111,89 @@ public sealed class OnDemandFolderTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// The sync engine's own files come and go in a store while it syncs. A child gone between its folder's listing
+    /// and its opening, one turned into a link, and one whose state cannot be read are passed over, and everything
+    /// else in the folder is still marked. (The first of them ended the whole marking with an error for a day.)
+    /// The item asked for itself must still be there.
+    /// </summary>
+    [Fact]
+    public async Task Keeping_a_folder_marks_the_rest_when_a_file_in_it_goes_or_cannot_be_marked_meanwhile()
+    {
+        await (await _drive.StartServiceAsync()).DisposeAsync();
+        var store = _drive.Paths.OnDemandStoreOf(1);
+        var shown = _drive.Folder.Combine("Shown");
+        var inside = Directory.CreateDirectory(Path.Combine(store, "inside")).FullName;
+        var outside = _drive.Folder.Combine("outside-file");
+        await File.WriteAllTextAsync(outside, "outside", Ct);
+        string[] names = ["first", "goes", "becomes-a-link", "unreadable", "last"];
+        foreach (var name in names)
+        {
+            await File.WriteAllTextAsync(Path.Combine(inside, name), name, Ct);
+        }
+
+        File.SetUnixFileMode(Path.Combine(inside, "unreadable"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        SetState(Path.Combine(inside, "unreadable"), "not a state");
+        JsonFile.Write(_drive.Paths.OnDemandFoldersFile, new OnDemandFolderList(
+            [new SyncFolder(1, store, 42, "remote", "Sync", Paused: true, MountPath: shown)]));
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        var met = new List<string>();
+        service.BeforeMarkingChild = name =>
+        {
+            met.Add(name);
+            if (name == "goes")
+            {
+                File.Delete(Path.Combine(inside, name));
+            }
+            else if (name == "becomes-a-link")
+            {
+                File.Delete(Path.Combine(inside, name));
+                File.CreateSymbolicLink(Path.Combine(inside, name), outside);
+            }
+        };
+
+        await service.SetAvailabilityAsync([Path.Combine(shown, "inside")], "keep", Ct);
+
+        Assert.Equal(names.Order(StringComparer.Ordinal), met.Where(names.Contains).Order(StringComparer.Ordinal));
+        Assert.True(State(Path.Combine(inside, "first")).Keep);
+        Assert.True(State(Path.Combine(inside, "last")).Keep);
+        Assert.True(State(inside).Keep);
+        Assert.Equal(default, State(outside));
+        using (var handle = File.OpenHandle(Path.Combine(inside, "unreadable")))
+        {
+            Assert.False(OnDemandState.TryRead((int)handle.DangerousGetHandle(), out _));
+        }
+
+        // Asked for by name and gone: said, not passed over.
+        service.BeforeMarkingChild = null;
+        await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([Path.Combine(shown, "inside", "goes")], "keep", Ct));
+
+        static OnDemandState State(string path)
+        {
+            var bytes = new byte[256];
+            var length = GetXAttr(path, "user.dadrive.state", bytes, (nuint)bytes.Length);
+            if (length < 0)
+            {
+                return default;
+            }
+
+            Assert.True(OnDemandState.TryParse(bytes.AsSpan(0, (int)length), out var state));
+            return state;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "getxattr", SetLastError = true)]
+    private static extern nint GetXAttr([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size);
+
+    private static void SetState(string path, string value)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        Assert.Equal(0, SetXAttr(path, "user.dadrive.state", bytes, (nuint)bytes.Length, 0));
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
+    private static extern int SetXAttr([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size, int flags);
+
     [Fact]
     public async Task A_folder_added_with_files_on_demand_shows_the_Drive_fetches_what_is_opened_and_keeps_it_when_removed()
     {
