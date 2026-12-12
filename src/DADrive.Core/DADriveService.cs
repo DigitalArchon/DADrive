@@ -2949,7 +2949,8 @@ public sealed partial class DADriveService : IAsyncDisposable
     /// </param>
     /// <param name="canResume">Asked when the transfer was stopped or failed: whether it can be started again from where it got to.</param>
     /// <param name="asItIsNow">Given the line as it is said when the transfer was stopped or failed: the line as it is to read, if what it says has changed since.</param>
-    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null)
+    /// <param name="neverRan">Called if the transfer ends without <paramref name="run"/> having been called (stopped while it waited its turn): to let go of what it was given.</param>
+    private int StartTransfer(string name, TransferDirection direction, Func<IProgress<double>, CancellationToken, Task> run, Func<string?>? stoppedNote = null, Action? letGo = null, Func<bool>? pastStopping = null, Func<bool>? canResume = null, Func<TransferInfo, TransferInfo>? asItIsNow = null, Action? neverRan = null)
     {
         asItIsNow ??= static line => line;
         int id;
@@ -2978,6 +2979,7 @@ public sealed partial class DADriveService : IAsyncDisposable
         _ = Task.Run(async () =>
         {
             var hasSlot = false;
+            var ran = false;
             try
             {
                 await _transferSlots.WaitAsync(cancel.Token).ConfigureAwait(false);
@@ -2986,6 +2988,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 // On a thread of its own, and not waited for past a cancel: the file may be on a share that no longer
                 // answers, and a transfer stuck there must not keep its place from the transfers after it for good.
+                ran = true;
                 var running = Task.Run(() => run(progress, cancel.Token), CancellationToken.None);
                 try
                 {
@@ -3046,6 +3049,12 @@ public sealed partial class DADriveService : IAsyncDisposable
                 }
 
                 cancel.Dispose();
+
+                // Stopped while it waited its turn: what it was given to work with is let go of here, as it never ran.
+                if (!ran)
+                {
+                    neverRan?.Invoke();
+                }
             }
         });
 

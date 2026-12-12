@@ -207,6 +207,98 @@ public sealed class PublicLinkDownloadTests : IDisposable
         Assert.True(Server.VisitorsLetIn >= 2);
     }
 
+    /// <summary>
+    /// Review of 12 December: a link opened for a download kept its session and keys until DA Drive ended, if its item
+    /// then could not be read, or if the download was stopped while it still waited its turn (what lets go of them was
+    /// inside the transfer, which never ran).
+    /// </summary>
+    [Fact]
+    public async Task A_links_keys_are_let_go_of_once_when_its_item_cannot_be_read_and_when_its_download_ends()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "the plan"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+        var released = 0;
+        service.PublicLinkReleased = () => Interlocked.Increment(ref released);
+
+        // The link opens, and its item is then refused.
+        _drive.Proton.AnswerWith = request => request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/links", StringComparison.Ordinal) && request.RequestUri.AbsolutePath.Contains("/unauth/", StringComparison.Ordinal)
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+            : null;
+        await Assert.ThrowsAsync<ServiceException>(() => service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct));
+        Assert.Equal(1, released);
+        _drive.Proton.AnswerWith = null;
+
+        // A download that runs lets go of them when it ends, and not a second time.
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download");
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        await _drive.WaitUntilAsync(() => Volatile.Read(ref released) == 2, "the link let go of after its download");
+
+        // One that fails does too.
+        var again = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, again, "the second download");
+        Assert.Equal(ActivityStatus.Failed, Line(service, again).Status);
+        await _drive.WaitUntilAsync(() => Volatile.Read(ref released) == 3, "the link let go of after its failed download");
+    }
+
+    [Fact]
+    public async Task A_links_keys_are_let_go_of_when_its_download_is_stopped_while_it_waits_its_turn()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "the plan"u8.ToArray());
+        var others = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            others.Add(await UploadAsync(service, service.DriveRoot()!, $"other {i}.txt", "x"u8.ToArray()));
+        }
+
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+        var released = 0;
+        service.PublicLinkReleased = () => Interlocked.Increment(ref released);
+
+        // Every place for a transfer is taken by a download whose content does not come yet.
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        _drive.Proton.HoldAnswer = request =>
+        {
+            if (request.RequestUri!.Host != FakeDrive.StorageHost || request.Method != HttpMethod.Get)
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref asked);
+
+            return held.Task;
+        };
+        try
+        {
+            for (var i = 0; i < others.Count; i++)
+            {
+                service.StartDownload(others[i], $"other {i}.txt", Directory.CreateDirectory(Path.Combine(Downloads, i.ToString(System.Globalization.CultureInfo.InvariantCulture))).FullName);
+            }
+
+            await _drive.WaitUntilAsync(() => Volatile.Read(ref asked) == others.Count, "the three downloads under way");
+
+            var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+            Assert.Equal(ActivityStatus.Waiting, Line(service, transfer).Status);
+            Assert.Equal(0, released);
+
+            service.CancelTransfer(transfer);
+            await _drive.WaitUntilAsync(() => Volatile.Read(ref released) == 1, "the link let go of, though its download never ran");
+            Assert.Equal(ActivityStatus.Cancelled, Line(service, transfer).Status);
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            held.SetResult();
+        }
+
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.All(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)), "the other downloads over");
+        Assert.Equal(1, released);
+        Assert.False(File.Exists(Path.Combine(Downloads, "plan.txt")));
+    }
+
     [Fact]
     public async Task A_link_that_was_removed_does_not_open()
     {
