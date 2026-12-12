@@ -151,4 +151,29 @@ public sealed class CopyPlannerTests
         Assert.Equal(VersionChoice.Gone, RestorePlanner.ChooseCopyVersion(view, "f", "then", [], oldestIfGone: true).Choice);
         Assert.Equal(VersionChoice.NoTimes, RestorePlanner.ChooseCopyVersion(view, "f", "then", [kept[0], new("v1", null, 10, false)], oldestIfGone: true).Choice);
     }
+
+    /// <summary>
+    /// A list of versions that is not known to be whole (cut short, or with entries that could not be read) says nothing
+    /// of a version it does not hold: that one is neither taken for gone nor replaced by the oldest of what happens to
+    /// be listed (review of the changes since 1.0.0-beta.3, finding 4). One it does hold is brought as ever.
+    /// </summary>
+    [Fact]
+    public void A_version_missing_from_a_list_that_is_not_whole_is_not_taken_for_gone()
+    {
+        var view = View([]);
+        DriveVersion[] kept = [new("v3", Now.AddDays(-1), 10, Current: true), new("v2", Now.AddDays(-3), 10, false)];
+
+        foreach (var oldestIfGone in new[] { false, true })
+        {
+            Assert.Equal(new ChosenVersion(VersionChoice.ListNotWhole), RestorePlanner.ChooseCopyVersion(view, "f", "then", kept, oldestIfGone, whole: false));
+            Assert.Equal(new ChosenVersion(VersionChoice.ListNotWhole), RestorePlanner.ChooseCopyVersion(view, "f", "then", [], oldestIfGone, whole: false));
+            Assert.Equal(new ChosenVersion(VersionChoice.Then, "v2", Now.AddDays(-3)), RestorePlanner.ChooseCopyVersion(view, "f", "v2", kept, oldestIfGone, whole: false));
+
+            // Putting back in place: the same, once the file is known not to have been saved since.
+            Assert.Equal(new ChosenVersion(VersionChoice.ListNotWhole), RestorePlanner.ChooseVersion(view, "f", "then", "v3", kept, oldestIfGone, whole: false));
+            Assert.Equal(new ChosenVersion(VersionChoice.ListNotWhole), RestorePlanner.ChooseVersion(view, "f", "then", "v3", [kept[0]], oldestIfGone, whole: false));
+            Assert.Equal(new ChosenVersion(VersionChoice.Then, "v2", Now.AddDays(-3)), RestorePlanner.ChooseVersion(view, "f", "v2", "v3", kept, oldestIfGone, whole: false));
+            Assert.Equal(VersionChoice.Changed, RestorePlanner.ChooseVersion(view, "f", "then", "v2", kept, oldestIfGone, whole: false).Choice);
+        }
+    }
 }

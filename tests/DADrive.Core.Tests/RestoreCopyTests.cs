@@ -135,6 +135,71 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["kept.txt"] = "kept" }, RestoreCopySteps.Snapshot(done.CopyPath!));
     }
 
+    /// <summary>
+    /// A file's version from then does not come at first (the Drive fails for a moment), and the Drive's list of its
+    /// versions is short of it (an entry DA Drive cannot read, or more versions than are taken): whether it is kept
+    /// is not known. It is not left out as gone, and the oldest of what the list happens to hold is not given in its
+    /// place, also on the user's word for the oldest; it is not fetched, and comes when the copy is taken up again
+    /// (review of the changes since 1.0.0-beta.3, finding 4).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_version_that_did_not_come_is_not_taken_for_gone_on_a_list_of_versions_that_is_not_whole(bool cutShort)
+    {
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["kept.txt"] = "kept", ["note.txt"] = "the version from then" });
+        await using var _ = service;
+        var note = (await service.ListDriveAsync(remote, Ct)).Single(i => i.Name == "note.txt");
+
+        // Saved anew on the web: the version from then is an old one, and kept.
+        var web = await _drive.SignInAsync();
+        await using var _web = web;
+        var later = _drive.Folder.Combine("later.txt");
+        await File.WriteAllTextAsync(later, "a later version", Ct);
+        await web.Browser.UploadNewVersionAsync(note.Id, later, null, Ct);
+        var file = _drive.Proton.Drive.Find(note.Id)!;
+        var then = file.Revisions.Single(r => r.Id != file.ActiveRevisionId);
+        var thenBlobs = then.Blocks.Values.Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+
+        // Its content is refused, and the list of its versions comes without it: cut short after more than are taken
+        // (the one it has now first, as Proton lists them), or with its entry unreadable.
+        var entries = cutShort
+            ? string.Join(",", Enumerable.Range(0, 500).Select(i => i == 0 ? file.ActiveRevisionId : $"filler-{i}").Append(then.Id).Select(id => $"{{\"ID\":\"{id}\",\"CreateTime\":1700000000,\"Size\":10,\"State\":1}}"))
+            : $"{{\"ID\":\"{file.ActiveRevisionId}\",\"CreateTime\":1700000000,\"Size\":10,\"State\":1}},{{\"ID\":12345,\"CreateTime\":1600000000,\"Size\":10,\"State\":1}}";
+        _drive.Proton.AnswerWith = r => r.Method != HttpMethod.Get ? null
+            : thenBlobs.Contains(r.RequestUri!.AbsolutePath) ? new HttpResponseMessage(System.Net.HttpStatusCode.UnprocessableEntity)
+            : r.RequestUri.AbsolutePath.EndsWith($"/files/{note.Id}/revisions", StringComparison.Ordinal)
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent($"{{\"Code\":1000,\"Revisions\":[{entries}]}}", System.Text.Encoding.UTF8, "application/json") }
+            : null;
+        RestoreInfo ended;
+        try
+        {
+            service.StartCopy(folderId, moment, copies, oldestIfGone: true);
+            ended = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done", "stopped");
+        }
+        finally
+        {
+            _drive.Proton.AnswerWith = null;
+        }
+
+        // Not made with another version in its place, and not said to be gone: not fetched, to be taken up again.
+        Assert.True((ended.Stage, ended.CanResume) == ("failed", true), ended.Stage + ": " + ended.Text + " | " + string.Join("; ", ended.Details));
+        var line = Assert.Single(ended.Details);
+        Assert.StartsWith("note.txt: ", line, StringComparison.Ordinal);
+        Assert.Contains("the Drive's list of its versions was not whole", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("no longer kept", line, StringComparison.Ordinal);
+        Assert.DoesNotContain(Directory.EnumerateFiles(copies, "*", SearchOption.AllDirectories), f => Path.GetFileName(f) == "note.txt");
+
+        // Taken up again with the Drive answering: the version from then.
+        service.StartCopy(folderId, moment, copies, oldestIfGone: true);
+        var done = await RestoreSteps.RestoreReachesAsync(_drive, service, "done", "failed", "stopped");
+        Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["kept.txt"] = "kept", ["note.txt"] = "the version from then" }, RestoreCopySteps.Snapshot(done.CopyPath!));
+    }
+
     [Fact]
     public async Task A_copy_is_not_made_inside_a_sync_folder_nor_where_the_folder_chosen_is_not()
     {

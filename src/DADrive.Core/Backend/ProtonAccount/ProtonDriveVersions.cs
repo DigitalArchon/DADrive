@@ -20,7 +20,8 @@ internal sealed class VersionRequestException(string what, System.Net.HttpStatus
 internal interface IDriveVersions
 {
     /// <param name="currentVersionId">The version the file has now, as the Drive's signed word for the file gives it; null if not known.</param>
-    Task<IReadOnlyList<DriveVersion>> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken);
+    /// <returns>What is listed, and whether that is all the Drive keeps as far as can be told (<see cref="DriveVersionList.Complete"/>).</returns>
+    Task<DriveVersionList> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken);
 
     /// <summary>How long, and how many, old versions the Drive keeps for the account; null if it says neither.</summary>
     Task<VersionLimits?> LimitsAsync(CancellationToken cancellationToken);
@@ -107,7 +108,7 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
         return JsonDocument.Parse(limited.ToArray());
     }
 
-    public async Task<IReadOnlyList<DriveVersion>> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken)
+    public async Task<DriveVersionList> ListAsync(string fileId, string? currentVersionId, CancellationToken cancellationToken)
     {
         using var json = await GetAsync($"v2/volumes/{Uri.EscapeDataString(volumeId)}/files/{Uri.EscapeDataString(fileId)}/revisions", "the file's versions", cancellationToken).ConfigureAwait(false);
         if (!json.RootElement.TryGetProperty("Revisions", out var revisions) || revisions.ValueKind != JsonValueKind.Array)
@@ -115,13 +116,28 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
             throw new InvalidDataException("Proton's answer holds no list of versions");
         }
 
+        // Whether what is listed is all there is, as far as can be told: not where more came than are taken, or an entry
+        // could not be read. A version that is not in such a list is not thereby one the Drive no longer keeps.
+        var whole = true;
         var listed = new List<DriveVersion>();
         foreach (var revision in revisions.EnumerateArray())
         {
-            // 0 is one still being uploaded: not a version yet.
+            if (listed.Count >= ListedAtMost)
+            {
+                whole = false;
+                break;
+            }
+
             if (revision.ValueKind != JsonValueKind.Object
-                || !revision.TryGetProperty("ID", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: > 0 and <= LongestId } versionId
-                || (revision.TryGetProperty("State", out var state) && state.ValueKind == JsonValueKind.Number && state.TryGetInt32(out var stateValue) && stateValue == 0))
+                || !revision.TryGetProperty("ID", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: > 0 and <= LongestId } versionId)
+            {
+                // Left out, and not without a word: it may be the very version looked for.
+                whole = false;
+                continue;
+            }
+
+            // 0 is one still being uploaded: not a version yet.
+            if (revision.TryGetProperty("State", out var state) && state.ValueKind == JsonValueKind.Number && state.TryGetInt32(out var stateValue) && stateValue == 0)
             {
                 continue;
             }
@@ -131,14 +147,16 @@ internal sealed class ProtonDriveVersions(ProtonApi api, string volumeId) : IDri
                 : null;
             long? stored = revision.TryGetProperty("Size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out var bytes) && bytes >= 0 ? bytes : null;
             listed.Add(new DriveVersion(versionId, created, stored, versionId == currentVersionId));
-            if (listed.Count >= ListedAtMost)
-            {
-                break;
-            }
+        }
+
+        // The version the file is known to have is kept, whatever the list says: a list without it is short of one at least.
+        if (currentVersionId is not null && !listed.Exists(v => v.Current))
+        {
+            whole = false;
         }
 
         // The newest first; the one the file has now at the top whatever its time says.
-        return [.. listed.OrderByDescending(v => v.Current).ThenByDescending(v => v.CreatedUtc ?? DateTime.MinValue)];
+        return new DriveVersionList([.. listed.OrderByDescending(v => v.Current).ThenByDescending(v => v.CreatedUtc ?? DateTime.MinValue)], whole);
     }
 
     /// <summary>The most a version's download is said to be done before its content has ended.</summary>

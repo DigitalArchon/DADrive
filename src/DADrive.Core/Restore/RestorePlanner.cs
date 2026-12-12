@@ -75,6 +75,13 @@ internal enum VersionChoice
     CurrentNotListed,
 
     /// <summary>
+    /// The version from then is not in the Drive's list of the file's versions, and that list is not known to be whole
+    /// (<see cref="Backend.DriveVersionList.Complete"/>): whether the version is still kept cannot be told. Not taken
+    /// for gone, and no other is given in its place.
+    /// </summary>
+    ListNotWhole,
+
+    /// <summary>
     /// The version from then is gone, and the user did not say to give the oldest kept: left as it is. (Not for a file
     /// that has the oldest kept already, or an older one: that is said of it with or without the user's word.)
     /// </summary>
@@ -253,7 +260,8 @@ internal static class RestorePlanner
     /// </remarks>
     /// <param name="revisionNow">The version the file had when the Drive was read for the plan.</param>
     /// <param name="versions">The versions the Drive keeps of the file now, its current one marked; null if it lists none.</param>
-    public static ChosenVersion ChooseVersion(JournalView view, string fileId, string revisionThen, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
+    /// <param name="whole">Whether a version that is not listed is not kept (<see cref="Backend.DriveVersionList.Complete"/>); false: the one from then, not listed, is not taken for gone.</param>
+    public static ChosenVersion ChooseVersion(JournalView view, string fileId, string revisionThen, string? revisionNow, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone, bool whole = true)
     {
         var current = versions?.FirstOrDefault(v => v.Current);
         if (versions is not null && current is null)
@@ -272,6 +280,13 @@ internal static class RestorePlanner
         if ((old.FirstOrDefault(v => v.Id == revisionThen) ?? old.FirstOrDefault(v => view.IsSameVersion(v.Id, revisionThen))) is { } then)
         {
             return new ChosenVersion(VersionChoice.Then, then.Id, then.CreatedUtc);
+        }
+
+        if (versions is not null && !whole)
+        {
+            // Not listed, in a list that is short: it may be kept. Neither said to be gone nor replaced by the oldest
+            // of what happens to be listed.
+            return new ChosenVersion(VersionChoice.ListNotWhole);
         }
 
         // Without the user's word for the oldest kept, the file is left as it is whatever is found; but where it has that
@@ -321,7 +336,8 @@ internal static class RestorePlanner
     /// <see cref="VersionChoice.Gone"/> (gone, and the oldest not asked for) or <see cref="VersionChoice.NoTimes"/>.
     /// </returns>
     /// <param name="versions">The versions the Drive keeps of the file now; null if it lists none, when the one from then is asked for as it is.</param>
-    public static ChosenVersion ChooseCopyVersion(JournalView view, string fileId, string revisionThen, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone)
+    /// <param name="whole">Whether a version that is not listed is not kept (<see cref="Backend.DriveVersionList.Complete"/>); false: the one from then, not listed, is not taken for gone.</param>
+    public static ChosenVersion ChooseCopyVersion(JournalView view, string fileId, string revisionThen, IReadOnlyList<Backend.DriveVersion>? versions, bool oldestIfGone, bool whole = true)
     {
         if (versions is null)
         {
@@ -331,6 +347,11 @@ internal static class RestorePlanner
         if ((versions.FirstOrDefault(v => v.Id == revisionThen) ?? versions.FirstOrDefault(v => view.IsSameVersion(v.Id, revisionThen))) is { } then)
         {
             return new ChosenVersion(VersionChoice.Then, then.Id, then.CreatedUtc);
+        }
+
+        if (!whole)
+        {
+            return new ChosenVersion(VersionChoice.ListNotWhole);
         }
 
         if (!oldestIfGone || versions.Count == 0)

@@ -250,7 +250,7 @@ internal sealed class ProtonDriveBrowser(
         return await versions.LimitsAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken)
+    public async Task<DriveVersionList?> ListVersionsAsync(string fileId, CancellationToken cancellationToken)
     {
         if (versions is null)
         {
@@ -293,7 +293,7 @@ internal sealed class ProtonDriveBrowser(
     /// such an item for one that is not there, so <see cref="ListVersionsAsync"/> cannot list them; the Drive's own
     /// request for a file's versions is made all the same, once Proton's SDK says the file is in the trash.
     /// </summary>
-    public async Task<IReadOnlyList<DriveVersion>?> ListTrashedVersionsAsync(string fileId, CancellationToken cancellationToken)
+    public async Task<DriveVersionList?> ListTrashedVersionsAsync(string fileId, CancellationToken cancellationToken)
     {
         if (versions is null || !await IsTrashedFileAsync(fileId, cancellationToken).ConfigureAwait(false))
         {

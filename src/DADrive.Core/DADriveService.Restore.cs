@@ -830,6 +830,9 @@ public sealed partial class DADriveService
         }
     }
 
+    /// <summary>Said of a file whose version from then is not in a list of its versions that is not known to be whole.</summary>
+    private const string VersionListNotWhole = "the Drive's list of its versions was not whole (cut short, or with entries DA Drive could not read) and does not hold the version it had then, so whether that version is still kept cannot be told";
+
     /// <summary>
     /// A file's version from then, made its newest again: downloaded (and checked) and put up as a new version. If the
     /// Drive no longer keeps it, nor a copy of it put back before, and the user said so (<paramref name="oldestIfGone"/>),
@@ -843,7 +846,7 @@ public sealed partial class DADriveService
     private async Task<(VersionChoice Choice, string? Line)> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, JournalView view, RestoreStep step, bool oldestIfGone, List<(string Path, string Why)> leftToEnd, CancellationToken cancellationToken)
     {
         var versions = await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
-        var chosen = RestorePlanner.ChooseVersion(view, step.Id, step.RevisionId!, step.RevisionNow, versions, oldestIfGone);
+        var chosen = RestorePlanner.ChooseVersion(view, step.Id, step.RevisionId!, step.RevisionNow, versions, oldestIfGone, versions?.Complete ?? true);
 
         // A copy put back before holds what an older version held: its own date is when it was put back.
         var made = chosen.MadeUtc is not { } utc ? "of a time the Drive did not give" : chosen.Copy ? $"a copy of an older version, put back on {Shown(utc)}" : $"of {Shown(utc)}";
@@ -853,6 +856,8 @@ public sealed partial class DADriveService
                 throw new ServiceException(IDriveBrowser.ChangedSince);
             case VersionChoice.CurrentNotListed:
                 throw new ServiceException("the Drive's list of its versions does not hold the version it has now, so which of them are old ones, and whether it was saved since it was looked at, cannot be told; left as it is");
+            case VersionChoice.ListNotWhole:
+                throw new ServiceException(VersionListNotWhole + "; left as it is");
             case VersionChoice.Gone:
                 throw new ServiceException("the version it had then is no longer kept by the Drive");
             case VersionChoice.NoneOlder:

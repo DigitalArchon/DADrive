@@ -378,7 +378,7 @@ public sealed partial class DADriveService
 
         string? givenOldest = null;
         var trashed = false;
-        IReadOnlyList<DriveVersion>? versions;
+        DriveVersionList? versions;
         try
         {
             step("listing its versions");
@@ -411,7 +411,7 @@ public sealed partial class DADriveService
             }
         }
 
-        var chosen = RestorePlanner.ChooseCopyVersion(view, file.Id, file.RevisionId, versions, oldestIfGone);
+        var chosen = RestorePlanner.ChooseCopyVersion(view, file.Id, file.RevisionId, versions, oldestIfGone, versions?.Complete ?? true);
         string version;
         switch (chosen.Choice)
         {
@@ -430,6 +430,11 @@ public sealed partial class DADriveService
                 var made = chosen.MadeUtc is not { } utc ? "of a time the Drive did not give" : chosen.Copy ? $"a copy of an older version, put back on {Shown(utc)}" : $"of {Shown(utc)}";
                 givenOldest = $"the version from then is no longer kept by the Drive; given the oldest it keeps ({made})";
                 break;
+
+            case VersionChoice.ListNotWhole:
+                // Not known to be gone: not fetched this time (and asked for again when the copy is taken up again),
+                // rather than left out for good or given another version on the word of a list that is short.
+                throw new ServiceException($"its version from then could not be fetched ({Failures.Describe(first, toDrive: false).TrimEnd('.')}), and {VersionListNotWhole}");
 
             case VersionChoice.NoTimes:
                 throw new FolderDownload.NotToBeHadException("the version it had then is no longer kept by the Drive, and the Drive gives no time for some of those it keeps, so which is oldest cannot be told");

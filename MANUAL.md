@@ -1014,7 +1014,10 @@ What it acts on is only what the history knows:
   versions looks to it like one Proton dropped, and a copy put back from it is then taken to be
   older than it is.) If Proton gives no date for some of a file's versions, which is oldest
   cannot be told, and the file is left as it is; so is a file whose current version Proton's
-  list of its versions does not show. A file saved again and again does not use up its versions
+  list of its versions does not show. A list that is not whole (more than 500 versions, or an
+  entry DA Drive cannot read) is not taken as proof either: if the version from then is not in
+  it, the file is left as it is and listed with that reason, and is not given another version.
+  A file saved again and again does not use up its versions
   as fast as its saves: Proton's sync engine, which DA Drive runs as it is, spaces a file's new
   versions out, a little more each time it is saved soon after the last, up to eight minutes
   apart, so the saves in between go up together as one version.
@@ -1080,7 +1083,10 @@ old state before deciding to put the folder itself back.
 - **A version Proton no longer keeps** is treated as when putting back: the look says which
   are likely gone, and you choose whether those files get the oldest version Proton still keeps
   or are left out of the copy. A file given its version from then keeps the date it had then;
-  one given the oldest version kept is dated when it was fetched.
+  one given the oldest version kept is dated when it was fetched. A version that did not come,
+  and that Proton's list of the file's versions cannot settle (the list is not whole), is
+  neither left out as gone nor replaced: the file is listed as not fetched, and **Resume**
+  asks for it again.
 - **What cannot be copied** is listed: names this computer cannot hold, two items of one name
   in one folder, folders more than 100 deep, and a file whose version then the history did not
   see. Where the history did not know the whole folder at that moment, the copy holds what it

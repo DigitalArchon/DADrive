@@ -137,6 +137,31 @@ internal static class DownloadTemporary
 /// <param name="Current">Whether it is the file as it is now.</param>
 public sealed record DriveVersion(string Id, DateTime? CreatedUtc, long? StoredBytes, bool Current);
 
+/// <summary>
+/// The versions the Drive lists of a file, the newest first, and whether that is all it keeps as far as can be told.
+/// A type of its own, so that a list cannot be handed on without that: one cut short, or with entries left out, was
+/// taken for all there is, and a version missing from it for one the Drive no longer keeps (review of the changes
+/// since 1.0.0-beta.3, finding 4).
+/// </summary>
+/// <param name="versions">What was listed.</param>
+/// <param name="complete">
+/// False where more were sent than are taken, an entry could not be read and was left out, or the version the file is
+/// known to have now is not among them: a version that is not listed may be kept all the same.
+/// </param>
+public sealed class DriveVersionList(IReadOnlyList<DriveVersion> versions, bool complete = true) : IReadOnlyList<DriveVersion>
+{
+    /// <summary>Whether a version that is not listed is not kept. False: that cannot be told from this list.</summary>
+    public bool Complete { get; } = complete;
+
+    public int Count => versions.Count;
+
+    public DriveVersion this[int index] => versions[index];
+
+    public IEnumerator<DriveVersion> GetEnumerator() => versions.GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => versions.GetEnumerator();
+}
+
 /// <summary>How long, and how many, old versions of a file the Drive keeps for the account; null where it does not say.</summary>
 /// <param name="Days">Old versions are kept this many days (the account's setting, within what its plan allows); 0 keeps none.</param>
 /// <param name="MaxVersions">At most this many old versions of one file are kept, besides its current one.</param>
@@ -151,7 +176,7 @@ public interface IDriveBrowser
     Task<VersionLimits?> VersionLimitsAsync(CancellationToken cancellationToken) => Task.FromResult<VersionLimits?>(null);
 
     /// <summary>The versions the Drive keeps of a file, the newest first; null where the Drive has none to list.</summary>
-    Task<IReadOnlyList<DriveVersion>?> ListVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DriveVersion>?>(null);
+    Task<DriveVersionList?> ListVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<DriveVersionList?>(null);
 
     /// <summary>
     /// Downloads one version of a file to a local path that does not exist yet; it appears there only once complete
@@ -168,7 +193,7 @@ public interface IDriveBrowser
     /// versions the Drive keeps of it, none marked as its current one. Null if it is not a file in the trash, or the Drive
     /// has no versions to list.
     /// </summary>
-    Task<IReadOnlyList<DriveVersion>?> ListTrashedVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DriveVersion>?>(null);
+    Task<DriveVersionList?> ListTrashedVersionsAsync(string fileId, CancellationToken cancellationToken) => Task.FromResult<DriveVersionList?>(null);
 
     /// <summary>
     /// For a file in the Drive's trash now (by itself, or in a folder there): one version of it downloaded, as
