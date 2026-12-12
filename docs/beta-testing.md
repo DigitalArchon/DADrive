@@ -4,7 +4,17 @@ DA Drive is an independent Linux client for Proton Drive. An important question 
 
 **Evidence through 10 December 2026, `1.0.0-beta.3`.** The whole test suite, 1,411 tests, ran on six Linux machines with no failures: Linux Mint, CachyOS, Omarchy, Fedora and Ubuntu, on ext4 and btrfs, under Cinnamon, KDE Plasma, Hyprland and GNOME. What changed since beta.2, and how it was checked, is under [Since beta.2](#since-beta2); [Since beta.1](#since-beta1) covers beta.2, and [Since RC.9](#since-rc9) the work for the first beta. The sections after it describe the RC.9 runs and reviews, which every beta builds on. Use files you have an independent copy of when trying sync or recovery. [Release history](../CHANGELOG.md)
 
-[Since beta.2](#since-beta2) · [Since beta.1](#since-beta1) · [Since RC.9](#since-rc9) · [Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
+[Since beta.3](#since-beta3) · [Since beta.2](#since-beta2) · [Since beta.1](#since-beta1) · [Since RC.9](#since-rc9) · [Test results](#what-ran-and-where) · [Failure families](#how-we-reviewed-199-ways-sync-can-fail) · [Comparison with Proton](#what-da-drive-changes-compared-with-proton-drive) · [Found after RC.8](#what-the-passing-suite-missed) · [All 199 scenarios](#index-of-the-199-scenarios)
+
+## Since beta.3
+
+**A copy of a folder as it was.** Putting a folder back as it was can now make a copy of it as it was in another folder instead, leaving the Drive and the sync folder as they are. [Manual](../MANUAL.md#a-copy-of-a-folder-as-it-was-in-another-folder) · [Tests](../tests/DADrive.Core.Tests/RestoreCopyTests.cs)
+
+**On the test account** (12 December 2026, Fedora 44, this branch's service in place of beta.3's):
+
+- *A plain folder and a new encrypted folder*, each damaged after the moment chosen: a file rewritten, a file deleted, a folder of two files deleted, a file deleted and then deleted from the trash for good, a note added. In both, the copy held every file as it was, matched by SHA-256 and by its date, the file deleted for good was listed as not in it, and the sync folder and the Drive were unchanged. The encrypted folder's files came out in plain.
+- *What the stand-in server had wrong.* Proton answers 422 to the list of a file's versions while the file is in its trash, by itself or inside a trashed folder, and the copy first failed on every such file. Proton does give a trashed file's version out when it is asked for by its ID, so that is what the copy now does; the stand-in server refuses the list as Proton does.
+- *A larger copy, stopped and resumed.* The test account's older encrypted folder, 1,322 files in 503 folders (969 MB), was copied as it was two minutes before. Stopped once 100 files had arrived, the copy answered in 2 seconds and kept what had arrived; resumed, it fetched the rest in under nine minutes. Every one of the 1,789 items that arrived matched the sync folder by SHA-256. The 36 it left out are those of two folders whose paths in the copy would be longer than Linux takes (4,095 bytes; the folder holds stress-test names), and the copy said so and kept its working name, as a folder downloaded from the Drive page does. The first try also showed that reading the whole folder on the Drive before fetching anything held the copy up for over half a minute; each file's version is now asked for at once.
 
 ## Since beta.2
 
