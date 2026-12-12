@@ -204,9 +204,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>How many files arrived (or were kept from an earlier run).</summary>
     public int Arrived => Volatile.Read(ref _arrived);
 
-    /// <summary>The files that arrived (or were kept), by their paths below the folder.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _reached = new(StringComparer.Ordinal);
-
     private IReadOnlyList<(string Relative, string Why)> _notFetched = [];
 
     private IReadOnlyList<(string Relative, string Why)> _foldersNotMade = [];
@@ -497,20 +494,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
 
         progress?.Report(1);
-    }
-
-    /// <summary>Every file that did not arrive and is not one there was no way to have: those that failed, and once given up, the rest.</summary>
-    private List<(string Relative, string Why)> NotFetchedOf(Plan plan, Failed failed)
-    {
-        var listed = new List<(string Relative, string Why)>(failed.Files);
-        if (failed.GaveUp)
-        {
-            var said = failed.Files.Select(f => f.Relative).Concat(NotToBeHad.Select(n => n.Relative)).ToHashSet(StringComparer.Ordinal);
-            var why = $"Not asked for: the download was given up after {GivenUpAfter} files in a row could not be fetched.";
-            listed.AddRange(plan.Files.Where(f => !_reached.ContainsKey(f.Relative) && !said.Contains(f.Relative)).Select(f => (f.Relative, why)));
-        }
-
-        return listed;
     }
 
     /// <summary>Not every file arrived: said once what was left on this computer is known.</summary>
@@ -872,7 +855,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                             file.UsedOldest?.Invoke(note);
                         }
 
-                        _reached[file.Relative] = 0;
                         Interlocked.Increment(ref _kept);
                     }
                     else if (file.LooksLikeDocument && await IsDocumentAsync(file, stalled.Token).ConfigureAwait(false))
@@ -881,7 +863,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
                         await Task.Run(() => WritePlaceholder(local), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
                         record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length, file.Fetch is null ? null : file.Version);
-                        _reached[file.Relative] = 0;
                     }
                     else
                     {
@@ -899,7 +880,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                                 file.UsedOldest?.Invoke(oldestNote);
                             }
 
-                            _reached[file.Relative] = 0;
                             Interlocked.Increment(ref _arrived);
                         }
 
@@ -1005,7 +985,18 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
 
         var result = FailuresSoFar();
-        Volatile.Write(ref _notFetched, NotFetchedOf(plan, result));
+        if (gaveUp && next + 1 < files.Count)
+        {
+            // Workers claim consecutive indices. Once they have all ended, only this suffix was
+            // never asked for. Keep it separate from the actual failures used by Incomplete.
+            var why = $"Not asked for: the download was given up after {GivenUpAfter} files in a row could not be fetched.";
+            Volatile.Write(ref _notFetched, [.. result.Files, .. files.Skip(next + 1).Select(f => (f.Relative, why))]);
+        }
+        else
+        {
+            Volatile.Write(ref _notFetched, result.Files);
+        }
+
         return result;
     }
 

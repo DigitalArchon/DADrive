@@ -309,6 +309,26 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Equal(200 - _drive.Asked.Count, download.NotFetched.Count(n => n.Why.StartsWith("Not asked for", StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public async Task Giving_up_lists_only_failed_and_unclaimed_files_even_after_successes()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var success = _drive.File(top, "first.txt", "here");
+        for (var i = 0; i < 80; i++)
+        {
+            _drive.FailuresLeft[_drive.File(top, $"missing {i}.txt", "x")] = int.MaxValue;
+        }
+
+        var download = Download();
+        await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", _folder.Path, null, Ct));
+        Assert.Equal(1, download.Arrived);
+        Assert.Contains(success, _drive.Asked);
+        Assert.Equal(80, download.NotFetched.Count);
+        Assert.DoesNotContain(download.NotFetched, item => item.Relative == "first.txt");
+        var asked = _drive.Asked.Select(_drive.NameOf).ToHashSet(StringComparer.Ordinal);
+        Assert.All(download.NotFetched, item => Assert.Equal(!asked.Contains(item.Relative), item.Why.StartsWith("Not asked for", StringComparison.Ordinal)));
+    }
+
     /// <summary>The message names the first file that did not arrive; the full list of a restore needs every one.</summary>
     [Fact]
     public async Task Every_file_that_did_not_arrive_is_known_not_only_the_first()

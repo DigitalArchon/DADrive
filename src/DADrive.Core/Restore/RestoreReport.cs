@@ -70,32 +70,35 @@ internal static class RestoreReport
     /// one) gets an apostrophe in front: a file name is anyone's who can name a file in the folder (an editor of a folder
     /// shared with the user, for one), and opened in a spreadsheet it would be run.
     /// </remarks>
-    public static byte[] Csv(string summary, IReadOnlyList<ReportEntry> entries)
+    public static void WriteCsv(Stream destination, string summary, IEnumerable<ReportEntry> entries, CancellationToken cancellationToken)
     {
-        var text = new StringBuilder();
+        // A recovery can have hundreds of thousands of long paths. Keep only a buffer of the encoded
+        // list and stop producing rows as soon as the save is abandoned.
+        using var text = new StreamWriter(destination, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
         Row(text, "Path", "What", "Why");
         Row(text, string.Empty, "Summary", summary);
         foreach (var entry in entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Row(text, entry.Path, entry.What, entry.Why);
         }
-
-        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(text.ToString());
     }
 
-    private static void Row(StringBuilder text, params string[] cells)
+    private static void Row(TextWriter text, params ReadOnlySpan<string> cells)
     {
         for (var i = 0; i < cells.Length; i++)
         {
             if (i > 0)
             {
-                text.Append(',');
+                text.Write(',');
             }
 
-            text.Append('"').Append(Guarded(cells[i]).Replace("\"", "\"\"", StringComparison.Ordinal)).Append('"');
+            text.Write('"');
+            text.Write(Guarded(cells[i]).Replace("\"", "\"\"", StringComparison.Ordinal));
+            text.Write('"');
         }
 
-        text.Append("\r\n");
+        text.Write("\r\n");
     }
 
     private static string Guarded(string cell) =>

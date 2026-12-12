@@ -53,7 +53,7 @@ public sealed partial class DADriveService
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(ReportWriteLimit);
         var token = limit.Token;
-        var writing = Task.Run(() => WriteReport(Path.GetFullPath(path), RestoreReport.Csv(text, report), encrypted, token), token);
+        var writing = Task.Run(() => WriteReport(Path.GetFullPath(path), text, report, encrypted, token), token);
         _ = writing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         try
         {
@@ -67,7 +67,7 @@ public sealed partial class DADriveService
         }
     }
 
-    private void WriteReport(string path, byte[] content, bool encrypted, CancellationToken cancellationToken)
+    private void WriteReport(string path, string summary, IReadOnlyList<ReportEntry> entries, bool encrypted, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(path);
@@ -103,7 +103,8 @@ public sealed partial class DADriveService
             {
                 created = true;
                 cancellationToken.ThrowIfCancellationRequested();
-                file.Write(content);
+                RestoreReport.WriteCsv(file, summary, entries, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 file.Flush(flushToDisk: true);
             }
 

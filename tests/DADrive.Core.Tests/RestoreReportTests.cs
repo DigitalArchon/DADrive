@@ -176,7 +176,8 @@ public sealed class RestoreReportTests : IDisposable
     [Fact]
     public void The_list_is_CSV_a_spreadsheet_reads_as_written_and_runs_nothing_of()
     {
-        var csv = Encoding.UTF8.GetString(RestoreReport.Csv(
+        using var stream = new MemoryStream();
+        RestoreReport.WriteCsv(stream,
             "A summary, with \"quotes\".",
             [
                 new ReportEntry("a, b.txt", RestoreReport.LeftOut, "a reason"),
@@ -184,7 +185,8 @@ public sealed class RestoreReportTests : IDisposable
                 new ReportEntry("=HYPERLINK(\"x\").txt", RestoreReport.NotDownloaded, "-1"),
                 new ReportEntry("@sum.txt", RestoreReport.GivenOldest, "+2"),
                 new ReportEntry("日本語.txt", RestoreReport.LeftAsItIs, "kept"),
-            ]));
+            ], Ct);
+        var csv = Encoding.UTF8.GetString(stream.ToArray());
 
         Assert.Equal(
             "\"Path\",\"What\",\"Why\"\r\n"
@@ -195,7 +197,30 @@ public sealed class RestoreReportTests : IDisposable
             + "\"'@sum.txt\",\"Given the oldest version kept\",\"'+2\"\r\n"
             + "\"日本語.txt\",\"Left as it is\",\"kept\"\r\n",
             csv);
-        Assert.False(RestoreReport.Csv("s", [])[0] == 0xEF, "no byte order mark");
+        Assert.False(stream.GetBuffer()[0] == 0xEF, "no byte order mark");
+    }
+
+    [Fact]
+    public void A_large_list_is_written_as_it_is_read_and_cancellation_stops_the_remaining_rows()
+    {
+        using var stream = new MemoryStream();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        IEnumerable<ReportEntry> Entries()
+        {
+            var entry = new ReportEntry(new string('界', 2000), RestoreReport.LeftOut, "too long");
+            for (var i = 0; i < 50; i++)
+            {
+                yield return entry;
+            }
+
+            Assert.True(stream.Length > 0);
+            stop.Cancel();
+            yield return new ReportEntry("cancelled", RestoreReport.LeftOut, "too long");
+            Assert.Fail("Reading the list continued after cancellation");
+        }
+
+        Assert.Throws<OperationCanceledException>(() => RestoreReport.WriteCsv(stream, "summary", Entries(), stop.Token));
+        Assert.DoesNotContain("cancelled", Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
     }
 
     /// <summary>Deleted from the trash for good, as the Drive page does it: once the trash has been looked at, at most a hundred at a time.</summary>
