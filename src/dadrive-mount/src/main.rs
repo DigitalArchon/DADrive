@@ -76,7 +76,12 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
 
-    sys::raise_descriptor_limit();
+    let budget = fs::Budget::of_limit(sys::raise_descriptor_limit());
+
+    // Descriptors kept for the unmount, given up only for it: unmounting starts fusermount3, which takes some, and
+    // with every one in use (a program opening files without end) it could not be started, and the mount was left
+    // dead at the place until DA Drive cleared it.
+    let spare: Vec<std::fs::File> = (0..8).filter_map(|_| std::fs::File::open("/dev/null").ok()).collect();
 
     // The kernel gives each new item the mode the program asked for and its umask apart: this process's own umask must
     // not narrow it again.
@@ -88,7 +93,7 @@ fn main() {
     }
 
     let link = link::Link::new();
-    let store = match fs::Store::open(store, link.clone()) {
+    let store = match fs::Store::open(store, link.clone(), budget) {
         Ok(store) => Arc::new(store),
         Err(error) => {
             say(&format!("the store cannot be opened: {error}"));
@@ -138,6 +143,7 @@ fn main() {
     };
     let notifier = background.notifier();
     store.set_notifier(background.notifier());
+    store.keep_to_budget();
 
     {
         let end = end.clone();
@@ -203,6 +209,7 @@ fn main() {
         std::process::exit(EJECTED);
     }
     say(&format!("unmounting ({why})"));
+    drop(spare);
 
     // Unmounted lazily: a program still in the folder keeps it until it leaves, but nothing new reaches it. The
     // session is waited for a few seconds at most.

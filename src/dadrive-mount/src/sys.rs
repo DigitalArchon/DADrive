@@ -262,10 +262,17 @@ pub fn read_dir(fd: RawFd) -> io::Result<Vec<(Vec<u8>, u8, u64)>> {
 }
 
 /// Lets the process hold as many descriptors as it is allowed to: one is held for every item the kernel knows.
-pub fn raise_descriptor_limit() {
+/// Raises the number of descriptors this process may hold to the most it is allowed, and says what that is now.
+pub fn raise_descriptor_limit() -> u64 {
     let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 && limit.rlim_cur < limit.rlim_max {
-        limit.rlim_cur = limit.rlim_max;
-        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return 1024;
     }
+    if limit.rlim_cur < limit.rlim_max {
+        let raised = libc::rlimit { rlim_cur: limit.rlim_max, rlim_max: limit.rlim_max };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            return raised.rlim_cur;
+        }
+    }
+    limit.rlim_cur
 }

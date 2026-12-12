@@ -8,6 +8,13 @@
 //! Every item the kernel knows is held by an `O_PATH` descriptor, so a rename in the store (DA Drive's, or one made
 //! through the mount) never makes the mount act on another item than the one it was given. Each item is known by the
 //! inode number it has in the store, so a file ID on the mount is the file's ID in the store too.
+//!
+//! A process may hold only so many descriptors (524,288 where systemd sets the limit, as on Mint, Ubuntu and Fedora),
+//! and the kernel forgets the items it knows only when it needs the memory: a walk through a large Drive (`find`, a
+//! backup, a search) made the kernel know more items than that, and each lookup past the limit failed for the program
+//! with "too many open files" (500,000 files under a limit of 300,000: 16,405 failures). Past half the limit, the
+//! kernel is asked to forget the items used longest ago (see `forget_oldest`), down to three eighths of it; it asks
+//! again for any it needs.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -17,7 +24,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use std::sync::OnceLock;
@@ -59,7 +66,39 @@ const MOST_WAITING: usize = 256;
 struct Node {
     fd: Arc<OwnedFd>,
     lookups: u64,
+    /// When the kernel last asked for the item (a tick of `Store::tick`): the oldest are asked to be forgotten first.
+    used: u64,
+    /// The kernel was asked to forget it, and has not yet: not asked again until it is used again.
+    asked: bool,
+    /// Where the kernel last looked it up: its folder, as the kernel knows it, and its name there. What the kernel is
+    /// asked to forget it by (found again from the descriptor, each took longer than a lookup, and a walk outran it).
+    /// Not kept up to date through renames: asked by an old place, the kernel forgets nothing, and it is asked again
+    /// by its new one once it is looked up there.
+    parent: u64,
+    name: Box<[u8]>,
 }
+
+/// How many items the kernel may know through the mount before it is asked to forget the oldest, and how many it is
+/// asked to come down to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub high: usize,
+    pub low: usize,
+}
+
+impl Budget {
+    /// Half the descriptors the process may hold, coming down to three eighths. Asking the kernel to forget an item
+    /// takes about as long as a lookup (both wait on the folder's lock), so a walk goes on at about its pace while the
+    /// kernel is asked: the other half is left for that, and for open files, listings and the mount's own. (With three
+    /// quarters, a walk under a limit of 4,096 ran into it 43,481 times in 500,000 lookups.)
+    pub fn of_limit(limit: u64) -> Budget {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX).min(1 << 24);
+        Budget { high: (limit / 2).max(64), low: (limit / 8 * 3).max(32) }
+    }
+}
+
+/// How many items the kernel is asked to forget at once, before how many are still too many is looked at again.
+const FORGET_AT_ONCE: usize = 1024;
 
 struct Handle {
     fd: OwnedFd,
@@ -73,6 +112,11 @@ pub struct Store {
     device: u64,
     root_path: Vec<u8>,
     nodes: Mutex<HashMap<u64, Node>>,
+    /// Counts the kernel's requests for items, for `Node::used`.
+    tick: AtomicU64,
+    budget: Budget,
+    /// Set when the kernel knows more items than `budget.high`; the thread that has it forget some waits for it.
+    over_budget: (Mutex<bool>, Condvar),
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
     directories: Mutex<HashMap<u64, Arc<Vec<(Vec<u8>, FileType, u64)>>>>,
     next_handle: AtomicU64,
@@ -249,7 +293,7 @@ fn gave_up(pid: u32) -> bool {
 
 
 impl Store {
-    pub fn open(store: &Path, link: Arc<Link>) -> io::Result<Store> {
+    pub fn open(store: &Path, link: Arc<Link>, budget: Budget) -> io::Result<Store> {
         let path = sys::cstr(store.as_os_str())?;
         let root = sys::open_at(libc::AT_FDCWD, &path, libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0)?;
         let stat = sys::stat_fd(root.as_raw_fd())?;
@@ -257,7 +301,7 @@ impl Store {
         let root = Arc::new(root);
 
         let mut nodes = HashMap::new();
-        nodes.insert(INodeNo::ROOT.0, Node { fd: root.clone(), lookups: u64::MAX / 2 });
+        nodes.insert(INodeNo::ROOT.0, Node { fd: root.clone(), lookups: u64::MAX / 2, used: u64::MAX, asked: false, parent: INodeNo::ROOT.0, name: Box::default() });
 
         Ok(Store {
             root,
@@ -265,6 +309,9 @@ impl Store {
             device: stat.st_dev,
             root_path,
             nodes: Mutex::new(nodes),
+            tick: AtomicU64::new(1),
+            budget,
+            over_budget: (Mutex::new(false), Condvar::new()),
             handles: Mutex::new(HashMap::new()),
             directories: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
@@ -371,7 +418,14 @@ impl Store {
     }
 
     fn node(&self, inode: INodeNo) -> Result<Arc<OwnedFd>, Errno> {
-        self.nodes.lock().unwrap_or_else(|e| e.into_inner()).get(&inode.0).map(|n| n.fd.clone()).ok_or(Errno::ENOENT)
+        let used = self.tick.fetch_add(1, Ordering::Relaxed);
+        let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        let node = nodes.get_mut(&inode.0).ok_or(Errno::ENOENT)?;
+        if inode != INodeNo::ROOT {
+            node.used = used;
+            node.asked = false;
+        }
+        Ok(node.fd.clone())
     }
 
     fn handle(&self, fh: FileHandle) -> Result<Arc<Handle>, Errno> {
@@ -432,8 +486,9 @@ impl Store {
         }
     }
 
-    /// Looks up a name in a folder and makes the kernel know it (one more lookup to forget).
-    fn enter(&self, parent: &OwnedFd, name: &OsStr) -> Result<FileAttr, Errno> {
+    /// Looks up a name in a folder (`parent`, the kernel's `folder`) and makes the kernel know it (one more lookup to
+    /// forget).
+    fn enter(&self, folder: INodeNo, parent: &OwnedFd, name: &OsStr) -> Result<FileAttr, Errno> {
         let cname = sys::cstr(name).map_err(errno)?;
         let fd = sys::open_at(parent.as_raw_fd(), &cname, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(errno)?;
         let st = sys::stat_fd(fd.as_raw_fd()).map_err(errno)?;
@@ -443,12 +498,101 @@ impl Store {
         }
 
         let attr = self.attr(&st, fd.as_raw_fd());
+        let used = self.tick.fetch_add(1, Ordering::Relaxed);
         let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
         nodes
             .entry(attr.ino.0)
-            .and_modify(|node| node.lookups += 1)
-            .or_insert_with(|| Node { fd: Arc::new(fd), lookups: 1 });
+            .and_modify(|node| {
+                node.lookups += 1;
+                if attr.ino != INodeNo::ROOT {
+                    node.used = used;
+                    node.asked = false;
+                    if node.parent != folder.0 || *node.name != *name.as_bytes() {
+                        node.parent = folder.0;
+                        node.name = name.as_bytes().into();
+                    }
+                }
+            })
+            .or_insert_with(|| Node { fd: Arc::new(fd), lookups: 1, used, asked: false, parent: folder.0, name: name.as_bytes().into() });
+        let over = nodes.len() > self.budget.high;
+        drop(nodes);
+        if over {
+            self.wake_forgetting();
+        }
         Ok(attr)
+    }
+
+    fn wake_forgetting(&self) {
+        let (pending, wake) = &self.over_budget;
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if !*pending {
+            *pending = true;
+            wake.notify_one();
+        }
+    }
+
+    /// Has the kernel forget items whenever it knows more than the budget: started once the mount is served. The
+    /// kernel is asked on this thread, never on one that answers it (asking it to drop a name waits on the folder's
+    /// lock, which a lookup it is making in that folder holds until it is answered).
+    pub fn keep_to_budget(self: &Arc<Self>) {
+        let store = self.clone();
+        std::thread::Builder::new()
+            .name("forget".into())
+            .spawn(move || loop {
+                {
+                    let (pending, wake) = &store.over_budget;
+                    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*pending {
+                        pending = wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *pending = false;
+                }
+                // Asked in batches, each looked at anew, until no more are too many (those asked and not yet
+                // forgotten counted as gone): the kernel forgets while the batches go on.
+                if let Some(notifier) = store.notifier.get() {
+                    while store.forget_oldest(notifier, FORGET_AT_ONCE) > 0 {}
+                }
+            })
+            .expect("a thread can be started");
+    }
+
+    /// Asks the kernel to forget, at most `at_once` of them, the items it has not asked for for the longest, as many as
+    /// it knows past `budget.low`: it drops their names, and forgets each item no program holds (which closes its
+    /// descriptor here). An item it is already asked to forget is counted as gone, and not asked again until it is used
+    /// again; one asked by a place it has left, or that a program holds, is forgotten when the kernel lets it go.
+    /// Says how many it asked to forget: none once no more are too many.
+    fn forget_oldest(&self, notifier: &fuser::Notifier, at_once: usize) -> usize {
+        let candidates: Vec<(INodeNo, Box<[u8]>)> = {
+            let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+            let asked = nodes.values().filter(|n| n.asked).count();
+            let excess = nodes.len().saturating_sub(self.budget.low).saturating_sub(asked).min(at_once);
+            if excess == 0 {
+                return 0;
+            }
+            let mut oldest: Vec<(u64, u64)> = nodes.iter().filter(|(inode, n)| **inode != INodeNo::ROOT.0 && !n.asked).map(|(inode, n)| (n.used, *inode)).collect();
+            let excess = excess.min(oldest.len());
+            if excess == 0 {
+                return 0;
+            }
+            if excess < oldest.len() {
+                oldest.select_nth_unstable(excess - 1);
+            }
+            oldest.truncate(excess);
+            oldest
+                .into_iter()
+                .filter_map(|(_, inode)| {
+                    let node = nodes.get_mut(&inode)?;
+                    node.asked = true;
+                    Some((INodeNo(node.parent), node.name.clone()))
+                })
+                .collect()
+        };
+
+        let asked = candidates.len();
+        for (parent, name) in candidates {
+            let _ = notifier.inval_entry(parent, OsStr::from_bytes(&name));
+        }
+        asked
     }
 
     /// The path of an item below the store's top, for the service: None if it is not there any more.
@@ -707,7 +851,7 @@ impl Filesystem for Mount {
         if desktop_trash(parent, name) {
             return reply.error(Errno::ENOENT);
         }
-        match store.node(parent).and_then(|p| store.enter(&p, name)) {
+        match store.node(parent).and_then(|p| store.enter(parent, &p, name)) {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
             Err(e) => reply.error(e),
         }
@@ -829,7 +973,7 @@ impl Filesystem for Mount {
     fn mknod(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _rdev: u32, _owner: fuser::Owner, reply: ReplyEntry) {
         if self.0.expected_of(req, parent, name) == Some(Op::File) {
             // Made already, in the store: the child's making it through the mount is only for the kernel to tell watchers.
-            return match self.0.node(parent).and_then(|p| self.0.enter(&p, name)) {
+            return match self.0.node(parent).and_then(|p| self.0.enter(parent, &p, name)) {
                 Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
                 Err(e) => reply.error(e),
             };
@@ -842,7 +986,7 @@ impl Filesystem for Mount {
         let result = store.node(parent).and_then(|p| {
             let cname = sys::cstr(name).map_err(errno)?;
             sys::open_at(p.as_raw_fd(), &cname, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
-            store.enter(&p, name)
+            store.enter(parent, &p, name)
         });
         match result {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -856,7 +1000,7 @@ impl Filesystem for Mount {
             return reply.error(Errno::EPERM);
         }
         if store.expected_of(req, parent, name) == Some(Op::Folder) {
-            return match store.node(parent).and_then(|p| store.enter(&p, name)) {
+            return match store.node(parent).and_then(|p| store.enter(parent, &p, name)) {
                 Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
                 Err(e) => reply.error(e),
             };
@@ -864,7 +1008,7 @@ impl Filesystem for Mount {
         let result = store.node(parent).and_then(|p| {
             let cname = sys::cstr(name).map_err(errno)?;
             sys::mkdir_at(p.as_raw_fd(), &cname, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
-            store.enter(&p, name)
+            store.enter(parent, &p, name)
         });
         match result {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -893,7 +1037,7 @@ impl Filesystem for Mount {
             let cname = sys::cstr(link_name).map_err(errno)?;
             let ctarget = sys::cstr(target.as_os_str()).map_err(errno)?;
             sys::symlink_at(&ctarget, p.as_raw_fd(), &cname).map_err(errno)?;
-            store.enter(&p, link_name)
+            store.enter(parent, &p, link_name)
         });
         match result {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -933,7 +1077,7 @@ impl Filesystem for Mount {
             let parent = store.node(newparent)?;
             let cname = sys::cstr(newname).map_err(errno)?;
             sys::link_at(fd.as_raw_fd(), parent.as_raw_fd(), &cname).map_err(errno)?;
-            store.enter(&parent, newname)
+            store.enter(newparent, &parent, newname)
         })();
         match result {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -1143,7 +1287,7 @@ impl Filesystem for Mount {
             let cname = sys::cstr(name).map_err(errno)?;
             let fd = sys::open_at(p.as_raw_fd(), &cname, flags | libc::O_CREAT | libc::O_NOFOLLOW, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
             // Created now, or there already: either way the program holds it open from here, as any program would.
-            let attr = store.enter(&p, name)?;
+            let attr = store.enter(parent, &p, name)?;
             if placeholder_size(fd.as_raw_fd()).is_some() {
                 // A placeholder opened by its name with O_CREAT: as a plain open, it waits for its content.
                 return Err(Errno::EAGAIN);
@@ -1213,6 +1357,16 @@ mod tests {
         assert_eq!(parse_state(b"v1 p="), None);
         assert_eq!(parse_state(b"v1 p=-1"), None);
         assert_eq!(parse_state(b"v1 p=1:0 p=2:0"), None);
+    }
+
+    #[test]
+    fn the_kernel_is_asked_to_forget_past_half_the_descriptors_down_to_three_eighths() {
+        assert_eq!(Budget::of_limit(524_288), Budget { high: 262_144, low: 196_608 });
+        assert_eq!(Budget::of_limit(1024), Budget { high: 512, low: 384 });
+        // No limit to speak of: still a budget, far past any Drive.
+        assert_eq!(Budget::of_limit(u64::MAX), Budget { high: 1 << 23, low: (1 << 24) / 8 * 3 });
+        // A limit too small to work with still leaves room for some.
+        assert_eq!(Budget::of_limit(10), Budget { high: 64, low: 32 });
     }
 
     #[test]

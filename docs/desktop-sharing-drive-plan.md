@@ -584,6 +584,28 @@ The trial was folded into the building, each question answered by a test or on t
   service says "done" to the mount only of a fetch that returned; before, that refusal was
   answered as done, and the program was told to try again by the mount, which looks at the file
   itself before it lets anyone in.
+- **Measured on a large store** (12 December, on CachyOS with btrfs, 4 CPUs: `dadrive-mount` on
+  its own over 500,000 placeholders, a stand-in for the service on its line that answers each
+  open at once):
+  - *A folder of 100,000:* listed in 0.06 seconds, `ls -l` (a lookup of each) in 5.3 seconds; the
+    mount took 13 MB for that, and 4 MB more for each program that has the folder open (its
+    listing is held until it is closed).
+  - *Opens:* 0.16 ms at the 95th percentile with one program opening 200 files, 2.5 ms with 16 at
+    once, 9 to 22 ms with 64 at once. 256 programs waiting at once took 2.5 MB (a thread each);
+    the 257th to the 300th were told to try again at once, and the 256 got their files.
+  - *100,000 changes behind the mount* were taken in 1.7 seconds, at most 15 MB, the
+    announcements held to their limit; opens made meanwhile waited 1 to 20 ms.
+  - *A walk of all 500,000* (each file looked at, as `find -ls` or a backup does): 20 seconds.
+    The kernel forgets what it knows only when it needs the memory, and the mount holds a
+    descriptor for each item it knows: under the limit systemd gives a session (524,288) the walk
+    ended with 500,412 held, and under a limit of 300,000 it failed 16,405 times ("too many open
+    files"). The mount now asks the kernel to forget the items used longest ago past half its
+    limit, down to three eighths (each item keeps where it was looked up, for that): the same walk
+    under limits of 300,000, 4,096 and 1,024 found every file, at the same speed, holding at most
+    262,144 under the usual limit, for 14 MB more. Unmounting keeps eight descriptors of its own:
+    with every one in use, `fusermount3` could not be started and the mount was left dead.
+  Of the review's three questions, the thread for each waiting open and the listing held for an
+  open folder were left as they are; the descriptor for each item is now kept to that budget.
 
 ### Phases after the trial (for A)
 
@@ -619,12 +641,9 @@ release):
 - *Video that plays while it is still downloading* (decision 3's exception): a file opens once
   it is whole. The check that each block can be held against the signed list before the end,
   which the exception depends on, has not been tried.
-- *Size:* a Drive of 500,000 items, and how long a folder of 100,000 placeholders takes to
-  list, have not been measured. Three things the performance review of 12 December asked to be
-  measured on a large mounted folder before they are changed are as they were: each program
-  waiting for a file has a thread of its own in the mount (256 at most; the 257th is told to try
-  again), a folder a program has open is held as its whole listing until it is closed, and each
-  item the kernel knows holds a descriptor until the kernel forgets it.
+- *Size:* the mount was measured over 500,000 placeholders (above, "Measured on a large
+  store"), on its own; a Drive of 500,000 items synced by the engine in on-demand mode, through
+  the service, has not been.
 - *Live on the test account* it was tried on Fedora (GNOME Files) only. The suites, with their
   tests through the real mount, were run on 12 December on the five lab machines against the
   stand-in Drive (Mint 22.3 on ext4, Ubuntu 26.04 on ext4, Fedora 44, CachyOS and Omarchy on
