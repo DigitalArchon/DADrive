@@ -133,6 +133,7 @@ public sealed partial class DADriveService
             job.Progress = 0;
             job.Text = "Making the copy…";
             job.Details = [];
+            job.Report = null;
         }
 
         var folder = _folders.Folders.FirstOrDefault(f => f.Id == job.FolderId);
@@ -206,6 +207,10 @@ public sealed partial class DADriveService
             // On a thread of its own, and not waited for past Stop: the folder chosen may be on a share that no longer
             // answers. Given a moment to end by itself, then let go of, as a transfer is.
             var key = CopyRecordKey(folder, job);
+            // An add that checked its destination before this job started may still be saving the sync
+            // list. Wait for it before taking our snapshot. Later adds see this running copy in CheckNewFolder.
+            await _changes.WaitAsync(token).ConfigureAwait(false);
+            _changes.Release();
             var place = await CheckCopyPlaceAsync(job.CopyTo!, name, backend.AccountId, key, token).ConfigureAwait(false);
             if (place.Identity != job.CopyPlace)
             {
@@ -238,7 +243,8 @@ public sealed partial class DADriveService
                 job.CopyPath = path;
             }
 
-            EndRestore(job, "done", DescribeCopyMade(job.MomentUtc, name, job.CopyTo!, plan, made, Given(oldest).Count), Entries(made, plan, oldest));
+            var substitutions = Given(oldest);
+            EndRestore(job, "done", DescribeCopyMade(job.MomentUtc, name, job.CopyTo!, plan, made, substitutions.Count), Entries(made, plan, substitutions), substitutions.Count);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -248,7 +254,8 @@ public sealed partial class DADriveService
                 job.CanResume = true;
             }
 
-            EndRestore(job, "stopped", "Stopped. " + (download?.StoppedNote ?? "Nothing was copied."), Entries(download, plan, oldest));
+            var substitutions = Given(oldest);
+            EndRestore(job, "stopped", "Stopped. " + (download?.StoppedNote ?? "Nothing was copied."), Entries(download, plan, substitutions), substitutions.Count);
         }
         catch (Exception ex)
         {
@@ -258,7 +265,8 @@ public sealed partial class DADriveService
                 job.CanResume = true;
             }
 
-            EndRestore(job, "failed", ex is ServiceException ? ex.Message : $"Making the copy stopped: {Failures.Describe(ex, toDrive: false)}.", Entries(download, plan, oldest));
+            var substitutions = Given(oldest);
+            EndRestore(job, "failed", ex is ServiceException ? ex.Message : $"Making the copy stopped: {Failures.Describe(ex, toDrive: false)}.", Entries(download, plan, substitutions), substitutions.Count);
         }
 
         static List<(string Path, string Why)> Given(List<(string Path, string Why)> oldest)
@@ -272,7 +280,7 @@ public sealed partial class DADriveService
         // Every file given another version, not in the copy, not fetched, and every item left out, each with why.
         static List<ReportEntry> Entries(FolderDownload? download, CopyPlan? plan, List<(string Path, string Why)> oldest) =>
         [
-            .. Given(oldest).Select(o => new ReportEntry(o.Path, RestoreReport.GivenOldest, o.Why)),
+            .. oldest.Select(o => new ReportEntry(o.Path, RestoreReport.GivenOldest, o.Why)),
             .. download?.NotToBeHad.Select(n => new ReportEntry(n.Relative, RestoreReport.NotInCopy, n.Why)) ?? [],
             .. download?.NotFetched.Select(n => new ReportEntry(n.Relative, RestoreReport.NotDownloaded, n.Why.TrimEnd('.'))) ?? [],
             .. download?.FoldersNotMade.Select(n => new ReportEntry(n.Relative, RestoreReport.FolderNotMade, $"it could not be made on this computer, and what is in it was left out ({n.Why.TrimEnd('.')})")) ?? [],
@@ -484,6 +492,8 @@ public sealed partial class DADriveService
             }
         }
 
+        var target = Path.Combine(place, name);
+        var working = Path.Combine(place, FolderDownload.WorkingName(name));
         // Into a sync folder, the copy would go up to the Drive as new files, and a copy of an encrypted folder in plain
         // into one that is not encrypted.
         foreach (var other in folders)
@@ -492,15 +502,18 @@ public sealed partial class DADriveService
             {
                 throw new ServiceException($"The folder you chose is inside a sync folder ({other.LocalPath}): the copy would be synced to the Drive as new files. Choose a folder outside your sync folders.");
             }
+
+            // A stopped copy or one of its subfolders may itself have been set up for syncing.
+            if (IsWithin(other.LocalPath, working) || IsWithin(other.LocalPath, target) || IsWithin(working, other.LocalPath))
+            {
+                throw new ServiceException($"The copy overlaps a sync folder ({other.LocalPath}). Choose another destination.");
+            }
         }
 
-        var target = Path.Combine(place, name);
         if (File.Exists(target) || Directory.Exists(target))
         {
             throw new ServiceException($"There is already something called \"{name}\" in the folder you chose, and DA Drive does not write over it. Choose another folder, or move it away.");
         }
-
-        var working = Path.Combine(place, FolderDownload.WorkingName(name));
 
         if (!LinuxRootInspector.TryIdentify(place, out var identity))
         {

@@ -275,6 +275,44 @@ public sealed class RestoreCopyTests : IDisposable
     }
 
     [Fact]
+    public async Task A_copy_cannot_share_its_working_folder_with_a_new_sync()
+    {
+        var (service, _, remote, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["note"] = "note", ["wait"] = "wait" });
+        await using var lifetime = service;
+        var wait = (await service.ListDriveAsync(remote, Ct)).Single(f => f.Name == "wait");
+        var blob = "/storage/blobs/" + _drive.Proton.Drive.Find(wait.Id)!.Active!.Blocks.Values.Single().BlobId;
+        var other = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Other", Ct);
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, id, moment, copies, r => r.Text.Contains("2 files", StringComparison.Ordinal));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = r => r.RequestUri!.AbsolutePath == blob ? release.Task : null;
+        string part;
+        try
+        {
+            service.StartCopy(id, moment, copies);
+            await _drive.WaitUntilAsync(() => Directory.EnumerateFiles(copies, "note", SearchOption.AllDirectories).Any(), "the first file in the working folder");
+            part = Directory.GetDirectories(copies).Single();
+            var preview = await service.PreviewFolderAsync(part, other, Ct);
+            Assert.Contains("copy", preview.Problem, StringComparison.Ordinal);
+            service.StopRestore();
+            await RestoreSteps.RestoreReachesAsync(_drive, service, "stopped");
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            release.TrySetResult();
+        }
+
+        // Once stopped, the user can choose to sync what arrived. Resuming must then refuse to write or rename it.
+        await service.AddFolderAsync(part, other, "Other", Ct);
+        service.StartCopy(id, moment, copies);
+        var result = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done");
+        Assert.Equal("failed", result.Stage);
+        Assert.Contains("sync folder", result.Text, StringComparison.Ordinal);
+        Assert.Equal(["note"], Directory.GetFiles(part).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public async Task A_copy_stopped_part_way_keeps_what_arrived_and_goes_on_from_there()
     {
         var tree = new SortedDictionary<string, string?>(StringComparer.Ordinal);
