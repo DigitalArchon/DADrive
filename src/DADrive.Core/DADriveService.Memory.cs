@@ -62,11 +62,21 @@ public sealed partial class DADriveService
         }
     }
 
-    /// <summary>Nothing syncing, transferring or on its way in any folder, and no download or upload of the Drive page running.</summary>
+    /// <summary>
+    /// Nothing syncing, transferring or on its way in any folder, no download or upload of the Drive page running, and
+    /// no folder being looked at, put back or copied as it was, nor its list being saved: a copy runs beside the
+    /// transfers and counted for nothing here, so that with all else idle the two blocking collections and the trim
+    /// came in the middle of it (review of the changes since 1.0.0-beta.3, performance).
+    /// </summary>
     private bool IsQuiet()
     {
         lock (_lock)
         {
+            if (_restore is { Stage: "looking" or "running" } || Volatile.Read(ref _savingReport) != 0)
+            {
+                return false;
+            }
+
             if (_transfers.Values.Any(t => t.Status is ActivityStatus.InProgress or ActivityStatus.Waiting)
                 || _activity.Any(a => a.Status is ActivityStatus.InProgress or ActivityStatus.Waiting))
             {

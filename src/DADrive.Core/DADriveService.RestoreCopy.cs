@@ -397,6 +397,14 @@ public sealed partial class DADriveService
             first = ex;
         }
 
+        if (IsOfThisComputer(first))
+        {
+            // The folder the copy goes into did not take it (no room, not allowed, gone): the Drive is not asked which
+            // versions it keeps, nor whether the file is in its trash, for a failure that is not its own. Each such
+            // file cost two more requests, and a full disk as many again for every file after it.
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
+        }
+
         if (first is HeldItemException)
         {
             // As it is on the Drive now, it does not check out: nothing of it is taken.
@@ -490,6 +498,24 @@ public sealed partial class DADriveService
             throw new FolderDownload.NotToBeHadException("it is in the Drive's trash, and its version from then is no longer kept (of a file in the trash, Proton lists no other versions)");
         }
     }
+
+    /// <summary>
+    /// Whether a download failed for a reason that is this computer's for sure: the place it is written to has no room,
+    /// does not allow it, is not there or failed as it was written. Not what may be the Drive's (a connection that
+    /// broke is an <see cref="IOException"/> too, and is not taken for the disk's).
+    /// </summary>
+    internal static bool IsOfThisComputer(Exception exception) => exception switch
+    {
+        UnauthorizedAccessException or DirectoryNotFoundException or FileNotFoundException or PathTooLongException => true,
+        DADrive.Sync.Linux.FileSystem.LinuxIoException => true,
+        FileSystemClientException { ErrorCode: FileSystemErrorCode.FreeSpaceExceeded } => true,
+        HttpIOException => false,
+
+        // As the runtime gives a failed write: the system's own number for no room, over quota, read-only, a name too
+        // long, or a disk that failed.
+        IOException { InnerException: null, HResult: 28 or 122 or 30 or 36 or 5 } => true,
+        _ => false,
+    };
 
     /// <summary>Whether a request failed because the item is not on the Drive at all (deleted for good).</summary>
     private static bool IsGoneFromDrive(Exception exception) => exception switch

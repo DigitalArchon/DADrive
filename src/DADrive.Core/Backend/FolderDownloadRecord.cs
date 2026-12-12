@@ -64,10 +64,6 @@ internal sealed class FolderDownloadRecord : IDisposable
     /// <summary>The file system the download's folder is on.</summary>
     public ulong WorkingFs { get; }
 
-    /// <summary>Whether the working name still belongs to the directory this record describes.</summary>
-    public bool IsWorkingFolder(string working) =>
-        TryIdentify(working, out var id, out var fs) && id == WorkingId && fs == WorkingFs;
-
     /// <summary>The files an earlier run of this download brought, by their paths in its folder.</summary>
     public IReadOnlyDictionary<string, Line> Files { get; }
 
@@ -127,54 +123,62 @@ internal sealed class FolderDownloadRecord : IDisposable
     public static FolderDownloadRecord? Resume(string directory, string account, string folderId, string working)
     {
         var path = FileFor(directory, account, working);
-        string[] lines;
         try
         {
-            lines = File.ReadAllLines(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-
-        try
-        {
-            if (lines.Length == 0 || JsonSerializer.Deserialize<Header>(lines[0], Json) is not { } header || !Matches(header, account, folderId, working))
-            {
-                return null;
-            }
-
+            // Line by line: read whole first, the record of a large download was held twice over, as its lines and
+            // as what they say (review of the changes since 1.0.0-beta.3, performance).
+            Header header;
             var files = new Dictionary<string, Line>(StringComparer.Ordinal);
             var folders = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var text in lines.Skip(1))
+            bool endsWhole;
+            using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8))
             {
-                // A last line cut short (the service stopped as it was written) is left out, as a file whose line was never written.
-                Line? line;
-                try
+                if (reader.ReadLine() is not { } first || JsonSerializer.Deserialize<Header>(first, Json) is not { } read || !Matches(read, account, folderId, working))
                 {
-                    line = JsonSerializer.Deserialize<Line>(text, Json);
-                }
-                catch (JsonException)
-                {
-                    continue;
+                    return null;
                 }
 
-                if (line is { D: { Length: > 0 } folder })
+                header = read;
+                while (reader.ReadLine() is { } text)
                 {
-                    folders.Add(folder);
+                    // A last line cut short (the service stopped as it was written) is left out, as a file whose line was never written.
+                    Line? line;
+                    try
+                    {
+                        line = JsonSerializer.Deserialize<Line>(text, Json);
+                    }
+                    catch (JsonException)
+                    {
+                        continue;
+                    }
+
+                    if (line is { D: { Length: > 0 } folder })
+                    {
+                        folders.Add(folder);
+                    }
+                    else if (line is { P: { Length: > 0 } file, L: { Length: > 0 }, R: { Length: > 0 }, S: { Length: 40 } })
+                    {
+                        files[file] = line;
+                    }
                 }
-                else if (line is { P: { Length: > 0 } file, L: { Length: > 0 }, R: { Length: > 0 }, S: { Length: 40 } })
-                {
-                    files[file] = line;
-                }
+
+                // Whether the last line has its end: one cut short has none, and the next line written must not
+                // be joined to it (it was, and the first file of the resumed run was then not known to the next).
+                var stream = reader.BaseStream;
+                endsWhole = stream.Length == 0 || (stream.Seek(-1, SeekOrigin.End) >= 0 && stream.ReadByte() == '\n');
             }
 
             var record = new FolderDownloadRecord(path, files, folders, header.Id, header.Fs);
             record._writer = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+            if (!endsWhole)
+            {
+                record._writer.WriteByte((byte)'\n');
+                record._writer.Flush();
+            }
 
             return record;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }

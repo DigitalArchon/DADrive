@@ -1162,6 +1162,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _heldBack.Clear();
                 _failing.Forget();
                 _transfers.Clear();
+                _folderDownloads.Clear();
 
                 // Signed out: nothing more goes to or comes from that account. Asked to stop without running what
                 // a stop sets off here, under the lock: a download's tidy-up on a share that no longer answers.
@@ -3067,20 +3068,32 @@ public sealed partial class DADriveService : IAsyncDisposable
     {
         lock (_lock)
         {
+            var ended = false;
             if (_transfers.TryGetValue(id, out var transfer))
             {
-                _transfers[id] = change(transfer);
+                var changed = change(transfer);
+                _transfers[id] = changed;
+                ended = IsOver(changed) && !IsOver(transfer);
             }
 
             // Of those finished, the latest few are kept, and failures until they are cleared (the most recent hundred).
-            var finished = _transfers.Values.Where(t => t.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting)).OrderByDescending(t => t.Id).ToList();
-            var dropped = finished.Where(t => t.Status != ActivityStatus.Failed).Skip(20)
-                .Concat(finished.Where(t => t.Status == ActivityStatus.Failed).Skip(ServiceState.ListedAtMost));
-            foreach (var old in dropped.ToList())
+            // Looked at when a transfer ends, which is when there is one more of them: it was sorted out at every
+            // step of every transfer's progress. What is kept of a folder download to resume it by goes with its
+            // line: it stayed (review of the changes since 1.0.0-beta.3, performance).
+            if (ended)
             {
-                _transfers.Remove(old.Id);
+                var finished = _transfers.Values.Where(IsOver).OrderByDescending(t => t.Id).ToList();
+                var dropped = finished.Where(t => t.Status != ActivityStatus.Failed).Skip(20)
+                    .Concat(finished.Where(t => t.Status == ActivityStatus.Failed).Skip(ServiceState.ListedAtMost));
+                foreach (var old in dropped.ToList())
+                {
+                    _transfers.Remove(old.Id);
+                    _folderDownloads.Remove(old.Id);
+                }
             }
         }
+
+        static bool IsOver(TransferInfo transfer) => transfer.Status is not (ActivityStatus.InProgress or ActivityStatus.Waiting);
 
         OnChanged();
     }

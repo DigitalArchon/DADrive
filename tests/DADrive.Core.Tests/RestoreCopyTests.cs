@@ -200,6 +200,64 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["kept.txt"] = "kept", ["note.txt"] = "the version from then" }, RestoreCopySteps.Snapshot(done.CopyPath!));
     }
 
+    /// <summary>
+    /// A file the folder of the copy does not take (not allowed, no room) is this computer's failure: the Drive is not
+    /// asked which versions of it it keeps, nor looked through for it in the trash (review of the changes since
+    /// 1.0.0-beta.3, performance). A connection that broke is not taken for that.
+    /// </summary>
+    [Fact]
+    public async Task A_file_this_computer_did_not_take_is_not_asked_about_on_the_Drive()
+    {
+        Assert.True(DADriveService.IsOfThisComputer(new UnauthorizedAccessException()));
+        Assert.True(DADriveService.IsOfThisComputer(new DirectoryNotFoundException()));
+        Assert.True(DADriveService.IsOfThisComputer(new IOException("No space left on device", 28)));
+        Assert.True(DADriveService.IsOfThisComputer(DADrive.Core.Backend.DiskRoom.NoRoom()));
+        Assert.False(DADriveService.IsOfThisComputer(new IOException("The response ended prematurely")));
+        Assert.False(DADriveService.IsOfThisComputer(new IOException("Unable to read data from the transport connection", new System.Net.Sockets.SocketException(104))));
+        Assert.False(DADriveService.IsOfThisComputer(new HttpIOException(HttpRequestError.ResponseEnded)));
+        Assert.False(DADriveService.IsOfThisComputer(new HttpRequestException("no route to host")));
+        Assert.False(DADriveService.IsOfThisComputer(new TimeoutException()));
+
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new() { ["Sub"] = null, ["Sub/inner.txt"] = "inner" });
+        await using var _ = service;
+        var sub = (await service.ListDriveAsync(remote, Ct)).Single();
+        var inner = (await service.ListDriveAsync(sub.Id, Ct)).Single();
+        var blobs = _drive.Proton.Drive.Find(inner.Id)!.Active!.Blocks.Values.Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("1 file in 1 folder", StringComparison.Ordinal));
+
+        // Its folder in the copy is made, then closed to writing, before its content comes.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        _drive.Proton.HoldAnswer = request => request.Method == HttpMethod.Get && blobs.Contains(request.RequestUri!.AbsolutePath) && Interlocked.Increment(ref asked) > 0 ? release.Task : null;
+        string? madeSub = null;
+        RestoreInfo ended;
+        try
+        {
+            service.StartCopy(folderId, moment, copies);
+            await _drive.WaitUntilAsync(
+                () => Directory.EnumerateDirectories(copies).SingleOrDefault() is { } part && Directory.Exists(madeSub = Path.Combine(part, "Sub")) && Volatile.Read(ref asked) > 0,
+                "its folder made and its content asked for");
+            File.SetUnixFileMode(madeSub!, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            _drive.Proton.HoldAnswer = null;
+            release.SetResult();
+            ended = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done", "stopped");
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            release.TrySetResult();
+            if (madeSub is not null && Directory.Exists(madeSub))
+            {
+                File.SetUnixFileMode(madeSub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        Assert.True(ended.Stage == "failed", ended.Stage + ": " + ended.Text + " | " + string.Join("; ", ended.Details));
+        Assert.Contains(ended.Details, d => d.StartsWith("Sub/inner.txt: ", StringComparison.Ordinal));
+        Assert.False(_drive.Proton.Requests.Any(r => r.Method == HttpMethod.Get && r.Uri.AbsolutePath.EndsWith($"/files/{inner.Id}/revisions", StringComparison.Ordinal)), string.Join("; ", ended.Details));
+    }
+
     [Fact]
     public async Task A_copy_is_not_made_inside_a_sync_folder_nor_where_the_folder_chosen_is_not()
     {

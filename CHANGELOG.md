@@ -19,7 +19,33 @@ then is listed under it.
 - **The full list of what a put-back or a copy did not do as asked.** The panel lists at most a hundred lines, now
   in a box of their own, and says how many more there are; **Save the full list…** saves every file left out, given
   another version, not fetched or left as it is, as a CSV file to sort in a spreadsheet. A folder download that does
-  not all arrive now knows every file that did not, not only the first.
+  not all arrive now knows every file that did not, not only the first. The list saved is the one that was on show
+  when you pressed the button: if another put-back or copy has ended by the time you chose a place, nothing is saved
+  and DA Drive says so.
+
+### Changed
+
+- **Stop syncing a folder while it is being put back or copied.** A copy goes on (it changes nothing in the folder
+  or on the Drive) and the Folders page keeps showing it, under the folder's name, with Stop, its result and its
+  list. Putting the folder back in place is stopped first. Before, the panel went with the folder's card and a
+  put-back went on with nothing to stop it by.
+- **Looking at the Drive history is quicker for a long history, and stops when you press Stop.** It used to take
+  longer the more folder listings the history held, and a look that was stopped carried on to its end unseen.
+
+### Fixed
+
+- **A folder download writes into its own ".part" folder, wherever that is.** If the folder was moved or replaced
+  while files were arriving, the files still to come were written into whatever stood at its old place. They now go
+  into the download's own folder, nothing is written into the other one, and the download stops and says the folder
+  has moved.
+- **A download that already has its name is no longer reported as failed.** When the disk did not confirm that the
+  folder was written through (a folder that can be written to but not read, or a share that stopped answering just
+  then), a finished folder download said it had failed and offered Resume, which then failed on the folder's own
+  name. It now says that all of it is there, and that the disk did not confirm it.
+- **A file's version is not taken for gone on an incomplete list.** If Proton's list of a file's versions was cut
+  short (more than 500) or held an entry DA Drive could not read, a version missing from it was treated as no longer
+  kept, and with "give the oldest version" chosen another version was put back in its place. The file is now left as
+  it is, with that reason.
 
 ## [1.0.0-beta.3] - 2026-12-10
 

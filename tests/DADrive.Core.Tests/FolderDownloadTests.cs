@@ -1305,6 +1305,33 @@ public sealed class FolderDownloadTests : IDisposable
     }
 
     /// <summary>A first run of a download into "Downloads" in which the files named fail: it is left to resume.</summary>
+    /// <summary>
+    /// A record whose last line was cut short (the service stopped as it was written) is gone on from, and what the
+    /// next run brings is written on lines of its own: the first of them was joined to the cut-short one, and the run
+    /// after that did not know the file.
+    /// </summary>
+    [Fact]
+    public async Task What_a_resumed_download_brings_is_recorded_apart_from_a_line_that_was_cut_short()
+    {
+        var top = _drive.Folder("root", "Archive");
+        _drive.File(top, "a.txt", "a");
+        var b = _drive.File(top, "b.txt", "b");
+        var c = _drive.File(top, "c.txt", "c");
+        var (into, _) = await FirstRunWithoutAsync(top, b, c);
+        await File.AppendAllTextAsync(Assert.Single(Directory.GetFiles(_folder.Combine("records"))), "{\"P\":\"b.tx", Ct);
+
+        // Taken up again: b.txt arrives, c.txt still does not.
+        _drive.FailuresLeft[c] = int.MaxValue;
+        await Assert.ThrowsAsync<ServiceException>(() => Resumable().RunAsync(top, "Archive", into, null, Ct));
+        _drive.FailuresLeft.Clear();
+        _drive.Asked.Clear();
+
+        // And again: only c.txt is asked for.
+        await Resumable().RunAsync(top, "Archive", into, null, Ct);
+        Assert.Equal([c], _drive.Asked);
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["Archive/"] = null, ["Archive/a.txt"] = "a", ["Archive/b.txt"] = "b", ["Archive/c.txt"] = "c" }, Tree(into));
+    }
+
     private async Task<(string Into, string Part)> FirstRunWithoutAsync(string top, params string[] failing)
     {
         foreach (var id in failing)
