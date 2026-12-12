@@ -231,7 +231,20 @@ public sealed class OnDemandMountTests
         Assert.True(mount.Refreshes >= 1, "what was held was dropped for one word, rather than a hundred thousand lines kept");
 
         // Nothing of the write was taken within the limit: the program is ended, as one that ended by itself (the
-        // keeper mounts again).
+        // keeper mounts again). Changes go on being said until it is: the burst may have come down to one word that
+        // everything changed before the line's writer began (it did, under load on Omarchy), which a pipe holds, and
+        // then nothing filled the pipe. Each change said after that is written, and the pipe fills.
+        var more = 0;
+        var ending = Stopwatch.GetTimestamp();
+        while (!mount.Ended.IsCompleted && Stopwatch.GetElapsedTime(ending) < TimeSpan.FromSeconds(30))
+        {
+            h.OnDemand!.OnChanged(0, name + "-more-" + more++, 0, false);
+            if (more % 64 == 0)
+            {
+                await Task.Yield();
+            }
+        }
+
         await mount.Ended.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.True(mount.EndedByItself);
         Assert.False(mount.Ejected);
