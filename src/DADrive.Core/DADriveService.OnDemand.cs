@@ -1037,12 +1037,54 @@ public sealed partial class DADriveService
         var root = store.StorePath;
         try
         {
-            using var parent = LinuxFs.OpenDirectoryBelow(root, path == root ? root : Path.GetDirectoryName(path)!);
+            using var parent = OpenInStore(root, path == root ? root : Path.GetDirectoryName(path)!);
             return Mark(store, parent, path == root ? "." : Path.GetFileName(path), availability, asked: true, beforeChild, cancellationToken);
         }
         catch (Exception ex) when (ex is LinuxIoException or Proton.Drive.Sdk.Sync.Shared.FileSystem.FileSystemClientException)
         {
             throw new ServiceException("The item could not be marked. Check that it is still there and try again.");
+        }
+    }
+
+    /// <summary>
+    /// Opens a folder of a store, going down from the store one folder at a time: never through a link, and never onto
+    /// what is mounted inside the store, which is not the store's (a folder asked for by name inside such a mount was
+    /// opened, and the items in it marked. Review of 12 December, finding 1).
+    /// </summary>
+    private static SafeFd OpenInStore(string root, string folder)
+    {
+        const int step = Libc.O_PATH | Libc.O_DIRECTORY | Libc.O_NOFOLLOW;
+        var current = LinuxFs.Open(Libc.AT_FDCWD, root, step, "open");
+        try
+        {
+            var device = LinuxFs.StatRaw(current).Device;
+            foreach (var name in Path.GetRelativePath(root, folder).Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (name == ".")
+                {
+                    continue;
+                }
+
+                if (name == "..")
+                {
+                    throw new LinuxIoException(Libc.EINVAL, "open");
+                }
+
+                var next = LinuxFs.Open(current.Value, name, step, "open");
+                current.Dispose();
+                current = next;
+                if (LinuxFs.StatRaw(current).Device != device || LinuxFs.IsMountRoot(current) == true)
+                {
+                    throw new LinuxIoException(Libc.EXDEV, "open");
+                }
+            }
+
+            return current;
+        }
+        catch
+        {
+            current.Dispose();
+            throw;
         }
     }
 

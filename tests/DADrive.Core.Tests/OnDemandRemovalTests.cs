@@ -76,6 +76,18 @@ public sealed class OnDemandRemovalTests : IDisposable
         Assert.Equal(0, SetXAttr(path, OnDemandState.Name, bytes, (nuint)bytes.Length, 0));
     }
 
+    /// <summary>An item's state as it is written on it; null if it has none.</summary>
+    private static string? StateText(string path)
+    {
+        var bytes = new byte[256];
+        var length = GetXAttr(path, OnDemandState.Name, bytes, (nuint)bytes.Length);
+
+        return length < 0 ? null : Encoding.UTF8.GetString(bytes, 0, (int)length);
+    }
+
+    [DllImport("libc", EntryPoint = "getxattr", SetLastError = true)]
+    private static extern nint GetXAttr([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size);
+
     [DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
     private static extern int SetXAttr([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value, nuint size, int flags);
 
@@ -267,6 +279,15 @@ public sealed class OnDemandRemovalTests : IDisposable
         {
             await inside.StartAsync(Ct);
             Assert.True(File.Exists(Path.Combine(Store, "sub", "mounted", "not the store's.txt")));
+
+            // "Keep on this computer" asked for an item inside the mount is refused, and asked for the folder that
+            // holds the mount marks the store's own items and passes the mount over.
+            await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([Path.Combine(Shown, "sub", "mounted", "not the store's.txt")], "keep", Ct));
+            await Assert.ThrowsAsync<ServiceException>(() => service.SetAvailabilityAsync([Path.Combine(Shown, "sub", "mounted")], "keep", Ct));
+            await service.SetAvailabilityAsync([Path.Combine(Shown, "sub")], "keep", Ct);
+            Assert.Contains(" k", StateText(Path.Combine(Store, "sub", "b.txt")), StringComparison.Ordinal);
+            Assert.Null(StateText(Path.Combine(elsewhere, "not the store's.txt")));
+            await service.SetAvailabilityAsync([Path.Combine(Shown, "sub")], "auto", Ct);
 
             foreach (var keep in (bool[])[true, false])
             {
