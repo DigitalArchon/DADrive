@@ -146,7 +146,8 @@ internal static class PhotoCaptureTime
         if (Text(tiff, exifIfd, OffsetTimeOriginal, little) is { Length: 6 } offsetText && offsetText[0] is '+' or '-'
             && TimeSpan.TryParseExact(offsetText[1..], @"hh\:mm", CultureInfo.InvariantCulture, out var offset) && offset <= TimeSpan.FromHours(14))
         {
-            return new DateTimeOffset(local, offsetText[0] == '-' ? -offset : offset).UtcDateTime;
+            var utc = local.Ticks + (offsetText[0] == '-' ? offset.Ticks : -offset.Ticks);
+            return utc <= DateTime.MaxValue.Ticks ? new DateTime(utc, DateTimeKind.Utc) : null;
         }
 
         return DateTime.SpecifyKind(local, DateTimeKind.Local).ToUniversalTime();
@@ -155,7 +156,7 @@ internal static class PhotoCaptureTime
     /// <summary>Where an IFD's entry of a tag is (the offset of the entry), or null.</summary>
     private static uint? Entry(ReadOnlySpan<byte> tiff, uint ifd, ushort tag, bool little)
     {
-        if (ifd == 0 || ifd + 2 > tiff.Length)
+        if (ifd == 0 || ifd + 2L > tiff.Length)
         {
             return null;
         }
@@ -193,7 +194,7 @@ internal static class PhotoCaptureTime
         }
 
         var at = length <= 4 ? entry + 8 : UInt32(tiff, entry + 8, little);
-        if (at + length > tiff.Length)
+        if ((long)at + length > tiff.Length)
         {
             return null;
         }
@@ -202,8 +203,8 @@ internal static class PhotoCaptureTime
     }
 
     private static ushort UInt16(ReadOnlySpan<byte> data, uint at, bool little) =>
-        at + 2 > data.Length ? (ushort)0 : little ? BinaryPrimitives.ReadUInt16LittleEndian(data[(int)at..]) : BinaryPrimitives.ReadUInt16BigEndian(data[(int)at..]);
+        at + 2L > data.Length ? (ushort)0 : little ? BinaryPrimitives.ReadUInt16LittleEndian(data[(int)at..]) : BinaryPrimitives.ReadUInt16BigEndian(data[(int)at..]);
 
     private static uint UInt32(ReadOnlySpan<byte> data, uint at, bool little) =>
-        at + 4 > data.Length ? 0 : little ? BinaryPrimitives.ReadUInt32LittleEndian(data[(int)at..]) : BinaryPrimitives.ReadUInt32BigEndian(data[(int)at..]);
+        at + 4L > data.Length ? 0 : little ? BinaryPrimitives.ReadUInt32LittleEndian(data[(int)at..]) : BinaryPrimitives.ReadUInt32BigEndian(data[(int)at..]);
 }

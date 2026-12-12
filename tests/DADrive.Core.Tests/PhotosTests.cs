@@ -3,6 +3,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using DADrive.Core.Backend;
 using DADrive.Core.Backend.ProtonAccount;
 using DADrive.Ipc;
 
@@ -244,6 +245,46 @@ public sealed class PhotosTests : IDisposable
     }
 
     [Fact]
+    public async Task Photos_and_public_links_report_the_downloaded_file_before_writing_its_directory_through()
+    {
+        Assert.SkipWhen(Environment.UserName == "root", "root reads every folder");
+        await using var service = await _drive.StartServiceAsync();
+        var source = Path.Combine(Folder("camera"), "file.jpg");
+        var content = Jpeg("2024:01:01 10:00:00");
+        await File.WriteAllBytesAsync(source, content, Ct);
+        await ImportAsync(service, [source]);
+        var photo = Assert.Single(await service.ListDriveAsync(ProtonPhotos.TimelineId, Ct));
+        var upload = service.StartUpload(source, service.DriveRoot()!);
+        await _drive.WaitUntilAsync(() => Line(service, upload).Status == ActivityStatus.Done, "the ordinary upload");
+        var file = (await service.ListDriveAsync(service.DriveRoot()!, Ct)).Single(f => f.Name == "file.jpg");
+        var link = await service.CreateDriveLinkAsync(file.Id, null, null, Ct);
+        await using var account = await _drive.SignInAsync();
+        using var visitor = await account.OpenPublicLinkAsync(PublicLinkAddress.Parse(link.Url), null, Ct);
+        var shared = await visitor.RootAsync(Ct);
+
+        var directory = Folder("write-only");
+        File.SetUnixFileMode(directory, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            await CheckAsync(account.Browser, photo.Id, "photo.jpg");
+            await CheckAsync(visitor, shared.Id, "shared.jpg");
+        }
+        finally
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        async Task CheckAsync(IDriveBrowser browser, string id, string name)
+        {
+            var target = Path.Combine(directory, name);
+            var arrivals = new List<string>();
+            await Assert.ThrowsAsync<NamedNotWrittenThroughException>(() => browser.DownloadAsync(id, target, null, Ct, arrivals.Add));
+            Assert.NotEmpty(Assert.Single(arrivals));
+            Assert.Equal(content, await File.ReadAllBytesAsync(target, Ct));
+        }
+    }
+
+    [Fact]
     public async Task The_timeline_is_read_to_its_end_whatever_its_pages_hold()
     {
         await using var service = await _drive.StartServiceAsync();
@@ -420,6 +461,16 @@ public sealed class PhotosTests : IDisposable
         var pointing = Tiff("2025:07:14 09:30:00", null, bigEndian: false);
         BinaryPrimitives.WriteUInt32LittleEndian(pointing.AsSpan(8 + 2 + 8), 0x7FFFFFF0);
         Assert.Null(PhotoCaptureTime.Parse(pointing));
+
+        // Offsets and lengths in the file are unsigned. The end of the field can wrap a 32-bit sum.
+        foreach (var field in (int[])[4, 18, 36])
+        {
+            var broken = Tiff("2025:07:14 09:30:00", null, bigEndian: false);
+            BinaryPrimitives.WriteUInt32LittleEndian(broken.AsSpan(field), uint.MaxValue);
+            Assert.Null(PhotoCaptureTime.Parse(broken));
+        }
+
+        Assert.Null(PhotoCaptureTime.Parse(Jpeg("9999:12:31 23:59:59", "-01:00")));
 
         static byte[] BigEndian32(int value) => [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
     }

@@ -654,9 +654,11 @@ internal sealed class ProtonPublicLink : IPublicLink
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            DownloadTemporary.GiveName(temporary, localFilePath);
-            isNamed = true;
-            named?.Invoke(digest);
+            DownloadTemporary.GiveName(temporary, localFilePath, () =>
+            {
+                isNamed = true;
+                named?.Invoke(digest);
+            });
             progress?.Report(1);
 
             return digest;

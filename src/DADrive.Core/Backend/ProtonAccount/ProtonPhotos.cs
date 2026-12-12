@@ -420,9 +420,11 @@ internal sealed class ProtonPhotos(ProtonApi api)
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            DownloadTemporary.GiveName(temporary, localFilePath);
-            named = true;
-            onNamed?.Invoke(digest);
+            DownloadTemporary.GiveName(temporary, localFilePath, () =>
+            {
+                named = true;
+                onNamed?.Invoke(digest);
+            });
             progress?.Report(1);
 
             return digest;
