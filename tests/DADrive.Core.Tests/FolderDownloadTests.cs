@@ -453,10 +453,15 @@ public sealed class FolderDownloadTests : IDisposable
     [Fact]
     public async Task A_folder_whose_path_is_too_long_for_this_computer_takes_only_what_is_in_it_with_it()
     {
-        // Names of 250 bytes, folder in folder: each is a name a disk takes, and seventeen of them are a path none does.
+        // Fit sixteen levels below the actual test root, leaving room for the file name and cleanup.
+        // The seventeenth folder crosses Linux's 4095-byte path limit even with a short DADRIVE_TEST_DIR.
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var part = Path.Combine(into, "Long.part");
+        const int fittingLevels = 16;
+        var bytesPerLevel = (4095 - 128 - Encoding.UTF8.GetByteCount(part)) / fittingLevels;
         var top = _drive.Folder("root", "Long");
         _drive.File(top, "at the top.txt", "top");
-        var name = new string('d', 250);
+        var name = new string('d', bytesPerLevel - 1); // One byte for the slash.
         var (at, levels) = (top, 0);
         while (levels < 20)
         {
@@ -465,13 +470,11 @@ public sealed class FolderDownloadTests : IDisposable
             _drive.File(at, $"level {levels:00}.txt", $"level {levels}");
         }
 
-        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
         var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Long", into, null, Ct));
 
         // What has a place arrived; what is too deep was not asked for, and is counted.
-        var part = Path.Combine(into, "Long.part");
         var arrived = Directory.EnumerateFiles(part, "*", SearchOption.AllDirectories).Count();
-        Assert.InRange(arrived, 10, 16);
+        Assert.Equal(fittingLevels + 1, arrived); // Includes the file at the top.
         Assert.Equal("top", await File.ReadAllTextAsync(Path.Combine(part, "at the top.txt"), Ct));
         Assert.Equal(arrived, _drive.Asked.Count);
         var missing = 21 - arrived;
