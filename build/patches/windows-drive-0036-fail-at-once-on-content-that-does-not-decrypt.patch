@@ -18,7 +18,7 @@ index 2788d2b..ab24b27 100644
              NodeNotFoundException => CreateFileSystemClientException(FileSystemErrorCode.ObjectNotFound),
              RevisionDraftConflictException => CreateFileSystemClientException(FileSystemErrorCode.Unknown),
 diff --git a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
-index bc41e91..4ca2324 100644
+index bc41e91..5419b51 100644
 --- a/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
 +++ b/sync/cs/src/Proton.Drive.Sdk.Sync.Client/Sdk/ResilienceExtensions.cs
 @@ -52,6 +52,14 @@ internal static class ResilienceExtensions
@@ -36,24 +36,30 @@ index bc41e91..4ca2324 100644
              catch (Exception ex) when (ex is not OperationCanceledException)
              {
                  if (controller.IsPaused)
-@@ -66,4 +74,23 @@ internal static class ResilienceExtensions
+@@ -66,4 +74,29 @@ internal static class ResilienceExtensions
              }
          }
      }
 +
-+    /// <summary>DA Drive: whether a download failed on content that does not decrypt (alone, or among several failures).</summary>
-+    private static bool IsDecryptionFailure(Exception? exception)
++    /// <summary>
++    /// DA Drive: whether a download failed on content that does not decrypt (alone, or among several failures). Each
++    /// exception is looked at once, and no deeper than any real failure is nested.
++    /// </summary>
++    private static bool IsDecryptionFailure(Exception? exception, int depth = 0)
 +    {
-+        for (var ex = exception; ex is not null; ex = ex.InnerException)
++        for (var ex = exception; ex is not null && depth < 32; ex = ex.InnerException, depth++)
 +        {
 +            if (ex is FileContentsDecryptionException)
 +            {
 +                return true;
 +            }
 +
-+            if (ex is AggregateException aggregate && aggregate.InnerExceptions.Any(IsDecryptionFailure))
++            if (ex is AggregateException aggregate)
 +            {
-+                return true;
++                // Its inner exceptions are all that is in it (its InnerException is the first of them again).
++                var below = depth + 1;
++
++                return aggregate.InnerExceptions.Any(inner => IsDecryptionFailure(inner, below));
 +            }
 +        }
 +

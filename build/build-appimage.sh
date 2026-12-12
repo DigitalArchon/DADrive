@@ -207,6 +207,14 @@ for crate in "$root/src/dadrive-docs" "$root/src/dadrive-mount"; do
         echo "error: ${crate#"$root"/} has changed since build/build-upstream.sh built it; run build/build-upstream.sh" >&2
         exit 1
     fi
+
+    # And its programs are the ones build-upstream.sh built from them, not ones built since by hand (with another
+    # compiler, or other settings): the sources' digest is the same after such a build.
+    programs="$crate/target/$(basename "$crate").built"
+    if [ ! -s "$programs" ] || [ "$(cat "$programs")" != "$("$root/build/crate-sources.sh" --built "$crate")" ]; then
+        echo "error: what is built of ${crate#"$root"/} is not what build/build-upstream.sh built; run build/build-upstream.sh" >&2
+        exit 1
+    fi
 done
 
 # --- The app and the service, each self-contained, in sibling folders (they use different versions of

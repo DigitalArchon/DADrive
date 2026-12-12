@@ -1514,6 +1514,46 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Empty(Directory.GetFiles(records));
     }
 
+    /// <summary>
+    /// A record damaged on the disk into one line without end is not read whole into memory before it is looked at:
+    /// a line longer than any DA Drive writes is read past. As a header it is not a record to resume (the folder is
+    /// then left alone, as one with no record is, and nothing in it is written over); among the lines it is left out
+    /// and the rest is still read. (Review of 12 December, finding 7.)
+    /// </summary>
+    [Fact]
+    public void A_record_with_a_line_longer_than_any_that_is_written_is_read_past_not_read_whole()
+    {
+        var records = Directory.CreateDirectory(_folder.Combine("records damaged")).FullName;
+        var working = Directory.CreateDirectory(_folder.Combine("Archive.part")).FullName;
+        using (var begun = FolderDownloadRecord.Begin(records, "account", "folder", working))
+        {
+            begun.Made("Sub");
+            begun.Arrived("Sub/a.txt", "file", "revision", new string('a', 40), 5);
+        }
+
+        var path = Assert.Single(Directory.GetFiles(records));
+        var lines = File.ReadAllLines(path);
+        Assert.Equal(3, lines.Length);
+
+        // A line of damage between the others: left out, the others read.
+        File.WriteAllText(path, string.Join('\n', [lines[0], new string('x', FolderDownloadRecord.MostLineChars * 4), lines[1], lines[2]]) + "\n");
+        using (var resumed = FolderDownloadRecord.Resume(records, "account", "folder", working))
+        {
+            Assert.NotNull(resumed);
+            Assert.Equal(["Sub/a.txt"], resumed.Files.Keys);
+            Assert.Equal(["Sub"], resumed.Folders);
+        }
+
+        // The whole record one line without end: not a record, and not thrown at; left where it is for a look by hand.
+        File.WriteAllText(path, new string('x', 8 * 1024 * 1024));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.False(FolderDownloadRecord.CanResume(records, "account", "folder", working));
+        Assert.Null(FolderDownloadRecord.Resume(records, "account", "folder", working));
+        FolderDownloadRecord.ForgetGone(records);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 4 * 1024 * 1024, "the endless line was read into memory");
+        Assert.Equal(8 * 1024 * 1024, new FileInfo(path).Length);
+    }
+
     [Fact]
     public async Task A_second_download_of_a_folder_into_the_same_place_does_not_run_beside_the_first()
     {

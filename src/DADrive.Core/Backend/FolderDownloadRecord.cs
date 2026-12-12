@@ -45,6 +45,55 @@ internal sealed class FolderDownloadRecord : IDisposable
 
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault };
 
+    /// <summary>
+    /// The most characters one line of a record is read to: a path of the longest kind (4,096 bytes), every character
+    /// of it written as an escape (six characters), with the IDs and a note beside it, comes to well under half of
+    /// this. A longer line is not one DA Drive wrote (a record damaged on the disk, with no line ends left in it):
+    /// it is read past and not kept, where it was read whole into memory, however long, before it was looked at
+    /// (review of 12 December, finding 7).
+    /// </summary>
+    internal const int MostLineChars = 64 * 1024;
+
+    /// <summary>
+    /// The next line of a record; null at its end. <paramref name="whole"/> is false for a line longer than
+    /// <see cref="MostLineChars"/>, which is read to its end and given as an empty one.
+    /// </summary>
+    private static string? ReadLine(TextReader reader, out bool whole)
+    {
+        whole = true;
+        var text = new StringBuilder();
+        var any = false;
+        while (true)
+        {
+            var read = reader.Read();
+            if (read < 0)
+            {
+                return any ? text.ToString() : null;
+            }
+
+            any = true;
+            if (read == '\n')
+            {
+                return text.ToString();
+            }
+
+            if (!whole)
+            {
+                continue;
+            }
+
+            if (text.Length >= MostLineChars)
+            {
+                whole = false;
+                text.Clear();
+
+                continue;
+            }
+
+            text.Append((char)read);
+        }
+    }
+
     private readonly string _path;
     private readonly Lock _gate = new();
     private FileStream? _writer;
@@ -104,7 +153,7 @@ internal sealed class FolderDownloadRecord : IDisposable
         try
         {
             using var reader = File.OpenText(FileFor(directory, account, working));
-            return reader.ReadLine() is { } line && Matches(JsonSerializer.Deserialize<Header>(line, Json), account, folderId, working);
+            return ReadLine(reader, out var whole) is { } line && whole && Matches(JsonSerializer.Deserialize<Header>(line, Json), account, folderId, working);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -133,14 +182,20 @@ internal sealed class FolderDownloadRecord : IDisposable
             bool endsWhole;
             using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8))
             {
-                if (reader.ReadLine() is not { } first || JsonSerializer.Deserialize<Header>(first, Json) is not { } read || !Matches(read, account, folderId, working))
+                if (ReadLine(reader, out var headerWhole) is not { } first || !headerWhole || JsonSerializer.Deserialize<Header>(first, Json) is not { } read || !Matches(read, account, folderId, working))
                 {
                     return null;
                 }
 
                 header = read;
-                while (reader.ReadLine() is { } text)
+                while (ReadLine(reader, out var whole) is { } text)
                 {
+                    // A line longer than any that is written is damage: left out, as one cut short is.
+                    if (!whole)
+                    {
+                        continue;
+                    }
+
                     // A last line cut short (the service stopped as it was written) is left out, as a file whose line was never written.
                     Line? line;
                     try
@@ -266,7 +321,14 @@ internal sealed class FolderDownloadRecord : IDisposable
                 Header? header;
                 using (var reader = new StreamReader(path))
                 {
-                    header = reader.ReadLine() is { } first ? JsonSerializer.Deserialize<Header>(first, Json) : null;
+                    var first = ReadLine(reader, out var whole);
+                    if (!whole)
+                    {
+                        // Not a header DA Drive wrote: left as it is, as one that does not parse is.
+                        continue;
+                    }
+
+                    header = first is not null ? JsonSerializer.Deserialize<Header>(first, Json) : null;
                 }
 
                 if (header is null || IsGone(header))

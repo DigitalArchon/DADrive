@@ -174,8 +174,9 @@ for crate in "$docs" "$mount"; do
         --config "build.rustflags=['--remap-path-prefix=$cargo_home/registry/src=/cargo/registry/src', '--remap-path-prefix=$root=/dadrive']"
     cargo metadata --format-version 1 --locked "${cargo_offline[@]}" --manifest-path "$crate/Cargo.toml" \
         --filter-platform x86_64-unknown-linux-gnu > "$crate/target/$(basename "$crate").metadata.json"
-    # What it was built from, for build-appimage.sh to see that it is still so.
+    # What it was built from, and what was built, for build-appimage.sh to see that both are still so.
     "$root/build/crate-sources.sh" "$crate" > "$crate/target/$(basename "$crate").sources"
+    "$root/build/crate-sources.sh" --built "$crate" > "$crate/target/$(basename "$crate").built"
 done
 
 echo "upstream chain built"
