@@ -199,6 +199,16 @@ if $clean; then
     find "$root/upstream/windows-drive" -type d \( -path '*/bin/Release' -o -path '*/obj/Release' \) -prune -exec rm -rf {} +
 fi
 
+# --- DA Drive's Rust parts are packaged as build/build-upstream.sh built them, not built again here: each must have
+# been built from the sources as they are now, or the AppImage would ship one from before a change to it.
+for crate in "$root/src/dadrive-docs" "$root/src/dadrive-mount"; do
+    built="$crate/target/$(basename "$crate").sources"
+    if [ ! -f "$built" ] || [ "$(cat "$built")" != "$("$root/build/crate-sources.sh" "$crate")" ]; then
+        echo "error: ${crate#"$root"/} has changed since build/build-upstream.sh built it; run build/build-upstream.sh" >&2
+        exit 1
+    fi
+done
+
 # --- The app and the service, each self-contained, in sibling folders (they use different versions of
 # some of the same libraries, so they cannot share one).
 appdir="$work/AppDir"
