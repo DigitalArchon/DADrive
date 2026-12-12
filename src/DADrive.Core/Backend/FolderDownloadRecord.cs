@@ -55,42 +55,69 @@ internal sealed class FolderDownloadRecord : IDisposable
     internal const int MostLineChars = 64 * 1024;
 
     /// <summary>
-    /// The next line of a record; null at its end. <paramref name="whole"/> is false for a line longer than
-    /// <see cref="MostLineChars"/>, which is read to its end and given as an empty one.
+    /// Read a record in blocks. A line stays in the input buffer until the next call. Only a line split across
+    /// blocks needs a copy, into one reusable buffer. Skip the rest of an oversized line without growing either.
     /// </summary>
-    private static string? ReadLine(TextReader reader, out bool whole)
+    private sealed class RecordLines(TextReader reader)
     {
-        whole = true;
-        var text = new StringBuilder();
-        var any = false;
-        while (true)
+        private readonly char[] _block = new char[4096];
+        private char[]? _split;
+        private int _at;
+        private int _end;
+
+        public bool Next(out ReadOnlySpan<char> line, out bool whole)
         {
-            var read = reader.Read();
-            if (read < 0)
+            line = default;
+            whole = true;
+            var saved = 0;
+            while (true)
             {
-                return any ? text.ToString() : null;
+                if (_at == _end)
+                {
+                    _at = 0;
+                    _end = reader.Read(_block);
+                    if (_end == 0)
+                    {
+                        line = _split.AsSpan(0, saved);
+
+                        return saved > 0 || !whole;
+                    }
+                }
+
+                var rest = _block.AsSpan(_at, _end - _at);
+                var newline = rest.IndexOf('\n');
+                var part = newline < 0 ? rest : rest[..newline];
+                _at += part.Length + (newline < 0 ? 0 : 1);
+                if (whole && saved == 0 && newline >= 0)
+                {
+                    line = part;
+
+                    return true;
+                }
+
+                if (whole && part.Length <= MostLineChars - saved)
+                {
+                    if ((_split?.Length ?? 0) < saved + part.Length)
+                    {
+                        Array.Resize(ref _split, Math.Min(MostLineChars, Math.Max(_block.Length * 2, (saved + part.Length) * 2)));
+                    }
+
+                    part.CopyTo(_split.AsSpan(saved));
+                    saved += part.Length;
+                }
+                else
+                {
+                    whole = false;
+                    saved = 0;
+                }
+
+                if (newline >= 0)
+                {
+                    line = _split.AsSpan(0, saved);
+
+                    return true;
+                }
             }
-
-            any = true;
-            if (read == '\n')
-            {
-                return text.ToString();
-            }
-
-            if (!whole)
-            {
-                continue;
-            }
-
-            if (text.Length >= MostLineChars)
-            {
-                whole = false;
-                text.Clear();
-
-                continue;
-            }
-
-            text.Append((char)read);
         }
     }
 
@@ -153,7 +180,7 @@ internal sealed class FolderDownloadRecord : IDisposable
         try
         {
             using var reader = File.OpenText(FileFor(directory, account, working));
-            return ReadLine(reader, out var whole) is { } line && whole && Matches(JsonSerializer.Deserialize<Header>(line, Json), account, folderId, working);
+            return new RecordLines(reader).Next(out var line, out var whole) && whole && Matches(JsonSerializer.Deserialize<Header>(line, Json), account, folderId, working);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -182,13 +209,14 @@ internal sealed class FolderDownloadRecord : IDisposable
             bool endsWhole;
             using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), Encoding.UTF8))
             {
-                if (ReadLine(reader, out var headerWhole) is not { } first || !headerWhole || JsonSerializer.Deserialize<Header>(first, Json) is not { } read || !Matches(read, account, folderId, working))
+                var lines = new RecordLines(reader);
+                if (!lines.Next(out var first, out var headerWhole) || !headerWhole || JsonSerializer.Deserialize<Header>(first, Json) is not { } read || !Matches(read, account, folderId, working))
                 {
                     return null;
                 }
 
                 header = read;
-                while (ReadLine(reader, out var whole) is { } text)
+                while (lines.Next(out var text, out var whole))
                 {
                     // A line longer than any that is written is damage: left out, as one cut short is.
                     if (!whole)
@@ -321,14 +349,14 @@ internal sealed class FolderDownloadRecord : IDisposable
                 Header? header;
                 using (var reader = new StreamReader(path))
                 {
-                    var first = ReadLine(reader, out var whole);
+                    var found = new RecordLines(reader).Next(out var first, out var whole);
                     if (!whole)
                     {
                         // Not a header DA Drive wrote: left as it is, as one that does not parse is.
                         continue;
                     }
 
-                    header = first is not null ? JsonSerializer.Deserialize<Header>(first, Json) : null;
+                    header = found ? JsonSerializer.Deserialize<Header>(first, Json) : null;
                 }
 
                 if (header is null || IsGone(header))

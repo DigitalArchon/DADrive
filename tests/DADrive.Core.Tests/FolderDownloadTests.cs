@@ -1514,6 +1514,50 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.Empty(Directory.GetFiles(records));
     }
 
+    [Fact]
+    public void A_resume_reads_split_lines_through_the_limit_and_the_final_line_without_a_newline()
+    {
+        var records = _folder.Combine("records");
+        var working = Directory.CreateDirectory(_folder.Combine("Archive.part")).FullName;
+        using (FolderDownloadRecord.Begin(records, "account", "folder", working))
+        {
+        }
+
+        var path = Assert.Single(Directory.GetFiles(records));
+        var end = "{\"D\":\"last\"}";
+        File.AppendAllText(path,
+            "{\"D\":\"first\"}".PadRight(FolderDownloadRecord.MostLineChars) + "\n"
+            + "{\"D\":\"oversized\"}".PadRight(FolderDownloadRecord.MostLineChars + 1) + "\n"
+            + string.Concat(Enumerable.Repeat("{\"D\":\"árvíz\"}\n", 1024)) + end);
+        using (var resumed = FolderDownloadRecord.Resume(records, "account", "folder", working))
+        {
+            Assert.NotNull(resumed);
+            Assert.Equal(["first", "last", "árvíz"], resumed.Folders.Order(StringComparer.Ordinal));
+            resumed.Made("next");
+        }
+
+        Assert.EndsWith(end + "\n{\"D\":\"next\"}\n", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Reading_many_short_records_does_not_allocate_a_line_builder_per_entry()
+    {
+        var records = _folder.Combine("records");
+        var working = Directory.CreateDirectory(_folder.Combine("Archive.part")).FullName;
+        using (FolderDownloadRecord.Begin(records, "account", "folder", working))
+        {
+        }
+
+        var path = Assert.Single(Directory.GetFiles(records));
+        File.AppendAllText(path, string.Concat(Enumerable.Repeat("{\"D\":\"d\"}".PadRight(200) + "\n", 10_000)));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        using var resumed = FolderDownloadRecord.Resume(records, "account", "folder", working);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.NotNull(resumed);
+        Assert.Equal(["d"], resumed.Folders);
+        Assert.True(allocated < 8 * 1024 * 1024, $"reading the record allocated {allocated:N0} bytes");
+    }
+
     /// <summary>
     /// A record damaged on the disk into one line without end is not read whole into memory before it is looked at:
     /// a line longer than any DA Drive writes is read past. As a header it is not a record to resume (the folder is
