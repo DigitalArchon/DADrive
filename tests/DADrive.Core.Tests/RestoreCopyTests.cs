@@ -312,6 +312,55 @@ public sealed class RestoreCopyTests : IDisposable
         Assert.Equal(["note"], Directory.GetFiles(part).Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// Review of the changes since 1.0.0-beta.3, finding 1, as it was reproduced: three files being fetched, the copy's
+    /// working folder moved aside and another made at its path. All six files then went into the other folder (for an
+    /// encrypted folder, in plain). Each file is written through its own folder, held open: into the copy, or nowhere.
+    /// </summary>
+    [Fact]
+    public async Task A_copy_whose_working_folder_is_moved_aside_writes_nothing_into_a_folder_put_at_its_path()
+    {
+        var tree = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        for (var i = 0; i < 6; i++)
+        {
+            tree[$"film {i}.mkv"] = $"film {i}";
+        }
+
+        var (service, _, remote, folderId, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, tree);
+        await using var _ = service;
+        var films = await service.ListDriveAsync(remote, Ct);
+        var filmBlobs = films.SelectMany(item => _drive.Proton.Drive.Find(item.Id)!.Active!.Blocks.Values).Select(block => $"/storage/blobs/{block.BlobId}").ToHashSet(StringComparer.Ordinal);
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, folderId, moment, copies, r => r.Text.Contains("6 files", StringComparison.Ordinal));
+
+        // The Drive holds back the first three files' content: each has its temporary file open in the working folder.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        _drive.Proton.HoldAnswer = request => request.Method == HttpMethod.Get && filmBlobs.Contains(request.RequestUri!.AbsolutePath) && Interlocked.Increment(ref sent) <= 3 ? release.Task : null;
+        string? part = null;
+        try
+        {
+            service.StartCopy(folderId, moment, copies);
+            await _drive.WaitUntilAsync(
+                () => (part = Directory.EnumerateDirectories(copies).SingleOrDefault()) is not null && Directory.GetFiles(part, ".~*").Length == 3 && Volatile.Read(ref sent) >= 3,
+                "three files being fetched");
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+        }
+
+        var moved = Path.Combine(copies, "moved aside");
+        Directory.Move(part!, moved);
+        Directory.CreateDirectory(part!);
+        release.SetResult();
+
+        var ended = await RestoreSteps.RestoreReachesAsync(_drive, service, "failed", "done", "stopped");
+        Assert.True(ended.Stage == "failed" && ended.Text.Contains("has moved", StringComparison.Ordinal), ended.Stage + ": " + ended.Text);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(part!));
+        Assert.Equal(tree, RestoreCopySteps.Snapshot(moved));
+    }
+
     [Fact]
     public async Task A_copy_stopped_part_way_keeps_what_arrived_and_goes_on_from_there()
     {

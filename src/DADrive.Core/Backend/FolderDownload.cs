@@ -262,6 +262,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
 
         FolderDownloadRecord? record = null;
+        OwnFolder? own = null;
         try
         {
             // What an earlier run of this download left, when it did not all arrive: taken up again, if the folder of
@@ -286,7 +287,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             var made = new List<(string Path, long Id)>();
             record ??= MakeWorkingFolder(key, working, name, made);
-            await FillAsync(plan, target, working, made, record, earlier, progress, cancellationToken).ConfigureAwait(false);
+            own = OwnFolder.Open(working, record);
+            await FillAsync(plan, target, working, own, made, record, earlier, progress, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -295,8 +297,193 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             // is unknown to the record, and fetched again by a resume.
             await WhenDownloadsEndedAsync().ConfigureAwait(false);
             record?.Dispose();
+
+            // What is still running holds its own file's folder open, and writes there or nowhere.
+            own?.Dispose();
             Unclaim(working);
         }
+    }
+
+    /// <summary>What a file or folder is said to be when the way to its place in the download's folder is not the download's own.</summary>
+    private const string NotThroughText = "On the way to its place in the download's folder is something other than a folder the download made (a link, or another disk mounted there), and DA Drive does not write through it.";
+
+    private const string FolderGoneText = "The folder it goes into is no longer in the download's folder.";
+
+    /// <summary>
+    /// The download's own folder, held open for as long as the download runs. Every folder made in it, every file
+    /// written to it and every name given in it goes through this handle, down one name at a time and never through a
+    /// link, onto another file system or into a folder mounted there: it lands in the folder the download made, or
+    /// nowhere, whatever has been put at that folder's path meanwhile.
+    /// </summary>
+    /// <remarks>
+    /// Each file was written by its path, and only the folder's name was checked, at the start and before the last
+    /// rename. A working folder moved aside while files were coming, with another made at its path, had the rest of
+    /// the download written into the other one: for a copy of an encrypted folder, its files in plain, in a folder
+    /// the user did not choose (review of the changes since 1.0.0-beta.3, finding 1). A file's place is now given to
+    /// what fetches it as a path through its folder's handle (<see cref="PathIn"/>), which the kernel takes to that
+    /// folder itself, wherever it is by now.
+    /// </remarks>
+    private sealed class OwnFolder : IDisposable
+    {
+        private const int Step = DADrive.Sync.Linux.Interop.Libc.O_PATH | DADrive.Sync.Linux.Interop.Libc.O_DIRECTORY | DADrive.Sync.Linux.Interop.Libc.O_NOFOLLOW;
+
+        private readonly DADrive.Sync.Linux.FileSystem.SafeFd _root;
+        private readonly (ulong Device, ulong Inode) _identity;
+
+        private OwnFolder(DADrive.Sync.Linux.FileSystem.SafeFd root, (ulong Device, ulong Inode) identity)
+        {
+            _root = root;
+            _identity = identity;
+        }
+
+        /// <param name="record">The record made for the folder, when there is one: the folder opened must be the one it names (by its file ID and file system).</param>
+        public static OwnFolder Open(string working, FolderDownloadRecord? record)
+        {
+            var moved = new ServiceException($"The working folder \"{Path.GetFileName(working)}\" has moved, changed or cannot be checked. Look for it before trying again.");
+            DADrive.Sync.Linux.FileSystem.SafeFd root;
+            try
+            {
+                root = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, working, Step, "open");
+            }
+            catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+            {
+                throw moved;
+            }
+
+            try
+            {
+                if (record is not null
+                    && (!DADrive.Sync.Linux.FileSystem.LinuxFs.TryGetId(root.Value, out var id, out _) || id != record.WorkingId
+                        || DADrive.Sync.Linux.FileSystem.LinuxFs.GetFileSystemId(root) != record.WorkingFs))
+                {
+                    throw moved;
+                }
+
+                var raw = DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw(root);
+                var own = new OwnFolder(root, (raw.Device, raw.Inode));
+
+                // A path through the handle must lead to the folder itself: where it does not (no /proc), nothing is
+                // written, rather than written by a path that may be another folder's by then.
+                if (!own.IsAt(PathIn(root, ".")))
+                {
+                    throw new ServiceException("This computer does not give DA Drive a way to write into a folder it holds open (/proc is not there), so nothing was downloaded.");
+                }
+
+                return own;
+            }
+            catch
+            {
+                root.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>A path that leads into a folder held open, wherever that folder is: for what takes a path to write to.</summary>
+        public static string PathIn(DADrive.Sync.Linux.FileSystem.SafeFd folder, string name) =>
+            string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{folder.Value}/{name}");
+
+        /// <summary>Whether what is at a path is this folder: the path still names it.</summary>
+        public bool IsAt(string path)
+        {
+            try
+            {
+                using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, DADrive.Sync.Linux.Interop.Libc.O_PATH | DADrive.Sync.Linux.Interop.Libc.O_DIRECTORY, "open");
+                var raw = DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw(fd);
+
+                return (raw.Device, raw.Inode) == _identity;
+            }
+            catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// A folder of the download, by its path in it ("" for the download's own), opened for the caller to do things
+        /// in and to close; null if it, or one on the way to it, is not there.
+        /// </summary>
+        /// <exception cref="DADrive.Sync.Linux.FileSystem.LinuxIoException">Something other than a folder of the download's is on the way (a link, another file system, a mount), or the download is over.</exception>
+        public DADrive.Sync.Linux.FileSystem.SafeFd? Folder(string relative)
+        {
+            var names = relative.Length == 0 ? [] : relative.Split('/');
+            if (names.Any(n => n is "" or "." or ".."))
+            {
+                throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.EINVAL, "open");
+            }
+
+            // Held for the length of the walk: a download let go of may come here after its run has closed the folder,
+            // and must not be handed whatever has that descriptor's number by then.
+            var held = false;
+            try
+            {
+                try
+                {
+                    _root.DangerousAddRef(ref held);
+                }
+                catch (ObjectDisposedException)
+                {
+                    throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.EBADF, "open");
+                }
+
+                var current = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(_root.Value, ".", Step, "open");
+                try
+                {
+                    foreach (var name in names)
+                    {
+                        DADrive.Sync.Linux.FileSystem.SafeFd next;
+                        try
+                        {
+                            next = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(current.Value, name, Step, "open");
+                        }
+                        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException ex) when (ex.Errno == DADrive.Sync.Linux.Interop.Libc.ENOENT)
+                        {
+                            current.Dispose();
+
+                            return null;
+                        }
+
+                        current.Dispose();
+                        current = next;
+
+                        // By device and mount, not by file ID: a disk that gives no file IDs (a FUSE mount, some
+                        // shares) is downloaded to as well, without a record.
+                        if (DADrive.Sync.Linux.FileSystem.LinuxFs.StatRaw(current).Device != _identity.Device
+                            || DADrive.Sync.Linux.FileSystem.LinuxFs.IsMountRoot(current) == true)
+                        {
+                            throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.EXDEV, "open");
+                        }
+                    }
+
+                    return current;
+                }
+                catch
+                {
+                    current.Dispose();
+                    throw;
+                }
+            }
+            finally
+            {
+                if (held)
+                {
+                    _root.DangerousRelease();
+                }
+            }
+        }
+
+        /// <summary>The folder a file of the download goes into, and the file's name in it: as <see cref="Folder"/>.</summary>
+        public (DADrive.Sync.Linux.FileSystem.SafeFd? Folder, string Name) PlaceOf(string relative)
+        {
+            var name = Path.GetFileName(relative);
+            if (name is "" or "." or "..")
+            {
+                throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.EINVAL, "open");
+            }
+
+            return (Folder(Path.GetDirectoryName(relative) ?? string.Empty), name);
+        }
+
+        public void Dispose() => _root.Dispose();
     }
 
     private readonly Lock _claimGate = new();
@@ -387,7 +574,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private async Task FillAsync(Plan plan, string target, string working, List<(string Path, long Id)> made, FolderDownloadRecord? record, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
+    private async Task FillAsync(Plan plan, string target, string working, OwnFolder own, List<(string Path, long Id)> made, FolderDownloadRecord? record, FolderDownloadRecord? earlier, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var name = Path.GetFileName(target);
         var workingName = Path.GetFileName(working);
@@ -396,7 +583,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         var notMade = new Dictionary<string, string>(StringComparer.Ordinal);
         void CheckWorkingFolder()
         {
-            if (record is not null && !record.IsWorkingFolder(working))
+            if (!own.IsAt(working))
             {
                 _where = null;
                 throw new ServiceException($"The working folder \"{workingName}\" has moved, changed or cannot be checked. Look for it before trying again.");
@@ -412,46 +599,81 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             // A folder that cannot be made here (its path is longer than this computer takes, most often) takes what
             // is in it with it, and nothing else: the rest of the download goes on. Each folder comes after the one it is in.
-            foreach (var folder in plan.Folders)
+            // Each is made in the folder it is in, through that folder's handle (see OwnFolder); the one the last was
+            // made in stays open for the next, which is most often beside it.
+            (string Relative, DADrive.Sync.Linux.FileSystem.SafeFd Fd)? inside = null;
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (Path.GetDirectoryName(folder) is { Length: > 0 } parent && notMade.TryGetValue(parent, out var why))
+                foreach (var folder in plan.Folders)
                 {
-                    notMade[folder] = why;
-
-                    continue;
-                }
-
-                // Only a folder of its own: on a disk that does not tell names apart by case (a vfat or exFAT stick), "A"
-                // and "a" from the Drive were one folder here, and what was in both went into it (third review, U23).
-                // Resumed, a folder the earlier run made is its own still (and one it did not make, a case twin of one,
-                // is not).
-                if (!MadeNew(Path.Combine(working, folder), out var folderErrno))
-                {
-                    if (folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST && earlier is not null && earlier.Folders.Contains(folder) && IsFolderHere(Path.Combine(working, folder)))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var parent = Path.GetDirectoryName(folder) ?? string.Empty;
+                    if (parent.Length > 0 && notMade.TryGetValue(parent, out var why))
                     {
+                        notMade[folder] = why;
+
                         continue;
                     }
 
-                    notMade[folder] = folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST
-                        ? "A folder of the same name, but for upper and lower case, is there already: this disk does not tell such names apart."
-                        : Why(ExceptionOf(folderErrno));
-                }
-                else
-                {
-                    Made(made, Path.Combine(working, folder));
-                    record?.Made(folder);
+                    if (inside is not { } open || open.Relative != parent)
+                    {
+                        inside?.Fd.Dispose();
+                        inside = null;
+                        try
+                        {
+                            if (own.Folder(parent) is not { } opened)
+                            {
+                                notMade[folder] = FolderGoneText;
+
+                                continue;
+                            }
+
+                            inside = open = (parent, opened);
+                        }
+                        catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+                        {
+                            notMade[folder] = NotThroughText;
+
+                            continue;
+                        }
+                    }
+
+                    // Only a folder of its own: on a disk that does not tell names apart by case (a vfat or exFAT stick), "A"
+                    // and "a" from the Drive were one folder here, and what was in both went into it (third review, U23).
+                    // Resumed, a folder the earlier run made is its own still (and one it did not make, a case twin of one,
+                    // is not).
+                    var folderName = Path.GetFileName(folder);
+                    if (!MadeNew(open.Fd, folderName, Path.Combine(working, folder), out var folderErrno))
+                    {
+                        if (folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST && earlier is not null && earlier.Folders.Contains(folder) && IsFolderHere(open.Fd, folderName))
+                        {
+                            continue;
+                        }
+
+                        notMade[folder] = folderErrno == DADrive.Sync.Linux.Interop.Libc.EEXIST
+                            ? "A folder of the same name, but for upper and lower case, is there already: this disk does not tell such names apart."
+                            : Why(ExceptionOf(folderErrno));
+                    }
+                    else
+                    {
+                        Made(made, open.Fd, folderName, Path.Combine(working, folder));
+                        record?.Made(folder);
+                    }
                 }
             }
+            finally
+            {
+                inside?.Fd.Dispose();
+            }
 
-            var failed = await FetchAsync(plan, working, notMade, progress, record, earlier, cancellationToken).ConfigureAwait(false);
+            var failed = await FetchAsync(plan, working, own, notMade, progress, record, earlier, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
             // Resumed: what the earlier run brought that is no longer in the folder on the Drive (removed or renamed
             // there since) goes to the Trash, as it came; a file changed here since is the user's, and stays.
             if (earlier is not null && failed.Files.Count == 0 && !failed.GaveUp)
             {
-                await TrashGoneAsync(plan, working, earlier, cancellationToken).ConfigureAwait(false);
+                await TrashGoneAsync(plan, working, own, earlier, cancellationToken).ConfigureAwait(false);
             }
 
             if (failed.Files.Count > 0 || failed.GaveUp || plan.LeftOut > 0 || notMade.Count > 0)
@@ -791,11 +1013,15 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     /// <summary>Makes a folder that is not there yet (0777 less the user's umask); false, with the error, if it cannot.</summary>
     /// <summary>Notes a folder this download has just made, by its file ID; one that cannot be looked at is not noted (and stays).</summary>
-    private static void Made(List<(string Path, long Id)> made, string path)
+    private static void Made(List<(string Path, long Id)> made, string path) =>
+        Made(made, null, path, path);
+
+    /// <param name="folder">The folder it was made in, held open; none, by its path.</param>
+    private static void Made(List<(string Path, long Id)> made, DADrive.Sync.Linux.FileSystem.SafeFd? folder, string name, string path)
     {
         try
         {
-            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.OpenPath(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path);
+            using var fd = DADrive.Sync.Linux.FileSystem.LinuxFs.OpenPath(folder?.Value ?? DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, name);
             made.Add((path, DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(fd).Id));
         }
         catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
@@ -803,7 +1029,11 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private static bool MadeNew(string path, out int errno)
+    private static bool MadeNew(string path, out int errno) => MadeNew(null, path, path, out errno);
+
+    /// <param name="folder">The folder to make it in, held open; none, by its path.</param>
+    /// <param name="path">The path it will have, which must be one this computer takes.</param>
+    private static bool MadeNew(DADrive.Sync.Linux.FileSystem.SafeFd? folder, string name, string path, out int errno)
     {
         if (Encoding.UTF8.GetByteCount(path) > 4095)
         {
@@ -812,7 +1042,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             return false;
         }
 
-        errno = DADrive.Sync.Linux.Interop.Libc.MkdirAt(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, 0x1FF) == 0 ? 0 : System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+        errno = DADrive.Sync.Linux.Interop.Libc.MkdirAt(folder?.Value ?? DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, name, 0x1FF) == 0 ? 0 : System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
 
         return errno == 0;
     }
@@ -831,7 +1061,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <param name="notMade">The folders that could not be made on this computer, each with the reason: what is in them is not asked for.</param>
     /// <param name="record">Where each file that arrives is noted, for a resumed download; none, not noted.</param>
     /// <param name="earlier">What an earlier run of this download brought, when it is resumed: a file of it that is as it came, and of the version the Drive has now, is kept.</param>
-    private async Task<Failed> FetchAsync(Plan plan, string working, Dictionary<string, string> notMade, IProgress<double>? progress, FolderDownloadRecord? record, FolderDownloadRecord? earlier, CancellationToken cancellationToken)
+    private async Task<Failed> FetchAsync(Plan plan, string working, OwnFolder own, Dictionary<string, string> notMade, IProgress<double>? progress, FolderDownloadRecord? record, FolderDownloadRecord? earlier, CancellationToken cancellationToken)
     {
         var meter = new Meter(plan.Files.Aggregate(0L, (sum, f) => Added(sum, Math.Max(1, f.Size))), progress);
         var failed = new List<(PlannedFile File, string Why)>();
@@ -869,8 +1099,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 try
                 {
-                    var local = Path.Combine(working, file.Relative);
-                    if (earlier is not null && await KeptAsync(file, working, earlier, stalled, cancellationToken).ConfigureAwait(false))
+                    if (earlier is not null && await KeptAsync(file, working, own, earlier, stalled, cancellationToken).ConfigureAwait(false))
                     {
                         // Brought by the earlier run, and as it came: not fetched again.
                         if (earlier.Files[file.Relative].OldestNote is { } note)
@@ -884,7 +1113,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                     {
                         // A Proton Doc or Sheet has no content on the Drive: what a sync folder holds for one is
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
-                        await Task.Run(() => WritePlaceholder(local), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
+                        var (folder, local) = PlaceToWrite(own, file);
+                        await Closing(folder, Task.Run(() => WritePlaceholder(local), stalled.Token)).WaitAsync(stalled.Token).ConfigureAwait(false);
                         record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length, file.Fetch is null ? null : file.Version);
                     }
                     else
@@ -907,9 +1137,23 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         }
 
                         var watch = new StallWatch(part, stalled, _downloadStallLimit, FinishLimit);
-                        var running = file.Fetch is { } fetch
-                            ? fetch(local, watch, stalled.Token, Named)
-                            : browser.DownloadAsync(file.Id, local, watch, stalled.Token, sha1 => Named(sha1, file.Size, file.Version, null));
+                        var (folder, local) = PlaceToWrite(own, file);
+                        Task running;
+                        try
+                        {
+                            running = file.Fetch is { } fetch
+                                ? fetch(local, watch, stalled.Token, Named)
+                                : browser.DownloadAsync(file.Id, local, watch, stalled.Token, sha1 => Named(sha1, file.Size, file.Version, null));
+                        }
+                        catch
+                        {
+                            folder.Dispose();
+                            throw;
+                        }
+
+                        // Its folder stays open for as long as it runs, however long after it was let go of: closed
+                        // sooner, the descriptor's number could be another folder's by the time it writes.
+                        _ = Closing(folder, running);
                         _ = running.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                         lock (_downloads)
                         {
@@ -971,6 +1215,29 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             {
                 GiveSlotBack();
             }
+        }
+
+        // Where a file is written: its name in its folder, through that folder's handle (see OwnFolder).
+        static (DADrive.Sync.Linux.FileSystem.SafeFd Folder, string Local) PlaceToWrite(OwnFolder own, PlannedFile file)
+        {
+            try
+            {
+                var (folder, name) = own.PlaceOf(file.Relative);
+
+                return folder is null ? throw new ServiceException(FolderGoneText) : (folder, OwnFolder.PathIn(folder, name));
+            }
+            catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
+            {
+                throw new ServiceException(NotThroughText);
+            }
+        }
+
+        // Closes a file's folder once what writes into it has ended, whenever that is.
+        static Task Closing(DADrive.Sync.Linux.FileSystem.SafeFd folder, Task work)
+        {
+            _ = work.ContinueWith(static (_, held) => ((IDisposable)held!).Dispose(), folder, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+            return work;
         }
 
         async Task WorkAsync()
@@ -1036,9 +1303,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// not bring is the user's: it stays, and the file is not fetched (review of 6 December, finding 11). Reading it is
     /// held to the file's limit, which each part read puts off: a disk that stops answering fails the file, not the download.
     /// </summary>
-    private async Task<bool> KeptAsync(PlannedFile file, string working, FolderDownloadRecord earlier, CancellationTokenSource stalled, CancellationToken cancellationToken)
+    private async Task<bool> KeptAsync(PlannedFile file, string working, OwnFolder own, FolderDownloadRecord earlier, CancellationTokenSource stalled, CancellationToken cancellationToken)
     {
-        var looking = Task.Run(() => IsAsCame(file, working, earlier, () => Rearm(stalled), stalled.Token), CancellationToken.None);
+        var looking = Task.Run(() => IsAsCame(file, working, own, earlier, () => Rearm(stalled), stalled.Token), CancellationToken.None);
         _ = looking.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
         return await looking.WaitAsync(stalled.Token).ConfigureAwait(false);
@@ -1060,16 +1327,17 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
     private const string NotAFileText = "Something that is not a file is at its place in the download's folder, and DA Drive does not write over it.";
 
-    private bool IsAsCame(PlannedFile file, string working, FolderDownloadRecord earlier, Action readSome, CancellationToken cancellationToken)
+    private bool IsAsCame(PlannedFile file, string working, OwnFolder own, FolderDownloadRecord earlier, Action readSome, CancellationToken cancellationToken)
     {
         DADrive.Sync.Linux.FileSystem.SafeFd? folder;
+        string name;
         try
         {
-            folder = OpenFolderOf(working, earlier, file.Relative);
+            (folder, name) = own.PlaceOf(file.Relative);
         }
         catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
         {
-            throw new ServiceException("On the way to its place in the download's folder is something other than a folder the download made (a link, or another disk mounted there), and DA Drive does not write through it.");
+            throw new ServiceException(NotThroughText);
         }
 
         if (folder is null)
@@ -1079,7 +1347,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         using (folder)
         {
-            var name = Path.GetFileName(file.Relative);
             DADrive.Sync.Linux.FileSystem.SafeFd fd;
             try
             {
@@ -1133,65 +1400,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    /// <summary>
-    /// The folder a file of a resumed download is in, opened from the download's own folder down one name at a time:
-    /// the download's folder only if it is the one the record was made for (by its file ID and file system), and below
-    /// it never through a link, nor into another file system or a folder mounted on one. Whatever is done through it is
-    /// done inside the download's folder, whatever was put in place of a folder on the way (review of 6 December,
-    /// finding 9). Null if a folder on the way is not there.
-    /// </summary>
-    /// <exception cref="DADrive.Sync.Linux.FileSystem.LinuxIoException">The download's folder is another now, or something other than a folder of it is on the way.</exception>
-    private static DADrive.Sync.Linux.FileSystem.SafeFd? OpenFolderOf(string working, FolderDownloadRecord record, string relative)
-    {
-        const int Step = DADrive.Sync.Linux.Interop.Libc.O_PATH | DADrive.Sync.Linux.Interop.Libc.O_DIRECTORY | DADrive.Sync.Linux.Interop.Libc.O_NOFOLLOW;
-        var current = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, working, Step, "open");
-        try
-        {
-            if (!DADrive.Sync.Linux.FileSystem.LinuxFs.TryGetId(current.Value, out var id, out _) || id != record.WorkingId
-                || DADrive.Sync.Linux.FileSystem.LinuxFs.GetFileSystemId(current) != record.WorkingFs)
-            {
-                throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.ESTALE, "open");
-            }
-
-            var device = DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(current).Device;
-            var names = relative.Split('/');
-            if (names.Any(n => n is "" or "." or ".."))
-            {
-                throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.EINVAL, "open");
-            }
-
-            foreach (var name in names[..^1])
-            {
-                DADrive.Sync.Linux.FileSystem.SafeFd next;
-                try
-                {
-                    next = DADrive.Sync.Linux.FileSystem.LinuxFs.Open(current.Value, name, Step, "open");
-                }
-                catch (DADrive.Sync.Linux.FileSystem.LinuxIoException ex) when (ex.Errno == DADrive.Sync.Linux.Interop.Libc.ENOENT)
-                {
-                    current.Dispose();
-
-                    return null;
-                }
-
-                current.Dispose();
-                current = next;
-                var stat = DADrive.Sync.Linux.FileSystem.LinuxFs.Describe(current);
-                if (stat.Device != device || stat.MountRoot)
-                {
-                    throw new DADrive.Sync.Linux.FileSystem.LinuxIoException(DADrive.Sync.Linux.Interop.Libc.EXDEV, "open");
-                }
-            }
-
-            return current;
-        }
-        catch
-        {
-            current.Dispose();
-            throw;
-        }
-    }
-
     /// <summary>The SHA-1 of an open file's content (lowercase hex), read in parts, each of which is said.</summary>
     private static string Sha1Of(DADrive.Sync.Linux.FileSystem.SafeFd fd, long size, Action readSome, CancellationToken cancellationToken)
     {
@@ -1223,7 +1431,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// now. Only where the Drive's listing is whole: what it holds back is not gone. One changed here since is the user's,
     /// and stays; so does anything DA Drive did not bring.
     /// </summary>
-    private async Task TrashGoneAsync(Plan plan, string working, FolderDownloadRecord earlier, CancellationToken cancellationToken)
+    private async Task TrashGoneAsync(Plan plan, string working, OwnFolder own, FolderDownloadRecord earlier, CancellationToken cancellationToken)
     {
         var planned = plan.Files.Select(f => f.Relative).ToHashSet(StringComparer.Ordinal);
         var folders = plan.Folders.ToHashSet(StringComparer.Ordinal);
@@ -1237,7 +1445,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
             cancellationToken.ThrowIfCancellationRequested();
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(_downloadStallLimit);
-            var trashing = Task.Run(() => TrashIfAsCame(working, earlier, relative, was, () => limit.CancelAfter(_downloadStallLimit), limit.Token), CancellationToken.None);
+            var trashing = Task.Run(() => TrashIfAsCame(working, own, relative, was, () => limit.CancelAfter(_downloadStallLimit), limit.Token), CancellationToken.None);
             _ = trashing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             try
             {
@@ -1250,12 +1458,13 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    private void TrashIfAsCame(string working, FolderDownloadRecord earlier, string relative, FolderDownloadRecord.Line was, Action readSome, CancellationToken cancellationToken)
+    private void TrashIfAsCame(string working, OwnFolder own, string relative, FolderDownloadRecord.Line was, Action readSome, CancellationToken cancellationToken)
     {
         DADrive.Sync.Linux.FileSystem.SafeFd? folder;
+        string name;
         try
         {
-            folder = OpenFolderOf(working, earlier, relative);
+            (folder, name) = own.PlaceOf(relative);
         }
         catch (DADrive.Sync.Linux.FileSystem.LinuxIoException)
         {
@@ -1270,7 +1479,6 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
         using (folder)
         {
-            var name = Path.GetFileName(relative);
             DADrive.Sync.Linux.FileSystem.SafeFd fd;
             try
             {
@@ -1296,9 +1504,9 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
     }
 
-    /// <summary>Whether a folder (not a link to one) is at a path.</summary>
-    private static bool IsFolderHere(string path) =>
-        DADrive.Sync.Linux.FileSystem.LinuxFs.TryDescribeAt(DADrive.Sync.Linux.Interop.Libc.AT_FDCWD, path, out var stat) && stat.Kind == DADrive.Sync.Linux.FileSystem.NodeKind.Directory;
+    /// <summary>Whether a folder (not a link to one) has a name in a folder held open.</summary>
+    private static bool IsFolderHere(DADrive.Sync.Linux.FileSystem.SafeFd folder, string name) =>
+        DADrive.Sync.Linux.FileSystem.LinuxFs.TryDescribeAt(folder.Value, name, out var stat) && stat.Kind == DADrive.Sync.Linux.FileSystem.NodeKind.Directory;
 
     /// <summary>The most files one download asks the Drive about, whether each is a Proton Doc or Sheet.</summary>
     internal const int MostDocumentQuestions = 1000;

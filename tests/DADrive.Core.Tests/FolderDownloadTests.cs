@@ -942,6 +942,102 @@ public sealed class FolderDownloadTests : IDisposable
         Assert.True(exclusive.Length > 0);
     }
 
+    /// <summary>
+    /// Review of the changes since 1.0.0-beta.3, finding 1: each file was written by its path. With the download's
+    /// folder moved aside while files were coming, and another made at its path, the files still to come (and the
+    /// ones being fetched) were written into the other one. Each is written through its own folder, held open.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Files_still_to_come_go_into_the_downloads_own_folder_whatever_is_put_at_its_path_meanwhile(bool recorded)
+    {
+        var top = _drive.Folder("root", "Archive");
+        var sub = _drive.Folder(top, "Sub");
+        for (var i = 0; i < 6; i++)
+        {
+            _drive.File(i < 4 ? top : sub, $"{i}.txt", $"file {i}");
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var part = Path.Combine(into, "Archive.part");
+        var moved = Path.Combine(into, "moved");
+
+        // The first three wait, asked for and not yet written: all the download fetches at once.
+        var asked = 0;
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.BeforeDownload = async (_, ct) =>
+        {
+            if (Interlocked.Increment(ref asked) == FolderDownload.FilesAtOnce)
+            {
+                waiting.TrySetResult();
+            }
+
+            await release.Task.WaitAsync(ct);
+        };
+
+        var download = recorded ? Resumable() : Download();
+        var running = download.RunAsync(top, "Archive", into, null, Ct);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        // Moved aside, and another folder of its name, with a folder of the same name in it, put in its place.
+        Directory.Move(part, moved);
+        Directory.CreateDirectory(Path.Combine(part, "Sub"));
+        release.SetResult();
+
+        var failure = await Assert.ThrowsAsync<ServiceException>(() => running);
+        Assert.Contains("has moved", failure.Message, StringComparison.Ordinal);
+        Assert.False(download.CanResume);
+        Assert.False(Directory.Exists(Path.Combine(into, "Archive")));
+
+        // Nothing went into the folder put in its place; all of it is in the download's own, where it was moved to.
+        Assert.Equal(new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["Sub/"] = null }, Tree(part));
+        Assert.Equal(
+            new SortedDictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["0.txt"] = "file 0",
+                ["1.txt"] = "file 1",
+                ["2.txt"] = "file 2",
+                ["3.txt"] = "file 3",
+                ["Sub/"] = null,
+                ["Sub/4.txt"] = "file 4",
+                ["Sub/5.txt"] = "file 5",
+            },
+            Tree(moved));
+    }
+
+    /// <summary>A folder of the download swapped for a link while files are coming: what is still to come for it is not written through the link.</summary>
+    [Fact]
+    public async Task A_link_put_in_place_of_a_folder_of_the_download_is_not_written_through()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var sub = _drive.Folder(top, "Sub");
+        _drive.File(top, "first.txt", "first");
+        _drive.File(sub, "inner.txt", "inner");
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var part = Path.Combine(into, "Archive.part");
+        var elsewhere = Directory.CreateDirectory(_folder.Combine("elsewhere")).FullName;
+        _drive.AfterContent = (id, _) =>
+        {
+            if (_drive.NameOf(id) == "first.txt")
+            {
+                Directory.Delete(Path.Combine(part, "Sub"));
+                Directory.CreateSymbolicLink(Path.Combine(part, "Sub"), elsewhere);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        // One at a time, so that the folder is a link by the time its file is asked for.
+        using var one = new SemaphoreSlim(1, 1);
+        var download = new FolderDownload(_drive, one, TimeSpan.FromSeconds(30));
+        var failure = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, Ct));
+        Assert.Contains("DA Drive does not write through it", failure.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
+        Assert.Equal("first", await File.ReadAllTextAsync(Path.Combine(part, "first.txt"), Ct));
+    }
+
     [Fact]
     public async Task A_directory_that_replaces_the_working_folder_is_never_given_the_downloads_name()
     {
