@@ -128,7 +128,7 @@ public sealed partial class DADriveService
                     shown,
                     _loggerFactory.CreateLogger<MountKeeper>(),
                     (open, ct) => Brake.RefuseAsync(open, shown, ct),
-                    OnFileOpened,
+                    (open, refusal) => OnFileOpened(shown, open, refusal),
                     OnChanged,
                     MountHelperPath);
                 _mounts[folder.Id] = keeper;
@@ -144,12 +144,16 @@ public sealed partial class DADriveService
         }
     }
 
-    private void OnFileOpened(MountOpen open, string? refusal)
+    private void OnFileOpened(string shown, MountOpen open, string? refusal)
     {
         if (refusal is not null)
         {
             _logger.LogInformation("A program's open of a file on the Drive only was refused ({Why})", refusal);
+
+            return;
         }
+
+        FailedThumbnails.Forget(Path.Combine(shown, open.Path));
     }
 
     /// <summary>The user's "Mount again", for a folder with files on demand ejected, or whose mount failed.</summary>

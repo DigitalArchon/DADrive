@@ -64,7 +64,7 @@
       <StackPanel Spacing="14">
         <StackPanel IsVisible="{Binding IsStep1}" Spacing="10">
           <TextBlock Classes="h2" Text="1. Choose a folder on this computer" />
-          <TextBlock Classes="desc" Text="Everything in it, at any depth, will be synced. A folder of its own, such as one in your home folder, works best." />
+          <TextBlock Classes="desc" Text="{Binding Step1Hint}" />
           <Grid ColumnDefinitions="*,Auto">
             <TextBox Text="{Binding LocalPath}" Watermark="/home/you/Documents" />
             <Button Grid.Column="1" Margin="8,0,0,0" Content="Choose…" Click="ChooseLocalFolder" />
@@ -77,6 +77,11 @@
                      Text="An encrypted folder holds its names and content on your Drive encrypted a second time, with a key Proton never has, even if it had your password. On this computer its files are plain, as in any sync folder. It is always a folder at the top of your Drive, and a sync folder of its own." />
           <TextBlock Classes="small wrap" IsVisible="{Binding !CanEncrypt}"
                      Text="An encrypted folder needs your DA Drive code on this computer first: create it, or paste the one your other computers use (Account, DA Drive code)." />
+          <CheckBox IsChecked="{Binding OnDemand}" IsEnabled="{Binding IsPlain}" Margin="0,6,0,0">
+            <TextBlock Classes="wrap" Text="Files on demand: list everything, download a file only when it is opened" />
+          </CheckBox>
+          <TextBlock Classes="small muted wrap" IsVisible="{Binding OnDemand}"
+                     Text="Useful for a Drive larger than this computer's disk. Files you open stay here; you can keep a whole folder here, or free up its space, from its card." />
         </StackPanel>
 
         <StackPanel IsVisible="{Binding IsStep2}" Spacing="10">
@@ -134,7 +139,7 @@
         <StackPanel IsVisible="{Binding IsStep3}" Spacing="10">
           <TextBlock Classes="h2" Text="3. Check and start" />
           <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto">
-            <TextBlock Classes="muted" Text="This computer" Margin="0,0,16,4" />
+            <TextBlock Classes="muted" Text="{Binding LocalLabel}" Margin="0,0,16,4" />
             <TextBlock Grid.Column="1" Text="{Binding LocalPath, Converter={x:Static services:DisplayText.Converter}}" TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Row="1" Classes="muted" Text="Your Drive" Margin="0,0,16,0" />
             <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RemoteSummary, Converter={x:Static services:DisplayText.NameConverter}}" />
@@ -211,6 +216,14 @@
                     <TextBlock Classes="error wrap small" Text="{Binding Problem, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasProblem}" />
                     <TextBlock Classes="wrap small" Text="{Binding NotSynced, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasNotSynced}" />
                     <TextBlock Classes="wrap small" Text="{Binding EncryptionNote, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding HasEncryptionNote}" />
+                    <TextBlock Classes="wrap small" Text="{Binding OnDemandText, Converter={x:Static services:DisplayText.Converter}}" IsVisible="{Binding IsOnDemand}" />
+                    <WrapPanel Orientation="Horizontal" IsVisible="{Binding IsOnDemand}">
+                      <Button Margin="0,0,8,6" Classes="accent" Content="Mount again" Command="{Binding MountAgainCommand}" IsVisible="{Binding CanMountAgain}" />
+                      <Button Margin="0,0,8,6" Content="Keep everything on this computer" Command="{Binding KeepAllCommand}"
+                              ToolTip.Tip="Downloads every file in the folder, and keeps what arrives later, as in an ordinary sync folder." />
+                      <Button Margin="0,0,8,6" Content="Free up space" Command="{Binding FreeUpSpaceCommand}"
+                              ToolTip.Tip="Lets go of what was downloaded: each file stays listed, and is downloaded again when it is opened. A file still open in a program, or changed and not yet synced, stays." />
+                    </WrapPanel>
                     <Button Content="Forget it…" Command="{Binding AskForgetFoundCommand}" IsVisible="{Binding CanForgetFound}" />
                     <StackPanel Spacing="6" IsVisible="{Binding ForgetQuestion, Converter={x:Static ObjectConverters.IsNotNull}}">
                       <TextBlock Classes="wrap" Text="{Binding ForgetQuestion}" />
@@ -277,8 +290,12 @@
                     </StackPanel>
                     <Border Classes="notice" IsVisible="{Binding IsConfirmingRemove}">
                       <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Classes="wrap" VerticalAlignment="Center"
-                                   Text="{Binding RemoveQuestion}" />
+                        <StackPanel Spacing="6" VerticalAlignment="Center">
+                          <TextBlock Classes="wrap" Text="{Binding RemoveQuestion}" />
+                          <CheckBox IsChecked="{Binding KeepFetched}" IsVisible="{Binding IsOnDemand}">
+                            <TextBlock Classes="wrap" Text="{Binding KeepFetchedLabel, Converter={x:Static services:DisplayText.Converter}}" />
+                          </CheckBox>
+                        </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
                           <Button Content="Cancel" Command="{Binding CancelRemoveCommand}" />
                           <Button Classes="accent" Content="Stop syncing" Command="{Binding RemoveCommand}" />

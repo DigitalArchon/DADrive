@@ -96,6 +96,8 @@ internal sealed class DesktopNotices
                 "Syncing has stopped on this computer, and nothing here was changed. It starts again by itself once DA Drive is updated.");
         }
 
+        SayHeldPrograms(state.HeldPrograms, notify);
+
         if (state.Invitations is { } invitations)
         {
             SayInvitations(invitations, state.InvitationsLooked, state.Settings.InvitationNotices, notify is null ? null : SayShared ?? (async (summary, body) =>
@@ -104,6 +106,36 @@ internal sealed class DesktopNotices
 
                 return true;
             }));
+        }
+    }
+
+    /// <summary>The programs held by the brake that were said, each once while it is held. Under <see cref="_gate"/>.</summary>
+    private readonly HashSet<string> _heldProgramsSaid = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Says on the desktop that a program is held by the brake of folders with files on demand: its opens wait for the
+    /// user's answer, which the window asks for. Once for each time it is held.
+    /// </summary>
+    private void SayHeldPrograms(IReadOnlyList<HeldProgramInfo>? held, Func<string, string, Task>? notify)
+    {
+        List<HeldProgramInfo> fresh;
+        lock (_gate)
+        {
+            var now = (held ?? []).Select(h => h.Program).ToHashSet(StringComparer.Ordinal);
+            _heldProgramsSaid.IntersectWith(now);
+            fresh = [.. (held ?? []).Where(h => _heldProgramsSaid.Add(h.Program))];
+        }
+
+        if (notify is null)
+        {
+            return;
+        }
+
+        foreach (var program in fresh)
+        {
+            _ = notify(
+                "DA Drive: a program is waiting for your answer",
+                $"\"{program.Program}\" is opening many files that are on your Drive only. Open DA Drive to allow or block it.");
         }
     }
 

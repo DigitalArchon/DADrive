@@ -893,7 +893,7 @@ public sealed partial class DADriveService : IAsyncDisposable
             var records = DescribeRecords();
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (_brake?.Held.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,

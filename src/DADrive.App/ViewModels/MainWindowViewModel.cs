@@ -601,6 +601,21 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     () => ConfirmAsync(Methods.DeclineMassRemoval, request))));
         }
 
+        // A program held by the brake of folders with files on demand: its opens wait for the answer.
+        foreach (var held in state.HeldPrograms ?? [])
+        {
+            wanted.Add((
+                "program:" + held.Program,
+                $"\"{held.Program}\" is opening many files that are on your Drive only ({held.Opened} so far).",
+                $"Each would be downloaded into \"{Path.GetFileName(held.Folder)}\". It waits until you answer. A program you are using to open or copy these files can be allowed; one you did not start yourself, such as a backup or search program, is better blocked. Settings has both lists.",
+                new BannerAction(
+                    "Allow it",
+                    () => ConfirmAsync(Methods.AnswerProgram, new ProgramAnswerRequest(held.Program, true))),
+                new BannerAction(
+                    "Block it",
+                    () => ConfirmAsync(Methods.AnswerProgram, new ProgramAnswerRequest(held.Program, false)))));
+        }
+
         // One banner each for the first few damaged files; the rest are counted in one more, so that they cannot fill the window.
         const int DamagedBanners = 5;
         var damagedFiles = state.DamagedFiles ?? [];

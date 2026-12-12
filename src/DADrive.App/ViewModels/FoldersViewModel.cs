@@ -111,7 +111,9 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     public string ShowNotEncryptedLabel => Info.NotEncrypted is { Count: > 1 } ? "Show them on the Drive page" : "Show it on the Drive page";
 
-    public string RemoveQuestion => Info.Encrypted
+    public string RemoveQuestion => Info.OnDemand is not null
+        ? "Stop syncing this folder? It is unmounted, and nothing on your Drive changes."
+        : Info.Encrypted
         ? "Stop syncing this folder? Its files stay where they are: plain on this computer, encrypted on your Drive. This computer forgets the folder's key: after that it is your DA Drive code, with the folder's header file on your Drive, that opens the folder again, here or anywhere. Save the recovery sheet first if you have not (Account, DA Drive code): it holds both. To sync it here again later, add it into an empty folder: its files come down from your Drive again."
         : "Stop syncing this folder? Its files stay where they are, on this computer and on your Drive.";
 
@@ -211,7 +213,43 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
     private void CancelRemove() => IsConfirmingRemove = false;
 
     [RelayCommand]
-    private Task RemoveAsync() => owner.RemoveAsync(Info.Id);
+    private Task RemoveAsync() => owner.RemoveAsync(Info.Id, KeepFetched);
+
+    // --- A folder with files on demand
+
+    /// <summary>A folder with files on demand: the Drive's files are listed in it, and downloaded when opened.</summary>
+    public bool IsOnDemand => Info.OnDemand is not null;
+
+    /// <summary>How its mount stands, in words.</summary>
+    public string? OnDemandText => Info.OnDemand switch
+    {
+        null => null,
+        { Mount: MountState.Mounted } => "Files on demand: everything in the Drive folder is listed here, and a file is downloaded when a program opens it.",
+        { Mount: MountState.Starting } => "Files on demand: being mounted…",
+        { Mount: MountState.Ejected } => "Files on demand: unmounted outside DA Drive. Mount it again to see its files here.",
+        { Mount: MountState.Failed, Problem: { } problem } => $"Files on demand: not mounted. {problem}",
+        _ => "Files on demand: not mounted.",
+    };
+
+    /// <summary>Ejected, or its mount failed: "Mount again" is offered.</summary>
+    public bool CanMountAgain => Info.OnDemand?.Mount is MountState.Ejected or MountState.Failed;
+
+    /// <summary>When it is removed: what was downloaded stays, as ordinary files where it was shown.</summary>
+    [ObservableProperty]
+    public partial bool KeepFetched { get; set; } = true;
+
+    public string KeepFetchedLabel => $"Keep the files that were downloaded, as ordinary files in {System.IO.Path.GetFileName(Info.LocalPath)}";
+
+    [RelayCommand]
+    private Task MountAgainAsync() => owner.MountAgainAsync(Info.Id);
+
+    /// <summary>Everything in the folder downloaded, and kept, as in an ordinary sync folder.</summary>
+    [RelayCommand]
+    private Task KeepAllAsync() => owner.SetAvailabilityAsync(Info.LocalPath, "keep");
+
+    /// <summary>Every file in the folder that is as synced, and not open, emptied again: on the Drive only.</summary>
+    [RelayCommand]
+    private Task FreeUpSpaceAsync() => owner.SetAvailabilityAsync(Info.LocalPath, "free");
 
     [RelayCommand]
     private Task AskAgainAsync() => owner.AskAgainAsync(Info.Id);
@@ -896,7 +934,27 @@ public sealed partial class FoldersViewModel : PageViewModel
 
     internal Task SetPausedAsync(int id, bool paused) => TryAsync(() => Service.CallAsync(Methods.SetFolderPaused, new FolderPausedRequest(id, paused)));
 
-    internal Task RemoveAsync(int id) => TryAsync(() => Service.CallAsync(Methods.RemoveFolder, new FolderIdRequest(id)));
+    internal Task RemoveAsync(int id, bool keepFetched = true) => TryAsync(() => Service.CallAsync(Methods.RemoveFolder, new FolderIdRequest(id, keepFetched)));
+
+    internal Task MountAgainAsync(int id) => TryAsync(() => Service.CallAsync(Methods.MountAgain, new FolderIdRequest(id)));
+
+    internal Task SetAvailabilityAsync(string path, string availability) => TryAsync(() => Service.CallAsync(Methods.SetAvailability, new AvailabilityRequest([path], availability), TimeSpan.FromMinutes(3)));
+
+    /// <summary>
+    /// The folder being added is one with files on demand: everything on the Drive listed in it, a file downloaded when it
+    /// is opened. Only for a Drive folder as it is (not an encrypted one, yet).
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Step1Hint), nameof(LocalLabel))]
+    public partial bool OnDemand { get; set; }
+
+    /// <summary>What step 1 says of the folder to choose.</summary>
+    public string Step1Hint => OnDemand
+        ? "Choose an empty folder, or name a new one: your Drive folder is shown there. Nothing is downloaded until you open a file."
+        : "Everything in it, at any depth, will be synced. A folder of its own, such as one in your home folder, works best.";
+
+    /// <summary>How the last step names the place on this computer.</summary>
+    public string LocalLabel => OnDemand ? "Shown in" : "This computer";
 
     [RelayCommand]
     private void StartAdding()
@@ -910,6 +968,7 @@ public sealed partial class FoldersViewModel : PageViewModel
         RecoveryHeader = null;
         NewFolderName = string.Empty;
         Kind = FolderKind.Plain;
+        OnDemand = false;
         Step = 1;
     }
 
@@ -960,7 +1019,17 @@ public sealed partial class FoldersViewModel : PageViewModel
             KeptCode = false;
             AsksKeptCode = Kind == FolderKind.NewEncrypted && !Folders.Any(folder => folder.IsEncrypted);
             OnPropertyChanged(nameof(RemoteSummary));
-            if (Kind == FolderKind.Plain)
+            if (Kind == FolderKind.Plain && OnDemand)
+            {
+                // Nothing to compare: the place is empty, and the service says so when it is not.
+                PreviewProblem = null;
+                PreviewText = $"Everything in \"{DisplayText.Name(ChosenLabel)}\" is listed in this folder, with its size and date, and nothing is downloaded yet. "
+                    + "A file is downloaded, and checked whole, when a program opens it; it then stays here until you free up its space. What you save or change here goes up as in any sync folder.\n\n"
+                    + "Thumbnailers and search indexers are not given files that are not here, and a program that opens many of them at once waits for you to allow it. "
+                    + "Showing the folder needs your distribution's fuse3 package.";
+                CanAdd = true;
+            }
+            else if (Kind == FolderKind.Plain)
             {
                 await PreviewAsync();
             }
@@ -1001,7 +1070,7 @@ public sealed partial class FoldersViewModel : PageViewModel
             {
                 FolderKind.NewEncrypted => () => Service.CallAsync(Methods.AddNewEncryptedFolder, new NewEncryptedFolderRequest(LocalPath.Trim(), NewFolderName.Trim()), TimeSpan.FromSeconds(120), adding.Token),
                 FolderKind.ExistingEncrypted => () => Service.CallAsync(Methods.AddEncryptedFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, RecoveryHeader), TimeSpan.FromSeconds(120), adding.Token),
-                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName), Methods.AddFolderLimit, adding.Token),
+                _ => () => Service.CallAsync(Methods.AddFolder, new FolderRequest(LocalPath.Trim(), Picker.ChosenId, Picker.ChosenName, OnDemand: OnDemand), Methods.AddFolderLimit, adding.Token),
             };
             if (await TryAsync(add) && !adding.IsCancellationRequested)
             {

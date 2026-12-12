@@ -15,7 +15,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +28,7 @@ use fuser::{
     ReplyLseek, ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 
+use crate::announce::Op;
 use crate::link::{Answer, Link};
 use crate::readers::{self, Reader};
 use crate::sys;
@@ -79,7 +80,26 @@ pub struct Store {
     gid: u32,
     /// Tells the kernel to drop what it knows of an item; set once the mount is served.
     notifier: OnceLock<fuser::Notifier>,
+    /// The process that makes DA Drive's changes again through the mount (see `announce`), 0 if none.
+    announcer: AtomicU32,
+    /// What that process is about to do, by folder (as the kernel knows it) and name.
+    expected: Mutex<HashMap<(u64, Vec<u8>), Op>>,
+    /// Where announcements go, to the thread that has the child make them.
+    announcements: Mutex<Option<std::sync::mpsc::Sender<Announcement>>>,
+    next_fake: AtomicU64,
 }
+
+/// A change to announce: the folder's place below the top and its inode number, the name, what is done.
+pub struct Announcement {
+    pub dir: String,
+    pub folder_inode: u64,
+    pub folder_kernel: u64,
+    pub name: Vec<u8>,
+    pub op: Op,
+}
+
+/// The numbers given to names the announcing child removes, which have no item behind them any more.
+const FAKE_INODES: u64 = 1 << 62;
 
 fn errno(error: io::Error) -> Errno {
     Errno::from_i32(error.raw_os_error().unwrap_or(libc::EIO))
@@ -240,7 +260,59 @@ impl Store {
             uid: unsafe { libc::geteuid() },
             gid: unsafe { libc::getegid() },
             notifier: OnceLock::new(),
+            announcer: AtomicU32::new(0),
+            expected: Mutex::new(HashMap::new()),
+            announcements: Mutex::new(None),
+            next_fake: AtomicU64::new(FAKE_INODES),
         })
+    }
+
+    pub fn set_announcer_pid(&self, pid: u32) {
+        self.announcer.store(pid, Ordering::Release);
+    }
+
+    pub fn set_announcer(&self, pid: u32, announcements: std::sync::mpsc::Sender<Announcement>) {
+        self.announcer.store(pid, Ordering::Release);
+        *self.announcements.lock().unwrap_or_else(|e| e.into_inner()) = Some(announcements);
+    }
+
+    /// What the announcing child is about to do with a name, if the request is the child's.
+    fn expected_of(&self, req: &Request, parent: INodeNo, name: &OsStr) -> Option<Op> {
+        let announcer = self.announcer.load(Ordering::Acquire);
+        if announcer == 0 || req.pid() != announcer {
+            return None;
+        }
+        self.expected.lock().unwrap_or_else(|e| e.into_inner()).get(&(parent.0, name.as_bytes().to_vec())).copied()
+    }
+
+    pub fn expect(&self, folder_kernel: u64, name: &[u8], op: Option<Op>) {
+        let mut expected = self.expected.lock().unwrap_or_else(|e| e.into_inner());
+        match op {
+            Some(op) => expected.insert((folder_kernel, name.to_vec()), op),
+            None => expected.remove(&(folder_kernel, name.to_vec())),
+        };
+    }
+
+    /// A made-up entry for a name the announcing child removes: the item is gone from the store already.
+    fn fake_entry(&self, folder: bool) -> FileAttr {
+        let now = SystemTime::now();
+        FileAttr {
+            ino: INodeNo(self.next_fake.fetch_add(1, Ordering::Relaxed)),
+            size: 0,
+            blocks: 0,
+            atime: now,
+            mtime: now,
+            ctime: now,
+            crtime: UNIX_EPOCH,
+            kind: if folder { FileType::Directory } else { FileType::RegularFile },
+            perm: if folder { 0o755 } else { 0o644 },
+            nlink: 1,
+            uid: self.uid,
+            gid: self.gid,
+            rdev: 0,
+            blksize: 4096,
+            flags: 0,
+        }
     }
 
     pub fn set_notifier(&self, notifier: fuser::Notifier) {
@@ -477,6 +549,31 @@ impl Store {
         if let Some(child) = child {
             let _ = notifier.inval_inode(child, 0, 0);
         }
+
+        // Programs watching the folder are told by the kernel only if the change goes through the mount: it is
+        // announced, if anything of the folder is known to the kernel (a program watching it holds it).
+        let Some(parent) = parent else { return };
+        let Ok(folder) = self.node(parent) else { return };
+        let Some(dir) = self.relative_path(folder.as_raw_fd()).or_else(|| (parent == INodeNo::ROOT).then(String::new)) else { return };
+        let Ok(folder_stat) = sys::stat_fd(folder.as_raw_fd()) else { return };
+        let op = if gone {
+            let is_folder = child.and_then(|c| self.node(c).ok()).and_then(|fd| sys::stat_fd(fd.as_raw_fd()).ok()).is_some_and(|st| kind_of(st.st_mode) == FileType::Directory);
+            Op::Gone { folder: is_folder }
+        } else {
+            let Ok(cname) = sys::cstr(name) else { return };
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatat(folder.as_raw_fd(), cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                return;
+            }
+            match kind_of(st.st_mode) {
+                FileType::Directory => Op::Folder,
+                FileType::RegularFile => Op::File,
+                _ => return,
+            }
+        };
+        if let Some(sender) = self.announcements.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = sender.send(Announcement { dir, folder_inode: folder_stat.st_ino, folder_kernel: parent.0, name: name.as_bytes().to_vec(), op });
+        }
     }
 }
 
@@ -515,8 +612,14 @@ impl Filesystem for Mount {
         let _ = self.1.send("unmounted");
     }
 
-    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+    fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let store = &self.0;
+        // The announcing child is answered as if the change it is to make were not made yet.
+        match store.expected_of(req, parent, name) {
+            Some(Op::File | Op::Folder) => return reply.error(Errno::ENOENT),
+            Some(Op::Gone { folder }) => return reply.entry(&Duration::ZERO, &store.fake_entry(folder), Generation(0)),
+            None => {}
+        }
         match store.node(parent).and_then(|p| store.enter(&p, name)) {
             Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
             Err(e) => reply.error(e),
@@ -634,7 +737,14 @@ impl Filesystem for Mount {
         }
     }
 
-    fn mknod(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _rdev: u32, _owner: fuser::Owner, reply: ReplyEntry) {
+    fn mknod(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _rdev: u32, _owner: fuser::Owner, reply: ReplyEntry) {
+        if self.0.expected_of(req, parent, name) == Some(Op::File) {
+            // Made already, in the store: the child's making it through the mount is only for the kernel to tell watchers.
+            return match self.0.node(parent).and_then(|p| self.0.enter(&p, name)) {
+                Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+                Err(e) => reply.error(e),
+            };
+        }
         // Only plain files: pipes, sockets and devices are never synced, and have no place on a drive.
         if mode & libc::S_IFMT != libc::S_IFREG {
             return reply.error(Errno::EPERM);
@@ -651,8 +761,14 @@ impl Filesystem for Mount {
         }
     }
 
-    fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _owner: fuser::Owner, reply: ReplyEntry) {
+    fn mkdir(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _owner: fuser::Owner, reply: ReplyEntry) {
         let store = &self.0;
+        if store.expected_of(req, parent, name) == Some(Op::Folder) {
+            return match store.node(parent).and_then(|p| store.enter(&p, name)) {
+                Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+                Err(e) => reply.error(e),
+            };
+        }
         let result = store.node(parent).and_then(|p| {
             let cname = sys::cstr(name).map_err(errno)?;
             sys::mkdir_at(p.as_raw_fd(), &cname, (mode & !umask & 0o7777) as libc::mode_t).map_err(errno)?;
@@ -664,11 +780,18 @@ impl Filesystem for Mount {
         }
     }
 
-    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+    fn unlink(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if matches!(self.0.expected_of(req, parent, name), Some(Op::Gone { .. })) {
+            // Gone already from the store: removed through the mount only for the kernel to tell watchers.
+            return reply.ok();
+        }
         self.remove(parent, name, 0, reply);
     }
 
-    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+    fn rmdir(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if matches!(self.0.expected_of(req, parent, name), Some(Op::Gone { .. })) {
+            return reply.ok();
+        }
         self.remove(parent, name, libc::AT_REMOVEDIR, reply);
     }
 

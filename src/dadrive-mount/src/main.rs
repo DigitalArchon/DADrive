@@ -10,6 +10,7 @@
 //! manager, or `fusermount3 -u`): the service does not mount it again by itself then. Anything else is a failure.
 
 mod fs;
+mod announce;
 mod link;
 mod readers;
 mod sys;
@@ -53,6 +54,11 @@ fn taken(mount_point: &std::path::Path) -> Option<String> {
 
 fn main() {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if let [subcommand, mount_point] = arguments.as_slice() {
+        if subcommand.as_os_str() == announce::SUBCOMMAND {
+            announce::child_main(mount_point.clone());
+        }
+    }
     let [store, mount_point] = arguments.as_slice() else {
         say("usage: dadrive-mount <store> <mount point>");
         std::process::exit(2);
@@ -106,6 +112,15 @@ fn main() {
 
     let (end, ended) = mpsc::channel::<&'static str>();
 
+    // Started before the mount opens /dev/fuse, so that the child never holds it (see announce).
+    let announcer = match announce::Announcer::start(mount_point) {
+        Ok(announcer) => Some(announcer),
+        Err(error) => {
+            say(&format!("changes behind the mount will not be announced: {error}"));
+            None
+        }
+    };
+
     let session = match fuser::Session::new(fs::Mount(store.clone(), end.clone()), mount_point, &config) {
         Ok(session) => session,
         Err(error) => {
@@ -148,6 +163,34 @@ fn main() {
             let _ = end.send("signal");
         })
         .expect("a thread can be started");
+
+    if let Some(mut announcer) = announcer {
+        let (announcements, queue) = mpsc::channel::<fs::Announcement>();
+        store.set_announcer(announcer.pid(), announcements);
+        let store = store.clone();
+        let mount_point = mount_point.clone();
+        std::thread::Builder::new()
+            .name("announce".into())
+            .spawn(move || {
+                for change in queue {
+                    if !announcer.is_alive() {
+                        match announce::Announcer::start(&mount_point) {
+                            Ok(fresh) => {
+                                announcer = fresh;
+                                // A new child, another process: the mount knows it by its number.
+                                store.set_announcer_pid(announcer.pid());
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                    let Ok(name) = String::from_utf8(change.name.clone()) else { continue };
+                    store.expect(change.folder_kernel, &change.name, Some(change.op));
+                    let _ = announcer.announce(change.op, &change.dir, change.folder_inode, &name);
+                    store.expect(change.folder_kernel, &change.name, None);
+                }
+            })
+            .expect("a thread can be started");
+    }
 
     link.mounted();
 

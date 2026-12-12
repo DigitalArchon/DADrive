@@ -78,3 +78,21 @@ public sealed class ProgramBrakeTests
         Assert.Equal(ProgramBrake.BlockedText, await second.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }
 }
+
+/// <summary>GNOME's record of a failed thumbnail, named as GNOME names it.</summary>
+public sealed class FailedThumbnailsTests
+{
+    [Fact]
+    public void A_files_uri_is_written_as_GLib_writes_it()
+    {
+        Assert.Equal("file:///home/u/Drive/a%20b%3Bc%C3%A9.jpg", FailedThumbnails.UriOf("/home/u/Drive/a b;cé.jpg"));
+        Assert.Equal("file:///home/u/x-y_z~(1)!.png", FailedThumbnails.UriOf("/home/u/x-y_z~(1)!.png"));
+    }
+
+    [Fact]
+    public void The_record_is_named_by_the_md5_of_the_uri()
+    {
+        // md5("file:///tmp/a.png"), as md5sum gives it
+        Assert.Equal("/c/thumbnails/fail/gnome-thumbnail-factory/a04bfd79b77efaccf5f6adb271b86f1e.png", FailedThumbnails.RecordOf("/tmp/a.png", "/c"));
+    }
+}
