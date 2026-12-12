@@ -34,7 +34,7 @@ public sealed class OnDemandRemovalTests : IDisposable
     public void Dispose() => _drive.Dispose();
 
     /// <summary>A store as a service left it, for the account that signed in, with what <paramref name="fill"/> puts in it.</summary>
-    private async Task SetUpAsync(Action<string> fill, bool paused = true)
+    private async Task SetUpAsync(Action<string> fill, bool paused = true, string? shown = null, string? removing = null)
     {
         await (await _drive.StartServiceAsync()).DisposeAsync();
         var store = Directory.CreateDirectory(Store).FullName;
@@ -43,7 +43,7 @@ public sealed class OnDemandRemovalTests : IDisposable
         var account = JsonFile.Read<SyncFolderList>(_drive.Paths.FoldersFile)!.AccountId;
         Assert.NotNull(account);
         JsonFile.Write(_drive.Paths.OnDemandFoldersFile, new OnDemandFolderList(
-            [new SyncFolder(1, store, root.FolderId, "remote", "Sync", Paused: paused, MountPath: Shown)], account, FakeProton.Email));
+            [new SyncFolder(1, store, root.FolderId, "remote", "Sync", Paused: paused, MountPath: shown ?? Shown, Removing: removing)], account, FakeProton.Email));
     }
 
     /// <summary>A file whose content is here and as it was last synced.</summary>
@@ -177,6 +177,54 @@ public sealed class OnDemandRemovalTests : IDisposable
         Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
     }
 
+    /// <summary>
+    /// Where the folder was shown is on another disk than DA Drive's own folder: a file cannot be moved there in one
+    /// step, and is copied whole under a name of its own before it gets its name, with its time. What a copy that was
+    /// cut off left there is not taken for a file, and does not stop the next go.
+    /// </summary>
+    [Fact]
+    public async Task Files_kept_on_another_disk_arrive_whole_with_their_times_and_a_cut_off_copy_is_done_again()
+    {
+        Assert.SkipUnless(Directory.Exists("/dev/shm"), "Needs a second file system to keep the files on (/dev/shm)");
+        var elsewhere = Directory.CreateDirectory(Path.Combine("/dev/shm", "dadrive-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var shown = Path.Combine(elsewhere, "Shown");
+            var large = new byte[3 * 1024 * 1024 + 17];
+            new Random(7).NextBytes(large);
+            await SetUpAsync(
+                store =>
+                {
+                    File.WriteAllBytes(Path.Combine(store, "large.bin"), large);
+                    File.SetLastWriteTimeUtc(Path.Combine(store, "large.bin"), Synced);
+                    SetState(Path.Combine(store, "large.bin"), new OnDemandState().InSyncAt(large.Length, Synced));
+                    PutSynced(Path.Combine(store, "sub", "small.txt"), "small");
+                    PutAway(Path.Combine(store, "sub", "away.bin"));
+                },
+                shown: shown,
+                removing: SyncFolder.RemovingKeeping);
+
+            // An earlier go was cut off while it copied a file there.
+            Directory.CreateDirectory(Path.Combine(shown, "sub"));
+            await File.WriteAllTextAsync(Path.Combine(shown, StoreRemoval.CopyName), "half a file", Ct);
+            await File.WriteAllTextAsync(Path.Combine(shown, "sub", StoreRemoval.CopyName), "half of another", Ct);
+
+            await using var service = await _drive.StartServiceAsync(signIn: false);
+            await _drive.WaitUntilAsync(() => service.GetState().Folders.Count == 0, "the removal begun earlier finished");
+
+            Assert.Equal(["large.bin", "sub/small.txt"], FilesBelow(shown));
+            Assert.Equal(large, await File.ReadAllBytesAsync(Path.Combine(shown, "large.bin"), Ct));
+            Assert.Equal(Synced, File.GetLastWriteTimeUtc(Path.Combine(shown, "large.bin")));
+            Assert.Equal("small", await File.ReadAllTextAsync(Path.Combine(shown, "sub", "small.txt"), Ct));
+            Assert.Null(StateText(Path.Combine(shown, "large.bin")));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+        }
+        finally
+        {
+            Directory.Delete(elsewhere, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Discarding_downloads_still_keeps_what_never_reached_the_Drive_and_a_cut_off_removal_is_finished_at_the_next_start()
     {
@@ -223,6 +271,24 @@ public sealed class OnDemandRemovalTests : IDisposable
             Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
             Assert.Empty(_drive.Proton.Unexpected);
         }
+    }
+
+    /// <summary>
+    /// Cut off after the last step on the disk and before the list was saved: the store is gone, the folder is still
+    /// written down as being removed. Nothing is left to do but take it off the list, which the next start does.
+    /// </summary>
+    [Fact]
+    public async Task A_removal_cut_off_before_the_list_was_saved_is_finished_at_the_next_start()
+    {
+        await SetUpAsync(store => PutSynced(Path.Combine(store, "a.txt"), "first"), paused: false, removing: SyncFolder.RemovingDiscarding);
+        Directory.Delete(Store, recursive: true);
+
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        await _drive.WaitUntilAsync(() => service.GetState().Folders.Count == 0, "the removal begun earlier finished");
+
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Store)));
+        Assert.Null(Listed());
+        Assert.Empty(_drive.Proton.Unexpected);
     }
 
     [Fact]

@@ -295,7 +295,7 @@ public sealed class OnDemandFolderTests : IDisposable
         await service.SignOutAsync(Ct);
         Assert.Null(MountTable.TypeAt(shown));
         Assert.Empty(Directory.EnumerateFileSystemEntries(shown));
-        Assert.Single(service.GetState().Folders);
+        Assert.Equal(MountState.Stopped, Assert.Single(service.GetState().Folders).OnDemand?.Mount);
         Assert.True(File.Exists(Path.Combine(store, "first.txt")));
 
         await service.BeginSignInAsync();

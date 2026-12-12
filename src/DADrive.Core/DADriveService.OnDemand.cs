@@ -145,7 +145,9 @@ public sealed partial class DADriveService
 
         if (!_mounts.TryGetValue(folder.Id, out var keeper))
         {
-            return new OnDemandInfo(MountState.Starting);
+            // Mounted once its engine runs. While none is to run (signed out, paused since the start, being removed)
+            // it is not "being mounted": it said so for as long as that lasted.
+            return new OnDemandInfo(_backend is null || folder.Paused || folder.Removing is not null ? MountState.Stopped : MountState.Starting);
         }
 
         return new OnDemandInfo(
@@ -816,6 +818,22 @@ public sealed partial class DADriveService
 
             return count;
         }).ConfigureAwait(false);
+
+        if (!keeps)
+        {
+            // Nothing was kept there: the place is an ordinary empty folder of the user's again (unmounted, it was
+            // left one that cannot be written to, as it is while DA Drive is not running).
+            try
+            {
+                if (Directory.Exists(shown) && new DirectoryInfo(shown).LinkTarget is null && !Directory.EnumerateFileSystemEntries(shown).Any())
+                {
+                    File.SetUnixFileMode(shown, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
 
         if (!keepFetched && kept > 0)
         {
