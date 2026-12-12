@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Globalization;
-using System.IO.Compression;
 using System.Text;
 
 namespace DADrive.Core.Docs;
@@ -42,8 +41,6 @@ internal static class DocsCommit
     /// <summary>More updates than any document keeps between two squashes, by far; a server could send any number.</summary>
     private const int MostUpdates = 200_000;
 
-    /// <summary>The most an update may hold once unpacked: no real one comes near it (Proton cuts them at about 500 KB).</summary>
-    private const int MostUnpackedBytes = 64 * 1024 * 1024;
 
     /// <summary>The updates of a commit, with those Proton cut into pieces put together again.</summary>
     /// <exception cref="InvalidDataException">It is not a commit as Proton writes them.</exception>
@@ -201,25 +198,6 @@ internal static class DocsCommit
         }
 
         return new DocsSignedContent(content, signature);
-    }
-
-    /// <summary>
-    /// The Yjs update in an opened update's content: Proton's client gzips some (WebClients, docs-core:
-    /// document-update-compression.ts, told by gzip's first two bytes), and takes the rest as they are.
-    /// </summary>
-    public static byte[] Unpacked(byte[] content)
-    {
-        if (content.Length < 2 || content[0] != 0x1f || content[1] != 0x8b)
-        {
-            return content;
-        }
-
-        using var input = new MemoryStream(content, writable: false);
-        using var gzip = new GZipStream(input, CompressionMode.Decompress);
-        using var output = new LimitedMemoryStream(MostUnpackedBytes, () => new InvalidDataException("An update unpacks to more than any real one"));
-        gzip.CopyTo(output);
-
-        return output.ToArray();
     }
 }
 

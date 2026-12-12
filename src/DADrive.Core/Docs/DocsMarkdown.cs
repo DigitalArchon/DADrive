@@ -37,10 +37,23 @@ internal static partial class DocsMarkdown
     /// <summary>A table cell whose row is the table's header (Lexical's TableCellHeaderStates.ROW).</summary>
     private const int HeaderRow = 1;
 
+    /// <summary>
+    /// How deep the tree's JSON may go: the library nests elements 64 deep at most, and each level of them is a few
+    /// levels of JSON.
+    /// </summary>
+    private const int MostJsonDepth = 256;
+
     /// <summary>The Markdown of a document's tree (the JSON <see cref="DocsNative.Tree"/> gives).</summary>
-    public static string Write(ReadOnlySpan<byte> tree)
+    public static string Write(ReadOnlySpan<byte> tree) => Write(tree.ToArray(), out _);
+
+    /// <summary>
+    /// The Markdown of a document's tree, read once: with how many updates the library still held back at the end
+    /// (their predecessors never came), which the tree says beside its root.
+    /// </summary>
+    public static string Write(ReadOnlyMemory<byte> tree, out int held)
     {
-        using var json = JsonDocument.Parse(tree.ToArray(), new JsonDocumentOptions { MaxDepth = 256 });
+        using var json = JsonDocument.Parse(tree, new JsonDocumentOptions { MaxDepth = MostJsonDepth });
+        held = json.RootElement.TryGetProperty("held", out var h) && h.TryGetInt32(out var count) ? count : 0;
         var root = json.RootElement.GetProperty("root");
 
         return Export(Element.Read(root));
@@ -54,9 +67,16 @@ internal static partial class DocsMarkdown
 
         public Element? Parent { get; set; }
 
-        public Node? Previous => Parent is { } parent && parent.Children.IndexOf(this) is var i and > 0 ? parent.Children[i - 1] : null;
+        /// <summary>
+        /// Where the node is among its parent's children, set as it is added (children are only ever added at the
+        /// end). Looked up by searching the list, each run of text in a paragraph searched it twice: a paragraph of
+        /// 20,000 runs took half a second to write (review of 12 December).
+        /// </summary>
+        public int Index { get; set; }
 
-        public Node? Next => Parent is { } parent && parent.Children.IndexOf(this) is var i && i >= 0 && i < parent.Children.Count - 1 ? parent.Children[i + 1] : null;
+        public Node? Previous => Parent is { } parent && Index > 0 ? parent.Children[Index - 1] : null;
+
+        public Node? Next => Parent is { } parent && Index < parent.Children.Count - 1 ? parent.Children[Index + 1] : null;
 
         public abstract string TextContent { get; }
     }
@@ -170,6 +190,7 @@ internal static partial class DocsMarkdown
         private void Add(Node node)
         {
             node.Parent = this;
+            node.Index = Children.Count;
             Children.Add(node);
         }
     }

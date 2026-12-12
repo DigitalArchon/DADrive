@@ -62,29 +62,33 @@ internal static partial class DocsNative
     /// The document the updates make, as the JSON tree the library writes (see src/dadrive-docs/src/lib.rs, <c>tree</c>).
     /// </summary>
     /// <param name="framed">The updates, each a 4-byte big-endian length and then its bytes.</param>
+    /// <exception cref="DocsReadException">
+    /// Also when the tree itself is more than <see cref="MostTreeBytes"/>: what comes back has a limit as what goes in
+    /// has, and is refused before it is copied and read.
+    /// </exception>
     public static byte[] Tree(ReadOnlySpan<byte> framed)
     {
         var answer = NativeTree(in MemoryMarshal.GetReference(framed), (nuint)framed.Length, out var output, out var outputLength);
 
-        return Take(answer, output, outputLength);
+        return Take(answer, output, outputLength, MostTreeBytes);
     }
 
-    /// <summary>The updates as <see cref="Tree"/> takes them.</summary>
+    /// <summary>The most a document's tree may be, as JSON: as much as all its updates may be together.</summary>
+    internal const int MostTreeBytes = DocsFrame.MostTotalBytes;
+
+    /// <summary>The updates as <see cref="Tree"/> takes them (<see cref="DocsFrame"/>, which the reader fills directly).</summary>
     public static byte[] Frame(IEnumerable<byte[]> updates)
     {
-        using var framed = new MemoryStream();
-        Span<byte> length = stackalloc byte[4];
+        var frame = new DocsFrame();
         foreach (var update in updates)
         {
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(length, (uint)update.Length);
-            framed.Write(length);
-            framed.Write(update);
+            frame.Add(update);
         }
 
-        return framed.ToArray();
+        return frame.Framed.ToArray();
     }
 
-    private static byte[] Take(int answer, nint output, nuint outputLength)
+    private static byte[] Take(int answer, nint output, nuint outputLength, int most = int.MaxValue)
     {
         try
         {
@@ -100,7 +104,7 @@ internal static partial class DocsNative
                 });
             }
 
-            if (outputLength > int.MaxValue)
+            if (outputLength > (nuint)most)
             {
                 throw new DocsReadException(DocsReadFailure.TooLarge);
             }

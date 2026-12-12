@@ -96,19 +96,32 @@ public sealed class DocsReaderTests
         Assert.Throws<InvalidDataException>(() => DocsCommit.Updates([0x0a, 0x05, 0x01]));
     }
 
-    [Fact]
-    public void A_gzipped_update_is_unpacked_and_one_too_large_refused()
+    private static byte[] Gzipped(byte[] content)
     {
-        var content = Fixture("concurrent.updates")[4..];
         using var packed = new MemoryStream();
         using (var gzip = new GZipStream(packed, CompressionLevel.Fastest, leaveOpen: true))
         {
             gzip.Write(content);
         }
 
-        Assert.Equal(content, DocsCommit.Unpacked(packed.ToArray()));
-        Assert.Equal(content, DocsCommit.Unpacked(content));
+        return packed.ToArray();
+    }
 
+    private static byte[] Framed(params byte[][] updates) =>
+        [.. updates.SelectMany(update => (byte[])[(byte)(update.Length >> 24), (byte)(update.Length >> 16), (byte)(update.Length >> 8), (byte)update.Length, .. update])];
+
+    [Fact]
+    public void A_gzipped_update_is_unpacked_into_the_frame_and_one_too_large_refused()
+    {
+        var content = Fixture("concurrent.updates")[4..];
+        var frame = new DocsFrame();
+        frame.Add(Gzipped(content));
+        frame.Add(content);
+        frame.Add([]);
+        Assert.Equal(Framed(content, content, []), frame.Framed.ToArray());
+        Assert.Equal(3, frame.Count);
+
+        // More than one update may be: refused, and the frame is as it was.
         using var bomb = new MemoryStream();
         using (var gzip = new GZipStream(bomb, CompressionLevel.Optimal, leaveOpen: true))
         {
@@ -119,7 +132,70 @@ public sealed class DocsReaderTests
             }
         }
 
-        Assert.Throws<InvalidDataException>(() => DocsCommit.Unpacked(bomb.ToArray()));
+        Assert.Throws<InvalidDataException>(() => frame.Add(bomb.ToArray()));
+        Assert.Throws<InvalidDataException>(() => frame.Add([0x1f, 0x8b, 1, 2, 3]));
+        Assert.Equal(Framed(content, content, []), frame.Framed.ToArray());
+        Assert.Equal(3, frame.Count);
+    }
+
+    /// <summary>
+    /// Review of 12 December: each update was unpacked on its own, to 64 MiB at most, and all were kept and copied
+    /// before the limit on all of them together was met. The frame is charged as each is added, and as one unpacks.
+    /// </summary>
+    [Fact]
+    public void Updates_that_together_are_more_than_the_library_takes_are_refused_as_they_are_added_gzipped_or_not()
+    {
+        var update = new byte[300];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(update);
+
+        // Room for three of them with their lengths (912 bytes), not for four.
+        foreach (var packed in (bool[])[false, true])
+        {
+            var frame = new DocsFrame(most: 1000, mostEach: 400);
+            for (var i = 0; i < 3; i++)
+            {
+                frame.Add(packed ? Gzipped(update) : update);
+            }
+
+            Assert.Equal(DocsReadFailure.TooLarge, Assert.Throws<DocsReadException>(() => frame.Add(packed ? Gzipped(update) : update)).Failure);
+            Assert.Equal(Framed(update, update, update), frame.Framed.ToArray());
+
+            // What still fits is still taken, to the last byte; then not even an empty one.
+            frame.Add(packed ? Gzipped(update[..84]) : update[..84]);
+            Assert.Equal(1000, frame.Framed.Length);
+            Assert.Equal(DocsReadFailure.TooLarge, Assert.Throws<DocsReadException>(() => frame.Add([])).Failure);
+        }
+
+        // One update larger than one may be, with room in the whole: said as that.
+        Assert.Throws<InvalidDataException>(() => new DocsFrame(most: 1000, mostEach: 200).Add(update));
+        Assert.Throws<InvalidDataException>(() => new DocsFrame(most: 1000, mostEach: 200).Add(Gzipped(update)));
+
+        // A frame that starts as large as the commit said it was holds the same.
+        var sized = new DocsFrame(expected: 5000, most: 1000, mostEach: 400);
+        sized.Add(Gzipped(update));
+        Assert.Equal(Framed(update), sized.Framed.ToArray());
+    }
+
+    /// <summary>
+    /// Review of 12 December: each run of text looked for itself among its paragraph's runs, twice. Thousands of runs
+    /// in one paragraph are written as a few are.
+    /// </summary>
+    [Fact]
+    public void A_paragraph_of_thousands_of_runs_is_written_with_each_runs_marks_closed_against_its_neighbours()
+    {
+        const int Runs = 3000;
+        var json = new StringBuilder("{\"held\":2,\"root\":{\"a\":{},\"c\":[{\"k\":\"text\",\"a\":{\"__type\":\"paragraph\"},\"c\":[");
+        for (var i = 0; i < Runs; i++)
+        {
+            json.Append(i > 0 ? "," : "").Append("{\"k\":\"map\",\"v\":{\"__type\":\"text\",\"__format\":").Append(i % 2 == 0 ? 1 : 2).Append("}},{\"k\":\"s\",\"v\":\"w \"}");
+        }
+
+        json.Append("]}]}}");
+
+        var markdown = DocsMarkdown.Write(Encoding.UTF8.GetBytes(json.ToString()).AsMemory(), out var held);
+
+        Assert.Equal(2, held);
+        Assert.Equal(string.Concat(Enumerable.Range(0, Runs).Select(i => i % 2 == 0 ? "**w** " : "*w* ")).TrimEnd(), markdown.TrimEnd());
     }
 
     [Fact]

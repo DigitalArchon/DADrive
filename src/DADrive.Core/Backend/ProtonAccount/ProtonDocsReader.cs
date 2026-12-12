@@ -60,25 +60,22 @@ internal sealed class ProtonDocsReader(ProtonApi api, string volumeId)
 
         var contentKey = await ContentKeyAsync(uid, id, cancellationToken).ConfigureAwait(false);
         var commitId = await LatestCommitAsync(id, cancellationToken).ConfigureAwait(false);
-        var commit = commitId is null ? [] : await CommitAsync(id, commitId, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<DocsUpdate> updates;
-        try
-        {
-            updates = commit.Length == 0 ? [] : DocsCommit.Updates(commit);
-        }
-        catch (InvalidDataException)
-        {
-            throw new ServiceException("Proton's Docs service handed out this document in a form DA Drive cannot read, so it was not exported.");
-        }
+        var (updates, commitLength) = commitId is null ? ([], 0) : await UpdatesAsync(id, commitId, cancellationToken).ConfigureAwait(false);
 
+        // The opened updates go straight into the one buffer the library reads, which is charged for each as it is
+        // added (unpacked there, if gzipped) and is never more than the library takes: see DocsFrame.
         var keys = Keys();
-        var opened = new List<byte[]>(updates.Count);
+        var frame = new DocsFrame(expected: commitLength);
         var notChecked = new SortedSet<string>(StringComparer.Ordinal);
         var anonymous = 0;
         var trusted = new Dictionary<string, IReadOnlyList<PgpPublicKey>>(StringComparer.Ordinal);
-        foreach (var update in updates)
+        for (var i = 0; i < updates.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Each is let go of once it is read: the encrypted updates are not kept beside what they open to.
+            var update = updates[i]!;
+            updates[i] = null;
             DocsSignedContent signed;
             try
             {
@@ -123,30 +120,55 @@ internal sealed class ProtonDocsReader(ProtonApi api, string volumeId)
 
             try
             {
-                opened.Add(DocsCommit.Unpacked(signed.Content));
+                frame.Add(signed.Content);
             }
             catch (InvalidDataException)
             {
                 throw new ServiceException("A change in this document could not be unpacked, so the document was not exported.");
             }
+            catch (DocsReadException ex) when (ex.Failure == DocsReadFailure.TooLarge)
+            {
+                throw new ServiceException(TooLarge);
+            }
         }
 
-        byte[] tree;
         try
         {
-            tree = DocsNative.Tree(DocsNative.Frame(opened));
+            // The tree is read once, with one limit on its depth, for what it holds and for how many updates were
+            // still held back.
+            var markdown = DocsMarkdown.Write(DocsNative.Tree(frame.Framed), out var held);
+
+            return new DocumentContent(markdown, frame.Count, [.. notChecked], anonymous, held > 0);
         }
         catch (DocsReadException ex)
         {
             throw new ServiceException(ex.Failure == DocsReadFailure.TooLarge
-                ? "This document is larger, or nested deeper, than DA Drive reads, so it was not exported."
+                ? TooLarge
                 : "The changes this document is made of could not be put together, so it was not exported.");
         }
+        catch (JsonException)
+        {
+            throw new ServiceException(TooLarge);
+        }
+    }
 
-        using var json = JsonDocument.Parse(tree);
-        var held = json.RootElement.TryGetProperty("held", out var h) && h.TryGetInt32(out var count) ? count : 0;
+    private const string TooLarge = "This document is larger, or nested deeper, than DA Drive reads, so it was not exported.";
 
-        return new DocumentContent(DocsMarkdown.Write(tree), updates.Count, [.. notChecked], anonymous, held > 0);
+    /// <summary>
+    /// A commit's updates, and how long the commit was: read in a method of its own, so that the commit as it came is
+    /// let go of once its updates are taken out of it.
+    /// </summary>
+    private async Task<(DocsUpdate?[] Updates, long CommitLength)> UpdatesAsync(string id, string commitId, CancellationToken cancellationToken)
+    {
+        var commit = await CommitAsync(id, commitId, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return (commit.Length == 0 ? [] : [.. DocsCommit.Updates(commit.Span)], commit.Length);
+        }
+        catch (InvalidDataException)
+        {
+            throw new ServiceException("Proton's Docs service handed out this document in a form DA Drive cannot read, so it was not exported.");
+        }
     }
 
     /// <summary>
@@ -248,7 +270,7 @@ internal sealed class ProtonDocsReader(ProtonApi api, string volumeId)
             : throw new ServiceException("Proton's Docs service named a version of this document in a form DA Drive does not take, so it was not exported.");
     }
 
-    private async Task<byte[]> CommitAsync(string id, string commitId, CancellationToken cancellationToken)
+    private async Task<ReadOnlyMemory<byte>> CommitAsync(string id, string commitId, CancellationToken cancellationToken)
     {
         var http = api.Services.GetRequiredService<IHttpClientFactory>().CreateClient(ApiClientConfigurator.DriveHttpClientName);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{DocsPath(id)}/commits/{Escape(commitId)}");
@@ -263,7 +285,8 @@ internal sealed class ProtonDocsReader(ProtonApi api, string volumeId)
         using var limited = new LimitedMemoryStream(MostCommitBytes, () => new ServiceException("This document is larger than any DA Drive reads, so it was not exported."));
         await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
 
-        return limited.ToArray();
+        // The stream's own buffer: not copied once more.
+        return new ReadOnlyMemory<byte>(limited.GetBuffer(), 0, (int)limited.Length);
     }
 
     /// <summary>
