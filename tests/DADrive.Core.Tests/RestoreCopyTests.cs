@@ -366,6 +366,11 @@ public sealed class EncryptedRestoreCopyTests : EncryptedFolderSyncBase
         Assert.False(File.Exists(Path.Combine(plainHere, "list.csv")));
         await a.SaveRestoreReportAsync(Path.Combine(copies, "list.csv"), Ct);
         Assert.Equal(2, RestoreReportTests.ReadCsv(Path.Combine(copies, "list.csv")).Count);
+
+        // The list still contains plaintext after the source has been removed from the sync list.
+        await a.RemoveFolderAsync(folder.Id, Ct);
+        await Assert.ThrowsAsync<ServiceException>(() => a.SaveRestoreReportAsync(Path.Combine(plainHere, "later.csv"), Ct));
+        Assert.False(File.Exists(Path.Combine(plainHere, "later.csv")));
     }
 }
 

@@ -35,11 +35,14 @@ public sealed partial class DADriveService
     /// <summary>How long one folder's listing may take, as for the change records' starting point.</summary>
     private static readonly TimeSpan RestoreListingLimit = TimeSpan.FromMinutes(2);
 
-    private sealed class RestoreJob(int folderId, DateTime momentUtc, string? copyTo = null)
+    private sealed class RestoreJob(int folderId, DateTime momentUtc, bool encrypted, string? copyTo = null)
     {
         public int FolderId { get; } = folderId;
 
         public DateTime MomentUtc { get; } = momentUtc;
+
+        // A report still names the source's files after the user stops syncing that folder.
+        public bool Encrypted { get; } = encrypted;
 
         /// <summary>For a copy of the folder as it was: the folder on this computer it is made in (see <see cref="StartCopy"/>).</summary>
         public string? CopyTo { get; } = copyTo;
@@ -210,7 +213,7 @@ public sealed partial class DADriveService
             throw new ServiceException("Choose the folder on this computer to make the copy in.");
         }
 
-        var job = new RestoreJob(folderId, moment, copyTo is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(copyTo)));
+        var job = new RestoreJob(folderId, moment, folder.Encrypted, copyTo is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(copyTo)));
         lock (_lock)
         {
             if (_restore is { Stage: "looking" or "running" })

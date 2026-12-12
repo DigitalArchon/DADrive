@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using DADrive.Core.Backend;
-using DADrive.Core.Configuration;
 using DADrive.Core.Restore;
 using DADrive.Ipc;
 using Microsoft.Extensions.Logging;
@@ -22,6 +21,9 @@ public sealed partial class DADriveService
     /// </summary>
     internal TimeSpan ReportWriteLimit { get; set; } = TimeSpan.FromSeconds(20);
 
+    /// <summary>For tests: a destination that stalls before the temporary file gets its name.</summary>
+    internal Action? BeforeNamingReport { get; set; }
+
     /// <summary>
     /// Saves the full list of the last restore or copy that has ended, as CSV, at <paramref name="path"/>: a file that is
     /// not there yet. Written off the caller's thread and within <see cref="ReportWriteLimit"/>, under a name of its own
@@ -40,7 +42,7 @@ public sealed partial class DADriveService
             }
 
             (text, report) = (job.Text, kept);
-            encrypted = _folders.Folders.FirstOrDefault(f => f.Id == job.FolderId)?.Encrypted == true;
+            encrypted = job.Encrypted;
         }
 
         if (path.Length == 0 || !Path.IsPathFullyQualified(path))
@@ -48,14 +50,16 @@ public sealed partial class DADriveService
             throw new ServiceException("Choose where to save the list.");
         }
 
-        var folders = _folders.Folders;
-        var writing = Task.Run(() => WriteReport(Path.GetFullPath(path), RestoreReport.Csv(text, report), encrypted, folders), CancellationToken.None);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(ReportWriteLimit);
+        var token = limit.Token;
+        var writing = Task.Run(() => WriteReport(Path.GetFullPath(path), RestoreReport.Csv(text, report), encrypted, token), token);
         _ = writing.ContinueWith(static done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         try
         {
-            await writing.WaitAsync(ReportWriteLimit, cancellationToken).ConfigureAwait(false);
+            await writing.WaitAsync(token).ConfigureAwait(false);
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && token.IsCancellationRequested)
         {
             // Let go of: a write to a share that has gone never returns. What it leaves is its hidden temporary file.
             _logger.LogWarning("Saving the list of a restore did not end in time and was let go of");
@@ -63,8 +67,9 @@ public sealed partial class DADriveService
         }
     }
 
-    private static void WriteReport(string path, byte[] content, bool encrypted, IReadOnlyList<SyncFolder> folders)
+    private void WriteReport(string path, byte[] content, bool encrypted, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(path);
         if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
         {
@@ -73,27 +78,38 @@ public sealed partial class DADriveService
 
         // The list of an encrypted folder names its files in plain: into a sync folder that is not encrypted it would go
         // up to the Drive as it is, as a copy of the folder would (see CheckCopyPlace).
-        if (encrypted && folders.FirstOrDefault(f => !f.Encrypted && IsWithin(directory, f.LocalPath)) is { } plain)
+        void CheckDestination()
         {
-            throw new ServiceException($"The list names the files of an encrypted folder in plain, and the place you chose is in a sync folder that is not encrypted ({plain.LocalPath}): it would be synced to the Drive as it is. Choose a place outside it.");
+            if (encrypted && _folders.Folders.FirstOrDefault(f => !f.Encrypted && IsWithin(directory, f.LocalPath)) is { } plain)
+            {
+                throw new ServiceException($"The list names the files of an encrypted folder in plain, and the place you chose is in a sync folder that is not encrypted ({plain.LocalPath}): it would be synced to the Drive as it is. Choose a place outside it.");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
+        CheckDestination();
         if (File.Exists(path) || Directory.Exists(path))
         {
             throw new ServiceException("There is already something of that name there, and DA Drive does not write over it. Choose another name.");
         }
 
         var temporary = DownloadTemporary.For(path);
+        var created = false;
         var named = false;
         try
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                created = true;
+                cancellationToken.ThrowIfCancellationRequested();
                 file.Write(content);
                 file.Flush(flushToDisk: true);
             }
 
-            // Never over something that came there meanwhile.
+            // A stalled write may return after its caller gave up, or after the destination started syncing.
+            BeforeNamingReport?.Invoke();
+            CheckDestination();
             DownloadTemporary.GiveName(temporary, path);
             named = true;
         }
@@ -105,7 +121,7 @@ public sealed partial class DADriveService
         }
         finally
         {
-            if (!named)
+            if (created && !named)
             {
                 try
                 {

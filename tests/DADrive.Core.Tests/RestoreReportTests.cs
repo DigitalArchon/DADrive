@@ -19,6 +19,35 @@ public sealed class RestoreReportTests : IDisposable
     public void Dispose() => _drive.Dispose();
 
     [Fact]
+    public async Task A_report_write_that_resumes_after_the_timeout_does_not_publish_the_file()
+    {
+        var (service, _, _, id, moment) = await RestoreCopySteps.SyncedFolderAsync(_drive, new());
+        await using var lifetime = service;
+        var copies = Directory.CreateDirectory(_drive.Folder.Combine("Copies")).FullName;
+        await RestoreCopySteps.LookUntilAsync(_drive, service, id, moment, copies, r => !r.NothingToPutBack);
+        service.StartCopy(id, moment, copies);
+        await RestoreSteps.RestoreReachesAsync(_drive, service, "done");
+
+        var saved = Path.Combine(copies, "list.csv");
+        using var release = new ManualResetEventSlim();
+        service.BeforeNamingReport = () => release.Wait(TimeSpan.FromSeconds(10), Ct);
+        service.ReportWriteLimit = TimeSpan.FromSeconds(1);
+        try
+        {
+            var failure = await Assert.ThrowsAsync<ServiceException>(() => service.SaveRestoreReportAsync(saved, Ct));
+            Assert.Contains("in time", failure.Message, StringComparison.Ordinal);
+            Assert.Single(Directory.GetFiles(copies, ".~*"));
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await _drive.WaitUntilAsync(() => Directory.GetFiles(copies, ".~*").Length == 0, "the temporary report to be removed");
+        Assert.False(File.Exists(saved));
+    }
+
+    [Fact]
     public async Task A_copy_missing_more_files_than_the_panel_lists_says_how_many_more_and_saves_them_all()
     {
         var tree = new SortedDictionary<string, string?>(StringComparer.Ordinal) { ["kept.txt"] = "kept" };
