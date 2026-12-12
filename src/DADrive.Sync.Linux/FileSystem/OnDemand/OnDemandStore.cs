@@ -336,14 +336,21 @@ public sealed class OnDemandStore
         object waiter;
         lock (_lock)
         {
-            if (!_fetches.TryGetValue(id, out fetch!))
+            var begins = !_fetches.TryGetValue(id, out fetch!);
+            if (begins)
             {
                 fetch = new Fetch(this, id, path);
                 _fetches[id] = fetch;
-                fetch.Start();
             }
 
+            // Whoever begins a fetch waits for it before it starts: started first, a small file could arrive whole
+            // before its caller was among those told how much had arrived (seen once, on a loaded machine: a file of
+            // eleven bytes was fetched and its caller told of none of them).
             waiter = fetch.Join(progress);
+            if (begins)
+            {
+                fetch.Start();
+            }
         }
 
         try
