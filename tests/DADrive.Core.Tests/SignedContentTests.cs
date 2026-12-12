@@ -122,7 +122,7 @@ public sealed class SignedContentTests : IDisposable
         Assert.Equal(expected, await browser.ThumbnailAsync(item.Id, Ct));
     }
 
-    private sealed class Extras(byte[] thumbnail) : IThumbnailProvider, IFileMetadataProvider
+    internal sealed class Extras(byte[] thumbnail) : IThumbnailProvider, IFileMetadataProvider
     {
         public DateTime CreationTimeUtc { get; } = DateTime.UtcNow.AddMinutes(-1);
 
