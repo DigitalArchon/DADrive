@@ -114,6 +114,7 @@ internal sealed class ProtonPublicLink : IPublicLink
     private string _uid;
     private string _accessToken;
     private PgpPrivateKey _shareKey;
+    private bool _disposed;
 
     private ProtonPublicLink(ProtonApi api, PublicLinkAddress address, string fullPassword, Session session)
     {
@@ -148,17 +149,47 @@ internal sealed class ProtonPublicLink : IPublicLink
         return new ProtonPublicLink(api, address, full, session);
     }
 
+    /// <summary>
+    /// Lets go of the link's keys, once: the share's, each folder's, and each file's content key. What is asked of the
+    /// link afterwards is refused, and what a request still under way brings is let go of as it arrives.
+    /// </summary>
     public void Dispose()
     {
         lock (_lock)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
             _shareKey.Dispose();
             foreach (var item in _items.Values)
             {
-                item.Key?.Dispose();
+                Release(item);
             }
 
             _items.Clear();
+        }
+    }
+
+    private static void Release(Item item)
+    {
+        item.Key?.Dispose();
+        if (item.Content is { } content)
+        {
+            CryptographicOperations.ZeroMemory(content.Token);
+        }
+    }
+
+    /// <summary>The share's key, for as long as the link is open.</summary>
+    private PgpPrivateKey ShareKeyNow()
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            return _shareKey;
         }
     }
 
@@ -256,8 +287,30 @@ internal sealed class ProtonPublicLink : IPublicLink
 
     // --- Items.
 
-    /// <summary>An item of the link, read: its name and key, and for a file what its content needs.</summary>
-    private sealed record Item(DriveItem Info, PgpPrivateKey? Key, string? ContentKeyPacket, string? RevisionId, string? MediaType, byte[]? Sha1);
+    /// <summary>
+    /// An item of the link, read: its name, and what is needed of it later. A folder keeps its key, which reads what is
+    /// in it. A file keeps only the key of its content (32 bytes), taken out with the file's key when it is read: a
+    /// folder of hundreds of thousands of files then holds no unlocked key for each of them until the last is
+    /// downloaded (review of 12 December).
+    /// </summary>
+    private sealed record Item(DriveItem Info, PgpPrivateKey? Key, ContentKey? Content, string? RevisionId, string? MediaType, byte[]? Sha1);
+
+    /// <summary>The key a file's content is encrypted with, as its bytes.</summary>
+    private sealed record ContentKey(byte[] Token, SymmetricCipher Cipher, bool Aead)
+    {
+        public static ContentKey Of(PgpPrivateKey fileKey, string? packet)
+        {
+            using var key = PgpDecrypter.DecryptSessionKey(Convert.FromBase64String(packet ?? throw Unreadable()), new PgpPrivateKeyRing([fileKey]));
+            if (!key.TryGetCipher(out var cipher))
+            {
+                throw new InvalidDataException("A content key of no known cipher");
+            }
+
+            return new ContentKey(key.Export(), cipher.Value, key.IsAead());
+        }
+
+        public PgpSessionKey Open() => Aead ? PgpSessionKey.ImportForAead(Token, Cipher) : PgpSessionKey.Import(Token, Cipher);
+    }
 
     /// <summary>The shared item itself.</summary>
     public async Task<DriveItem> RootAsync(CancellationToken cancellationToken) =>
@@ -265,40 +318,68 @@ internal sealed class ProtonPublicLink : IPublicLink
 
     public async Task<IReadOnlyList<DriveItem>> ListAsync(string folderId, CancellationToken cancellationToken)
     {
-        var folder = await ItemAsync(folderId, cancellationToken).ConfigureAwait(false);
-        if (!folder.Info.IsFolder)
+        var items = new List<DriveItem>();
+        await foreach (var item in EnumerateAsync(folderId, cancellationToken).ConfigureAwait(false))
         {
-            throw new ServiceException("That is a file, not a folder.");
+            items.Add(item);
         }
 
-        var ids = new List<string>();
+        return items;
+    }
+
+    /// <summary>
+    /// A folder's items as they are read: each page of the listing has its items' details asked for and given on
+    /// before the next page is. (They were given only once the whole folder was read: a large one showed nothing, and
+    /// could run into the limit on the wait for the next item, while its details were arriving. Review of 12 December.)
+    /// </summary>
+    public async IAsyncEnumerable<DriveItem> EnumerateAsync(string folderId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var folder = await ItemAsync(folderId, cancellationToken).ConfigureAwait(false);
+        if (!folder.Info.IsFolder || folder.Key is not { } folderKey)
+        {
+            throw new ServiceException(folder.Info.IsFolder ? "That folder cannot be read with the link's keys." : "That is a file, not a folder.");
+        }
+
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string? anchor = null;
         while (true)
         {
+            var fresh = new List<string>();
+            string? next;
+            bool more;
             var path = $"v2/volumes/{Escape(VolumeId)}/folders/{Escape(folderId)}/children" + (anchor is null ? "" : $"?AnchorID={Escape(anchor)}");
-            using var page = await GetAsync(path, "the folder's content", cancellationToken).ConfigureAwait(false);
-            var added = 0;
-            if (page.RootElement.TryGetProperty("LinkIDs", out var linkIds) && linkIds.ValueKind == JsonValueKind.Array)
+            using (var page = await GetAsync(path, "the folder's content", cancellationToken).ConfigureAwait(false))
             {
-                foreach (var linkId in linkIds.EnumerateArray())
+                if (page.RootElement.TryGetProperty("LinkIDs", out var linkIds) && linkIds.ValueKind == JsonValueKind.Array)
                 {
-                    if (linkId.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
+                    foreach (var linkId in linkIds.EnumerateArray())
                     {
-                        ids.Add(id);
-                        added++;
+                        if (linkId.GetString() is { Length: > 0 and <= LongestId } id && seen.Add(id))
+                        {
+                            fresh.Add(id);
+                        }
                     }
                 }
+
+                more = page.RootElement.TryGetProperty("More", out var said) && said.ValueKind == JsonValueKind.True;
+                next = Text(page.RootElement, "AnchorID");
             }
 
-            // An end that does not rest on the server: a page that brings nothing new ends it too.
-            if (ids.Count > MostChildren)
+            if (seen.Count > MostChildren)
             {
                 throw new ServiceException("That folder holds more than DA Drive reads in one folder.");
             }
 
-            if (page.RootElement.TryGetProperty("More", out var more) && more.ValueKind == JsonValueKind.True
-                && Text(page.RootElement, "AnchorID") is { Length: > 0 and <= LongestId } next && added > 0)
+            foreach (var chunk in fresh.Chunk(DetailsAtOnce))
+            {
+                foreach (var item in await ReadAsync(chunk, folderKey, folderId, cancellationToken).ConfigureAwait(false))
+                {
+                    yield return item.Info;
+                }
+            }
+
+            // An end that does not rest on the server: a page that brings nothing new ends it too.
+            if (more && next is { Length: > 0 and <= LongestId } && fresh.Count > 0)
             {
                 anchor = next;
                 continue;
@@ -306,17 +387,6 @@ internal sealed class ProtonPublicLink : IPublicLink
 
             break;
         }
-
-        var items = new List<DriveItem>(ids.Count);
-        foreach (var chunk in ids.Chunk(DetailsAtOnce))
-        {
-            foreach (var item in await ReadAsync(chunk, folder.Key!.Value, folderId, cancellationToken).ConfigureAwait(false))
-            {
-                items.Add(item.Info);
-            }
-        }
-
-        return items;
     }
 
     public async Task<string?> DocumentKindAsync(string id, CancellationToken cancellationToken) =>
@@ -333,6 +403,7 @@ internal sealed class ProtonPublicLink : IPublicLink
     {
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_items.TryGetValue(id, out var known))
             {
                 return known;
@@ -344,7 +415,7 @@ internal sealed class ProtonPublicLink : IPublicLink
             throw new ServiceException("That item is not one of the link's.");
         }
 
-        var read = await ReadAsync([id], _shareKey, null, cancellationToken).ConfigureAwait(false);
+        var read = await ReadAsync([id], ShareKeyNow(), null, cancellationToken).ConfigureAwait(false);
 
         return read.SingleOrDefault() ?? throw new ServiceException("The link's item is not there any more (it was deleted, or the link was removed).");
     }
@@ -377,9 +448,30 @@ internal sealed class ProtonPublicLink : IPublicLink
             var item = Read(id, details, link, parentKey, parentId);
             lock (_lock)
             {
+                if (_disposed)
+                {
+                    // Let go of while this was asked: what it brought is let go of too, not kept past the link.
+                    Release(item);
+                    ObjectDisposedException.ThrowIf(true, this);
+                }
+
                 if (_items.TryGetValue(id, out var earlier))
                 {
-                    earlier.Key?.Dispose();
+                    // Read before: a folder keeps the key it had, which a listing of it under way may be using.
+                    if (earlier.Key is { } kept && item.Key is { } again)
+                    {
+                        again.Dispose();
+                        item = item with { Key = kept };
+                    }
+                    else
+                    {
+                        earlier.Key?.Dispose();
+                    }
+
+                    if (earlier.Content is { } old && !ReferenceEquals(old, item.Content))
+                    {
+                        CryptographicOperations.ZeroMemory(old.Token);
+                    }
                 }
 
                 _items[id] = item;
@@ -394,14 +486,19 @@ internal sealed class ProtonPublicLink : IPublicLink
     private Item Read(string id, JsonElement details, JsonElement link, PgpPrivateKey parentKey, string? parentId)
     {
         var isFolder = Number(details, "Type") == 1;
+        PgpPrivateKey? unlocked = null;
+        var kept = false;
         try
         {
             var ring = new PgpPrivateKeyRing([parentKey]);
             var name = Encoding.UTF8.GetString(PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(Text(details, "Name") ?? throw Unreadable()), ring));
             var passphrase = PgpDecrypter.Decrypt(OpenPgpPackets.Dearmor(Text(details, "NodePassphrase") ?? throw Unreadable()), ring);
             var key = PgpPrivateKey.ImportAndUnlock(Encoding.ASCII.GetBytes(Text(details, "NodeKey") ?? throw Unreadable()), passphrase, PgpEncoding.AsciiArmor);
+            unlocked = key;
             if (isFolder)
             {
+                kept = true;
+
                 return new Item(new DriveItem(id, parentId ?? "", name, true, null, null), key, null, null, null, null);
             }
 
@@ -409,10 +506,11 @@ internal sealed class ProtonPublicLink : IPublicLink
             var revision = file.TryGetProperty("ActiveRevision", out var r) && r.ValueKind == JsonValueKind.Object ? r : throw Unreadable();
             var (size, modified, sha1) = Attributes(Text(revision, "XAttr"), key);
 
+            // The file's own key is needed for its details and its content key, both read here, and is then let go of.
             return new Item(
                 new DriveItem(id, parentId ?? "", name, false, size, modified, RevisionId: Text(revision, "RevisionID")),
-                key,
-                Text(file, "ContentKeyPacket") ?? throw Unreadable(),
+                null,
+                ContentKey.Of(key, Text(file, "ContentKeyPacket")),
                 Id(Text(revision, "RevisionID")),
                 Text(file, "MediaType"),
                 sha1);
@@ -421,6 +519,15 @@ internal sealed class ProtonPublicLink : IPublicLink
         {
             // Not to be read with the link's keys: shown as such, and nothing of it is downloaded.
             return new Item(new DriveItem(id, parentId ?? "", "Unreadable item", isFolder, null, null, Held: true), null, null, null, null, null);
+        }
+        finally
+        {
+            // On every way out but a folder read whole: an answer that could not be read after its key was unlocked
+            // left that key behind.
+            if (!kept)
+            {
+                unlocked?.Dispose();
+            }
         }
     }
 
@@ -462,12 +569,16 @@ internal sealed class ProtonPublicLink : IPublicLink
     public async Task<string> DownloadAsync(string id, string localFilePath, IProgress<double>? progress, CancellationToken cancellationToken, Action<string>? named = null)
     {
         var item = await ItemAsync(id, cancellationToken).ConfigureAwait(false);
-        if (item.Info.IsFolder || item.Key is not { } key || item.ContentKeyPacket is null || item.RevisionId is null)
+        if (item.Info.IsFolder || item.Content is not { } content || item.RevisionId is null)
         {
             throw new ServiceException(item.Info.Held ? "That item cannot be read with the link's keys, so it was not downloaded." : "That is not a file.");
         }
 
-        using var contentKey = key.DecryptSessionKey(Convert.FromBase64String(item.ContentKeyPacket));
+        using var contentKey = content.Open();
+
+        // One buffer for the file's blocks, as large as its largest: each block is read into it, checked and decrypted
+        // from it.
+        var encrypted = new BlockBuffer(MostBlockBytes);
         var temporary = DownloadTemporary.For(localFilePath);
         var created = false;
         var isNamed = false;
@@ -504,7 +615,7 @@ internal sealed class ProtonPublicLink : IPublicLink
                             throw new ServiceException("The file's content came out of order from Proton, so it was not kept.");
                         }
 
-                        var plain = await BlockAsync(block, contentKey, cancellationToken).ConfigureAwait(false);
+                        var plain = await BlockAsync(block, contentKey, encrypted, cancellationToken).ConfigureAwait(false);
                         await written.WriteAsync(plain, cancellationToken).ConfigureAwait(false);
                         done += plain.Length;
                         if (item.Info.Size is > 0 and var total)
@@ -560,7 +671,7 @@ internal sealed class ProtonPublicLink : IPublicLink
     }
 
     /// <summary>One block: fetched with its token, checked against the hash listed for it, and decrypted.</summary>
-    private async Task<byte[]> BlockAsync(JsonElement block, PgpSessionKey contentKey, CancellationToken cancellationToken)
+    private async Task<ReadOnlyMemory<byte>> BlockAsync(JsonElement block, PgpSessionKey contentKey, BlockBuffer buffer, CancellationToken cancellationToken)
     {
         var address = Text(block, "BareURL") is { } bare && Uri.TryCreate(bare, UriKind.Absolute, out var parsed) ? parsed : throw Unreadable();
         var token = Text(block, "Token") is { Length: > 0 and <= 4096 } t ? t : throw Unreadable();
@@ -577,22 +688,87 @@ internal sealed class ProtonPublicLink : IPublicLink
         }
 
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var limited = new LimitedMemoryStream(MostBlockBytes, () => new ServiceException("A part of the file is larger than any Proton makes, so it was not kept."));
-        await body.CopyToAsync(limited, cancellationToken).ConfigureAwait(false);
-        var encrypted = limited.ToArray();
-        if (!SHA256.HashData(encrypted).AsSpan().SequenceEqual(hash))
+        var encrypted = await buffer.FillAsync(body, response.Content.Headers.ContentLength, cancellationToken).ConfigureAwait(false);
+        if (!SHA256.HashData(encrypted.Span).AsSpan().SequenceEqual(hash))
         {
             throw new ServiceException("A part of the file is not the one listed for it, so the file was not kept.");
         }
 
         try
         {
-            return PgpDecrypter.Decrypt(encrypted, contentKey).ToArray();
+            // What Proton's library decrypted into, as it is: not copied once more.
+            return PgpDecrypter.Decrypt(encrypted.Span, contentKey);
         }
         catch (CryptographicException)
         {
             throw new ServiceException("A part of the file does not open with the file's key, so the file was not kept.");
         }
+    }
+
+    /// <summary>
+    /// Where a file's encrypted blocks are read into, one after another: as large as the largest so far, and never more
+    /// than a block may be. (Each block went through a stream that grew by doubling and was then copied whole: about
+    /// 12 MiB allocated for a 4 MiB block, and 20 MiB for one a little over. Review of 12 December.)
+    /// </summary>
+    internal sealed class BlockBuffer(int limit)
+    {
+        private readonly byte[] _one = new byte[1];
+        private byte[] _bytes = [];
+
+        /// <summary>The whole of <paramref name="body"/>, read into the buffer; refused once it is past the limit.</summary>
+        public async ValueTask<ReadOnlyMemory<byte>> FillAsync(Stream body, long? expected, CancellationToken cancellationToken)
+        {
+            if (expected > limit)
+            {
+                throw TooLarge();
+            }
+
+            // As large as the answer says it is, at once; what it says is not trusted beyond that (it may send more).
+            if (expected is { } length && length > _bytes.Length)
+            {
+                _bytes = new byte[length];
+            }
+            else if (_bytes.Length == 0)
+            {
+                _bytes = new byte[Math.Min(limit, 64 * 1024)];
+            }
+
+            var filled = 0;
+            while (true)
+            {
+                if (filled == _bytes.Length)
+                {
+                    // Full: fine if that is the end of it (a block is usually exactly as long as was said), and only
+                    // made larger for a byte that is really there.
+                    if (await body.ReadAsync(_one, cancellationToken).ConfigureAwait(false) == 0)
+                    {
+                        break;
+                    }
+
+                    if (filled >= limit)
+                    {
+                        throw TooLarge();
+                    }
+
+                    Array.Resize(ref _bytes, (int)Math.Min(limit, Math.Max(_bytes.Length * 2L, 64 * 1024)));
+                    _bytes[filled++] = _one[0];
+
+                    continue;
+                }
+
+                var read = await body.ReadAsync(_bytes.AsMemory(filled), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                filled += read;
+            }
+
+            return _bytes.AsMemory(0, filled);
+        }
+
+        private static ServiceException TooLarge() => new("A part of the file is larger than any Proton makes, so it was not kept.");
     }
 
     // --- Requests, with the link's session.
@@ -619,6 +795,12 @@ internal sealed class ProtonPublicLink : IPublicLink
                 var session = await AuthenticateAsync(_api, _address, _fullPassword, cancellationToken).ConfigureAwait(false);
                 lock (_lock)
                 {
+                    if (_disposed)
+                    {
+                        session.ShareKey.Dispose();
+                        ObjectDisposedException.ThrowIf(true, this);
+                    }
+
                     _shareKey.Dispose();
                     (_uid, _accessToken, _shareKey) = (session.Uid, session.AccessToken, session.ShareKey);
                 }
@@ -650,7 +832,8 @@ internal sealed class ProtonPublicLink : IPublicLink
         JsonDocument? json = null;
         try
         {
-            json = limited.Length > 0 ? JsonDocument.Parse(limited.ToArray()) : null;
+            // Read from the stream's own buffer, which the document then holds: not copied once more.
+            json = limited.Length > 0 ? JsonDocument.Parse(new ReadOnlyMemory<byte>(limited.GetBuffer(), 0, (int)limited.Length)) : null;
         }
         catch (JsonException)
         {

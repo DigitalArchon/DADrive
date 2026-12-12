@@ -299,6 +299,74 @@ public sealed class PublicLinkDownloadTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Downloads, "plan.txt")));
     }
 
+    /// <summary>
+    /// Review of 12 December: a folder's items were given on only once the whole folder had been read, page after page
+    /// and then every item's details. The details of a page are asked for, and its items given on, before the next page.
+    /// </summary>
+    [Fact]
+    public async Task A_links_folder_gives_each_page_of_its_items_on_before_the_next_page_is_read()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Shared", Ct);
+        foreach (var name in (string[])["a.txt", "b.txt", "c.txt"])
+        {
+            await UploadAsync(service, folder, name, System.Text.Encoding.UTF8.GetBytes(name));
+        }
+
+        var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
+        Server.VisitorChildrenPage = 2;
+
+        // The second page of the listing does not come until the test lets it.
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _drive.Proton.HoldAnswer = request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/children", StringComparison.Ordinal) && request.RequestUri.Query.Contains("AnchorID=", StringComparison.Ordinal) ? second.Task : null;
+        try
+        {
+            var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+
+            // The first page's two items have had their details asked for meanwhile (one request, after the one for the
+            // shared folder itself).
+            await _drive.WaitUntilAsync(
+                () => _drive.Proton.Requests.Count(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath.Contains("/unauth/", StringComparison.Ordinal) && r.Uri.AbsolutePath.EndsWith("/links", StringComparison.Ordinal)) >= 2
+                    && _drive.Proton.Requests.Any(r => r.Uri.Query.Contains("AnchorID=", StringComparison.Ordinal)),
+                "the first page's details asked for while the second page is awaited");
+            Assert.Equal(ActivityStatus.InProgress, Line(service, transfer).Status);
+
+            second.SetResult();
+            await WaitDoneAsync(service, transfer, "the folder download");
+            Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+            Assert.Equal(["a.txt", "b.txt", "c.txt"], Directory.GetFileSystemEntries(Path.Combine(Downloads, "Shared")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            _drive.Proton.HoldAnswer = null;
+            second.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task A_blocks_buffer_takes_what_comes_up_to_its_limit_whatever_length_was_said_and_is_used_again()
+    {
+        var buffer = new ProtonPublicLink.BlockBuffer(1000);
+        var block = RandomNumberGenerator.GetBytes(700);
+
+        // The length said, less than comes, and none: the same bytes each time.
+        foreach (var said in (long?[])[700, 10, null])
+        {
+            Assert.Equal(block, (await buffer.FillAsync(new MemoryStream(block), said, Ct)).ToArray());
+        }
+
+        // A smaller one after a larger: only its own bytes.
+        Assert.Equal(block[..5], (await buffer.FillAsync(new MemoryStream(block[..5]), 5, Ct)).ToArray());
+
+        // Up to the limit, and not a byte more, said or not.
+        var most = RandomNumberGenerator.GetBytes(1000);
+        Assert.Equal(most, (await buffer.FillAsync(new MemoryStream(most), null, Ct)).ToArray());
+        await Assert.ThrowsAsync<ServiceException>(async () => await buffer.FillAsync(new MemoryStream(new byte[1001]), null, Ct));
+        await Assert.ThrowsAsync<ServiceException>(async () => await buffer.FillAsync(new MemoryStream(new byte[1001]), 1000, Ct));
+        await Assert.ThrowsAsync<ServiceException>(async () => await buffer.FillAsync(new MemoryStream(new byte[5]), 1001, Ct));
+    }
+
     [Fact]
     public async Task A_link_that_was_removed_does_not_open()
     {
