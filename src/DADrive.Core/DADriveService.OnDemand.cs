@@ -669,7 +669,50 @@ public sealed partial class DADriveService
     internal const string RemovalPendingText = "Removing this folder did not finish, so it is not synced. Nothing on your Drive has changed. Choose \"Stop syncing\" again to finish removing it.";
 
     /// <summary>How long a request waits for a store to be taken apart; past it the work goes on, and the folder leaves the list when it is done.</summary>
-    internal TimeSpan StoreRemovalLimit { get; init; } = TimeSpan.FromMinutes(2);
+    internal TimeSpan StoreRemovalLimit { get; set; } = TimeSpan.FromMinutes(2);
+
+    internal Action<CancellationToken>? BeforeRemovalSurvey { get; set; }
+
+    // Only surveys whose callers timed out need tracking. A disk call may outlive cancellation.
+    private readonly Dictionary<int, Task> _surveys = [];
+
+    private async Task<StoreRemoval.Found> SurveyStoreAsync(SyncFolder folder)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        var token = limit.Token;
+        var reading = Task.Run(() =>
+        {
+            BeforeRemovalSurvey?.Invoke(token);
+            token.ThrowIfCancellationRequested();
+
+            return StoreRemoval.Survey(folder.LocalPath, token);
+        }, token);
+        try
+        {
+            return await reading.WaitAsync(StoreRemovalLimit).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            limit.Cancel();
+            lock (_lock)
+            {
+                _surveys[folder.Id] = reading;
+            }
+
+            _ = reading.ContinueWith(done =>
+            {
+                _ = done.Exception;
+                lock (_lock)
+                {
+                    if (_surveys.GetValueOrDefault(folder.Id) == done)
+                    {
+                        _surveys.Remove(folder.Id);
+                    }
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
+        }
+    }
 
     /// <summary>For tests: called with a file's name once it is kept where the folder was shown.</summary>
     internal Action<string>? AfterKeepingOnRemoval { get; set; }
@@ -705,6 +748,11 @@ public sealed partial class DADriveService
     {
         lock (_lock)
         {
+            if (_surveys.GetValueOrDefault(folder.Id) is { IsCompleted: false })
+            {
+                throw new ServiceException("DA Drive is still waiting for the earlier check of this folder to stop. Try removing it again in a moment.");
+            }
+
             if (_removals.TryGetValue(folder.Id, out var earlier) && !earlier.IsCompleted)
             {
                 throw new ServiceException("The folder is still being removed, which takes a while for a large one. It leaves the list when that is done.");
@@ -773,7 +821,7 @@ public sealed partial class DADriveService
         StoreRemoval.Found found;
         try
         {
-            found = await Task.Run(() => StoreRemoval.Survey(store, _stopping.Token)).WaitAsync(StoreRemovalLimit).ConfigureAwait(false);
+            found = await SurveyStoreAsync(folder).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is StoreNotOwnException)
         {

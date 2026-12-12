@@ -433,12 +433,22 @@ internal static unsafe class LinuxFs
         return buffer.Type & 0xFFFF_FFFF;
     }
 
-    /// <summary>
-    /// Lists the names in an open directory, with the entry type when the file system reports it.
-    /// Names that are not valid UTF-8 cannot be represented and are returned through <paramref name="onUnrepresentableName"/>.
-    /// </summary>
-    public static List<string> ReadNames(SafeFd directory, Action? onUnrepresentableName = null)
+    /// <summary>Snapshot the names before a caller changes a directory as it walks it.</summary>
+    public static List<string> ReadNames(SafeFd directory, Action? onUnrepresentableName = null, CancellationToken cancellationToken = default)
     {
+        var names = new List<string>();
+        VisitNames(directory, names.Add, onUnrepresentableName, cancellationToken);
+
+        return names;
+    }
+
+    /// <summary>
+    /// Visit entries without retaining an entire directory. The caller must not change the directory.
+    /// Names that are not valid UTF-8 are reported to <paramref name="onUnrepresentableName"/>.
+    /// </summary>
+    public static void VisitNames(SafeFd directory, Action<string> visit, Action? onUnrepresentableName, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         // fdopendir takes over the descriptor it is given, so it gets its own.
         var ownFd = Libc.OpenAt(directory.Value, ".", Libc.O_RDONLY | Libc.O_DIRECTORY | Libc.O_CLOEXEC, 0);
         if (ownFd < 0)
@@ -457,10 +467,10 @@ internal static unsafe class LinuxFs
         try
         {
             const int nameOffset = 19;
-            var names = new List<string>();
 
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Marshal.SetLastPInvokeError(0);
                 var entry = Libc.ReadDir(stream);
                 if (entry == null)
@@ -471,7 +481,7 @@ internal static unsafe class LinuxFs
                         throw new LinuxIoException(errno, "readdir");
                     }
 
-                    return names;
+                    return;
                 }
 
                 var nameBytes = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(entry + nameOffset);
@@ -480,14 +490,19 @@ internal static unsafe class LinuxFs
                     continue;
                 }
 
+                string name;
                 try
                 {
-                    names.Add(StrictUtf8.GetString(nameBytes));
+                    name = StrictUtf8.GetString(nameBytes);
                 }
                 catch (ArgumentException)
                 {
                     onUnrepresentableName?.Invoke();
+
+                    continue;
                 }
+
+                visit(name);
             }
         }
         finally

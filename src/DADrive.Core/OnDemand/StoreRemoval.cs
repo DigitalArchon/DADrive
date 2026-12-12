@@ -58,12 +58,12 @@ internal static class StoreRemoval
 
         void Look(SafeFd folder)
         {
-            foreach (var name in LinuxFs.ReadNames(folder, () => found = found with { Unnamed = found.Unnamed + 1 }))
+            LinuxFs.VisitNames(folder, name =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!LinuxFs.TryDescribeAt(folder.Value, name, out var entry, idOnlyOnDevice: device))
                 {
-                    continue;
+                    return;
                 }
 
                 ThrowIfNotOwn(entry, device);
@@ -83,7 +83,7 @@ internal static class StoreRemoval
                         Unsynced = found.Unsynced + (content == Content.Unsynced ? 1 : 0),
                     };
                 }
-            }
+            }, () => found = found with { Unnamed = found.Unnamed + 1 }, cancellationToken);
         }
     }
 
@@ -112,7 +112,7 @@ internal static class StoreRemoval
         {
             var parentsSynced = false;
             var count = 0;
-            foreach (var name in LinuxFs.ReadNames(folder))
+            foreach (var name in LinuxFs.ReadNames(folder, cancellationToken: cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!LinuxFs.TryDescribeAt(folder.Value, name, out var entry, idOnlyOnDevice: device))
@@ -197,7 +197,7 @@ internal static class StoreRemoval
 
             void DeleteIn(SafeFd from)
             {
-                foreach (var name in LinuxFs.ReadNames(from))
+                foreach (var name in LinuxFs.ReadNames(from, cancellationToken: cancellationToken))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!LinuxFs.TryDescribeAt(from.Value, name, out var entry, idOnlyOnDevice: device))

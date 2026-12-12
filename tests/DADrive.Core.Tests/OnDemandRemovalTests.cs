@@ -98,6 +98,56 @@ public sealed class OnDemandRemovalTests : IDisposable
     private SyncFolder? Listed() => JsonFile.Read<OnDemandFolderList>(_drive.Paths.OnDemandFoldersFile)?.Folders.SingleOrDefault();
 
     [Fact]
+    public async Task A_survey_that_times_out_is_cancelled_and_cannot_be_started_twice()
+    {
+        await SetUpAsync(store => PutEdited(Path.Combine(store, "edit.txt"), "unsynced"));
+        await using var service = await _drive.StartServiceAsync(signIn: false);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var surveys = 0;
+        service.BeforeRemovalSurvey = token =>
+        {
+            Interlocked.Increment(ref surveys);
+            entered.TrySetResult(token);
+            release.Wait(TimeSpan.FromSeconds(15), Ct);
+        };
+        service.StoreRemovalLimit = TimeSpan.FromSeconds(1);
+        try
+        {
+            var removal = service.RemoveFolderAsync(1, Ct);
+            var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            await Assert.ThrowsAsync<ServiceException>(() => removal);
+            Assert.True(token.IsCancellationRequested);
+            var refused = await Assert.ThrowsAsync<ServiceException>(() => service.RemoveFolderAsync(1, Ct));
+            Assert.Contains("earlier check", refused.Message, StringComparison.Ordinal);
+            Assert.Equal(1, Volatile.Read(ref surveys));
+            Assert.Null(Listed()!.Removing);
+            Assert.Equal("unsynced", File.ReadAllText(Path.Combine(Store, "edit.txt")));
+        }
+        finally
+        {
+            service.BeforeRemovalSurvey = null;
+            release.Set();
+        }
+
+        service.StoreRemovalLimit = TimeSpan.FromSeconds(30);
+        await _drive.WaitUntilAsync(async () =>
+        {
+            try
+            {
+                await service.RemoveFolderAsync(1, Ct);
+
+                return true;
+            }
+            catch (ServiceException ex) when (ex.Message.Contains("earlier check", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }, "the first survey ended and removal succeeded");
+        Assert.Equal("unsynced", File.ReadAllText(Path.Combine(Shown, "edit.txt")));
+    }
+
+    [Fact]
     public async Task Restarting_after_keeping_a_local_edit_with_the_copy_name_preserves_it()
     {
         const string name = ".dadrive-keeping.tmp";
