@@ -414,10 +414,11 @@ public sealed class OnDemandUndecryptableBlockTests : OnDemandAttackTestsBase
     /// <summary>
     /// A block that does not decrypt: one byte of its stored ciphertext changed (the server lists the hash of what it now
     /// holds), or a block of another of the user's files, genuine and signed, put in the file's place. Proton's download
-    /// takes a block that does not decrypt for an error to try again a minute later, as a dropped line (it pauses the
-    /// download, and the engine resumes it a minute later): the fetch waits with nothing arriving, and after its minute
-    /// without progress the program is told that it timed out, and the user that nothing arrived for a minute. Both files
-    /// are read at once, so that the test waits that minute once.
+    /// takes a block that does not decrypt for an error to try again a minute later, as a dropped line (its SDK pauses
+    /// the download, and Proton's sync client resumes it a minute later): the fetch waits with nothing arriving, and
+    /// after its minute without progress the program is told that it timed out, and the user that nothing arrived for a
+    /// minute (see the files-on-demand plan, "What remains open"). Both files are read at once, so that the test waits
+    /// that minute once.
     /// </summary>
     [Fact]
     [Trait("Attack", "C1")]
