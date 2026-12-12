@@ -29,6 +29,11 @@ then is listed under it.
   anything is written; changes by people DA Drive has no trusted key for are written and named. A small Rust library
   of DA Drive's own does the reading, with yrs, the Rust implementation of Yjs, built in the pinned builder with
   its crates locked by checksum.
+- **Downloading from a public link someone gave you**: **From a link…** on the Drive page. A file, or a folder with
+  everything in it, is downloaded as a visitor would, through a session of the link's own (Proton is not told that
+  it is you), with the link's password asked for where it has one. Proton must prove it knows the link before
+  anything is read, and every part of a file is checked against its version's list before the file gets its name;
+  who made it cannot be checked, as on Proton's own page.
 
 ### Changed
 

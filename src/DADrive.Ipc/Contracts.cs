@@ -615,6 +615,16 @@ public static class Methods
     /// where something is at the path already.
     /// </summary>
     public const string ExportDocument = "exportDocument";
+    /// Opens a public link someone else made, as a visitor would (<see cref="PublicLinkRequest"/>), and says what it gives:
+    /// a <see cref="PublicLinkInfo"/>. Nothing is downloaded.
+    /// </summary>
+    public const string OpenPublicLink = "openPublicLink";
+
+    /// <summary>
+    /// Downloads what a public link gives (<see cref="PublicLinkDownloadRequest"/>) into a local folder: a file, or a folder
+    /// with everything in it. Answers with the transfer's number.
+    /// </summary>
+    public const string DownloadPublicLink = "downloadPublicLink";
 
     /// <summary>The sync folders, for a file manager's extension: an array of <see cref="SyncRootInfo"/>.</summary>
     public const string SyncRoots = "syncRoots";
@@ -979,6 +989,22 @@ public sealed record DocumentExportRequest(string Id, string LocalPath);
 /// <param name="Anonymous">How many changes were made by someone without an account (through a public link): unsigned.</param>
 /// <param name="Incomplete">Some changes build on others the document did not hold: what they wrote is not in it.</param>
 public sealed record DocumentExportInfo(int Changes, IReadOnlyList<string> Unchecked, int Anonymous, bool Incomplete);
+/// <summary>A public link someone else made: its whole address, and its owner's password if it has one. Never logged.</summary>
+public sealed record PublicLinkRequest(string Url, string? Password)
+{
+    public override string ToString() => nameof(PublicLinkRequest);
+}
+
+/// <summary>What a public link gives.</summary>
+/// <param name="NeedsPassword">It needs its owner's password besides its address, and none (or not the right one) was given: nothing else is said.</param>
+/// <param name="Size">A file's size, as its uploader gave it; null for a folder, or where it did not say.</param>
+public sealed record PublicLinkInfo(bool NeedsPassword, string? Name, bool IsFolder, long? Size);
+
+/// <summary>What a public link gives, to download into a local folder under its own name.</summary>
+public sealed record PublicLinkDownloadRequest(string Url, string? Password, string LocalFolder)
+{
+    public override string ToString() => nameof(PublicLinkDownloadRequest);
+}
 
 /// <summary>A file or folder on this computer, by its full path.</summary>
 public sealed record LocalPathRequest(string Path);

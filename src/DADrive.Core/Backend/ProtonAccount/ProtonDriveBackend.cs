@@ -361,6 +361,12 @@ internal sealed class ProtonDriveBackend : IDriveBackend
 
     internal ProtonApi Api => _api;
 
+    public async Task<IPublicLink> OpenPublicLinkAsync(PublicLinkAddress address, string? password, CancellationToken cancellationToken) =>
+        await ProtonPublicLink.OpenAsync(_api, address, password, cancellationToken).ConfigureAwait(false);
+
+    public Task<bool> PublicLinkNeedsPasswordAsync(PublicLinkAddress address, CancellationToken cancellationToken) =>
+        ProtonPublicLink.NeedsPasswordAsync(_api, address, cancellationToken);
+
     /// <summary>Marks the session as started (just signed in).</summary>
     public void SetReady() => _ready.TrySetResult();
 

@@ -475,6 +475,18 @@ public sealed class RequestDispatcher(DADriveService service, Action quit)
                 return Protocol.ToNode(await service.ExportDocumentAsync(request.Id, request.LocalPath, ct));
             }
 
+            case Methods.OpenPublicLink:
+            {
+                var request = Params<PublicLinkRequest>();
+                return Protocol.ToNode(await service.OpenPublicLinkAsync(request.Url, request.Password, ct));
+            }
+
+            case Methods.DownloadPublicLink:
+            {
+                var request = Params<PublicLinkDownloadRequest>();
+                return JsonValue.Create(await service.StartDownloadPublicLinkAsync(request.Url, request.Password, request.LocalFolder, ct));
+            }
+
             case Methods.SyncRoots:
                 return Protocol.ToNode(await service.SyncRootsAsync(ct));
 

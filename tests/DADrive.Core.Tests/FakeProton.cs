@@ -183,6 +183,8 @@ internal sealed partial class FakeProton : HttpMessageHandler
                     Authenticated(request, () => Changes(feed["/drive/volumes/volume-1/events/".Length..])),
                 ("GET", "/core/v4/keys/all") => PublicKeys(request),
                 ("GET", "/core/v4/auth/modulus") => Authenticated(request, () => new JsonObject { ["Code"] = 1000, ["Modulus"] = SignedModulus, ["ModulusID"] = ModulusId }),
+                (_, var visitor) when visitor.StartsWith("/drive/urls/", StringComparison.Ordinal) || visitor.StartsWith("/drive/unauth/", StringComparison.Ordinal) =>
+                    Drive.VisitorAnswer(request.Method.Method, request.RequestUri!, body, Header(request, "x-pm-uid"), request.Headers.Authorization?.ToString(), bytes, request.Content?.Headers.ContentType?.ToString(), Header(request, "pm-storage-token")) ?? NotHere(request),
                 _ => DriveAnswer(request, body, bytes) ?? NotHere(request),
             };
         }

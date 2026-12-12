@@ -155,6 +155,20 @@ public sealed partial class DriveView : UserControl
         }
     }
 
+    private async void DownloadVisit(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { CanDownloadVisit: true } model || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanPickFolder: true } storage)
+        {
+            return;
+        }
+
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Choose where to download what the link gives", AllowMultiple = false });
+        if (folders.Count == 1 && folders[0].TryGetLocalPath() is { } folder)
+        {
+            await model.DownloadVisitAsync(folder);
+        }
+    }
+
     private async void Download(object? sender, RoutedEventArgs e)
     {
         if (Model is not { } model || !model.CanDownload)

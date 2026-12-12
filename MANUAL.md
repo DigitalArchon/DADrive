@@ -530,6 +530,29 @@ names and content they cannot read, as Proton has them (share a copy from outsid
   their keys). Other people's keys are used only for what they share with you: an item in
   your own Drive is taken as yours only when your own keys signed it.
 
+**A link someone gave you.** **From a link…**, at the top of the Drive page, downloads what
+a Proton Drive link holds: paste the link (it begins with `https://drive.proton.me/urls/`)
+and choose **Open**. If its owner gave it a password besides the address, a box for it
+appears. DA Drive then says what the link gives, a file or a folder, and **Download it…**
+asks where to put it: a file arrives under its own name, a folder with everything in it, as
+a folder from your own Drive does (under its name with `.part` until all of it has come).
+Nothing there is written over, and it shows among the transfers, where it can be stopped.
+
+- *As a visitor.* The link is opened as Proton's web page opens it for someone without an
+  account: with a session of the link's own, from its own handshake, never your account's,
+  so Proton is not told that it is you. The part of the link after `#` is never sent; the
+  link's key is opened with it here. An address that does not begin with `https://` is
+  refused, and nothing is sent.
+- *What is checked.* Proton must prove it knows the link (the password handshake's own
+  proof), or the link is not opened. Every part of a file is checked against the list its
+  version gives, and the whole against the SHA-1 its uploader put in its details, before the
+  file gets its name.
+- *What cannot be.* Who made what a link gives cannot be known: their signatures are by keys a
+  visitor has no way to know, and Proton's own page does not check them either. A server can
+  hand out an item of its own making that opens with the link's key. What a link gives is
+  as trustworthy as Proton and the person who gave you the link; treat it as any download.
+  Nothing can be changed through a link here, even one that lets visitors edit.
+
 **Versions of a file.** Proton keeps earlier versions of a file for a time (how long, and
 how many, is Proton's to decide and depends on your plan). Select a file and choose
 **Versions…** to see them, the newest first, with the time and size Proton gives for each.

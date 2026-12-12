@@ -380,6 +380,13 @@ public interface IDriveBrowser
 }
 
 /// <summary>The Drive account the app works with: Proton, or the in-memory stand-in used for development and tests.</summary>
+/// <summary>A public link someone else made, opened: a browser of what it gives, that can only read.</summary>
+public interface IPublicLink : IDriveBrowser, IDisposable
+{
+    /// <summary>The shared item itself: a file, or the folder whose content the link gives.</summary>
+    Task<DriveItem> RootAsync(CancellationToken cancellationToken);
+}
+
 public interface IDriveBackend : IAsyncDisposable
 {
     /// <summary>
@@ -398,6 +405,17 @@ public interface IDriveBackend : IAsyncDisposable
         {
         }
     }
+
+    /// <summary>
+    /// A public link someone else made, opened as a visitor opens it (<see cref="ProtonAccount.ProtonPublicLink"/>): a
+    /// browser of the shared item that can only read. Disposed when done with.
+    /// </summary>
+    Task<IPublicLink> OpenPublicLinkAsync(ProtonAccount.PublicLinkAddress address, string? password, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Public links open only with a Proton account");
+
+    /// <summary>Whether a public link needs its owner's password besides its address.</summary>
+    Task<bool> PublicLinkNeedsPasswordAsync(ProtonAccount.PublicLinkAddress address, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Public links open only with a Proton account");
 
     /// <summary>"proton", or "test" for the stand-in.</summary>
     string Kind { get; }

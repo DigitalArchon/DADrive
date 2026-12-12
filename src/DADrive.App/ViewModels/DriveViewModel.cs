@@ -766,9 +766,9 @@ public sealed partial class DriveViewModel : PageViewModel
     [ObservableProperty]
     public partial bool HasTransfers { get; set; }
 
-    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "share", "encrypt", "delete" or "empty".</summary>
+    /// <summary>What the inline box at the top is for: "", "new-folder", "rename", "trash", "move", "versions", "share", "encrypt", "delete", "empty" or "visit" (a public link someone gave).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
+    [NotifyPropertyChangedFor(nameof(IsVisiting), nameof(IsNaming), nameof(IsConfirmingTrash), nameof(IsMoving), nameof(IsShowingVersions), nameof(IsSharing), nameof(IsConfirmingEncrypt), nameof(IsPrompting), nameof(ShowsNotEncrypted), nameof(IsConfirmingDelete), nameof(IsConfirmingEmpty), nameof(CanActOnTrashed), nameof(CanEmptyTrash))]
     public partial string Mode { get; set; } = string.Empty;
 
     /// <summary>The Drive's trash is shown, not a folder.</summary>
@@ -1505,6 +1505,92 @@ public sealed partial class DriveViewModel : PageViewModel
     public bool IsConfirmingEncrypt => Mode == "encrypt";
 
     public bool IsNaming => Mode is "new-folder" or "rename";
+
+    // --- A public link someone gave: opened as a visitor, and what it gives downloaded.
+
+    public bool IsVisiting => Mode == "visit";
+
+    /// <summary>The link's address, as pasted.</summary>
+    [ObservableProperty]
+    public partial string VisitAddress { get; set; } = string.Empty;
+
+    /// <summary>Its owner's password, where it needs one.</summary>
+    [ObservableProperty]
+    public partial string VisitPassword { get; set; } = string.Empty;
+
+    /// <summary>What the link gives, once opened; null until then, or after the address or password changed.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VisitText), nameof(CanDownloadVisit), nameof(VisitNeedsPassword))]
+    public partial PublicLinkInfo? Visit { get; set; }
+
+    /// <summary>The link needs its owner's password besides its address (asked for once it said so).</summary>
+    public bool VisitNeedsPassword => Visit is { NeedsPassword: true } || _visitAskedPassword;
+
+    private bool _visitAskedPassword;
+
+    public bool CanDownloadVisit => Visit is { NeedsPassword: false, Name: not null };
+
+    public string VisitText => Visit switch
+    {
+        null => "Paste a Proton Drive link someone gave you (it begins with https://drive.proton.me/urls/), then Open. It is opened as a visitor would open it: Proton is not told that it is you.",
+        { NeedsPassword: true } => "This link needs the password its owner gave it, besides its address.",
+        { IsFolder: true } => $"The link gives the folder \"{DisplayText.Safe(Visit.Name ?? "")}\", with everything in it.",
+        _ => $"The link gives the file \"{DisplayText.Safe(Visit.Name ?? "")}\"{(Visit.Size is { } size ? $" ({Desktop.Bytes(size)})" : "")}.",
+    };
+
+    partial void OnVisitAddressChanged(string value)
+    {
+        _visitAskedPassword = false;
+        Visit = null;
+    }
+
+    partial void OnVisitPasswordChanged(string value)
+    {
+        if (Visit is { NeedsPassword: false })
+        {
+            Visit = null;
+        }
+    }
+
+    [RelayCommand]
+    private void StartVisit()
+    {
+        CancelMode();
+        Mode = "visit";
+    }
+
+    /// <summary>Opens the link to say what it gives (nothing is downloaded yet).</summary>
+    [RelayCommand]
+    private async Task OpenVisitAsync()
+    {
+        if (VisitAddress.Trim().Length == 0)
+        {
+            return;
+        }
+
+        PublicLinkInfo? info = null;
+        if (await TryAsync(async () => info = await Service.CallAsync<PublicLinkInfo>(Methods.OpenPublicLink, new PublicLinkRequest(VisitAddress.Trim(), VisitPassword.Length > 0 ? VisitPassword : null), TimeSpan.FromSeconds(75))) && info is not null)
+        {
+            _visitAskedPassword |= info.NeedsPassword;
+            Visit = info;
+        }
+    }
+
+    /// <summary>Downloads what the opened link gives into a local folder, under its own name.</summary>
+    public async Task DownloadVisitAsync(string localFolder)
+    {
+        if (!CanDownloadVisit || Visit is not { } visit)
+        {
+            return;
+        }
+
+        var request = new PublicLinkDownloadRequest(VisitAddress.Trim(), VisitPassword.Length > 0 ? VisitPassword : null, localFolder);
+        if (await TryAsync(() => Service.CallAsync<int>(Methods.DownloadPublicLink, request, TimeSpan.FromSeconds(75))))
+        {
+            CancelMode();
+            Report($"\"{DisplayText.Safe(visit.Name ?? "")}\" is being downloaded from the link; it shows among the transfers below.");
+        }
+    }
 
     public bool IsConfirmingTrash => Mode == "trash";
 
@@ -2250,6 +2336,10 @@ public sealed partial class DriveViewModel : PageViewModel
         People.Clear();
         InviteEmail = string.Empty;
         LeaveTarget = null;
+        VisitAddress = string.Empty;
+        VisitPassword = string.Empty;
+        _visitAskedPassword = false;
+        Visit = null;
     }
 
     [RelayCommand]

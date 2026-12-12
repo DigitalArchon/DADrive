@@ -139,6 +139,8 @@ internal sealed class FakeService : IServiceClient
                 ? (address.Contains("type=sheet", StringComparison.Ordinal) ? "sheet" : "doc")
                 : null,
             Methods.ExportDocument => DocumentExports.GetValueOrDefault(((DocumentExportRequest)parameters!).Id) ?? throw new ServiceException("That is not a Proton Doc or Sheet on your Drive."),
+            Methods.OpenPublicLink => OpenLink((PublicLinkRequest)parameters!),
+            Methods.DownloadPublicLink => DownloadLink((PublicLinkDownloadRequest)parameters!),
             Methods.DrivePath => Paths.GetValueOrDefault(((RemoteIdRequest)parameters!).Id) ?? throw new ServiceException("Where this folder is on the Drive could not be made out."),
             Methods.DriveItemOfPath => DriveItems.GetValueOrDefault(((LocalPathRequest)parameters!).Path) ?? throw new ServiceException("That is not in one of DA Drive's sync folders."),
             Methods.EncryptIntoFolder => 41,
@@ -250,6 +252,32 @@ internal sealed class FakeService : IServiceClient
 
     /// <summary>What writing each Proton Doc as Markdown answers.</summary>
     public Dictionary<string, DocumentExportInfo> DocumentExports { get; } = [];
+    /// <summary>Public links someone gave, by address: what each gives, and its owner's password if it has one.</summary>
+    public Dictionary<string, (PublicLinkInfo Gives, string? Password)> PublicLinks { get; } = [];
+
+    /// <summary>The downloads from links asked for.</summary>
+    public List<PublicLinkDownloadRequest> LinkDownloads { get; } = [];
+
+    private int DownloadLink(PublicLinkDownloadRequest request)
+    {
+        LinkDownloads.Add(request);
+        return 77;
+    }
+
+    private PublicLinkInfo OpenLink(PublicLinkRequest request)
+    {
+        if (!PublicLinks.TryGetValue(request.Url, out var link))
+        {
+            throw new ServiceException("That link does not open: it was removed, it expired, or the address is not quite right.");
+        }
+
+        if (link.Password is { } password && request.Password != password)
+        {
+            return request.Password is null ? new PublicLinkInfo(true, null, false, null) : throw new ServiceException("That password does not open the link.");
+        }
+
+        return link.Gives;
+    }
 
     private readonly List<string> _listings = [];
 

@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Security.Cryptography;
+using DADrive.Core.Backend.ProtonAccount;
+using DADrive.Ipc;
+
+namespace DADrive.Core.Tests;
+
+/// <summary>
+/// Downloading what someone else's public link gives, as a visitor: the link opened with its address (and its owner's
+/// password, where it has one) through a session of its own, never the user's, and a file or a whole folder brought
+/// down and checked. The links are made by DA Drive's own sharing on the stand-in, as a sharer's would be.
+/// </summary>
+public sealed class PublicLinkDownloadTests : IDisposable
+{
+    private readonly ProtonDriveHarness _drive = new();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public void Dispose() => _drive.Dispose();
+
+    private FakeDrive Server => _drive.Proton.Drive;
+
+    private string Downloads => Directory.CreateDirectory(_drive.Folder.Combine("downloads")).FullName;
+
+    private async Task<string> UploadAsync(DADriveService service, string folderId, string name, byte[] content)
+    {
+        var sources = Directory.CreateDirectory(_drive.Folder.Combine("sources", Guid.NewGuid().ToString("N"))).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(sources, name), content, Ct);
+        var upload = service.StartUpload(Path.Combine(sources, name), folderId);
+        await _drive.WaitUntilAsync(() => service.GetState().Transfers.Single(t => t.Id == upload).Status == ActivityStatus.Done, "uploaded " + name);
+
+        return (await service.ListDriveAsync(folderId, Ct)).Single(i => i.Name == name).Id;
+    }
+
+    private async Task WaitDoneAsync(DADriveService service, int transfer, string what) =>
+        await _drive.WaitUntilAsync(
+            () => service.GetState().Transfers.Single(t => t.Id == transfer).Status is ActivityStatus.Done or ActivityStatus.Failed,
+            what);
+
+    private static TransferInfo Line(DADriveService service, int transfer) => service.GetState().Transfers.Single(t => t.Id == transfer);
+
+    [Fact]
+    public async Task A_file_someone_shares_by_link_is_downloaded_with_a_session_of_the_links_own()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var content = RandomNumberGenerator.GetBytes(9 * 1024 * 1024 + 17);
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.bin", content);
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+
+        var info = await service.OpenPublicLinkAsync(link.Url, null, Ct);
+        Assert.Equal(new PublicLinkInfo(false, "plan.bin", false, content.Length), info);
+
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download");
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        Assert.Equal("plan.bin", Line(service, transfer).Name);
+        Assert.Equal(content, await File.ReadAllBytesAsync(Path.Combine(Downloads, "plan.bin"), Ct));
+        Assert.Equal(["plan.bin"], Directory.GetFileSystemEntries(Downloads).Select(Path.GetFileName));
+
+        // Every request of the visitor's: with no session, or the link's own; never the user's.
+        var visits = _drive.Proton.Requests.Where(r => r.Uri.AbsolutePath.StartsWith("/drive/urls/", StringComparison.Ordinal) || r.Uri.AbsolutePath.StartsWith("/drive/unauth/", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(visits);
+        Assert.All(visits, r => Assert.NotEqual($"Bearer {_drive.Proton.AccessToken}", r.Authorization));
+        Assert.All(visits.Where(r => r.Uri.AbsolutePath.StartsWith("/drive/urls/", StringComparison.Ordinal)), r => Assert.Null(r.Session));
+        Assert.All(visits.Where(r => r.Uri.AbsolutePath.StartsWith("/drive/unauth/", StringComparison.Ordinal)), r => Assert.StartsWith("visitor-", r.Session, StringComparison.Ordinal));
+
+        // The link's password (after "#") is never sent.
+        var secret = link.Url[(link.Url.IndexOf('#', StringComparison.Ordinal) + 1)..];
+        Assert.DoesNotContain(_drive.Proton.Requests, r => r.Uri.ToString().Contains(secret, StringComparison.Ordinal) || (r.Body?.Contains(secret, StringComparison.Ordinal) ?? false));
+
+        // Not written over: a second download into the same folder fails and leaves the first as it was.
+        var again = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, again, "the second download");
+        Assert.Equal(ActivityStatus.Failed, Line(service, again).Status);
+        Assert.Contains("does not write over it", Line(service, again).Error, StringComparison.Ordinal);
+        Assert.Equal(content, await File.ReadAllBytesAsync(Path.Combine(Downloads, "plan.bin"), Ct));
+        Assert.Empty(_drive.Proton.Unexpected);
+    }
+
+    [Fact]
+    public async Task A_folder_someone_shares_by_link_is_downloaded_whole_with_its_listings_read_page_by_page()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Holiday", Ct);
+        var inner = await service.CreateDriveFolderAsync(folder, "Day 2", Ct);
+        var files = new Dictionary<string, byte[]>
+        {
+            ["a.txt"] = "first"u8.ToArray(),
+            ["b.txt"] = "second"u8.ToArray(),
+            ["c.txt"] = "third"u8.ToArray(),
+        };
+        foreach (var (name, content) in files)
+        {
+            await UploadAsync(service, folder, name, content);
+        }
+
+        await UploadAsync(service, inner, "d.txt", "fourth"u8.ToArray());
+        await UploadAsync(service, service.DriveRoot()!, "outside.txt", "not shared"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
+        Server.VisitorChildrenPage = 2;
+
+        Assert.Equal(new PublicLinkInfo(false, "Holiday", true, null), await service.OpenPublicLinkAsync(link.Url, null, Ct));
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the folder download");
+
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        var holiday = Path.Combine(Downloads, "Holiday");
+        foreach (var (name, content) in files)
+        {
+            Assert.Equal(content, await File.ReadAllBytesAsync(Path.Combine(holiday, name), Ct));
+        }
+
+        Assert.Equal("fourth", await File.ReadAllTextAsync(Path.Combine(holiday, "Day 2", "d.txt"), Ct));
+        Assert.Equal(["Day 2", "a.txt", "b.txt", "c.txt"], Directory.GetFileSystemEntries(holiday).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Contains(_drive.Proton.Requests, r => r.Uri.Query.Contains("AnchorID=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_link_with_its_owners_password_asks_for_it_and_opens_only_with_the_right_one()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "secret.txt", "behind a password"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(fileId, null, "correct horse", Ct);
+
+        Assert.Equal(new PublicLinkInfo(true, null, false, null), await service.OpenPublicLinkAsync(link.Url, null, Ct));
+        var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.OpenPublicLinkAsync(link.Url, "wrong horse", Ct));
+        Assert.Contains("does not open", refusal.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ServiceException>(() => service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct));
+
+        Assert.Equal("secret.txt", (await service.OpenPublicLinkAsync(link.Url, "correct horse", Ct)).Name);
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, "correct horse", Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download");
+        Assert.Equal("behind a password", await File.ReadAllTextAsync(Path.Combine(Downloads, "secret.txt"), Ct));
+    }
+
+    [Fact]
+    [Trait("Attack", "Links")]
+    public async Task A_server_that_does_not_prove_it_knows_the_link_is_not_believed()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "the plan"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+        Server.VisitorProofWrong = true;
+
+        var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.OpenPublicLinkAsync(link.Url, null, Ct));
+        Assert.Contains("does not prove it knows the link", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Attack", "Links")]
+    public async Task A_part_of_the_file_changed_on_the_way_is_refused_and_nothing_is_kept()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "the plan, whole"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+
+        // Every block handed out with a byte changed: what was listed for it no longer matches.
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (request.RequestUri!.Host != FakeDrive.StorageHost || request.Method != HttpMethod.Get)
+            {
+                return null;
+            }
+
+            var answer = Server.Answer("GET", request.RequestUri, null, [], null, request.Headers.TryGetValues("pm-storage-token", out var tokens) ? tokens.Single() : null)!;
+            var bytes = answer.Content.ReadAsByteArrayAsync(Ct).GetAwaiter().GetResult();
+            bytes[^1] ^= 1;
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+        };
+
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download");
+
+        Assert.Equal(ActivityStatus.Failed, Line(service, transfer).Status);
+        Assert.Contains("not the one listed for it", Line(service, transfer).Error, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(Downloads));
+    }
+
+    [Fact]
+    public async Task A_session_that_ends_part_way_is_opened_again_and_the_folder_still_comes_whole()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var folder = await service.CreateDriveFolderAsync(service.DriveRoot()!, "Shared", Ct);
+        await UploadAsync(service, folder, "one.txt", "1"u8.ToArray());
+        await UploadAsync(service, folder, "two.txt", "2"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(folder, null, null, Ct);
+
+        // The session ends as soon as the folder's content has been listed.
+        var ended = 0;
+        _drive.Proton.AnswerWith = request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/children", StringComparison.Ordinal) && Interlocked.Exchange(ref ended, 1) == 0)
+            {
+                Server.EndVisitorSessions();
+            }
+
+            return null;
+        };
+
+        var transfer = await service.StartDownloadPublicLinkAsync(link.Url, null, Downloads, Ct);
+        await WaitDoneAsync(service, transfer, "the download");
+
+        Assert.Equal(ActivityStatus.Done, Line(service, transfer).Status);
+        Assert.Equal("2", await File.ReadAllTextAsync(Path.Combine(Downloads, "Shared", "two.txt"), Ct));
+        Assert.True(Server.VisitorsLetIn >= 2);
+    }
+
+    [Fact]
+    public async Task A_link_that_was_removed_does_not_open()
+    {
+        await using var service = await _drive.StartServiceAsync();
+        var fileId = await UploadAsync(service, service.DriveRoot()!, "plan.txt", "the plan"u8.ToArray());
+        var link = await service.CreateDriveLinkAsync(fileId, null, null, Ct);
+        await service.RemoveDriveLinkAsync(fileId, Ct);
+
+        var refusal = await Assert.ThrowsAsync<ServiceException>(() => service.OpenPublicLinkAsync(link.Url, null, Ct));
+        Assert.Contains("does not open", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("http://drive.proton.me/urls/ABCDEF#abcdef123456", "not an https:// address")]
+    [InlineData("https://drive.example.com/urls/ABCDEF#abcdef123456", "not a Proton Drive link")]
+    [InlineData("https://drive.proton.me/urls/ABCDEF", "missing its part after")]
+    [InlineData("https://drive.proton.me/u/0/ABCDEF#abcdef123456", "not a Proton Drive link")]
+    [InlineData("https://user@drive.proton.me/urls/ABCDEF#abcdef123456", "not a Proton Drive link")]
+    [InlineData("drive.proton.me/urls/ABCDEF#abcdef123456", "not an address")]
+    public void An_address_that_is_not_a_Proton_Drive_link_over_https_is_refused_before_anything_is_sent(string address, string said)
+    {
+        var refusal = Assert.Throws<ServiceException>(() => PublicLinkAddress.Parse(address));
+
+        Assert.Contains(said, refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_Proton_Drive_link_is_read_into_its_token_and_password()
+    {
+        var address = PublicLinkAddress.Parse(" https://drive.proton.me/urls/ABCDEF1234#Abc123def456 ");
+
+        Assert.Equal(("ABCDEF1234", "Abc123def456"), (address.Token, address.Password));
+        Assert.DoesNotContain("Abc123def456", address.ToString(), StringComparison.Ordinal);
+    }
+}
