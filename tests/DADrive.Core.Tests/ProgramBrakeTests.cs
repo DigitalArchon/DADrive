@@ -17,6 +17,47 @@ public sealed class ProgramBrakeTests
     private static MountOpen Open(string program, int n = 0) => new($"file {n}", 1234, program);
 
     [Fact]
+    public async Task Old_program_names_expire_and_the_limit_never_bypasses_the_brake()
+    {
+        var clock = new Clock();
+        var brake = new ProgramBrake(() => [], () => [], () => { }, clock);
+        var ct = TestContext.Current.CancellationToken;
+        for (var i = 0; i < ProgramBrake.MostPrograms; i++)
+        {
+            Assert.Null(await brake.RefuseAsync(Open($"tool{i}"), "/d", ct));
+        }
+
+        Assert.Equal(ProgramBrake.UnansweredText, await brake.RefuseAsync(Open("new"), "/d", ct));
+        clock.Now += TimeSpan.FromMinutes(2);
+        Assert.Null(await brake.RefuseAsync(Open("new"), "/d", ct));
+    }
+
+    [Fact]
+    public async Task A_prompt_goes_with_its_last_cancelled_waiter_but_the_rate_limit_stays()
+    {
+        var brake = new ProgramBrake(() => [], () => [], () => { }, new Clock());
+        using var one = new CancellationTokenSource();
+        using var two = new CancellationTokenSource();
+        for (var i = 0; i < ProgramBrake.MostPerMinute; i++)
+        {
+            Assert.Null(await brake.RefuseAsync(Open("tool"), "/d", one.Token));
+        }
+
+        var first = brake.RefuseAsync(Open("tool"), "/d", one.Token);
+        var second = brake.RefuseAsync(Open("tool"), "/d", two.Token);
+        one.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.Single(brake.Held);
+        two.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+        Assert.Empty(brake.Held);
+        var again = brake.RefuseAsync(Open("tool"), "/d", TestContext.Current.CancellationToken);
+        Assert.False(again.IsCompleted);
+        Assert.True(brake.Answer("tool", false));
+        Assert.Equal(ProgramBrake.BlockedText, await again);
+    }
+
+    [Fact]
     public async Task A_program_that_opens_many_files_in_a_minute_waits_for_the_users_answer()
     {
         var clock = new Clock();

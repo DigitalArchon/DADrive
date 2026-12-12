@@ -19,6 +19,12 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
 {
     public const int MostPerMinute = 20;
 
+    // Never forget an active program just to admit a new one. At capacity refuse unknown
+    // programs until space is available in the next minute.
+    internal const int MostPrograms = 1024;
+    private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
+    private DateTime _nextSweep;
+
     /// <summary>How long an open waits for the user's answer before it is refused.</summary>
     public static readonly TimeSpan AnswerLimit = TimeSpan.FromMinutes(10);
 
@@ -30,16 +36,23 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Queue<DateTime>> _recent = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (HeldProgram Held, TaskCompletionSource<bool> Answer)> _held = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (HeldProgram Held, TaskCompletionSource<bool> Answer, int Waiting)> _held = new(StringComparer.Ordinal);
 
-    public IReadOnlyList<HeldProgram> Held
+    public IReadOnlyList<HeldProgram> Held => Snapshot(MostPrograms);
+
+    public IReadOnlyList<HeldProgram> Snapshot(int limit)
     {
-        get
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                return [.. _held.Values.Select(h => h.Held).OrderBy(h => h.SinceUtc)];
-            }
+            return _held.Count == 0 ? [] : [.. _held.Values.Select(h => h.Held).OrderBy(h => h.SinceUtc).Take(limit)];
+        }
+    }
+
+    private static void Expire(Queue<DateTime> times, DateTime now)
+    {
+        while (times.Count > 0 && now - times.Peek() > Window)
+        {
+            times.Dequeue();
         }
     }
 
@@ -64,13 +77,33 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
             if (!_held.TryGetValue(program, out var held))
             {
                 var now = _time.GetUtcNow().UtcDateTime;
+                if (now >= _nextSweep)
+                {
+                    _nextSweep = now + Window;
+                    foreach (var (name, recent) in _recent)
+                    {
+                        Expire(recent, now);
+                        if (recent.Count == 0 && !_held.ContainsKey(name))
+                        {
+                            _recent.Remove(name);
+                        }
+                    }
+                }
+
                 if (!_recent.TryGetValue(program, out var times))
                 {
+                    if (_recent.Count >= MostPrograms)
+                    {
+                        return UnansweredText;
+                    }
+
                     _recent[program] = times = new Queue<DateTime>();
                 }
 
-                while (times.Count > 0 && now - times.Peek() > TimeSpan.FromMinutes(1))
+                Expire(times, now);
+                if (times.Count > MostPerMinute)
                 {
+                    // A previous prompt lost its last waiter. Bound the queue on repeated retries.
                     times.Dequeue();
                 }
 
@@ -80,13 +113,13 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
                     return null;
                 }
 
-                held = (new HeldProgram(program, folder, times.Count, now), new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+                held = (new HeldProgram(program, folder, times.Count, now), new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), 1);
                 _held[program] = held;
                 newlyHeld = true;
             }
             else
             {
-                _held[program] = held with { Held = held.Held with { Opened = held.Held.Opened + 1 } };
+                _held[program] = held with { Held = held.Held with { Opened = held.Held.Opened + 1 }, Waiting = held.Waiting + 1 };
             }
 
             answer = held.Answer.Task;
@@ -104,6 +137,31 @@ internal sealed class ProgramBrake(Func<IReadOnlyCollection<string>> allowed, Fu
         catch (TimeoutException)
         {
             return UnansweredText;
+        }
+        finally
+        {
+            // A cancellation (including an unmount) or timeout can leave nobody to answer.
+            // Keep the rate history until it expires, and never touch a newer prompt.
+            var removed = false;
+            lock (_lock)
+            {
+                if (_held.TryGetValue(program, out var pending) && pending.Answer.Task == answer)
+                {
+                    if (pending.Waiting == 1)
+                    {
+                        removed = _held.Remove(program);
+                    }
+                    else
+                    {
+                        _held[program] = pending with { Waiting = pending.Waiting - 1 };
+                    }
+                }
+            }
+
+            if (removed)
+            {
+                changed();
+            }
         }
     }
 

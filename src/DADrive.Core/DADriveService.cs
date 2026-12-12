@@ -899,9 +899,10 @@ public sealed partial class DADriveService : IAsyncDisposable
             var allHeldItems = _backend?.HeldItems ?? _heldItems?.Items ?? [];
             var heldItems = allHeldItems.Take(ServiceState.ListedAtMost).Select(DescribeHeldItem).ToList();
             var records = DescribeRecords();
+            var heldPrograms = HeldProgramsInfo();
 
             return new ServiceState(
-                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (_brake?.Held.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
+                OverallStatusOf(folders, heldFolders.Count + heldMass.Count + damaged.Count + heldItems.Count + records.HeldChangeCount + (heldPrograms?.Count ?? 0) > 0 || _protonChange is { SyncAnyway: false }, connectionProblem is not null, signedOutWithFolders, reminder is not null),
                 new AccountInfo(
                     _backend is not null,
                     _backend?.AccountName,
@@ -950,7 +951,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 _invitations,
                 [.. (_backend?.EditorsToConfirm ?? []).Take(ServiceState.ListedAtMost)],
                 _invitationsLooked,
-                HeldProgramsInfo(),
+                heldPrograms,
                 OpenFailuresInfo());
         }
     }
@@ -1111,6 +1112,11 @@ public sealed partial class DADriveService : IAsyncDisposable
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_backend != backend)
+            {
+                return;
+            }
+
             Unsubscribe(backend);
             await StopEnginesAsync().ConfigureAwait(false);
 
@@ -1599,7 +1605,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                     }
                     else if (wasMounted)
                     {
-                        _ = Task.Run(() => EnsureMountedAsync(asItWas));
+                        QueueMount(asItWas);
                     }
 
                     throw;
@@ -3880,6 +3886,7 @@ public sealed partial class DADriveService : IAsyncDisposable
 
                 Unsubscribe(backend);
                 await StopEnginesAsync().ConfigureAwait(false);
+                await UnmountAllAsync().ConfigureAwait(false);
 
                 // The code and the change records stay in the vault, for the account they are for, and are taken up
                 // from there by whoever signs in next (which need not be the same account): nothing of them stays in use.
@@ -4527,7 +4534,7 @@ public sealed partial class DADriveService : IAsyncDisposable
                 check.Start();
                 if (folder.OnDemand)
                 {
-                    _ = Task.Run(() => EnsureMountedAsync(folder));
+                    QueueMount(folder);
                 }
 
                 if (_goneEarly.Remove(engine))

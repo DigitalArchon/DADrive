@@ -27,8 +27,6 @@ public sealed partial class DADriveService
     /// <summary>Where dadrive-mount is: next to the service's program, unless a test says otherwise.</summary>
     internal string? MountHelperPath { get; init; }
 
-    private ProgramBrake Brake => LazyInitializer.EnsureInitialized(ref _brake, () => new ProgramBrake(() => _settings.AllowedPrograms, () => _settings.BlockedPrograms, OnChanged))!;
-
     /// <summary>
     /// Reads the list of folders with files on demand and joins it to the main list, if it is the same account's.
     /// </summary>
@@ -169,9 +167,9 @@ public sealed partial class DADriveService
             return null;
         }
 
-        var held = brake.Held;
+        var held = brake.Snapshot(ServiceState.ListedAtMost);
 
-        return held.Count == 0 ? null : [.. held.Take(ServiceState.ListedAtMost).Select(h => new HeldProgramInfo(h.Program, h.Folder, h.Opened, h.SinceUtc))];
+        return held.Count == 0 ? null : [.. held.Select(h => new HeldProgramInfo(h.Program, h.Folder, h.Opened, h.SinceUtc))];
     }
 
     /// <summary>
@@ -189,41 +187,64 @@ public sealed partial class DADriveService
         return [.. keepers.OrderBy(k => k.Key).Select(k => k.Value.Report(k.Key))];
     }
 
-    /// <summary>Mounts a folder with files on demand, once its engine runs; kept up from then on (see <see cref="MountKeeper"/>).</summary>
-    private async Task EnsureMountedAsync(SyncFolder folder)
+    // Capture the session before queueing work. Sign-out, account changes and folder removal
+    // all hold _changes. A request that outlives its session cannot register a new keeper.
+    private void QueueMount(SyncFolder folder)
     {
-        if (Volatile.Read(ref _folders).Folders.FirstOrDefault(f => f.Id == folder.Id) is not { Removing: null })
+        var session = _backend;
+        _ = Task.Run(async () =>
         {
-            // Gone from the list, or its removal has begun: what is left of its store is not shown.
-            return;
-        }
-
-        MountKeeper keeper;
-        lock (_lock)
-        {
-            if (!_mounts.TryGetValue(folder.Id, out keeper!))
+            try
             {
-                var store = StoreFor(folder);
+                if (await MountForSessionAsync(folder.Id, session, _stopping.Token).ConfigureAwait(false) is { } keeper)
+                {
+                    await keeper.EnsureAsync(_stopping.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+    }
+
+    private async Task<MountKeeper?> MountForSessionAsync(int folderId, Backend.IDriveBackend? session, CancellationToken cancellationToken)
+    {
+        await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_lock)
+            {
+                if (session is null || _backend != session || !_backendReady || _otherAccount is not null
+                    || _folders.AccountId != session.AccountId || _stopping.IsCancellationRequested
+                    || _folders.Folders.FirstOrDefault(f => f.Id == folderId) is not { OnDemand: true, Removing: null } folder)
+                {
+                    return null;
+                }
+
+                if (_mounts.TryGetValue(folder.Id, out var existing))
+                {
+                    return existing;
+                }
+
                 var shown = folder.MountPath!;
-                keeper = new MountKeeper(
-                    store,
+                var brake = _brake ??= new ProgramBrake(() => _settings.AllowedPrograms, () => _settings.BlockedPrograms, OnChanged);
+                var keeper = new MountKeeper(
+                    StoreFor(folder),
                     shown,
                     _loggerFactory.CreateLogger<MountKeeper>(),
-                    (open, ct) => Brake.RefuseAsync(open, shown, ct),
+                    (open, ct) => brake.RefuseAsync(open, shown, ct),
                     (open, refusal) => OnFileOpened(shown, open, refusal),
                     OnChanged,
                     MountHelperPath);
                 keeper.Failed += (open, why) => OnFetchFailed(shown, open, why);
                 _mounts[folder.Id] = keeper;
+
+                return keeper;
             }
         }
-
-        try
+        finally
         {
-            await keeper.EnsureAsync(_stopping.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
+            _changes.Release();
         }
     }
 
@@ -334,21 +355,9 @@ public sealed partial class DADriveService
             throw new ServiceException(RemovalPendingText);
         }
 
-        MountKeeper? keeper;
-        lock (_lock)
-        {
-            _mounts.TryGetValue(folderId, out keeper);
-        }
-
-        if (keeper is null)
-        {
-            await EnsureMountedAsync(folder).ConfigureAwait(false);
-        }
-        else
-        {
-            await keeper.MountAgainAsync(cancellationToken).ConfigureAwait(false);
-        }
-
+        var keeper = await MountForSessionAsync(folderId, _backend, cancellationToken).ConfigureAwait(false)
+            ?? throw new ServiceException("Sign in to the account this folder belongs to before mounting it again.");
+        await keeper.MountAgainAsync(cancellationToken).ConfigureAwait(false);
         OnChanged();
     }
 
@@ -363,6 +372,7 @@ public sealed partial class DADriveService
         {
             keepers = [.. _mounts.Values];
             _mounts.Clear();
+            _brake = null;
         }
 
         await Task.WhenAll(keepers.Select(async keeper =>
@@ -403,14 +413,15 @@ public sealed partial class DADriveService
     /// <summary>The user's answer for a program the brake holds.</summary>
     public async Task AnswerProgramAsync(string program, bool allow, CancellationToken cancellationToken)
     {
-        if (!Brake.Answer(program, allow))
-        {
-            throw new ServiceException("That program is not held.");
-        }
-
+        var brake = _brake;
         await _changes.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (brake is null || _brake != brake || !brake.Answer(program, allow))
+            {
+                throw new ServiceException("That program is not held.");
+            }
+
             var settings = allow
                 ? _settings with { AllowedPrograms = [.. _settings.AllowedPrograms, program], BlockedPrograms = [.. _settings.BlockedPrograms.Where(p => p != program)] }
                 : _settings with { BlockedPrograms = [.. _settings.BlockedPrograms, program], AllowedPrograms = [.. _settings.AllowedPrograms.Where(p => p != program)] };

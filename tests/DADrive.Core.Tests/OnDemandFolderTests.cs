@@ -298,6 +298,19 @@ public sealed class OnDemandFolderTests : IDisposable
         Assert.Equal(MountState.Stopped, Assert.Single(service.GetState().Folders).OnDemand?.Mount);
         Assert.True(File.Exists(Path.Combine(store, "first.txt")));
 
+        // The user asked for a retry just before signing out. It reaches the service afterwards.
+        try
+        {
+            await service.MountAgainAsync(added.Id, Ct);
+        }
+        catch (ServiceException)
+        {
+            // Refusing a request that no longer applies is fine.
+        }
+
+        Assert.Null(MountTable.TypeAt(shown));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(shown));
+
         await service.BeginSignInAsync();
         await _drive.WaitUntilAsync(() => service.GetState().Account.SignInUrl is not null, "the sign-in link");
         _drive.Proton.SignInInBrowser(service.GetState().Account.SignInUrl!);
