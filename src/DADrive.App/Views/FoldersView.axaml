@@ -227,13 +227,16 @@
                           <TextBlock Grid.Column="1" Classes="wrap" Text="{Binding RestoreText, Converter={x:Static services:DisplayText.Converter}}" />
                         </Grid>
                         <ProgressBar Value="{Binding RestorePercent}" Maximum="100" Height="4" IsVisible="{Binding IsRestoreRunning}" />
-                        <ItemsControl ItemsSource="{Binding RestoreDetails}" IsVisible="{Binding HasRestoreDetails}">
-                          <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="x:String">
-                              <TextBlock Classes="wrap small muted" Text="{Binding ., Converter={x:Static services:DisplayText.Converter}}" />
-                            </DataTemplate>
-                          </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        <!-- Up to a hundred lines: in a box of their own, so that what to do next stays in sight below them. -->
+                        <ScrollViewer MaxHeight="220" HorizontalScrollBarVisibility="Disabled" IsVisible="{Binding HasRestoreDetails}">
+                          <ItemsControl ItemsSource="{Binding RestoreDetails}">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="x:String">
+                                <TextBlock Classes="wrap small muted" Text="{Binding ., Converter={x:Static services:DisplayText.Converter}}" />
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </ScrollViewer>
                         <CheckBox IsChecked="{Binding OldestIfGone}" IsVisible="{Binding OffersOldest}">
                           <TextBlock Classes="wrap" Text="{Binding OldestIfGoneText}" />
                         </CheckBox>
@@ -241,6 +244,8 @@
                           <Button Content="Stop" Command="{Binding StopRestoreCommand}" IsVisible="{Binding IsRestoreBusy}" />
                           <Button Content="Cancel" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreReady}" />
                           <Button Classes="accent" Content="{Binding StartRestoreLabel}" Command="{Binding StartRestoreCommand}" IsVisible="{Binding CanStartRestore}" />
+                          <Button Content="Save the full list…" Click="SaveRestoreReport" IsVisible="{Binding CanSaveReport}"
+                                  ToolTip.Tip="Every file it left out, gave another version or could not fetch, as a CSV file for a spreadsheet: this panel lists only the first of them." />
                           <Button Content="Open the copy" Command="{Binding OpenCopyCommand}" IsVisible="{Binding HasCopy}" />
                           <Button Classes="accent" Content="Resume" Command="{Binding ResumeCopyCommand}" IsVisible="{Binding CanResumeCopy}" />
                           <Button Content="OK" Command="{Binding DismissRestoreCommand}" IsVisible="{Binding IsRestoreFinished}" />

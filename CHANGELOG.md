@@ -16,6 +16,10 @@ then is listed under it.
   copy holds what the Drive history knew was there then, each file at its version from then and with its date from
   then; files in Proton's trash are copied too, and an encrypted folder comes out in plain. You see what it would
   hold first. Stop gives control back within seconds, and Resume goes on from what had arrived.
+- **The full list of what a put-back or a copy did not do as asked.** The panel lists at most a hundred lines, now
+  in a box of their own, and says how many more there are; **Save the full list…** saves every file left out, given
+  another version, not fetched or left as it is, as a CSV file to sort in a spreadsheet. A folder download that does
+  not all arrive now knows every file that did not, not only the first.
 
 ## [1.0.0-beta.3] - 2026-12-10
 

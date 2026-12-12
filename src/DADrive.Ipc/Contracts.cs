@@ -291,11 +291,19 @@ public sealed record ServiceState(
 /// </param>
 /// <param name="CopyPath">For a copy: the copy's own folder, once it is there under its name.</param>
 /// <param name="CanResume">For a copy that did not all arrive: starting it again goes on from what arrived.</param>
-public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false);
+/// <param name="Reported">
+/// Once it has ended: how many items it did not do as asked, or did otherwise (left out, given another version, not
+/// fetched, left as they are). <paramref name="Details"/> lists the first of them; the full list is saved on the
+/// user's word (<see cref="Methods.SaveRestoreReport"/>).
+/// </param>
+public sealed record RestoreInfo(int FolderId, DateTime MomentUtc, string Stage, string Text, IReadOnlyList<string> Details, double? Progress, int VersionsGone = 0, int VersionsUnforeseen = 0, bool NothingToPutBack = false, string? CopyTo = null, string? CopyPath = null, bool CanResume = false, int Reported = 0);
 
 /// <summary>Putting a folder back in place as previewed.</summary>
 /// <param name="OldestIfGone">A file whose version from then the Drive no longer keeps gets the oldest version it still keeps; otherwise it is left as it is.</param>
 public sealed record RestoreStartRequest(int FolderId, bool OldestIfGone = false);
+
+/// <summary>Where to save the full list of the last restore or copy: a file that is not there yet.</summary>
+public sealed record ReportSaveRequest(string Path);
 
 /// <summary>Confirm the historical copy at the moment and destination displayed in the preview.</summary>
 public sealed record CopyStartRequest(int FolderId, DateTime MomentUtc, string CopyTo, bool OldestIfGone = false);
@@ -688,6 +696,12 @@ public static class Methods
 
     /// <summary>Takes away what is said of the last restore.</summary>
     public const string DismissRestore = "dismissRestore";
+
+    /// <summary>
+    /// Saves the full list of what the last restore or copy did not do as asked, or did otherwise, as a CSV file at a new
+    /// path on this computer (<see cref="ReportSaveRequest"/>); answers once it is written.
+    /// </summary>
+    public const string SaveRestoreReport = "saveRestoreReport";
 
     /// <summary>How far back the Drive history goes: a moment (UTC), or null when it holds nothing.</summary>
     public const string HistoryBegins = "historyBegins";

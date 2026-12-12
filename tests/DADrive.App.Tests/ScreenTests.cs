@@ -1453,12 +1453,21 @@ public sealed class ScreenTests
         await card.ResumeCopyCommand.ExecuteAsync(null);
         Assert.Equal((Methods.StartCopy, new CopyStartRequest(1, moment, asked.CopyTo!)), (service.Calls[^1].Method, service.Calls[^1].Parameters));
 
-        // Made: it can be opened.
-        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 211 files in 14 folders. 1 file could not be had and is not in it, as listed.", ["budget.ods: the version it had then is no longer kept by the Drive"], null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30") });
+        // Made: it can be opened, and the full list of what is not in it saved (the panel lists the first hundred).
+        string[] listed = [.. Enumerable.Range(0, 99).Select(i => $"Scans/page {i:000}.pdf: it is no longer on the Drive (deleted for good), so no version of it is left"), "And 141 more: save the full list to see them all"];
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 2,072 files in 14 folders. 240 files could not be had and are not in it, as listed.", listed, null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30", Reported: 240) });
         card = model.Folders.Folders[0];
-        Assert.Equal((true, false), (card.HasCopy, card.CanResumeCopy));
+        Assert.Equal((true, false, true), (card.HasCopy, card.CanResumeCopy, card.CanSaveReport));
+        Assert.Equal("Documents as it was on 1 Dec 2026 at 09.30 - copy, the full list.csv", card.ReportFileName);
         Headless.Settle();
         Headless.Screenshot(window, "06g-folder-copy-done");
+        await card.SaveReportAsync("/media/jamie/Backup/list.csv");
+        Assert.Equal((Methods.SaveRestoreReport, (object?)new ReportSaveRequest("/media/jamie/Backup/list.csv")), service.Calls[^1]);
+        Assert.Equal("The full list was saved: /media/jamie/Backup/list.csv", model.Message);
+
+        // Nothing to list: nothing to save.
+        service.Set(busy with { Settings = history, Restore = new RestoreInfo(1, moment, "done", "The copy of the folder as it was on 1 Dec 2026, 09:30 is in \"Documents as it was on 1 Dec 2026 at 09.30\", in /media/jamie/Backup: 2,312 files in 14 folders.", [], null, CopyTo: "/media/jamie/Backup", CopyPath: "/media/jamie/Backup/Documents as it was on 1 Dec 2026 at 09.30") });
+        Assert.False(model.Folders.Folders[0].CanSaveReport);
 
         // The place is kept for the next look; putting back stays the other choice.
         service.Set(busy with { Settings = history });

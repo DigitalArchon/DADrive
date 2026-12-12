@@ -257,7 +257,7 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>The restore the service says is for this folder (looked at, running or done), or null.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest), nameof(OldestIfGone), nameof(CanStartRestore), nameof(StartRestoreLabel), nameof(OldestIfGoneText), nameof(CanResumeCopy), nameof(HasCopy))]
+    [NotifyPropertyChangedFor(nameof(HasRestore), nameof(CanPutBack), nameof(RestoreText), nameof(RestoreDetails), nameof(HasRestoreDetails), nameof(IsRestoreBusy), nameof(IsRestoreReady), nameof(IsRestoreRunning), nameof(IsRestoreFinished), nameof(RestorePercent), nameof(IsPickingMoment), nameof(OffersOldest), nameof(OldestIfGone), nameof(CanStartRestore), nameof(StartRestoreLabel), nameof(OldestIfGoneText), nameof(CanResumeCopy), nameof(HasCopy), nameof(CanSaveReport))]
     public partial RestoreInfo? Restore { get; set; }
 
     public bool HasRestore => Restore is not null;
@@ -374,6 +374,24 @@ public sealed partial class FolderItemViewModel(FolderInfo info, FoldersViewMode
 
     /// <summary>The copy is made: it can be opened.</summary>
     public bool HasCopy => Restore is { Stage: "done", CopyPath: not null };
+
+    /// <summary>It has ended with items it did not do as asked, or did otherwise: the full list of them can be saved (the panel lists the first).</summary>
+    public bool CanSaveReport => Restore is { Stage: "done" or "stopped" or "failed", Reported: > 0 };
+
+    /// <summary>What the saved list is called to begin with: the folder and the moment, as a copy's own folder is named.</summary>
+    internal string ReportFileName
+    {
+        get
+        {
+            var moment = (Restore?.MomentUtc ?? DateTime.UtcNow).ToLocalTime();
+            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Info.LocalPath));
+
+            return $"{(name.Length > 0 ? name : "Sync folder")} as it was on {moment.ToString("d MMM yyyy", System.Globalization.CultureInfo.CurrentCulture)} at {moment.ToString("HH.mm", System.Globalization.CultureInfo.InvariantCulture)} - {(Restore?.CopyTo is null ? "put back" : "copy")}, the full list.csv";
+        }
+    }
+
+    /// <summary>Saves the full list where the user chose; the service writes it.</summary>
+    internal Task SaveReportAsync(string path) => owner.SaveReportAsync(path);
 
     public string RestoreText => Restore?.Text ?? string.Empty;
 
@@ -803,6 +821,13 @@ public sealed partial class FoldersViewModel : PageViewModel
     }
 
     internal Task CallRestoreAsync(string method, object? request) => TryAsync(() => Service.CallAsync(method, request));
+
+    /// <summary>The full list of the last restore or copy, saved at <paramref name="path"/> by the service (within its own limit, which this waits a little past).</summary>
+    internal Task SaveReportAsync(string path) => TryAsync(async () =>
+    {
+        await Service.CallAsync(Methods.SaveRestoreReport, new ReportSaveRequest(path), TimeSpan.FromSeconds(30));
+        Report($"The full list was saved: {path}");
+    });
 
     private void TellPicking()
     {

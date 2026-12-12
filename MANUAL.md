@@ -1023,6 +1023,26 @@ What it acts on is only what the history knows:
 - It puts back one sync folder at a time, and only sync folders: the history records what
   syncing sees.
 
+#### The full list
+
+When putting a folder back, or making a copy of it, has ended, the panel lists the files it
+did not do as you asked, or did otherwise: given the oldest version Proton keeps, left as
+they are, not put back, deleted for good, not in the copy, not fetched. It lists at most a
+hundred lines, in a box of their own; where there are more, the last line says how many.
+**Save the full list…** saves all of them as a CSV file, one item a row with its path, what
+happened to it and why, with a first row that repeats what the panel said of the whole: open
+it in a spreadsheet to sort or filter a large recovery. A cell that begins as a formula would
+(with "=", "+", "-" or "@") gets an apostrophe in front, so that a spreadsheet shows it and does
+not run it: a file's name is anyone's who can name a file in the folder.
+
+- The list is kept until you press **OK** (or start a new look); it is not kept when DA Drive
+  is started again.
+- It is written as a new file, never over one that is there, and only once whole. A place that
+  does not take it within twenty seconds (a share that has gone) is given up, and nothing is
+  left under the name you chose.
+- The list of an encrypted folder names its files in plain. It is not saved into a sync folder
+  that is not encrypted, from where it would go up to the Drive as it is.
+
 #### A copy of a folder as it was, in another folder
 
 The same panel offers **Make a copy of it as it was, in another folder on this computer**
@@ -1069,7 +1089,9 @@ old state before deciding to put the folder itself back.
   from an earlier run. To change that choice, dismiss the stopped copy and preview it again.
   If you now choose to leave missing versions out, a substitute already downloaded goes to
   your desktop Trash.
-- **Open the copy** opens it in the file manager once it is made.
+- **Open the copy** opens it in the file manager once it is made. **Save the full list…** saves
+  every file the copy left out, gave another version or could not fetch (see
+  [The full list](#the-full-list)).
 
 ## Silent corruption
 

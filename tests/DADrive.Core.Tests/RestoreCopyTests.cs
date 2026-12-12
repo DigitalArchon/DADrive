@@ -356,6 +356,16 @@ public sealed class EncryptedRestoreCopyTests : EncryptedFolderSyncBase
         Assert.True(done.Stage == "done", done.Text + " | " + string.Join("; ", done.Details));
         Assert.Equal(before, RestoreCopySteps.Snapshot(done.CopyPath!));
         Assert.DoesNotContain(Directory.EnumerateFiles(done.CopyPath!, "*", SearchOption.AllDirectories), f => Path.GetFileName(f) == DADrive.Encryption.FolderHeader.FileName);
+
+        // Its full list names its files in plain, as the copy does: not saved into a sync folder that is not encrypted,
+        // from where it would go up to the Drive as it is; saved beside the copy.
+        var plainHere = Directory.CreateDirectory(A.Folder.Combine("Plain here")).FullName;
+        await a.AddFolderAsync(plainHere, await a.CreateDriveFolderAsync(a.DriveRoot()!, "Plain", Ct), "Plain", Ct);
+        var refused = await Assert.ThrowsAsync<ServiceException>(() => a.SaveRestoreReportAsync(Path.Combine(plainHere, "list.csv"), Ct));
+        Assert.Contains("names the files of an encrypted folder in plain", refused.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(plainHere, "list.csv")));
+        await a.SaveRestoreReportAsync(Path.Combine(copies, "list.csv"), Ct);
+        Assert.Equal(2, RestoreReportTests.ReadCsv(Path.Combine(copies, "list.csv")).Count);
     }
 }
 

@@ -44,6 +44,31 @@ public sealed partial class FoldersView : UserControl
         }
     }
 
+    /// <summary>
+    /// Where to save the full list of a restore or copy. The dialog is asked not to offer to replace a file: DA Drive
+    /// writes over nothing, and the service says so if the name is taken.
+    /// </summary>
+    private async void SaveRestoreReport(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is not FolderItemViewModel card || TopLevel.GetTopLevel(this)?.StorageProvider is not { CanSave: true } storage)
+        {
+            return;
+        }
+
+        var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save the full list",
+            SuggestedFileName = card.ReportFileName,
+            DefaultExtension = "csv",
+            ShowOverwritePrompt = false,
+            FileTypeChoices = [new FilePickerFileType("CSV for a spreadsheet") { Patterns = ["*.csv"] }],
+        });
+        if (file?.TryGetLocalPath() is { } path)
+        {
+            await card.SaveReportAsync(path);
+        }
+    }
+
     private void OpenPickedFolder(object? sender, RoutedEventArgs e)
     {
         if (DataContext is FoldersViewModel model && PickerList.SelectedItem is DriveItemInfo folder)

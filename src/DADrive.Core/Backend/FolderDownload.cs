@@ -204,6 +204,22 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
     /// <summary>How many files arrived (or were kept from an earlier run).</summary>
     public int Arrived => Volatile.Read(ref _arrived);
 
+    /// <summary>The files that arrived (or were kept), by their paths below the folder.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _reached = new(StringComparer.Ordinal);
+
+    private IReadOnlyList<(string Relative, string Why)> _notFetched = [];
+
+    private IReadOnlyList<(string Relative, string Why)> _foldersNotMade = [];
+
+    /// <summary>
+    /// For a download that did not all arrive: every file that did not, with why (the message names only the first),
+    /// and, where it was given up, those not asked for after that. A file that was stopped is not among them.
+    /// </summary>
+    public IReadOnlyList<(string Relative, string Why)> NotFetched => Volatile.Read(ref _notFetched);
+
+    /// <summary>For a download that did not all arrive: every folder that could not be made here, with why.</summary>
+    public IReadOnlyList<(string Relative, string Why)> FoldersNotMade => Volatile.Read(ref _foldersNotMade);
+
     private readonly List<(string Relative, string Why)> _notToBeHad = [];
 
     /// <summary>The files there was no way to have (see <see cref="NotToBeHadException"/>), with why: the folder is whole without them.</summary>
@@ -472,6 +488,8 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
 
             if (ex is NotAllArrivedException notAll)
             {
+                Volatile.Write(ref _notFetched, NotFetchedOf(plan, notAll.Failed));
+                Volatile.Write(ref _foldersNotMade, [.. plan.Folders.Where(notAll.NotMade.ContainsKey).Select(f => (f, notAll.NotMade[f]))]);
                 throw new ServiceException(Incomplete(plan, notAll.Failed, notAll.NotMade, Volatile.Read(ref _arrived), where, _workingLeft, CanResume));
             }
 
@@ -479,6 +497,20 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
         }
 
         progress?.Report(1);
+    }
+
+    /// <summary>Every file that did not arrive and is not one there was no way to have: those that failed, and once given up, the rest.</summary>
+    private List<(string Relative, string Why)> NotFetchedOf(Plan plan, Failed failed)
+    {
+        var listed = new List<(string Relative, string Why)>(failed.Files);
+        if (failed.GaveUp)
+        {
+            var said = failed.Files.Select(f => f.Relative).Concat(NotToBeHad.Select(n => n.Relative)).ToHashSet(StringComparer.Ordinal);
+            var why = $"Not asked for: the download was given up after {GivenUpAfter} files in a row could not be fetched.";
+            listed.AddRange(plan.Files.Where(f => !_reached.ContainsKey(f.Relative) && !said.Contains(f.Relative)).Select(f => (f.Relative, why)));
+        }
+
+        return listed;
     }
 
     /// <summary>Not every file arrived: said once what was left on this computer is known.</summary>
@@ -840,6 +872,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                             file.UsedOldest?.Invoke(note);
                         }
 
+                        _reached[file.Relative] = 0;
                         Interlocked.Increment(ref _kept);
                     }
                     else if (file.LooksLikeDocument && await IsDocumentAsync(file, stalled.Token).ConfigureAwait(false))
@@ -848,6 +881,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                         // written, the line that says what it is, read-only. It opens nothing from here (see the line).
                         await Task.Run(() => WritePlaceholder(local), stalled.Token).WaitAsync(stalled.Token).ConfigureAwait(false);
                         record?.Arrived(file.Relative, file.Id, file.Version, PlaceholderSha1, PlaceholderBytes.Length, file.Fetch is null ? null : file.Version);
+                        _reached[file.Relative] = 0;
                     }
                     else
                     {
@@ -865,6 +899,7 @@ internal sealed class FolderDownload(IDriveBrowser browser, SemaphoreSlim fileSl
                                 file.UsedOldest?.Invoke(oldestNote);
                             }
 
+                            _reached[file.Relative] = 0;
                             Interlocked.Increment(ref _arrived);
                         }
 

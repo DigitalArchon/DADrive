@@ -55,6 +55,9 @@ public sealed partial class DADriveService
         /// <summary>For a copy that did not all arrive: starting it again goes on from what arrived.</summary>
         public bool CanResume { get; set; }
 
+        /// <summary>Once it has ended: every item it did not do as asked, or did otherwise, for the user to save whole (see <see cref="SaveRestoreReportAsync"/>).</summary>
+        public IReadOnlyList<ReportEntry>? Report { get; set; }
+
         /// <summary>A new one for each run: a copy that was stopped can be started again.</summary>
         public CancellationTokenSource Cancel { get; set; } = new();
 
@@ -288,10 +291,39 @@ public sealed partial class DADriveService
     /// <summary>What the app shows of the restore; called under the lock.</summary>
     private RestoreInfo? DescribeRestore() => _restore is { } job
         ? (job.Stage == "ready"
-            ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress, job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack)
-            : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, [.. job.Details.Take(ServiceState.ListedAtMost)], job.Progress))
-            with { CopyTo = job.CopyTo, CopyPath = job.CopyPath, CanResume = job.CanResume && job.Stage is "stopped" or "failed" }
+            ? new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, Listed(job), job.Progress, job.VersionsGone, job.VersionsUnforeseen, job.NothingToPutBack)
+            : new RestoreInfo(job.FolderId, job.MomentUtc, job.Stage, job.Text, Listed(job), job.Progress))
+            with { CopyTo = job.CopyTo, CopyPath = job.CopyPath, CanResume = job.CanResume && job.Stage is "stopped" or "failed", Reported = job.Stage is "done" or "stopped" or "failed" ? job.Report?.Count ?? 0 : 0 }
         : null;
+
+    /// <summary>
+    /// What the panel lists of a restore: at most <see cref="ServiceState.ListedAtMost"/> lines, and where there are
+    /// more, a last line that says how many (they were cut off unsaid), and where the full list is.
+    /// </summary>
+    private static IReadOnlyList<string> Listed(RestoreJob job)
+    {
+        if (job.Details.Count <= ServiceState.ListedAtMost)
+        {
+            return job.Details;
+        }
+
+        var shown = ServiceState.ListedAtMost - 1;
+        var where = job.Report is { Count: > 0 } && job.Stage is "done" or "stopped" or "failed" ? ": save the full list to see them all" : string.Empty;
+
+        return [.. job.Details.Take(shown), $"And {job.Details.Count - shown:N0} more{where}"];
+    }
+
+    /// <summary>Says how a restore ended, with every item it did not do as asked, or did otherwise (each also listed, up to the panel's limit).</summary>
+    /// <param name="lines">What the panel lists, where it is not the items themselves in order.</param>
+    private void EndRestore(RestoreJob job, string stage, string text, IReadOnlyList<ReportEntry> report, IReadOnlyList<string>? lines = null)
+    {
+        lock (_lock)
+        {
+            job.Report = report;
+        }
+
+        SetRestore(job, stage, text, lines ?? [.. report.Select(e => e.Line)], progress: null);
+    }
 
     private void SetRestore(RestoreJob job, string stage, string text, IReadOnlyList<string>? details = null, double? progress = null)
     {
@@ -598,13 +630,13 @@ public sealed partial class DADriveService
     private async Task RunRestoreAsync(RestoreJob job, SyncFolder folder)
     {
         var done = new Dictionary<RestoreStepKind, HashSet<string>>();
-        var failures = new List<string>();
+        var failures = new List<(string Path, string Why)>();
         var failed = new HashSet<string>(StringComparer.Ordinal);
-        var oldest = new List<string>();
-        var already = new List<string>();
+        var oldest = new List<(string Path, string Why)>();
+        var already = new List<(string Path, string Why)>();
 
         // Files whose version was being made on the Drive when the run let go of the upload (Stop, or the stall limit).
-        var leftToEnd = new List<string>();
+        var leftToEnd = new List<(string Path, string Why)>();
         var plan = job.Plan!;
         var comesBack = 0;
         try
@@ -639,7 +671,7 @@ public sealed partial class DADriveService
                     {
                         if (refusedIds.TryGetValue(step.Id, out var problem))
                         {
-                            failures.Add($"{step.Path}: not brought back from the trash ({problem})");
+                            failures.Add((step.Path, $"not brought back from the trash ({problem})"));
                         }
                         else
                         {
@@ -703,7 +735,7 @@ public sealed partial class DADriveService
                             if (failed.Any(f => RestorePlanner.Above(f, now).Contains(step.Id)))
                             {
                                 // What was there then could not all be moved out of it: it stays, so as not to take that along.
-                                failures.Add($"{step.Path}: left where it is, as it still holds something that could not be moved back");
+                                failures.Add((step.Path, "left where it is, as it still holds something that could not be moved back"));
                                 failed.Add(step.Id);
                                 continue;
                             }
@@ -715,12 +747,12 @@ public sealed partial class DADriveService
                             var (choice, line) = await PutBackVersionAsync(browser, journal, view, step, job.OldestIfGone, leftToEnd, job.Cancel.Token).ConfigureAwait(false);
                             if (choice == VersionChoice.Oldest)
                             {
-                                oldest.Add(line!);
+                                oldest.Add((step.Path, line!));
                             }
                             else if (choice is VersionChoice.HasOldest or VersionChoice.HasOlder)
                             {
                                 // Nothing done: not counted as put back.
-                                already.Add(line!);
+                                already.Add((step.Path, line!));
                                 continue;
                             }
 
@@ -733,38 +765,52 @@ public sealed partial class DADriveService
                 {
                     _logger.LogInformation("A step of putting a folder back failed ({Kind}): {ExceptionType}", step.Kind, ex.GetType().Name);
                     failed.Add(step.Id);
-                    failures.Add($"{step.Path}: {(ex is ServiceException ? ex.Message : ex is TimeoutException ? "the Drive did not answer in time" : Failures.Describe(ex))}");
+                    failures.Add((step.Path, ex is ServiceException ? ex.Message : ex is TimeoutException ? "the Drive did not answer in time" : Failures.Describe(ex)));
                 }
             }
 
             LookSoon();
             var summary = Summary(job.MomentUtc, done, comesBack, plan, failures.Count, oldest: oldest.Count, already: already.Count);
-            SetRestore(job, failures.Count == 0 ? "done" : "failed", summary, Lines(), progress: null);
+            EndRestore(job, failures.Count == 0 ? "done" : "failed", summary, Entries(), Lines());
         }
         catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
         {
             LookSoon();
-            SetRestore(job, "stopped", "Stopped. " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Lines(), progress: null);
+            EndRestore(job, "stopped", "Stopped. " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Entries(), Lines());
         }
         catch (Exception ex)
         {
             LookSoon();
             _logger.LogWarning("Putting a folder back failed: {ExceptionType}", ex.GetType().Name);
-            SetRestore(job, "failed", (ex is ServiceException ? ex.Message : $"Putting the folder back stopped: {Failures.Describe(ex)}.") + " " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Lines(), progress: null);
+            EndRestore(job, "failed", (ex is ServiceException ? ex.Message : $"Putting the folder back stopped: {Failures.Describe(ex)}.") + " " + Summary(job.MomentUtc, done, comesBack, plan, failures.Count, stopped: true, oldest: oldest.Count, already: already.Count), Entries(), Lines());
         }
 
         // Which files were given the oldest kept version, or left with it, first and capped on their own: the failures
         // after them are not crowded out of what is listed by many of them, nor they by many failures.
         List<string> Lines()
         {
-            var given = oldest.Concat(already).ToList();
+            var given = oldest.Concat(already).Select(Line).ToList();
             var most = ServiceState.ListedAtMost / 2;
             var lines = given.Count > most
-                ? [.. given.Take(most - 1), $"And {given.Count - (most - 1):N0} more given the oldest version the Drive keeps, or left with it"]
+                ? [.. given.Take(most - 1), $"And {given.Count - (most - 1):N0} more given the oldest version the Drive keeps, or left with it: save the full list to see them all"]
                 : given;
 
-            return [.. lines, .. leftToEnd, .. failures, .. plan.Lost.Select(p => $"{p}: deleted from the Drive for good, so it cannot be put back")];
+            return [.. lines, .. leftToEnd.Select(Line), .. failures.Select(Line), .. plan.Lost.Select(p => $"{p}: {LostWhy}")];
         }
+
+        // Every item it did not do as asked, or did otherwise, for the full list: also what was left as it is.
+        List<ReportEntry> Entries() =>
+        [
+            .. oldest.Select(o => new ReportEntry(o.Path, RestoreReport.GivenOldest, o.Why)),
+            .. already.Select(a => new ReportEntry(a.Path, RestoreReport.LeftAsItIs, a.Why)),
+            .. leftToEnd.Select(l => new ReportEntry(l.Path, RestoreReport.MayHaveIt, l.Why)),
+            .. failures.Select(f => new ReportEntry(f.Path, RestoreReport.NotPutBack, f.Why)),
+            .. plan.Lost.Select(p => new ReportEntry(p, RestoreReport.DeletedForGood, LostWhy)),
+            .. plan.LeftAsTheyAre.Select(p => new ReportEntry(p, RestoreReport.LeftAsItIs, "the Drive history did not know it at that moment, or it came from elsewhere on the Drive since")),
+            .. plan.Held.Select(p => new ReportEntry(p, RestoreReport.LeftAsItIs, "held by DA Drive's checks")),
+        ];
+
+        static string Line((string Path, string Why) item) => $"{item.Path}: {item.Why}";
 
         void Done(RestoreStep step)
         {
@@ -787,7 +833,7 @@ public sealed partial class DADriveService
     /// <param name="view">The Drive history, as read for the plan: which versions hold what others held.</param>
     /// <param name="leftToEnd">Told of the file if its upload was let go of while the Drive was making its version (see <see cref="UploadWatchedAsync"/>): not counted as put back, and it may be.</param>
     /// <returns>What was done, and for the oldest kept, what is said of it.</returns>
-    private async Task<(VersionChoice Choice, string? Line)> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, JournalView view, RestoreStep step, bool oldestIfGone, List<string> leftToEnd, CancellationToken cancellationToken)
+    private async Task<(VersionChoice Choice, string? Line)> PutBackVersionAsync(IDriveBrowser browser, ChangeJournal journal, JournalView view, RestoreStep step, bool oldestIfGone, List<(string Path, string Why)> leftToEnd, CancellationToken cancellationToken)
     {
         var versions = await browser.ListVersionsAsync(step.Id, cancellationToken).WaitAsync(BrowserCallLimit, cancellationToken).ConfigureAwait(false);
         var chosen = RestorePlanner.ChooseVersion(view, step.Id, step.RevisionId!, step.RevisionNow, versions, oldestIfGone);
@@ -807,9 +853,9 @@ public sealed partial class DADriveService
             case VersionChoice.NoTimes:
                 throw new ServiceException("the version it had then is no longer kept by the Drive, and the Drive gives no time for some of those it keeps, so which is oldest cannot be told; left as it is");
             case VersionChoice.HasOldest:
-                return (chosen.Choice, $"{step.Path}: the version from then is no longer kept by the Drive, and the file already has the oldest it keeps ({made}); left as it is");
+                return (chosen.Choice, $"the version from then is no longer kept by the Drive, and the file already has the oldest it keeps ({made}); left as it is");
             case VersionChoice.HasOlder:
-                return (chosen.Choice, $"{step.Path}: the version from then is no longer kept by the Drive, and the file already has one older than any it keeps (put back before); left as it is");
+                return (chosen.Choice, "the version from then is no longer kept by the Drive, and the file already has one older than any it keeps (put back before); left as it is");
         }
 
         var revision = chosen.RevisionId!;
@@ -827,7 +873,7 @@ public sealed partial class DADriveService
                 step,
                 fetched,
                 id => NoteVersionPutBack(journal, view, step, versions, id, revision),
-                () => leftToEnd.Add($"{step.Path}: its version was being made on the Drive when this stopped waiting for it; the file may have it after all"),
+                () => leftToEnd.Add((step.Path, "its version was being made on the Drive when this stopped waiting for it; the file may have it after all")),
                 cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -843,7 +889,7 @@ public sealed partial class DADriveService
         }
 
         return chosen.Choice == VersionChoice.Oldest
-            ? (chosen.Choice, $"{step.Path}: the version from then is no longer kept by the Drive; given the oldest it keeps ({made})")
+            ? (chosen.Choice, $"the version from then is no longer kept by the Drive; given the oldest it keeps ({made})")
             : (chosen.Choice, null);
     }
 
@@ -1242,6 +1288,9 @@ public sealed partial class DADriveService
             }
         }
     }
+
+    /// <summary>What is said of a file deleted from the Drive for good, which putting back cannot give back.</summary>
+    private const string LostWhy = "deleted from the Drive for good, so it cannot be put back";
 
     /// <summary>The fewest items moving to the trash that are said to be most of a folder: one or two of three is not worth the alarm.</summary>
     private const int MostOfTheFolderAtLeast = 3;

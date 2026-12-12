@@ -295,13 +295,44 @@ public sealed class FolderDownloadTests : IDisposable
 
         var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
 
-        var said = await Assert.ThrowsAsync<ServiceException>(() => Download().RunAsync(top, "Archive", into, null, Ct));
+        var download = Download();
+        var said = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, Ct));
 
         // The Drive is not answering: it is not asked two hundred times over, and nothing is asked for again.
         Assert.StartsWith("The download was given up after 10 files in a row could not be fetched (the last: Proton could not be reached. Try again in a moment). 0 files of 200 arrived.", said.Message, StringComparison.Ordinal);
         Assert.EndsWith("Nothing arrived, and nothing was left on this computer.", said.Message, StringComparison.Ordinal);
         Assert.InRange(_drive.Asked.Count, FolderDownload.GivenUpAfter, FolderDownload.GivenUpAfter + FolderDownload.FilesAtOnce - 1);
         Assert.Empty(Directory.EnumerateFileSystemEntries(into));
+
+        // Every one of them is known not to have arrived: those that failed, and those not asked for after that.
+        Assert.Equal(200, download.NotFetched.Select(n => n.Relative).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(200 - _drive.Asked.Count, download.NotFetched.Count(n => n.Why.StartsWith("Not asked for", StringComparison.Ordinal)));
+    }
+
+    /// <summary>The message names the first file that did not arrive; the full list of a restore needs every one.</summary>
+    [Fact]
+    public async Task Every_file_that_did_not_arrive_is_known_not_only_the_first()
+    {
+        var top = _drive.Folder("root", "Archive");
+        var failing = new List<string>();
+        for (var i = 0; i < 30; i++)
+        {
+            var id = _drive.File(top, $"file {i:00}.txt", "x");
+            if (i % 3 == 0)
+            {
+                _drive.FailuresLeft[id] = int.MaxValue;
+                failing.Add($"file {i:00}.txt");
+            }
+        }
+
+        var into = Directory.CreateDirectory(_folder.Combine("Downloads")).FullName;
+        var download = Download();
+        var said = await Assert.ThrowsAsync<ServiceException>(() => download.RunAsync(top, "Archive", into, null, Ct));
+
+        Assert.Contains("10 files of 30 could not be downloaded; the first", said.Message, StringComparison.Ordinal);
+        Assert.Equal(failing, download.NotFetched.Select(n => n.Relative).Order(StringComparer.Ordinal));
+        Assert.All(download.NotFetched, n => Assert.Equal("Proton could not be reached. Try again in a moment.", n.Why));
+        Assert.Equal(20, download.Arrived);
     }
 
     [Fact]

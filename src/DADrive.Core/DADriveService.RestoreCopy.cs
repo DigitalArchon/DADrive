@@ -153,7 +153,7 @@ public sealed partial class DADriveService
         var token = lifetime.Token;
         FolderDownload? download = null;
         CopyPlan? plan = null;
-        var oldest = new List<string>();
+        var oldest = new List<(string Path, string Why)>();
         try
         {
             var backend = _backend ?? throw new ServiceException("Sign in first.");
@@ -172,11 +172,14 @@ public sealed partial class DADriveService
             // asked of the Drive, as it is for the others. They were in this folder then, and a file never moves into
             // or out of an encrypted folder.
             var folderKey = folder.Encrypted ? KeptKeyOf(folder)!.Key : null;
-            void UsedOldest(string note)
+            // Told when a file was given the oldest version kept: as it arrives, or kept from an earlier run that gave it.
+            void UsedOldest(string relative, string note)
             {
+                // A note of a run before the path was kept apart from it (earlier builds) begins with the path.
+                var why = note.StartsWith(relative + ": ", StringComparison.Ordinal) ? note[(relative.Length + 2)..] : note;
                 lock (oldest)
                 {
-                    oldest.Add(note);
+                    oldest.Add((relative, why));
                 }
             }
 
@@ -192,7 +195,7 @@ public sealed partial class DADriveService
                     looksLikeDocument,
                     file.RevisionId,
                     (local, progress, ct, named) => FetchAsItWasAsync(browser, view, file, folderKey, oldestIfGone, local, progress, ct, named),
-                    oldestIfGone ? UsedOldest : null));
+                    oldestIfGone ? note => UsedOldest(file.Relative, note) : null));
             }
 
             var records = new FolderDownloadRecords(_paths.FolderDownloadsDirectory, backend.AccountId, _folderDownloadsUnderWay, _folderOptions.Trash ?? new DADrive.Sync.Linux.FileSystem.Client.DesktopTrash());
@@ -235,8 +238,7 @@ public sealed partial class DADriveService
                 job.CopyPath = path;
             }
 
-            var (text, details) = DescribeCopyMade(job.MomentUtc, name, job.CopyTo!, plan, made, Lines(oldest));
-            SetRestore(job, "done", text, details, progress: null);
+            EndRestore(job, "done", DescribeCopyMade(job.MomentUtc, name, job.CopyTo!, plan, made, Given(oldest).Count), Entries(made, plan, oldest));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -246,7 +248,7 @@ public sealed partial class DADriveService
                 job.CanResume = true;
             }
 
-            SetRestore(job, "stopped", "Stopped. " + (download?.StoppedNote ?? "Nothing was copied."), NotHad(download, plan, oldest), progress: null);
+            EndRestore(job, "stopped", "Stopped. " + (download?.StoppedNote ?? "Nothing was copied."), Entries(download, plan, oldest));
         }
         catch (Exception ex)
         {
@@ -256,10 +258,10 @@ public sealed partial class DADriveService
                 job.CanResume = true;
             }
 
-            SetRestore(job, "failed", ex is ServiceException ? ex.Message : $"Making the copy stopped: {Failures.Describe(ex, toDrive: false)}.", NotHad(download, plan, oldest), progress: null);
+            EndRestore(job, "failed", ex is ServiceException ? ex.Message : $"Making the copy stopped: {Failures.Describe(ex, toDrive: false)}.", Entries(download, plan, oldest));
         }
 
-        static List<string> Lines(List<string> oldest)
+        static List<(string Path, string Why)> Given(List<(string Path, string Why)> oldest)
         {
             lock (oldest)
             {
@@ -267,8 +269,15 @@ public sealed partial class DADriveService
             }
         }
 
-        static List<string> NotHad(FolderDownload? download, CopyPlan? plan, List<string> oldest) =>
-            [.. Lines(oldest), .. download?.NotToBeHad.Select(n => $"{n.Relative}: {n.Why}") ?? [], .. plan?.LeftOut.Select(l => $"{l.Path}: left out, as {l.Why}") ?? []];
+        // Every file given another version, not in the copy, not fetched, and every item left out, each with why.
+        static List<ReportEntry> Entries(FolderDownload? download, CopyPlan? plan, List<(string Path, string Why)> oldest) =>
+        [
+            .. Given(oldest).Select(o => new ReportEntry(o.Path, RestoreReport.GivenOldest, o.Why)),
+            .. download?.NotToBeHad.Select(n => new ReportEntry(n.Relative, RestoreReport.NotInCopy, n.Why)) ?? [],
+            .. download?.NotFetched.Select(n => new ReportEntry(n.Relative, RestoreReport.NotDownloaded, n.Why.TrimEnd('.'))) ?? [],
+            .. download?.FoldersNotMade.Select(n => new ReportEntry(n.Relative, RestoreReport.FolderNotMade, $"it could not be made on this computer, and what is in it was left out ({n.Why.TrimEnd('.')})")) ?? [],
+            .. plan?.LeftOut.Select(l => new ReportEntry(l.Path, RestoreReport.LeftOut, $"left out, as {l.Why}")) ?? [],
+        ];
     }
 
     /// <summary>
@@ -366,7 +375,7 @@ public sealed partial class DADriveService
             case VersionChoice.Oldest:
                 version = chosen.RevisionId!;
                 var made = chosen.MadeUtc is not { } utc ? "of a time the Drive did not give" : chosen.Copy ? $"a copy of an older version, put back on {Shown(utc)}" : $"of {Shown(utc)}";
-                givenOldest = $"{file.Relative}: the version from then is no longer kept by the Drive; given the oldest it keeps ({made})";
+                givenOldest = $"the version from then is no longer kept by the Drive; given the oldest it keeps ({made})";
                 break;
 
             case VersionChoice.NoTimes:
@@ -506,12 +515,16 @@ public sealed partial class DADriveService
 
         return (identity, partial);
 
-        // By the path, by what the folders are (a link above one), and on the disk (a bind mount).
-        static bool IsWithin(string inner, string outer) =>
-            inner == outer || inner.StartsWith(Path.TrimEndingDirectorySeparator(outer) + "/", StringComparison.Ordinal)
-            || IsInsideByIdentity(inner, outer)
-            || (DiskPlace.TryFind(inner, out var here) && DiskPlace.TryFind(outer, out var there) && here.IsSameOrInside(there));
     }
+
+    /// <summary>
+    /// Whether a folder is another or inside it: by the path, by what the folders are (a link above one), and on the disk
+    /// (a bind mount). Touches the disk: not under the lock, and not without a limit.
+    /// </summary>
+    private static bool IsWithin(string inner, string outer) =>
+        inner == outer || inner.StartsWith(Path.TrimEndingDirectorySeparator(outer) + "/", StringComparison.Ordinal)
+        || IsInsideByIdentity(inner, outer)
+        || (DiskPlace.TryFind(inner, out var here) && DiskPlace.TryFind(outer, out var there) && here.IsSameOrInside(there));
 
     /// <summary>What a copy of the folder as it was would hold, in words, with examples.</summary>
     /// <param name="resumes">An earlier copy into the same folder did not all arrive, and is taken up again.</param>
@@ -578,7 +591,8 @@ public sealed partial class DADriveService
     }
 
     /// <summary>What the copy holds, once it is there under its name, in words; with what it does not hold.</summary>
-    private static (string Text, List<string> Details) DescribeCopyMade(DateTime moment, string name, string place, CopyPlan plan, FolderDownload download, List<string> oldest)
+    /// <param name="oldest">How many files were given the oldest version kept.</param>
+    private static string DescribeCopyMade(DateTime moment, string name, string place, CopyPlan plan, FolderDownload download, int oldest)
     {
         var notHad = download.NotToBeHad;
         var arrived = download.Arrived;
@@ -586,9 +600,9 @@ public sealed partial class DADriveService
         {
             $"The copy of the folder as it was on {Shown(moment)} is in \"{name}\", in {place}: {Counted(arrived, "file")}{(plan.Folders.Count > 0 ? $" in {Counted(plan.Folders.Count, "folder")}" : string.Empty)}.",
         };
-        if (oldest.Count > 0)
+        if (oldest > 0)
         {
-            parts.Add($"{Counted(oldest.Count, "file")} {(oldest.Count == 1 ? "was" : "were")} given the oldest version Proton still keeps, as the version from then is no longer kept.");
+            parts.Add($"{Counted(oldest, "file")} {(oldest == 1 ? "was" : "were")} given the oldest version Proton still keeps, as the version from then is no longer kept.");
         }
 
         if (notHad.Count > 0)
@@ -606,14 +620,7 @@ public sealed partial class DADriveService
             parts.Add("The Drive history did not know everything in this folder at that moment: the copy holds what it knew of.");
         }
 
-        List<string> details =
-        [
-            .. oldest,
-            .. notHad.Select(n => $"{n.Relative}: {n.Why}"),
-            .. plan.LeftOut.Select(l => $"{l.Path}: left out, as {l.Why}"),
-        ];
-
-        return (string.Join(" ", parts), details);
+        return string.Join(" ", parts);
     }
 
     private static string Counted(int count, string what) => count == 1 ? $"1 {what}" : $"{count:N0} {what}s";
